@@ -710,7 +710,12 @@ static void libretro_apply_core_options()
 
     // The rest of RPCS3's settings dialog (NNshi's list)
     g_cfg.core.spu_accurate_dma.set(enabled("rpcs3_spu_accurate_dma", "disabled"));
-    g_cfg.core.spu_accurate_reservations.set(enabled("rpcs3_spu_accurate_reservations", "enabled"));
+    {
+        // "fast": accurate, but a conditional write of one 16-byte piece does not stop every thread
+        const std::string resv = get_option_value("rpcs3_spu_accurate_reservations", "enabled");
+        g_cfg.core.spu_accurate_reservations.set(resv != "disabled");
+        g_cfg.core.spu_reservation_cas_writes.set(resv == "fast");
+    }
     g_cfg.core.debug_console_mode.set(enabled("rpcs3_debug_console_mode", "disabled"));
     g_cfg.core.mfc_transfers_shuffling.set(enabled("rpcs3_mfc_delay_command", "disabled") ? 1 : 0);
     g_cfg.vfs.emulate_hdd_speed.set(enabled("rpcs3_emulate_hdd_speed", "disabled"));

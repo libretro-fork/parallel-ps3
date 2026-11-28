@@ -3560,7 +3560,15 @@ bool spu_thread::do_putllc(const spu_mfc_cmd& args)
 		auto& super_data = *vm::get_super_ptr<spu_rdata_t>(addr);
 		const bool success = [&]()
 		{
-			if (!g_cfg.core.spu_accurate_reservations && diff16_pos != umax)
+			// A write that changes one 16-byte piece of the line: the line is compared and the piece swapped in
+			// with one CMPXCHG16B, under the range lock only. The reservation's word is already held (above), so
+			// no other reservation write can come between. With accurate reservations this is done under the
+			// full lock below unless "SPU Reservation CAS Writes" is set: the full lock stops every PPU and SPU
+			// thread for each such write, to shut out a plain store to the rest of the line in the instants
+			// between the compare and the swap. That store is not overwritten here either (only the one piece is
+			// written); what is given up is that it could also be followed by a read of the piece in those same
+			// instants
+			if ((!g_cfg.core.spu_accurate_reservations || g_cfg.core.spu_reservation_cas_writes) && diff16_pos != umax)
 			{
 				vm::range_lock<128>(range_lock, addr, 128);
 				const bool ok = cmp_rdata(rdata, super_data) && spu_cas_16(*cast_as(super_data, diff16_pos), *cast_as(rdata, diff16_pos), *cast_as_const(to_write, diff16_pos));

@@ -446,7 +446,7 @@ struct retro_core_option_v2_definition option_defs_ar[] = {
         "rpcs3_spu_accurate_reservations", RPCS3_SPU_ACCURATE_RESERVATIONS_LABEL_AR, NULL,
         RPCS3_SPU_ACCURATE_RESERVATIONS_INFO_0_AR,
         NULL, "cpu",
-        { {"enabled", NULL}, {"disabled", NULL}, {NULL, NULL} },
+        { {"enabled", NULL}, {"fast", "Enabled, Fast Writes"}, {"disabled", NULL}, {NULL, NULL} },
         "enabled"
     },
     {
@@ -1489,7 +1489,7 @@ struct retro_core_option_v2_definition option_defs_ast[] = {
         "rpcs3_spu_accurate_reservations", RPCS3_SPU_ACCURATE_RESERVATIONS_LABEL_AST, NULL,
         RPCS3_SPU_ACCURATE_RESERVATIONS_INFO_0_AST,
         NULL, "cpu",
-        { {"enabled", NULL}, {"disabled", NULL}, {NULL, NULL} },
+        { {"enabled", NULL}, {"fast", "Enabled, Fast Writes"}, {"disabled", NULL}, {NULL, NULL} },
         "enabled"
     },
     {
@@ -2532,7 +2532,7 @@ struct retro_core_option_v2_definition option_defs_be[] = {
         "rpcs3_spu_accurate_reservations", RPCS3_SPU_ACCURATE_RESERVATIONS_LABEL_BE, NULL,
         RPCS3_SPU_ACCURATE_RESERVATIONS_INFO_0_BE,
         NULL, "cpu",
-        { {"enabled", NULL}, {"disabled", NULL}, {NULL, NULL} },
+        { {"enabled", NULL}, {"fast", "Enabled, Fast Writes"}, {"disabled", NULL}, {NULL, NULL} },
         "enabled"
     },
     {
@@ -3575,7 +3575,7 @@ struct retro_core_option_v2_definition option_defs_bg[] = {
         "rpcs3_spu_accurate_reservations", RPCS3_SPU_ACCURATE_RESERVATIONS_LABEL_BG, NULL,
         RPCS3_SPU_ACCURATE_RESERVATIONS_INFO_0_BG,
         NULL, "cpu",
-        { {"enabled", NULL}, {"disabled", NULL}, {NULL, NULL} },
+        { {"enabled", NULL}, {"fast", "Enabled, Fast Writes"}, {"disabled", NULL}, {NULL, NULL} },
         "enabled"
     },
     {
@@ -4618,7 +4618,7 @@ struct retro_core_option_v2_definition option_defs_ca[] = {
         "rpcs3_spu_accurate_reservations", RPCS3_SPU_ACCURATE_RESERVATIONS_LABEL_CA, NULL,
         RPCS3_SPU_ACCURATE_RESERVATIONS_INFO_0_CA,
         NULL, "cpu",
-        { {"enabled", NULL}, {"disabled", NULL}, {NULL, NULL} },
+        { {"enabled", NULL}, {"fast", "Enabled, Fast Writes"}, {"disabled", NULL}, {NULL, NULL} },
         "enabled"
     },
     {
@@ -5661,7 +5661,7 @@ struct retro_core_option_v2_definition option_defs_chs[] = {
         "rpcs3_spu_accurate_reservations", RPCS3_SPU_ACCURATE_RESERVATIONS_LABEL_CHS, NULL,
         RPCS3_SPU_ACCURATE_RESERVATIONS_INFO_0_CHS,
         NULL, "cpu",
-        { {"enabled", NULL}, {"disabled", NULL}, {NULL, NULL} },
+        { {"enabled", NULL}, {"fast", "Enabled, Fast Writes"}, {"disabled", NULL}, {NULL, NULL} },
         "enabled"
     },
     {
@@ -6704,7 +6704,7 @@ struct retro_core_option_v2_definition option_defs_cht[] = {
         "rpcs3_spu_accurate_reservations", RPCS3_SPU_ACCURATE_RESERVATIONS_LABEL_CHT, NULL,
         RPCS3_SPU_ACCURATE_RESERVATIONS_INFO_0_CHT,
         NULL, "cpu",
-        { {"enabled", NULL}, {"disabled", NULL}, {NULL, NULL} },
+        { {"enabled", NULL}, {"fast", "Enabled, Fast Writes"}, {"disabled", NULL}, {NULL, NULL} },
         "enabled"
     },
     {
@@ -7747,7 +7747,7 @@ struct retro_core_option_v2_definition option_defs_cs[] = {
         "rpcs3_spu_accurate_reservations", RPCS3_SPU_ACCURATE_RESERVATIONS_LABEL_CS, NULL,
         RPCS3_SPU_ACCURATE_RESERVATIONS_INFO_0_CS,
         NULL, "cpu",
-        { {"enabled", NULL}, {"disabled", NULL}, {NULL, NULL} },
+        { {"enabled", NULL}, {"fast", "Enabled, Fast Writes"}, {"disabled", NULL}, {NULL, NULL} },
         "enabled"
     },
     {
@@ -8790,7 +8790,7 @@ struct retro_core_option_v2_definition option_defs_cy[] = {
         "rpcs3_spu_accurate_reservations", RPCS3_SPU_ACCURATE_RESERVATIONS_LABEL_CY, NULL,
         RPCS3_SPU_ACCURATE_RESERVATIONS_INFO_0_CY,
         NULL, "cpu",
-        { {"enabled", NULL}, {"disabled", NULL}, {NULL, NULL} },
+        { {"enabled", NULL}, {"fast", "Enabled, Fast Writes"}, {"disabled", NULL}, {NULL, NULL} },
         "enabled"
     },
     {
@@ -9833,7 +9833,7 @@ struct retro_core_option_v2_definition option_defs_da[] = {
         "rpcs3_spu_accurate_reservations", RPCS3_SPU_ACCURATE_RESERVATIONS_LABEL_DA, NULL,
         RPCS3_SPU_ACCURATE_RESERVATIONS_INFO_0_DA,
         NULL, "cpu",
-        { {"enabled", NULL}, {"disabled", NULL}, {NULL, NULL} },
+        { {"enabled", NULL}, {"fast", "Enabled, Fast Writes"}, {"disabled", NULL}, {NULL, NULL} },
         "enabled"
     },
     {
@@ -10876,7 +10876,7 @@ struct retro_core_option_v2_definition option_defs_de[] = {
         "rpcs3_spu_accurate_reservations", RPCS3_SPU_ACCURATE_RESERVATIONS_LABEL_DE, NULL,
         RPCS3_SPU_ACCURATE_RESERVATIONS_INFO_0_DE,
         NULL, "cpu",
-        { {"enabled", NULL}, {"disabled", NULL}, {NULL, NULL} },
+        { {"enabled", NULL}, {"fast", "Enabled, Fast Writes"}, {"disabled", NULL}, {NULL, NULL} },
         "enabled"
     },
     {
@@ -11919,7 +11919,7 @@ struct retro_core_option_v2_definition option_defs_el[] = {
         "rpcs3_spu_accurate_reservations", RPCS3_SPU_ACCURATE_RESERVATIONS_LABEL_EL, NULL,
         RPCS3_SPU_ACCURATE_RESERVATIONS_INFO_0_EL,
         NULL, "cpu",
-        { {"enabled", NULL}, {"disabled", NULL}, {NULL, NULL} },
+        { {"enabled", NULL}, {"fast", "Enabled, Fast Writes"}, {"disabled", NULL}, {NULL, NULL} },
         "enabled"
     },
     {
@@ -12962,7 +12962,7 @@ struct retro_core_option_v2_definition option_defs_en[] = {
         "rpcs3_spu_accurate_reservations", RPCS3_SPU_ACCURATE_RESERVATIONS_LABEL_EN, NULL,
         RPCS3_SPU_ACCURATE_RESERVATIONS_INFO_0_EN,
         NULL, "cpu",
-        { {"enabled", NULL}, {"disabled", NULL}, {NULL, NULL} },
+        { {"enabled", NULL}, {"fast", "Enabled, Fast Writes"}, {"disabled", NULL}, {NULL, NULL} },
         "enabled"
     },
     {
@@ -14005,7 +14005,7 @@ struct retro_core_option_v2_definition option_defs_eo[] = {
         "rpcs3_spu_accurate_reservations", RPCS3_SPU_ACCURATE_RESERVATIONS_LABEL_EO, NULL,
         RPCS3_SPU_ACCURATE_RESERVATIONS_INFO_0_EO,
         NULL, "cpu",
-        { {"enabled", NULL}, {"disabled", NULL}, {NULL, NULL} },
+        { {"enabled", NULL}, {"fast", "Enabled, Fast Writes"}, {"disabled", NULL}, {NULL, NULL} },
         "enabled"
     },
     {
@@ -15048,7 +15048,7 @@ struct retro_core_option_v2_definition option_defs_es[] = {
         "rpcs3_spu_accurate_reservations", RPCS3_SPU_ACCURATE_RESERVATIONS_LABEL_ES, NULL,
         RPCS3_SPU_ACCURATE_RESERVATIONS_INFO_0_ES,
         NULL, "cpu",
-        { {"enabled", NULL}, {"disabled", NULL}, {NULL, NULL} },
+        { {"enabled", NULL}, {"fast", "Enabled, Fast Writes"}, {"disabled", NULL}, {NULL, NULL} },
         "enabled"
     },
     {
@@ -16091,7 +16091,7 @@ struct retro_core_option_v2_definition option_defs_fa[] = {
         "rpcs3_spu_accurate_reservations", RPCS3_SPU_ACCURATE_RESERVATIONS_LABEL_FA, NULL,
         RPCS3_SPU_ACCURATE_RESERVATIONS_INFO_0_FA,
         NULL, "cpu",
-        { {"enabled", NULL}, {"disabled", NULL}, {NULL, NULL} },
+        { {"enabled", NULL}, {"fast", "Enabled, Fast Writes"}, {"disabled", NULL}, {NULL, NULL} },
         "enabled"
     },
     {
@@ -17134,7 +17134,7 @@ struct retro_core_option_v2_definition option_defs_fi[] = {
         "rpcs3_spu_accurate_reservations", RPCS3_SPU_ACCURATE_RESERVATIONS_LABEL_FI, NULL,
         RPCS3_SPU_ACCURATE_RESERVATIONS_INFO_0_FI,
         NULL, "cpu",
-        { {"enabled", NULL}, {"disabled", NULL}, {NULL, NULL} },
+        { {"enabled", NULL}, {"fast", "Enabled, Fast Writes"}, {"disabled", NULL}, {NULL, NULL} },
         "enabled"
     },
     {
@@ -18177,7 +18177,7 @@ struct retro_core_option_v2_definition option_defs_fr[] = {
         "rpcs3_spu_accurate_reservations", RPCS3_SPU_ACCURATE_RESERVATIONS_LABEL_FR, NULL,
         RPCS3_SPU_ACCURATE_RESERVATIONS_INFO_0_FR,
         NULL, "cpu",
-        { {"enabled", NULL}, {"disabled", NULL}, {NULL, NULL} },
+        { {"enabled", NULL}, {"fast", "Enabled, Fast Writes"}, {"disabled", NULL}, {NULL, NULL} },
         "enabled"
     },
     {
@@ -19220,7 +19220,7 @@ struct retro_core_option_v2_definition option_defs_ga[] = {
         "rpcs3_spu_accurate_reservations", RPCS3_SPU_ACCURATE_RESERVATIONS_LABEL_GA, NULL,
         RPCS3_SPU_ACCURATE_RESERVATIONS_INFO_0_GA,
         NULL, "cpu",
-        { {"enabled", NULL}, {"disabled", NULL}, {NULL, NULL} },
+        { {"enabled", NULL}, {"fast", "Enabled, Fast Writes"}, {"disabled", NULL}, {NULL, NULL} },
         "enabled"
     },
     {
@@ -20263,7 +20263,7 @@ struct retro_core_option_v2_definition option_defs_gl[] = {
         "rpcs3_spu_accurate_reservations", RPCS3_SPU_ACCURATE_RESERVATIONS_LABEL_GL, NULL,
         RPCS3_SPU_ACCURATE_RESERVATIONS_INFO_0_GL,
         NULL, "cpu",
-        { {"enabled", NULL}, {"disabled", NULL}, {NULL, NULL} },
+        { {"enabled", NULL}, {"fast", "Enabled, Fast Writes"}, {"disabled", NULL}, {NULL, NULL} },
         "enabled"
     },
     {
@@ -21306,7 +21306,7 @@ struct retro_core_option_v2_definition option_defs_he[] = {
         "rpcs3_spu_accurate_reservations", RPCS3_SPU_ACCURATE_RESERVATIONS_LABEL_HE, NULL,
         RPCS3_SPU_ACCURATE_RESERVATIONS_INFO_0_HE,
         NULL, "cpu",
-        { {"enabled", NULL}, {"disabled", NULL}, {NULL, NULL} },
+        { {"enabled", NULL}, {"fast", "Enabled, Fast Writes"}, {"disabled", NULL}, {NULL, NULL} },
         "enabled"
     },
     {
@@ -22349,7 +22349,7 @@ struct retro_core_option_v2_definition option_defs_hr[] = {
         "rpcs3_spu_accurate_reservations", RPCS3_SPU_ACCURATE_RESERVATIONS_LABEL_HR, NULL,
         RPCS3_SPU_ACCURATE_RESERVATIONS_INFO_0_HR,
         NULL, "cpu",
-        { {"enabled", NULL}, {"disabled", NULL}, {NULL, NULL} },
+        { {"enabled", NULL}, {"fast", "Enabled, Fast Writes"}, {"disabled", NULL}, {NULL, NULL} },
         "enabled"
     },
     {
@@ -23392,7 +23392,7 @@ struct retro_core_option_v2_definition option_defs_hu[] = {
         "rpcs3_spu_accurate_reservations", RPCS3_SPU_ACCURATE_RESERVATIONS_LABEL_HU, NULL,
         RPCS3_SPU_ACCURATE_RESERVATIONS_INFO_0_HU,
         NULL, "cpu",
-        { {"enabled", NULL}, {"disabled", NULL}, {NULL, NULL} },
+        { {"enabled", NULL}, {"fast", "Enabled, Fast Writes"}, {"disabled", NULL}, {NULL, NULL} },
         "enabled"
     },
     {
@@ -24435,7 +24435,7 @@ struct retro_core_option_v2_definition option_defs_id[] = {
         "rpcs3_spu_accurate_reservations", RPCS3_SPU_ACCURATE_RESERVATIONS_LABEL_ID, NULL,
         RPCS3_SPU_ACCURATE_RESERVATIONS_INFO_0_ID,
         NULL, "cpu",
-        { {"enabled", NULL}, {"disabled", NULL}, {NULL, NULL} },
+        { {"enabled", NULL}, {"fast", "Enabled, Fast Writes"}, {"disabled", NULL}, {NULL, NULL} },
         "enabled"
     },
     {
@@ -25478,7 +25478,7 @@ struct retro_core_option_v2_definition option_defs_it[] = {
         "rpcs3_spu_accurate_reservations", RPCS3_SPU_ACCURATE_RESERVATIONS_LABEL_IT, NULL,
         RPCS3_SPU_ACCURATE_RESERVATIONS_INFO_0_IT,
         NULL, "cpu",
-        { {"enabled", NULL}, {"disabled", NULL}, {NULL, NULL} },
+        { {"enabled", NULL}, {"fast", "Enabled, Fast Writes"}, {"disabled", NULL}, {NULL, NULL} },
         "enabled"
     },
     {
@@ -26521,7 +26521,7 @@ struct retro_core_option_v2_definition option_defs_ja[] = {
         "rpcs3_spu_accurate_reservations", RPCS3_SPU_ACCURATE_RESERVATIONS_LABEL_JA, NULL,
         RPCS3_SPU_ACCURATE_RESERVATIONS_INFO_0_JA,
         NULL, "cpu",
-        { {"enabled", NULL}, {"disabled", NULL}, {NULL, NULL} },
+        { {"enabled", NULL}, {"fast", "Enabled, Fast Writes"}, {"disabled", NULL}, {NULL, NULL} },
         "enabled"
     },
     {
@@ -27564,7 +27564,7 @@ struct retro_core_option_v2_definition option_defs_ko[] = {
         "rpcs3_spu_accurate_reservations", RPCS3_SPU_ACCURATE_RESERVATIONS_LABEL_KO, NULL,
         RPCS3_SPU_ACCURATE_RESERVATIONS_INFO_0_KO,
         NULL, "cpu",
-        { {"enabled", NULL}, {"disabled", NULL}, {NULL, NULL} },
+        { {"enabled", NULL}, {"fast", "Enabled, Fast Writes"}, {"disabled", NULL}, {NULL, NULL} },
         "enabled"
     },
     {
@@ -28607,7 +28607,7 @@ struct retro_core_option_v2_definition option_defs_nl[] = {
         "rpcs3_spu_accurate_reservations", RPCS3_SPU_ACCURATE_RESERVATIONS_LABEL_NL, NULL,
         RPCS3_SPU_ACCURATE_RESERVATIONS_INFO_0_NL,
         NULL, "cpu",
-        { {"enabled", NULL}, {"disabled", NULL}, {NULL, NULL} },
+        { {"enabled", NULL}, {"fast", "Enabled, Fast Writes"}, {"disabled", NULL}, {NULL, NULL} },
         "enabled"
     },
     {
@@ -29650,7 +29650,7 @@ struct retro_core_option_v2_definition option_defs_no[] = {
         "rpcs3_spu_accurate_reservations", RPCS3_SPU_ACCURATE_RESERVATIONS_LABEL_NO, NULL,
         RPCS3_SPU_ACCURATE_RESERVATIONS_INFO_0_NO,
         NULL, "cpu",
-        { {"enabled", NULL}, {"disabled", NULL}, {NULL, NULL} },
+        { {"enabled", NULL}, {"fast", "Enabled, Fast Writes"}, {"disabled", NULL}, {NULL, NULL} },
         "enabled"
     },
     {
@@ -30693,7 +30693,7 @@ struct retro_core_option_v2_definition option_defs_or[] = {
         "rpcs3_spu_accurate_reservations", RPCS3_SPU_ACCURATE_RESERVATIONS_LABEL_OR, NULL,
         RPCS3_SPU_ACCURATE_RESERVATIONS_INFO_0_OR,
         NULL, "cpu",
-        { {"enabled", NULL}, {"disabled", NULL}, {NULL, NULL} },
+        { {"enabled", NULL}, {"fast", "Enabled, Fast Writes"}, {"disabled", NULL}, {NULL, NULL} },
         "enabled"
     },
     {
@@ -31736,7 +31736,7 @@ struct retro_core_option_v2_definition option_defs_pl[] = {
         "rpcs3_spu_accurate_reservations", RPCS3_SPU_ACCURATE_RESERVATIONS_LABEL_PL, NULL,
         RPCS3_SPU_ACCURATE_RESERVATIONS_INFO_0_PL,
         NULL, "cpu",
-        { {"enabled", NULL}, {"disabled", NULL}, {NULL, NULL} },
+        { {"enabled", NULL}, {"fast", "Enabled, Fast Writes"}, {"disabled", NULL}, {NULL, NULL} },
         "enabled"
     },
     {
@@ -32779,7 +32779,7 @@ struct retro_core_option_v2_definition option_defs_pt_br[] = {
         "rpcs3_spu_accurate_reservations", RPCS3_SPU_ACCURATE_RESERVATIONS_LABEL_PT_BR, NULL,
         RPCS3_SPU_ACCURATE_RESERVATIONS_INFO_0_PT_BR,
         NULL, "cpu",
-        { {"enabled", NULL}, {"disabled", NULL}, {NULL, NULL} },
+        { {"enabled", NULL}, {"fast", "Enabled, Fast Writes"}, {"disabled", NULL}, {NULL, NULL} },
         "enabled"
     },
     {
@@ -33822,7 +33822,7 @@ struct retro_core_option_v2_definition option_defs_pt_pt[] = {
         "rpcs3_spu_accurate_reservations", RPCS3_SPU_ACCURATE_RESERVATIONS_LABEL_PT_PT, NULL,
         RPCS3_SPU_ACCURATE_RESERVATIONS_INFO_0_PT_PT,
         NULL, "cpu",
-        { {"enabled", NULL}, {"disabled", NULL}, {NULL, NULL} },
+        { {"enabled", NULL}, {"fast", "Enabled, Fast Writes"}, {"disabled", NULL}, {NULL, NULL} },
         "enabled"
     },
     {
@@ -34865,7 +34865,7 @@ struct retro_core_option_v2_definition option_defs_ru[] = {
         "rpcs3_spu_accurate_reservations", RPCS3_SPU_ACCURATE_RESERVATIONS_LABEL_RU, NULL,
         RPCS3_SPU_ACCURATE_RESERVATIONS_INFO_0_RU,
         NULL, "cpu",
-        { {"enabled", NULL}, {"disabled", NULL}, {NULL, NULL} },
+        { {"enabled", NULL}, {"fast", "Enabled, Fast Writes"}, {"disabled", NULL}, {NULL, NULL} },
         "enabled"
     },
     {
@@ -35908,7 +35908,7 @@ struct retro_core_option_v2_definition option_defs_sk[] = {
         "rpcs3_spu_accurate_reservations", RPCS3_SPU_ACCURATE_RESERVATIONS_LABEL_SK, NULL,
         RPCS3_SPU_ACCURATE_RESERVATIONS_INFO_0_SK,
         NULL, "cpu",
-        { {"enabled", NULL}, {"disabled", NULL}, {NULL, NULL} },
+        { {"enabled", NULL}, {"fast", "Enabled, Fast Writes"}, {"disabled", NULL}, {NULL, NULL} },
         "enabled"
     },
     {
@@ -36951,7 +36951,7 @@ struct retro_core_option_v2_definition option_defs_sr[] = {
         "rpcs3_spu_accurate_reservations", RPCS3_SPU_ACCURATE_RESERVATIONS_LABEL_SR, NULL,
         RPCS3_SPU_ACCURATE_RESERVATIONS_INFO_0_SR,
         NULL, "cpu",
-        { {"enabled", NULL}, {"disabled", NULL}, {NULL, NULL} },
+        { {"enabled", NULL}, {"fast", "Enabled, Fast Writes"}, {"disabled", NULL}, {NULL, NULL} },
         "enabled"
     },
     {
@@ -37994,7 +37994,7 @@ struct retro_core_option_v2_definition option_defs_sv[] = {
         "rpcs3_spu_accurate_reservations", RPCS3_SPU_ACCURATE_RESERVATIONS_LABEL_SV, NULL,
         RPCS3_SPU_ACCURATE_RESERVATIONS_INFO_0_SV,
         NULL, "cpu",
-        { {"enabled", NULL}, {"disabled", NULL}, {NULL, NULL} },
+        { {"enabled", NULL}, {"fast", "Enabled, Fast Writes"}, {"disabled", NULL}, {NULL, NULL} },
         "enabled"
     },
     {
@@ -39037,7 +39037,7 @@ struct retro_core_option_v2_definition option_defs_th[] = {
         "rpcs3_spu_accurate_reservations", RPCS3_SPU_ACCURATE_RESERVATIONS_LABEL_TH, NULL,
         RPCS3_SPU_ACCURATE_RESERVATIONS_INFO_0_TH,
         NULL, "cpu",
-        { {"enabled", NULL}, {"disabled", NULL}, {NULL, NULL} },
+        { {"enabled", NULL}, {"fast", "Enabled, Fast Writes"}, {"disabled", NULL}, {NULL, NULL} },
         "enabled"
     },
     {
@@ -40080,7 +40080,7 @@ struct retro_core_option_v2_definition option_defs_tr[] = {
         "rpcs3_spu_accurate_reservations", RPCS3_SPU_ACCURATE_RESERVATIONS_LABEL_TR, NULL,
         RPCS3_SPU_ACCURATE_RESERVATIONS_INFO_0_TR,
         NULL, "cpu",
-        { {"enabled", NULL}, {"disabled", NULL}, {NULL, NULL} },
+        { {"enabled", NULL}, {"fast", "Enabled, Fast Writes"}, {"disabled", NULL}, {NULL, NULL} },
         "enabled"
     },
     {
@@ -41123,7 +41123,7 @@ struct retro_core_option_v2_definition option_defs_tt[] = {
         "rpcs3_spu_accurate_reservations", RPCS3_SPU_ACCURATE_RESERVATIONS_LABEL_TT, NULL,
         RPCS3_SPU_ACCURATE_RESERVATIONS_INFO_0_TT,
         NULL, "cpu",
-        { {"enabled", NULL}, {"disabled", NULL}, {NULL, NULL} },
+        { {"enabled", NULL}, {"fast", "Enabled, Fast Writes"}, {"disabled", NULL}, {NULL, NULL} },
         "enabled"
     },
     {
@@ -42166,7 +42166,7 @@ struct retro_core_option_v2_definition option_defs_uk[] = {
         "rpcs3_spu_accurate_reservations", RPCS3_SPU_ACCURATE_RESERVATIONS_LABEL_UK, NULL,
         RPCS3_SPU_ACCURATE_RESERVATIONS_INFO_0_UK,
         NULL, "cpu",
-        { {"enabled", NULL}, {"disabled", NULL}, {NULL, NULL} },
+        { {"enabled", NULL}, {"fast", "Enabled, Fast Writes"}, {"disabled", NULL}, {NULL, NULL} },
         "enabled"
     },
     {
@@ -43209,7 +43209,7 @@ struct retro_core_option_v2_definition option_defs_val[] = {
         "rpcs3_spu_accurate_reservations", RPCS3_SPU_ACCURATE_RESERVATIONS_LABEL_VAL, NULL,
         RPCS3_SPU_ACCURATE_RESERVATIONS_INFO_0_VAL,
         NULL, "cpu",
-        { {"enabled", NULL}, {"disabled", NULL}, {NULL, NULL} },
+        { {"enabled", NULL}, {"fast", "Enabled, Fast Writes"}, {"disabled", NULL}, {NULL, NULL} },
         "enabled"
     },
     {
@@ -44252,7 +44252,7 @@ struct retro_core_option_v2_definition option_defs_vn[] = {
         "rpcs3_spu_accurate_reservations", RPCS3_SPU_ACCURATE_RESERVATIONS_LABEL_VN, NULL,
         RPCS3_SPU_ACCURATE_RESERVATIONS_INFO_0_VN,
         NULL, "cpu",
-        { {"enabled", NULL}, {"disabled", NULL}, {NULL, NULL} },
+        { {"enabled", NULL}, {"fast", "Enabled, Fast Writes"}, {"disabled", NULL}, {NULL, NULL} },
         "enabled"
     },
     {

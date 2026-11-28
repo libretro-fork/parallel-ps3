@@ -107,9 +107,9 @@ struct retro_core_option_v2_definition option_defs_us[] = {
     },
     {
         "rpcs3_spu_accurate_reservations", "Accurate SPU Reservations", NULL,
-        "Accurately processes SPU reservations, as in RPCS3 (on by default there too). Turning it off can make some games faster and break others.",
+        "Accurately processes SPU reservations, as in RPCS3 (on by default there too). Turning it off can make some games faster and break others. 'Enabled, Fast Writes' keeps it on but no longer stops every PPU and SPU thread each time an SPU program's conditional write changes a single 16-byte piece; games that hand many small jobs to the SPUs spend much of their time stopped that way.",
         NULL, "cpu",
-        { {"enabled", NULL}, {"disabled", NULL}, {NULL, NULL} },
+        { {"enabled", NULL}, {"fast", "Enabled, Fast Writes"}, {"disabled", NULL}, {NULL, NULL} },
         "enabled"
     },
     {
