@@ -486,6 +486,18 @@ static void libretro_limit_disk_cache()
 // again for the SPU threads it starts
 extern void fixup_decoders_without_llvm();
 
+// Usable SPUs: the option's 6 or 7, and 7 as well when a patch turned on in
+// the Patch Manager is set to seven SPUs (a "SPUs" value:
+// patch_options_usable_spus) - a game told to use seven where the system
+// has six cannot start its SPU threads. Known once the game's patches are
+// collected, so retro_load_game applies this again then
+static void libretro_apply_usable_spus_option()
+{
+    const bool seven = get_option_value("rpcs3_usable_spus", "6") == "7"
+        || patch_options_usable_spus(patch_option_value, nullptr) > 6;
+    g_cfg.core.usable_spus.set(seven ? 7 : 6);
+}
+
 // VBlank Frequency. Auto: 60 Hz, or the frame rate a patch turned on in the
 // Patch Manager is set to when that is higher (a "Frame Rate" or "FPS" value:
 // patch_options_frame_rate) - known once the game's patches are collected, so
@@ -614,7 +626,7 @@ static void libretro_apply_core_options()
     // Usable SPUs: read when content starts (the game is told once, as it starts up)
     if (!game_loaded)
     {
-        g_cfg.core.usable_spus.set(get_option_value("rpcs3_usable_spus", "6") == "7" ? 7 : 6);
+        libretro_apply_usable_spus_option();
     }
 
     // ==================== GPU OPTIONS ====================
@@ -3019,6 +3031,7 @@ bool retro_load_game(const struct retro_game_info* game)
     // VBlank Frequency "Auto" follows those patches: applied again now that
     // they are known, and saved for BootGame to read
     libretro_apply_vblank_option(true);
+    libretro_apply_usable_spus_option();
     g_cfg.save(config_path);
 
     // For null renderer, boot immediately. For OpenGL, defer until

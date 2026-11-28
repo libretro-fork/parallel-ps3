@@ -99,7 +99,20 @@ static const char s_file[] =
    "          Even: 241\n"
    "    Patch:\n"
    "      - [ byte, 0x0, Target FPS ]\n"
-   "      - [ byte, 0x1, Mode ]\n";
+   "      - [ byte, 0x1, Mode ]\n"
+   "  Jobs:\n"
+   "    Games:\n"
+   "      Game D:\n"
+   "        BLES00010: [ 01.00 ]\n"
+   "    Configurable Values:\n"
+   "      SPUs:\n"
+   "        Type: long_enum\n"
+   "        Value: 0x38800006\n"
+   "        Allowed Values:\n"
+   "          \"6\": 0x38800006\n"
+   "          \"7\": 0x38800007\n"
+   "    Patch:\n"
+   "      - [ be32, 0x0, SPUs ]\n";
 
 /* The frontend's values */
 static struct
@@ -307,7 +320,26 @@ int main(void)
       }
    }
 
-   /* Games with none */
+   /* The SPUs the patches that are on ask for: only of values named for
+    * it, and not a frame rate */
+   TEST_CHECK(patch_options_usable_spus(get, NULL) == 0);
+   patch_options_collect(&db, "BLES00010");
+   defs = patch_options_definitions(&count);
+   TEST_CHECK(count == 2);
+   if (count == 2)
+   {
+      size_t jobs = !strcmp(defs[0].desc, "Jobs") ? 0 : 1;
+      size_t spus = 1 - jobs;
+      set(defs[jobs].key, "disabled");
+      set(defs[spus].key, "7");
+      TEST_CHECK(patch_options_usable_spus(get, NULL) == 0);
+      set(defs[jobs].key, "enabled");
+      TEST_CHECK(patch_options_usable_spus(get, NULL) == 7);
+      TEST_CHECK(patch_options_frame_rate(get, NULL) == 0);
+      set(defs[spus].key, "6");
+      TEST_CHECK(patch_options_usable_spus(get, NULL) == 6);
+   }
+
    patch_options_collect(&db, "XXXX00000");
    TEST_CHECK(!patch_options_any());
    patch_options_collect(&db, "");

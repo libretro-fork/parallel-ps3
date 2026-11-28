@@ -716,9 +716,13 @@ static int name_has(patch_str_t name, const char *word)
    return 0;
 }
 
-unsigned patch_options_frame_rate(patch_options_get_t get, void *user)
+/* Of the values of the patches that are on whose name has one of @words
+ * (NULL ends them): the highest number from @lo to @hi that a picked label
+ * starts its digits with, or the value itself when the label has none */
+static unsigned named_number(patch_options_get_t get, void *user,
+      const char *const *words, unsigned lo, unsigned hi)
 {
-   size_t i, k, v;
+   size_t i, k, v, w;
    unsigned best = 0;
 
    for (i = 0; i < s.num_options; i++)
@@ -730,32 +734,50 @@ unsigned patch_options_frame_rate(patch_options_get_t get, void *user)
       {
          const value_option_t *vo = &s.values[v];
          const char *label = get(user, vo->key);
-         if (!label || (!name_has(vo->name, "fps") && !name_has(vo->name, "frame rate")
-               && !name_has(vo->name, "framerate")))
+         if (!label)
+            continue;
+         for (w = 0; words[w]; w++)
+         {
+            if (name_has(vo->name, words[w]))
+               break;
+         }
+         if (!words[w])
             continue;
          for (k = vo->first; k < vo->first + vo->count; k++)
          {
             const char *c = label;
-            unsigned rate = 0;
+            unsigned n = 0;
             if (strcmp(s.labels[k], label) != 0)
                continue;
-            /* The label's first number, else the value when it is a rate */
+            /* The label's first number, else the value when it is in range */
             while (*c && (*c < '0' || *c > '9'))
                c++;
             if (*c)
             {
-               while (*c >= '0' && *c <= '9' && rate < 100000)
-                  rate = rate * 10 + (unsigned)(*c++ - '0');
+               while (*c >= '0' && *c <= '9' && n < 100000)
+                  n = n * 10 + (unsigned)(*c++ - '0');
             }
-            else if (s.numbers[k] >= 20.0 && s.numbers[k] <= 1000.0)
-               rate = (unsigned)s.numbers[k];
-            if (rate >= 20 && rate <= 1000 && rate > best)
-               best = rate;
+            else if (s.numbers[k] >= (double)lo && s.numbers[k] <= (double)hi)
+               n = (unsigned)s.numbers[k];
+            if (n >= lo && n <= hi && n > best)
+               best = n;
             break;
          }
       }
    }
    return best;
+}
+
+unsigned patch_options_frame_rate(patch_options_get_t get, void *user)
+{
+   static const char *const words[] = { "fps", "frame rate", "framerate", NULL };
+   return named_number(get, user, words, 20, 1000);
+}
+
+unsigned patch_options_usable_spus(patch_options_get_t get, void *user)
+{
+   static const char *const words[] = { "spus", NULL };
+   return named_number(get, user, words, 1, 7);
 }
 
 const patch_config_choice_t *patch_options_choices(patch_options_get_t get, void *user, size_t *count)

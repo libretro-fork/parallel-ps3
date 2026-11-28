@@ -49,6 +49,11 @@ const patch_config_choice_t *patch_options_choices(patch_options_get_t get, void
  * itself when the label has none. 0 when no patch asks for one. */
 unsigned patch_options_frame_rate(patch_options_get_t get, void *user);
 
+/* The SPUs the patches that are on ask for, for "Usable SPUs": of their
+ * values named for it ("SPUs"), the highest number from 1 to 7, read as
+ * the frame rate is. 0 when no patch asks for any. */
+unsigned patch_options_usable_spus(patch_options_get_t get, void *user);
+
 #ifdef __cplusplus
 }
 #endif

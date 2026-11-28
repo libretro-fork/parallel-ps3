@@ -431,7 +431,7 @@ struct retro_core_option_v2_definition option_defs_us[] = {
     },
     {
         "rpcs3_usable_spus", "Usable SPUs", NULL,
-        "How many SPUs a game may use. A PS3 has 6. With 7 a game that is patched to ask for a seventh (Dark Souls: \"SPUs for the Job System\" in the Patch Manager) gets one more SPU thread for its jobs; a game that is not asks for what it always did. No game was made for 7. Takes effect when content is started.",
+        "How many SPUs a game may use. A PS3 has 6. A game asks for what it always did unless a patch makes it ask for more; a patch in the Patch Manager that is set to seven SPUs (Dark Souls: \"SPUs for the Job System\") gets 7 whatever is picked here. No game was made for 7. Takes effect when content is started.",
         NULL, "threads",
         { {"6", "6 (PS3)"}, {"7", "7"}, {NULL, NULL} },
         "6"

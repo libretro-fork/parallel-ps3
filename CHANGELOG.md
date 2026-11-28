@@ -4,6 +4,11 @@ What changed in the libretro core of this fork, newest first. Changes that come 
 
 ## Unreleased
 
+- **A patch that is set to seven SPUs gets seven: Dark Souls' "SPUs for the Job System" at 7 no longer needs the core option as well.** Not yet run on a game.
+  - **Why:** with the patch at 7 and "Usable SPUs" at 6 the game stopped as it started (NNshi's log: `sys_spu_thread_group_create(num=7)` refused with CELL_EINVAL, then an access violation at 0xad8 in the game). The PS3's job library itself asked for the seven threads, so it takes seven; it was the core's limit that said no. Two settings that must agree are one too many.
+  - **What changed** (`libretro_patch_options.c`, `libretro_core.cpp`): the patches turned on in the Patch Manager are read for a value named "SPUs", as they are for a frame rate, and when one is set to 7 the game is given seven usable SPUs. "Usable SPUs" at 7 still gives seven to any game. The patch's choices are "6" and "7" (1.2); a 7 picked before is back at 6 and is to be picked again.
+  - **Tests:** `test_patch_options`: nothing asked with the patch off, 7 and 6 as picked, and a "SPUs" value not read as a frame rate.
+  - **Not known:** how the game runs on seven.
 - **A core option, "Usable SPUs": 6 (a PS3's) or 7; and Dark Souls' patch is "SPUs for the Job System", 6 or 7.** Not yet run on a game. The default is 6 and nothing changes with it.
   - **Why:** asked for. In Dark Souls each SPU thread added to the job system raised the frame rate (five to six: about 74 to 82 frames a second in the scene tested); the core held a game to six.
   - **What changed in the core** (`sys_spu.cpp`, `system_config.h`): the number of SPUs a game is told it may use (sys_spu_initialize), the largest SPU thread group and the limit checks go by the setting. The word that counts the groups in use had room for groups of 1 to 6 threads, 8 bits each; it is 6 bits each for 1 to 7. "Maximum Number of SPURS Threads" on "Auto" no longer holds a group of seven to six.

@@ -2338,17 +2338,17 @@ PPU-d764d35ca136442f72228ab715a629f26994e641:
       The game starts its job system (SPURS) on five of the PS3's six SPUs, or on as many as its setting
       "PS3.SPURS.MaxUsableSpu" says. Its sound (FMOD) keeps two of them for itself, one of which only waits,
       which leaves three for animation, physics and the rest, and under emulation those are what the frame
-      rate waits for. With this patch the job system is started on six, or on seven: seven needs the core
-      option "Usable SPUs" at 7 as well, or the game does not start its job system at all. Takes effect when
-      the game is started.
+      rate waits for. With this patch the job system is started on six, or on seven, one more than a PS3 has:
+      the core gives the game seven usable SPUs when seven is picked here. Takes effect when the game is
+      started.
     Configurable Values:
       "SPUs":
         Type: long_enum
         Value: 0x38800006
         Allowed Values:
           "6": 0x38800006
-          "7 (with Usable SPUs at 7)": 0x38800007
-    Patch Version: 1.1
+          "7": 0x38800007
+    Patch Version: 1.2
     Patch:
       # Where the job system's manager is set up (0x00D73BC8, called from 0x00D126EC) with the number of SPUs read
       # from the game's settings (r24; none there means 5): the number chosen in its place
