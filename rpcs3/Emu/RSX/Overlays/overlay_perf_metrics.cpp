@@ -11,6 +11,7 @@
 #include <utility>
 
 #include "util/cpu_stats.hpp"
+#include "util/sysinfo.hpp"
 
 namespace rsx
 {
@@ -533,17 +534,60 @@ namespace rsx
 					}
 					case detail_level::medium:
 					{
-						m_ppus = idm::select<named_thread<ppu_thread>>([this](u32, named_thread<ppu_thread>& ppu)
+						// Thread time of this interval only (get_cycles gives what a thread used since it was last
+						// asked), and the thread of each kind that used the most. Summed without end, as before,
+						// the three shares were the average since the overlay came up, loading included, and said
+						// nothing of the scene on screen
+						u64 ppu_peak = 0, spu_peak = 0;
+
+						m_ppu_cycles = 0;
+						m_spu_cycles = 0;
+
+						m_ppus = idm::select<named_thread<ppu_thread>>([&](u32, named_thread<ppu_thread>& ppu)
 						{
-							m_ppu_cycles += thread_ctrl::get_cycles(ppu);
+							const u64 cycles = thread_ctrl::get_cycles(ppu);
+							m_ppu_cycles += cycles;
+
+							if (cycles > ppu_peak)
+							{
+								ppu_peak = cycles;
+								m_ppu_peak_name = ppu.get_name();
+							}
 						});
 
-						m_spus = idm::select<named_thread<spu_thread>>([this](u32, named_thread<spu_thread>& spu)
+						m_spus = idm::select<named_thread<spu_thread>>([&](u32, named_thread<spu_thread>& spu)
 						{
-							m_spu_cycles += thread_ctrl::get_cycles(spu);
+							const u64 cycles = thread_ctrl::get_cycles(spu);
+							m_spu_cycles += cycles;
+
+							if (cycles > spu_peak)
+							{
+								spu_peak = cycles;
+								m_spu_peak_name = spu.get_name();
+							}
 						});
 
-						m_rsx_cycles += rsx_thread.get_cycles();
+						m_rsx_cycles = rsx_thread.get_cycles();
+
+						// Of one host core: thread time over the time that passed. Thread time is in cycles of the
+						// time stamp counter on Windows and in nanoseconds elsewhere
+#ifdef _WIN32
+						const f64 per_second = static_cast<f64>(utils::get_tsc_freq());
+#else
+						const f64 per_second = 1e9;
+#endif
+						const f64 core = per_second * elapsed_update / 1000.;
+
+						m_peaks_known = core > 0.;
+
+						if (m_peaks_known)
+						{
+							m_ppu_peak = static_cast<f32>(100. * ppu_peak / core);
+							m_spu_peak = static_cast<f32>(100. * spu_peak / core);
+							m_rsx_peak = static_cast<f32>(100. * m_rsx_cycles / core);
+							m_spu_cores = static_cast<f32>(m_spu_cycles / core);
+							m_ppu_cores = static_cast<f32>(m_ppu_cycles / core);
+						}
 
 						m_total_cycles = std::max<u64>(1, m_ppu_cycles + m_spu_cycles + m_rsx_cycles);
 						m_cpu_usage    = static_cast<f32>(m_cpu_stats.get_usage());
@@ -621,6 +665,17 @@ namespace rsx
 					                         "%s\n"
 					                         " RSX   : %02u %%",
 					    m_fps, m_frametime, std::string(title1_high.size(), ' '), m_ppu_usage, m_ppus, m_spu_usage, m_spus, m_rsx_usage, m_cpu_usage, m_total_threads, std::string(title2.size(), ' '), m_rsx_load);
+
+					if (m_peaks_known)
+					{
+						// Which thread is the limit cannot be told from shares of the whole machine: a frame waits
+						// for the one thread that has no time left, however idle the rest is
+						fmt::append(perf_text, "\n\nOf one core:\n"
+						                         " PPU all %4.2f, most %3.0f %% %s\n"
+						                         " SPU all %4.2f, most %3.0f %% %s\n"
+						                         " RSX %3.0f %%",
+						    m_ppu_cores, m_ppu_peak, m_ppu_peak_name.substr(0, 40), m_spu_cores, m_spu_peak, m_spu_peak_name.substr(0, 40), m_rsx_peak);
+					}
 					break;
 				}
 				}

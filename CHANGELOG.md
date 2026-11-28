@@ -4,6 +4,11 @@ What changed in the libretro core of this fork, newest first. Changes that come 
 
 ## Unreleased
 
+- **Performance overlay: the PPU, SPU and RSX figures are of the last interval, and the busiest thread of each kind is shown.** Not yet run on a game.
+  - **Why:** two screenshots of Dark Souls, one at 92 frames a second and one at 50, showed the same split between PPU, SPU and RSX (19 : 66 : 14). The overlay added each interval's thread time to totals it never cleared, so the three shares were the average since the overlay came up, loading included, and did not describe the scene on screen. And shares of the whole machine cannot show what limits the frame rate: that is one thread with no time left.
+  - **What changed** (`overlay_perf_metrics.cpp`): the thread time is counted per interval. At the highest detail level three lines follow, in units of one host core: all PPU threads together and the PPU thread that used the most, with its name; the same for the SPU threads; and the RSX thread. A thread near 100 % is the limit. The lines are left out where the rate of the time stamp counter is not known.
+  - **No cost outside the overlay:** nothing is counted that was not already read each interval, and nothing is written to the log.
+
 - **No SPU thread spins while it waits unless "Enable SPU Events Busy Loop" is on.** Not yet run on a game.
   - **Why:** a report of Dark Souls with five SPU threads taking about two thirds of the emulated threads' CPU time (performance overlay: PPU 4.3 %, SPU 15.1 %, RSX 3.3 % of the whole machine). Read in the core: on a host with 12 or more hardware threads, one SPU thread that waits for its reservation to be lost was always made the "reservation data checking thread", which never sleeps: it spins on the reservation's data for as long as any SPU thread waits, so that a write that gives no notice is seen at once. That is one whole host core, whatever the option said, and the option was off.
   - **What changed:** that thread is only appointed when the option is on (`SPUThread.cpp`, one condition). With it off every waiting SPU thread sleeps on its reservation's notifier with a bound (100 or 200 microseconds) and looks at the data itself when the bound ends, as the others already did. The option's text says what it now covers.

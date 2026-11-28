@@ -80,6 +80,17 @@ namespace rsx
 			f32 m_rsx_usage{0};
 			u32 m_rsx_load{0};
 
+			// Of one host core, over the last interval: the PPU and the SPU thread that used the most (and
+			// their names), the RSX thread, and all PPU and all SPU threads together in cores
+			bool m_peaks_known{false};
+			f32 m_ppu_peak{0};
+			f32 m_spu_peak{0};
+			f32 m_rsx_peak{0};
+			f32 m_ppu_cores{0};
+			f32 m_spu_cores{0};
+			std::string m_ppu_peak_name;
+			std::string m_spu_peak_name;
+
 			void reset_transform(label& elm) const;
 			void reset_transforms();
 			void reset_body();
