@@ -554,47 +554,8 @@ namespace vm
 		}
 	}
 
-	// The first lines of the SPURS instances SPU threads were started for (spu_thread::cpu_task), for
-	// reservation_notifier_notify below. 0: none
-	static retro_atomic_int_t s_spurs_lines[4]{};
-
-	void reservation_spurs_line(u32 addr)
-	{
-		for (auto& line : s_spurs_lines)
-		{
-			const u32 old = static_cast<u32>(retro_atomic_load_acquire_int(&line));
-
-			if (old == addr || (!old && retro_atomic_cas_int(&line, 0, static_cast<int>(addr))))
-			{
-				return;
-			}
-		}
-	}
-
-	static bool is_spurs_line(u32 addr)
-	{
-		for (auto& line : s_spurs_lines)
-		{
-			if (static_cast<u32>(retro_atomic_load_acquire_int(&line)) == addr)
-			{
-				return addr != 0;
-			}
-		}
-
-		return false;
-	}
-
 	const void* reservation_notifier_notify(u32 raddr, u64 rtime, bool postpone)
 	{
-		if (g_cfg.core.spu_reservation_cas_writes && is_spurs_line(raddr & -128))
-		{
-			// A write to a SPURS instance's first line, whoever made it (a PPU thread signalling a workload,
-			// the SPURS kernel on an SPU): every SPU thread with nothing to do waits on this line. One is
-			// woken; the rest see the write when their bounded wait ends
-			reservation_notifier_notify_one(raddr, rtime);
-			return nullptr;
-		}
-
 		const auto waiter = reservation_notifier(raddr, rtime);
 
 		if (static_cast<u32>(reservation_waiter_load(waiter)) % 2 == 1)
@@ -623,32 +584,6 @@ namespace vm
 		}
 
 		return nullptr;
-	}
-
-	void reservation_notifier_notify_one(u32 raddr, u64 rtime)
-	{
-		const auto waiter = reservation_notifier(raddr, rtime);
-
-		if (!(reservation_waiter_load(waiter) >> 32))
-		{
-			// Nobody waits
-			return;
-		}
-
-		// The flag is made even as for a notification of all, so that a waiter that looks at it goes on; there
-		// may be waiters left asleep when it is even already, and one of them is still woken
-		reservation_waiter_op(waiter, [](u32& wait_flag, u32&)
-		{
-			if (wait_flag % 2 == 1)
-			{
-				wait_flag++;
-				return true;
-			}
-
-			return false;
-		});
-
-		retro_waitaddr_notify_one(reservation_waiter_flag(waiter));
 	}
 
 	u64 reservation_lock_internal(u32 addr, reservation_t* res)
