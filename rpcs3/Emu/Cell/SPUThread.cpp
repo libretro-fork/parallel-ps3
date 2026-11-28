@@ -5339,6 +5339,37 @@ bool spu_thread::reservation_check(u32 addr, u32 hash, vm::range_lock_t* range_l
 	return !res;
 }
 
+// A SPURS kernel with nothing to do reads the instance's first line (GETLLAR) and waits for the reservation to
+// be lost, then reads the line again to see whether there is work for it. Other SPU threads and the PPU write
+// that line all the time (a signal set and taken, a count up and down again), and each write ended the wait
+// of every idle kernel, which ran its look for work on what was, more often than not, the very line it had
+// read: in Dark Souls four idle SPU threads spent three quarters of a host core each on it. When the line was
+// written but holds exactly what this thread read, the wait goes on, with the reservation's new time: the
+// kernel would have read the same and waited again. With "SPU Reservation CAS Writes" only
+bool spu_thread::spurs_wait_same_data()
+{
+	if (!g_cfg.core.spu_reservation_cas_writes || !raddr || raddr != spurs_addr)
+	{
+		return false;
+	}
+
+	const u64 time = vm::reservation_time(raddr);
+
+	if (time == rtime || (time & 127))
+	{
+		// Not written, or being written now
+		return false;
+	}
+
+	if (!cmp_rdata(rdata, *vm::get_super_ptr<spu_rdata_t>(raddr)) || vm::reservation_time(raddr) != time)
+	{
+		return false;
+	}
+
+	rtime = time;
+	return true;
+}
+
 usz spu_thread::register_cache_line_waiter(u32 addr)
 {
 	const u64 value = u64{compute_rdata_hash32(rdata)} << 32 | addr;
@@ -5730,6 +5761,11 @@ s64 spu_thread::get_ch_value(u32 ch)
 	{
 		const u32 mask1 = load_events().mask;
 
+		if (mask1 & SPU_EVENT_LR)
+		{
+			spurs_wait_same_data();
+		}
+
 		auto events = get_events(mask1, false, true);
 
 		if (events.count)
@@ -5896,6 +5932,8 @@ s64 spu_thread::get_ch_value(u32 ch)
 				}
 
 				bool set_lr = false;
+
+				spurs_wait_same_data();
 
 				if (!vm::check_addr(raddr) || rtime != vm::reservation_time(raddr))
 				{

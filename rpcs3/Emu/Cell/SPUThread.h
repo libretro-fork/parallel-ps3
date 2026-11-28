@@ -1102,6 +1102,10 @@ public:
 	const u32 option; // sys_spu_thread_initialize option
 	u32 lv2_id; // The actual id that is used by syscalls
 	u32 spurs_addr = 0;
+
+	// For a SPURS kernel waiting for its reservation of the instance's first line to be lost: true, with the
+	// reservation's new time taken, when the line was written but holds what this thread read (see the .cpp)
+	bool spurs_wait_same_data();
 	bool spurs_waited = false;
 	bool spurs_entered_wait = false;
 	u64 spurs_wait_duration_last = 0;
