@@ -362,6 +362,30 @@ PPU-83681f6110d33442329073b72b8dc88a2f677172:
       - [ be32, 0x00000000, 0x7C0803A6 ] # mtlr r0
       - [ be32, 0x00000000, 0x382100C0 ] # addi r1, r1, 0xc0
       - [ be32, 0x00000000, 0x4E800020 ] # blr 
+  "HLE Emulation":
+    Games:
+      "Demon's Souls":
+        BLUS30443: [ 01.00 ]
+    Author: "LibretroAdmin"
+    Notes: >-
+      Work the game hands to the PS3's processors is done by the core itself where the core knows exactly what
+      that work is, in place of running the game's own code for it. So far: decompression. Every compressed file
+      the game loads is cut into pieces of 64 KB, and the game gives each piece to a program on the SPUs
+      (Sony's EDGE zlib) and waits for it; with this patch each piece is decompressed at once by the core,
+      straight from the game's buffer into the game's buffer. Loading is what it is for. The results are the
+      same, so it can be switched on and off freely, and save states do not depend on it.
+    Patch Version: 1.0
+    Patch:
+      # Decompression. edgeZlibAddInflateQueueElement (0x00C98E88; called from the game's two decompression streams, at
+      # 0x00BD5C28 and 0x00BD8630) puts one piece - where it is, its size, where it goes, its size there, a counter of pieces
+      # to take 1 from when it is done, an event flag and the bits to set in it when the counter reaches 0, and
+      # whether the piece is stored as it is - on a queue that SPURS tasks on the SPUs take pieces from. In place of
+      # that the core's own function is called with the same arguments (RPCS3_HLE_LIBRARY, Modules/HLE_PATCHES.cpp):
+      # it decompresses the piece and leaves the counter and the flag as the task would. The function then returns.
+      # The tasks the game starts for a file find their queue empty until the game shuts them down, as it does
+      # (the same code as in Dark Souls: Prepare to Die Edition, instruction for instruction)
+      - [ jumpf, 0x00C98E88, "RPCS3_HLE_LIBRARY:EdgeZlibInflateElement" ]
+      - [ be32, 0x00C98E8C, 0x4E800020 ] # blr // Original mflr r0
 
 # Dark Souls: Prepare to Die Edition (EU disc, BLES01765): Unlock FPS for the executable RPCS3's patch.yml has
 # no patch for (its own is for another build of the game, PPU-03679186..., and does nothing on this one)
@@ -2203,6 +2227,29 @@ PPU-d764d35ca136442f72228ab715a629f26994e641:
       - [ be32, 0x0022A99C, 0x7CA50630 ] # sraw r5, r5, r0 // Original lwz r4, 0x100(r28)
       - [ be32, 0x0022A9A0, 0x809C0100 ] # lwz r4, 0x100(r28) // Original srawi r6, r6, 1
       - [ be32, 0x0022A9A4, 0x7CC60630 ] # sraw r6, r6, r0 // Original addze r6, r6
+  "HLE Emulation":
+    Games:
+      "Dark Souls: Prepare to Die Edition":
+        BLES01765: [ All ]
+    Author: "LibretroAdmin"
+    Notes: >-
+      Work the game hands to the PS3's processors is done by the core itself where the core knows exactly what
+      that work is, in place of running the game's own code for it. So far: decompression. Every compressed file
+      the game loads is cut into pieces of 64 KB, and the game gives each piece to a program on the SPUs
+      (Sony's EDGE zlib) and waits for it; with this patch each piece is decompressed at once by the core,
+      straight from the game's buffer into the game's buffer. Loading is what it is for. The results are the
+      same, so it can be switched on and off freely, and save states do not depend on it.
+    Patch Version: 1.0
+    Patch:
+      # Decompression. edgeZlibAddInflateQueueElement (0x00EA6E90; called from the game's two decompression streams, at
+      # 0x00E04744 and 0x00E061CC) puts one piece - where it is, its size, where it goes, its size there, a counter of pieces
+      # to take 1 from when it is done, an event flag and the bits to set in it when the counter reaches 0, and
+      # whether the piece is stored as it is - on a queue that SPURS tasks on the SPUs take pieces from. In place of
+      # that the core's own function is called with the same arguments (RPCS3_HLE_LIBRARY, Modules/HLE_PATCHES.cpp):
+      # it decompresses the piece and leaves the counter and the flag as the task would. The function then returns.
+      # The tasks the game starts for a file find their queue empty until the game shuts them down, as it does
+      - [ jumpf, 0x00EA6E90, "RPCS3_HLE_LIBRARY:EdgeZlibInflateElement" ]
+      - [ be32, 0x00EA6E94, 0x4E800020 ] # blr // Original mflr r0
   "Skip Intro Logos":
     Games:
       "Dark Souls: Prepare to Die Edition":

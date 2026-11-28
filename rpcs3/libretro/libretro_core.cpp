@@ -66,6 +66,7 @@
 #include "Emu/Cell/PPUThread.h"
 #include "Emu/Cell/SPUThread.h"
 #include "Emu/RSX/Common/guest_faults.h"
+#include "Emu/Cell/Modules/edge_inflate.h"
 #include "Emu/savestate_utils.hpp"
 #include "Emu/VFS.h"
 #include "Emu/emu_callbacks.h"
@@ -3190,6 +3191,10 @@ void retro_unload_game(void)
         stop_emulation();
         game_loaded = false;
         game_path.clear();
+
+        // The decoders a game's "HLE Emulation" patch used, now that no
+        // thread of the game is left to be in one
+        edge_inflate_free();
 
         // The object caches' files, and what was read of them that no
         // compiler has kept

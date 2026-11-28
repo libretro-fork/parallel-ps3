@@ -4,6 +4,10 @@
 #include "Utilities/Thread.h"
 
 #include "Emu/Cell/lv2/sys_spu.h"
+#include "Emu/Cell/lv2/sys_event.h"
+#include "Emu/Cell/Modules/cellSpurs.h"
+#include "Emu/Memory/vm_reservation.h"
+#include "edge_inflate.h"
 
 #include "util/asm.hpp"
 
@@ -74,7 +78,92 @@ void WaitForSPUsToEmptySNRs(ppu_thread& ppu, u32 spu_id, u32 snr_mask)
 	}
 }
 
+// EDGE zlib's edgeZlibAddInflateQueueElement, done on the calling thread: a
+// game's entry in the patch file puts this at that function's start (jumpf)
+// and a return after it. The game's call asks for one segment of a compressed
+// file to be decoded by a SPURS task on an SPU, which then takes 1 from a
+// counter of segments and, at 0, sets an event flag the game waits on. Here
+// the segment is decoded at once, from the game's buffer into the game's
+// buffer (edge_inflate.c), and the counter and the flag are left as the task
+// would leave them; the task is never given the segment. The arguments are
+// that function's: its ninth, on the stack, is 1 for a stored segment
+s32 EdgeZlibInflateElement(ppu_thread& ppu, u32 /*queue*/, u32 in, u32 in_size, u32 out, u32 out_size, u32 counter, u32 event_flag, u16 bits)
+{
+	const u32 how = vm::read32(static_cast<u32>(ppu.gpr[1]) + 0x74);
+	const u32 counter_addr = counter & ~3u;
+	const bool stored = ((counter | how) & 1) != 0;
+
+	// A segment whose buffers are not the game's to read and write is left
+	// alone, as a task that faulted on it would leave it; the game is told
+	// it is done all the same, so that it does not wait for ever
+	if (in_size && out_size && vm::check_addr(in, vm::page_readable, in_size) && vm::check_addr(out, vm::page_writable, out_size))
+	{
+		edge_inflate_segment(vm::_ptr<const u8>(in), in_size, vm::_ptr<u8>(out), out_size, stored);
+	}
+
+	if (counter_addr)
+	{
+		if (!vm::check_addr(counter_addr, vm::page_writable, 4) || guest_atomic_fetch_add_be32(vm::_ptr<u8>(counter_addr), 0u - 1) != 1)
+		{
+			// Segments of this batch are still to come
+			return CELL_OK;
+		}
+	}
+
+	if (!event_flag || !vm::check_addr(event_flag, vm::page_writable, sizeof(CellSpursEventFlag)))
+	{
+		return CELL_OK;
+	}
+
+	// The flag set as the task sets it: the bits, and a PPU thread that
+	// waits for them already (another thread than this one) told so through
+	// the flag's event queue
+	const vm::ptr<CellSpursEventFlag> flag = vm::cast(event_flag);
+	bool send = false;
+	u8 wait_slot = 0;
+	u16 woken_with = 0;
+
+	vm::atomic_op(flag->ctrl, [&](CellSpursEventFlag::ControlSyncVar& ctrl)
+	{
+		send = false;
+
+		if (ctrl.ppuWaitMask)
+		{
+			const u16 relevant = (ctrl.events | bits) & ctrl.ppuWaitMask;
+
+			if ((ctrl.ppuWaitMask & ~relevant) == 0 || ((ctrl.ppuWaitSlotAndMode & 0x0F) == CELL_SPURS_EVENT_FLAG_OR && relevant != 0))
+			{
+				ctrl.ppuPendingRecv = 1;
+				ctrl.ppuWaitMask = 0;
+				woken_with = relevant;
+				wait_slot = ctrl.ppuWaitSlotAndMode >> 4;
+				send = true;
+			}
+		}
+
+		ctrl.events |= bits;
+
+		if (send && flag->clearMode == CELL_SPURS_EVENT_FLAG_CLEAR_AUTO)
+		{
+			ctrl.events &= ~woken_with;
+		}
+	});
+
+	if (send)
+	{
+		flag->pendingRecvTaskEvents[wait_slot] = woken_with;
+
+		if (auto queue = idm::get_unlocked<lv2_obj, lv2_event_queue>(flag->eventQueueId))
+		{
+			queue->send(0, 0, 0, 0);
+		}
+	}
+
+	return CELL_OK;
+}
+
 DECLARE(ppu_module_manager::hle_patches)("RPCS3_HLE_LIBRARY", []()
 {
 	REG_FUNC(RPCS3_HLE_LIBRARY, WaitForSPUsToEmptySNRs);
+	REG_FUNC(RPCS3_HLE_LIBRARY, EdgeZlibInflateElement);
 });
