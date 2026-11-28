@@ -4,6 +4,12 @@ What changed in the libretro core of this fork, newest first. Changes that come 
 
 ## Unreleased
 
+- **A refused save state reports the threads as they were before it was asked for, too.** Not yet run on a game.
+  - **Why:** in the log of the Dark Souls freeze nothing was drawn for 12 seconds, and then seven new shaders appeared within 50 ms, two seconds before the game was closed - about when the save state was tried. Asking for a state tells every thread to stop and, when it is refused, lets them go again; a thread that waited on another for an answer that never came is woken by that. So the asking may itself undo the freeze, and a report made after it shows a game that runs. That is a reading of one log, not a finding.
+  - **What changed:** the places of the threads are taken before the stop is asked for and written beside the ones after, only when the state is refused. The line of the picture's thread also has: game threads waiting for it to answer a fault on memory it holds, the state of its command queue, its interrupt flags, a flip asked for, a pause asked for.
+  - **Looked at and found in order:** the hand-over of such faults from a game thread to the picture's thread (posted, the thread woken, served in its loop, in its waits for the offloader and for the game's next commands, and while it is held for a pause). No fault in it found by reading.
+  - **Tests:** the core file compiles.
+
 - **A refused save state also says where the picture's thread is.** Not yet run on a game.
   - **Why:** the Dark Souls lock-up was described: the picture freezes, the sound goes on. With the log (main thread alive, the game's draw thread in no system call and using no processor time, nothing new drawn for 12 seconds) that points at the picture's side: the draw thread or the RSX thread waiting for something. Which one, the log cannot say.
   - **What changed:** the warning of a refused save state gets one more line: whether the RSX thread runs or waits, where it is in the game's command queue and where the game is with filling it, the flips made, the flip status, the vblanks counted, and whether it is inside a draw. Asked for twice, the numbers that stand still name what has stopped.

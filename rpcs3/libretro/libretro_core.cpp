@@ -65,6 +65,7 @@
 #include "Emu/IdManager.h"
 #include "Emu/Cell/PPUThread.h"
 #include "Emu/Cell/SPUThread.h"
+#include "Emu/RSX/Common/guest_faults.h"
 #include "Emu/savestate_utils.hpp"
 #include "Emu/VFS.h"
 #include "Emu/emu_callbacks.h"
@@ -3472,6 +3473,71 @@ static bool boot_memory_state()
     return booted;
 }
 
+// Where every thread of the game is, a line each: a PPU thread's name,
+// whether it runs or waits, its place, return address, system call and call
+// stack; an SPU thread's place; and the picture's thread (below)
+static std::string thread_places()
+{
+    std::string out;
+    idm::select<named_thread<ppu_thread>>([&](u32 id, named_thread<ppu_thread>& ppu)
+    {
+        const char* const now = ppu.current_function;
+        const char* const last = ppu.last_function;
+        std::string line;
+        fmt::append(line, "[0x%x %s] %s at 0x%x, lr 0x%x, %s %s, stack:", id, *ppu.ppu_tname.load(),
+            (ppu.state & cpu_flag::wait) ? "waiting" : "running", ppu.cia, static_cast<u32>(ppu.lr),
+            now ? "in" : "last", now ? now : last ? last : "-");
+        int frames = 0;
+        for (const auto& frame : ppu.dump_callstack_list())
+        {
+            if (frames++ == 16)
+                break;
+            fmt::append(line, " 0x%x", frame.first);
+        }
+        out += line;
+        out += '\n';
+    });
+    idm::select<named_thread<spu_thread>>([&](u32 id, named_thread<spu_thread>& spu)
+    {
+        fmt::append(out, "[SPU 0x%x %s] %s at 0x%x\n", id, spu.get_name().c_str(),
+            (spu.state & cpu_flag::wait) ? "waiting" : "running", static_cast<unsigned>(spu.pc));
+    });
+    // The picture's thread: where it is in the game's command queue
+    // (get) and where the game is with filling it (put), how many
+    // flips it has made and how many vblanks it has counted. Asked
+    // for twice, a picture that has frozen shows which of them stand
+    // still. Faults waiting: a game thread that touched memory the
+    // renderer holds waits for the renderer to answer, so one that
+    // stays is a renderer that does not come round to it
+    if (const auto rsx = g_fxo->try_get<rsx::thread>(); rsx && rsx->ctrl)
+    {
+        fmt::append(out, "[RSX] %s, get 0x%x, put 0x%x, flips %llu, flip status %u, vblanks %llu, in a draw %d, sync point asked %d, faults waiting %d, queue state %u, interrupts 0x%x, flip asked 0x%x, pause asked %d\n",
+            (rsx->state & cpu_flag::wait) ? "waiting" : "running",
+            static_cast<unsigned>(guest_atomic_load_be32(&rsx->ctrl->get)), static_cast<unsigned>(guest_atomic_load_be32(&rsx->ctrl->put)),
+            static_cast<unsigned long long>(rsx->int_flip_index), static_cast<unsigned>(rsx->flip_status),
+            static_cast<unsigned long long>(retro_atomic_load_acquire_64(&rsx->vblank_count)),
+            rsx->in_begin_end ? 1 : 0, static_cast<int>(retro_atomic_load_acquire_int(&rsx->sync_point_request)),
+            rsx_guest_faults_pending(), static_cast<unsigned>(rsx->performance_counters.state),
+            static_cast<unsigned>(rsx->m_eng_interrupt_mask.load()), static_cast<unsigned>(rsx->async_flip_requested.load()),
+            rsx->pause_asked() ? 1 : 0);
+    }
+    return out;
+}
+
+// @places a line at a time, so that the frontend's log cuts none off
+static void log_thread_places(const char* when, const std::string& places)
+{
+    log_cb(RETRO_LOG_WARN, "RPCS3: threads %s:\n", when);
+
+    for (usz from = 0; from < places.size();)
+    {
+        const usz to = places.find('\n', from);
+        const usz end = to == umax ? places.size() : to;
+        log_cb(RETRO_LOG_WARN, "RPCS3:  %.*s\n", static_cast<int>(end - from), places.data() + from);
+        from = end + 1;
+    }
+}
+
 static bool make_state()
 {
     forget_state();
@@ -3481,6 +3547,11 @@ static bool make_state()
 
     if (Emu.IsPaused())
         Emu.Resume();
+
+    // Where the threads are before they are asked to stop, for the warning
+    // below: the asking itself wakes threads that wait on each other, so
+    // after it a game that had locked up no longer shows what held it
+    const std::string places_before = log_cb ? thread_places() : std::string();
 
     // The state into s_state
     g_memory_savestate = &s_state;
@@ -3507,44 +3578,10 @@ static bool make_state()
             // that can still be done with a game that has locked up, and its
             // threads' places and call stacks are what tells why. A line a
             // thread, so that none is cut off
-            log_cb(RETRO_LOG_WARN, "RPCS3: the game cannot be saved right now (savestate guard count %d). Threads:\n",
+            log_cb(RETRO_LOG_WARN, "RPCS3: the game cannot be saved right now (savestate guard count %d)\n",
                 static_cast<int>(retro_atomic_load_acquire_int(&g_fxo->get<hle_locks_t>().lock_val)));
-            idm::select<named_thread<ppu_thread>>([&](u32 id, named_thread<ppu_thread>& ppu)
-            {
-                const char* const now = ppu.current_function;
-                const char* const last = ppu.last_function;
-                std::string line;
-                fmt::append(line, "[0x%x %s] %s at 0x%x, lr 0x%x, %s %s, stack:", id, *ppu.ppu_tname.load(),
-                    (ppu.state & cpu_flag::wait) ? "waiting" : "running", ppu.cia, static_cast<u32>(ppu.lr),
-                    now ? "in" : "last", now ? now : last ? last : "-");
-                int frames = 0;
-                for (const auto& frame : ppu.dump_callstack_list())
-                {
-                    if (frames++ == 16)
-                        break;
-                    fmt::append(line, " 0x%x", frame.first);
-                }
-                log_cb(RETRO_LOG_WARN, "RPCS3:  %s\n", line.c_str());
-            });
-            idm::select<named_thread<spu_thread>>([&](u32 id, named_thread<spu_thread>& spu)
-            {
-                log_cb(RETRO_LOG_WARN, "RPCS3:  [SPU 0x%x %s] %s at 0x%x\n", id, spu.get_name().c_str(),
-                    (spu.state & cpu_flag::wait) ? "waiting" : "running", static_cast<unsigned>(spu.pc));
-            });
-            // The picture's thread: where it is in the game's command queue
-            // (get) and where the game is with filling it (put), how many
-            // flips it has made and how many vblanks it has counted. Asked
-            // for twice, a picture that has frozen shows which of them stand
-            // still
-            if (const auto rsx = g_fxo->try_get<rsx::thread>(); rsx && rsx->ctrl)
-            {
-                log_cb(RETRO_LOG_WARN, "RPCS3:  [RSX] %s, get 0x%x, put 0x%x, flips %llu, flip status %u, vblanks %llu, in a draw %d, sync point asked %d\n",
-                    (rsx->state & cpu_flag::wait) ? "waiting" : "running",
-                    static_cast<unsigned>(guest_atomic_load_be32(&rsx->ctrl->get)), static_cast<unsigned>(guest_atomic_load_be32(&rsx->ctrl->put)),
-                    static_cast<unsigned long long>(rsx->int_flip_index), static_cast<unsigned>(rsx->flip_status),
-                    static_cast<unsigned long long>(retro_atomic_load_acquire_64(&rsx->vblank_count)),
-                    rsx->in_begin_end ? 1 : 0, static_cast<int>(retro_atomic_load_acquire_int(&rsx->sync_point_request)));
-            }
+            log_thread_places("before the state was asked for", places_before);
+            log_thread_places("now", thread_places());
         }
         return false;
     }
