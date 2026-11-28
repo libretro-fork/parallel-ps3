@@ -3531,6 +3531,20 @@ static bool make_state()
                 log_cb(RETRO_LOG_WARN, "RPCS3:  [SPU 0x%x %s] %s at 0x%x\n", id, spu.get_name().c_str(),
                     (spu.state & cpu_flag::wait) ? "waiting" : "running", static_cast<unsigned>(spu.pc));
             });
+            // The picture's thread: where it is in the game's command queue
+            // (get) and where the game is with filling it (put), how many
+            // flips it has made and how many vblanks it has counted. Asked
+            // for twice, a picture that has frozen shows which of them stand
+            // still
+            if (const auto rsx = g_fxo->try_get<rsx::thread>(); rsx && rsx->ctrl)
+            {
+                log_cb(RETRO_LOG_WARN, "RPCS3:  [RSX] %s, get 0x%x, put 0x%x, flips %llu, flip status %u, vblanks %llu, in a draw %d, sync point asked %d\n",
+                    (rsx->state & cpu_flag::wait) ? "waiting" : "running",
+                    static_cast<unsigned>(guest_atomic_load_be32(&rsx->ctrl->get)), static_cast<unsigned>(guest_atomic_load_be32(&rsx->ctrl->put)),
+                    static_cast<unsigned long long>(rsx->int_flip_index), static_cast<unsigned>(rsx->flip_status),
+                    static_cast<unsigned long long>(retro_atomic_load_acquire_64(&rsx->vblank_count)),
+                    rsx->in_begin_end ? 1 : 0, static_cast<int>(retro_atomic_load_acquire_int(&rsx->sync_point_request)));
+            }
         }
         return false;
     }

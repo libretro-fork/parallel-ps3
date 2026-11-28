@@ -4,6 +4,11 @@ What changed in the libretro core of this fork, newest first. Changes that come 
 
 ## Unreleased
 
+- **A refused save state also says where the picture's thread is.** Not yet run on a game.
+  - **Why:** the Dark Souls lock-up was described: the picture freezes, the sound goes on. With the log (main thread alive, the game's draw thread in no system call and using no processor time, nothing new drawn for 12 seconds) that points at the picture's side: the draw thread or the RSX thread waiting for something. Which one, the log cannot say.
+  - **What changed:** the warning of a refused save state gets one more line: whether the RSX thread runs or waits, where it is in the game's command queue and where the game is with filling it, the flips made, the flip status, the vblanks counted, and whether it is inside a draw. Asked for twice, the numbers that stand still name what has stopped.
+  - **Tests:** the core file compiles.
+
 - **A refused save state now says where every thread of the game is.** Not yet run on a game.
   - **Why:** a lock-up of Dark Souls was reported with a log. The log has no error in it: the main thread was still taking Havok's results every frame, the picture thread was not inside any system call, and shaders were still being added two seconds before the game was closed. What had stopped cannot be told from it, because a log only has what the threads say, not where they are.
   - **What changed:** asking for a save state is the one thing that can still be done with a locked-up game, and it already wrote a warning with the last system call of each thread. That warning now has a line for each PPU thread - its name, whether it runs or waits, where it is, its return address, its system call and its call stack (16 places at most) - and one for each SPU thread. Only when a state is refused; nothing is written in play.
