@@ -2152,7 +2152,10 @@ PPU-d764d35ca136442f72228ab715a629f26994e641:
       eighth-size pictures on purpose, and is left as it is: the game works out its blur in pixels of those
       pictures (the code at 0x00602B40 is given their size), so on bigger ones the glow only gets narrower.
       All of these sizes follow the core's resolution scale already; these settings are about their size next
-      to the scene's. They cost speed and video memory.
+      to the scene's. They cost speed and video memory - the game's own, of which the PS3 has 256 MB and the
+      game leaves little unused: with "Water and Effects" the game has stopped itself after some twenty minutes
+      of play, at a bonfire, when it could not get memory for graphics data ("The PS3 application has likely
+      crashed"). If that happens, go back to "Water" or "Game Default".
     Configurable Values:
       "Model Detail":
         Type: long_enum
@@ -2169,7 +2172,7 @@ PPU-d764d35ca136442f72228ab715a629f26994e641:
           "Game Default": 0x38000006
           "Water": 0x38000004
           "Water and Effects": 0x38000000
-    Patch Version: 1.5
+    Patch Version: 1.6
     Patch:
       # Each setting is one instruction, li r0, N, used at each place below.
       # "Model Detail": N is how many times the models' distance is halved. The model's LOD pick (0x001DDFF0: the distance
