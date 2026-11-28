@@ -2265,10 +2265,10 @@ PPU-d764d35ca136442f72228ab715a629f26994e641:
       (Sony's EDGE zlib) and waits for it, with a set of such programs started and shut down again for every file; with this patch
       the core decompresses the pieces itself, straight from the game's buffer into the game's buffer, and no
       such programs are started at all, for a file already in memory or for one decompressed as it is read. Also big copies of memory: the game's graphics code hands every copy of 16 KB or more to a program on
-      an SPU made for that one copy and waits for it; the core copies it at once instead. Loading and the
+      an SPU made for that one copy and waits for it; the core copies it at once instead, and so it does the data of every texture as the texture is made. Loading and the
       draw thread are what it is for. The results are the
       same, so it can be switched on and off freely, and save states do not depend on it.
-    Patch Version: 1.3
+    Patch Version: 1.4
     Patch:
       # Decompression. edgeZlibAddInflateQueueElement (0x00EA6E90; called from the game's two decompression streams, at
       # 0x00E04744 and 0x00E061CC) puts one piece - where it is, its size, where it goes, its size there, a counter of pieces
@@ -2301,6 +2301,11 @@ PPU-d764d35ca136442f72228ab715a629f26994e641:
       - [ be32, 0x00CD5DCC, 0x7BE50020 ] # clrldi r5, r31, 0x20 // Original beq cr7, 0xcd5de0
       - [ jumpf, 0x00CD5DD0, "RPCS3_HLE_LIBRARY:GuestMemoryCopy" ] # Original clrlwi r0, r29, 0x1c
       - [ be32, 0x00CD5DD4, 0x48000020 ] # b 0xcd5df4 // the routine's end. Original clrlwi r9, r28, 0x1c
+      # A texture's data. When a texture is made (0x00D9D030) its data is copied whole, with the game's memcpy
+      # (0x00112D30, eight octets at a time), into the memory just taken for it. That one copy is done by the core
+      # (GuestMemoryCopy takes and returns what memcpy does). The game's other copies are left alone: most are a few
+      # octets, and calling out of the game's code for those would cost more than it saves
+      - [ jumpf, 0x00D9D14C, "RPCS3_HLE_LIBRARY:GuestMemoryCopy" ] # Original bl 0x112d30 (memcpy)
       # A file decompressed as it is read. That stream (its reader is the other caller of the function above) keeps a
       # block of memory (0x14 of it) with a SPURS taskset, an event flag and room for the inflate tasks. The first time it
       # is opened it made the taskset, the event flag with an lv2 event queue, a queue for the pieces and the tasks; each
