@@ -4,6 +4,12 @@ What changed in the libretro core of this fork, newest first. Changes that come 
 
 ## Unreleased
 
+- **Dark Souls: Prepare to Die Edition (EU): no frame skip with Unlock FPS.** Not yet run on a game.
+  - **Why:** asked whether the game lowers its frame rate on purpose, or sleeps, in places like Blighttown. It does, in its normal modes: the game has four flip modes (30FPS, 30FPS(DS1), 30FPS(NO SKIP), 60FPS(NO SKIP)), and the two 30FPS ones with skip drop drawn frames and wait more vblanks per frame when drawing falls behind. Nothing in it is tied to an area; Blighttown is simply where drawing fell behind on a PS3.
+  - **What was found:** "Unlock FPS" already sets 60FPS(NO SKIP), and the object the draw thread makes for that mode answers "draw, never skip" to every question. Its flips wait for one vblank through a semaphore the vblank handler signals; the only sleeps left are 30 microsecond waits for room in the graphics command buffer. So the frame rate with the patch follows the core's VBlank Frequency and the host's speed, nothing else.
+  - **What changed:** "Unlock FPS" (version 1.27) also makes the graphics device use the plain flip controller when a flip is asked for with frame skip, so the frame-skip controller cannot come back whatever asks for it.
+  - **Tests:** the patch applied to the decrypted executable; `test_game_patches` passes.
+
 - **Dark Souls: Prepare to Die Edition (EU): effects that act at intervals keep the game's pace (Unlock FPS).** Not yet run on a game.
   - **Why:** lava's damage, the heals over time and the drains act each time an interval timer runs out, and the timer is then set back to the interval, not carried over, so every interval waits whole frames: three for 0.1 s at the game's 30 frames a second, seven for 0.2 s. At other frame rates the rounding differs (0.2 s intervals came about 15% more often at 120). With "Unlock FPS" the game also steps by the real frame time, a hair more or less than 1/30 s, so even at 30 frames a second a 0.1 s interval waited a fourth frame about half of the time: about 13% fewer turns (less lava damage, slower heals) than the game.
   - **What changed:** "Unlock FPS" (version 1.26) sets the timer to the interval's whole 30ths of a second less how late the turn came, at most a frame (the rule of the PC frame-rate mod). This one applies at every frame rate.

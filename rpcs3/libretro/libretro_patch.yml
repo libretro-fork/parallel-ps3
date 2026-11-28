@@ -402,7 +402,7 @@ PPU-d764d35ca136442f72228ab715a629f26994e641:
       the game, not once a frame. Effects that made a particle every frame (smoke, sparks, embers) make them
       30 times a second, as Dark Souls Remastered's effect files do, and swaying particles change direction as
       often as at 30.
-    Patch Version: 1.26
+    Patch Version: 1.27
     Patch:
       # The frame's time: in place of the load of the constant 1/30 (0x01876870) into f31 at 0x00145A18
       - [ calloc, 0x00145A1A, 25 ] # Hook 0x00145A18 // Original lfs f31, -0x7f48(r30); returns to 0x00145A1C
@@ -2007,6 +2007,15 @@ PPU-d764d35ca136442f72228ab715a629f26994e641:
       - [ be32, 0x00000000, 0xFCC7306E ] # fsel f6, f7, f1, f6
       - [ be32, 0x00000000, 0xEC053028 ] # fsubs f0, f5, f6
       - [ be32, 0x00000000, 0xD0030008 ] # stfs f0, 8(r3) // the instruction the hook took the place of
+      # Frame skip. The game has four flip modes (its debug names: 30FPS, 30FPS(DS1), 30FPS(NO SKIP), 60FPS(NO SKIP)). For
+      # each the draw thread makes a small object that decides about skipping (0x0023BBA0): the two 30FPS modes with skip
+      # get ones that ask for frames to be dropped when drawing falls behind, and their flips go through the frame-skip
+      # flip controller, which waits more vblanks per frame the slower drawing gets; the two NO SKIP modes get ones that
+      # always answer "draw, do not skip" (0x0023D110 to 0x0023D128). This patch sets mode 3 above, so the game's own
+      # frame skip is already off with it. To hold that whatever asks: where the graphics device picks the flip
+      # controller for a flip (0x00D3D5B0), a flip asked for with frame skip (r4 = 1) takes the plain controller too,
+      # which waits one vblank a frame (in place of the branch to the frame-skip one)
+      - [ be32, 0x00D3D618, 0x419E0018 ] # beq cr7, 0xd3d630 // Original beq cr7, 0xd3d7c4
   "LOD/Texture Detail":
     Games:
       "Dark Souls: Prepare to Die Edition":
