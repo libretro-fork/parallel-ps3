@@ -540,6 +540,10 @@ namespace rsx
 						// nothing of the scene on screen
 						u64 ppu_peak = 0, spu_peak = 0;
 
+						struct spu_look { u64 cycles; u32 pc; bool waiting; u32 id; };
+						spu_look spu_each[8]{};
+						usz spu_count = 0;
+
 						m_ppu_cycles = 0;
 						m_spu_cycles = 0;
 
@@ -559,6 +563,13 @@ namespace rsx
 						{
 							const u64 cycles = thread_ctrl::get_cycles(spu);
 							m_spu_cycles += cycles;
+
+							if (spu_count < std::size(spu_each))
+							{
+								// Where the thread is as this is read (one look, not an average): a thread that
+								// spins is found at the same place every time
+								spu_each[spu_count++] = {cycles, spu.pc, !!(spu.state & cpu_flag::wait), spu.lv2_id};
+							}
 
 							if (cycles > spu_peak)
 							{
@@ -587,6 +598,13 @@ namespace rsx
 							m_rsx_peak = static_cast<f32>(100. * m_rsx_cycles / core);
 							m_spu_cores = static_cast<f32>(m_spu_cycles / core);
 							m_ppu_cores = static_cast<f32>(m_ppu_cycles / core);
+
+							m_spu_lines.clear();
+
+							for (usz i = 0; i < spu_count; i++)
+							{
+								fmt::append(m_spu_lines, "\n  SPU %x: %3.0f %% at 0x%05x %s", spu_each[i].id >> 24 & 0xf, 100. * spu_each[i].cycles / core, spu_each[i].pc, spu_each[i].waiting ? "waiting" : "running");
+							}
 						}
 
 						m_total_cycles = std::max<u64>(1, m_ppu_cycles + m_spu_cycles + m_rsx_cycles);
@@ -675,6 +693,7 @@ namespace rsx
 						                         " SPU all %4.2f, most %3.0f %% %s\n"
 						                         " RSX %3.0f %%",
 						    m_ppu_cores, m_ppu_peak, m_ppu_peak_name.substr(0, 40), m_spu_cores, m_spu_peak, m_spu_peak_name.substr(0, 40), m_rsx_peak);
+						perf_text += m_spu_lines;
 					}
 					break;
 				}

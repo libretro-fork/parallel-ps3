@@ -90,6 +90,8 @@ namespace rsx
 			f32 m_spu_cores{0};
 			std::string m_ppu_peak_name;
 			std::string m_spu_peak_name;
+			// A line for each SPU thread: its share of a core, where it is and whether it waits
+			std::string m_spu_lines;
 
 			void reset_transform(label& elm) const;
 			void reset_transforms();

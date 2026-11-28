@@ -4,6 +4,10 @@ What changed in the libretro core of this fork, newest first. Changes that come 
 
 ## Unreleased
 
+- **Performance overlay, highest detail: a line for each SPU thread.** Not yet run on a game.
+  - **Why:** Dark Souls keeps its five SPU threads at 3.7 host cores between them in every scene, and two changes to where the core lets a waiting SPU thread spin did not move that. The busiest thread's name says nothing: the game gives all five the same one (its SPURS instance: five SPUs that stay when there is no work). What is missing is where each thread is while it uses the time.
+  - **What changed** (`overlay_perf_metrics.cpp`): under the "Of one core" lines, for each SPU thread, its share of a core over the interval, its program counter as the overlay is refreshed and whether it is waiting inside the core or running the game's SPU code. A thread that spins shows the same place at every refresh. Nothing is logged and nothing is read that the overlay did not already visit.
+
 - **Turning "Multithreaded RSX" on while a game runs no longer hangs it: the option is read when content starts.** Not yet run on a game.
   - **Why:** reported: the program hangs when the option is switched in game. The second RSX thread looks at the setting once, when it starts, and ends at once if it is off. Switched on later, the RSX thread handed work to a ring nobody read and then waited for it to be done.
   - **What changed** (`libretro_core.cpp`): the setting is taken from the option only while no content is loaded; a change made in game is applied the next time content is started, and the option's text says so. Switching it off in game would have been unsafe as well (work done at once ahead of work still queued).
