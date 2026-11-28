@@ -2525,12 +2525,6 @@ bool ppu_load_exec(const ppu_exec_object& elf, bool virtual_load, const std::str
 		g_fxo->get<patch_engine>().apply(applied, Emu.GetTitleID() + '-' + hash, [&](u32 addr, u32 size) { return _main.get_ptr<u8>(addr, size); });
 	}
 
-#ifdef LIBRETRO_GUEST_PROFILE
-	// A build made to measure: the functions of this game that are timed (Modules/HLE_PATCHES.cpp)
-	extern void guest_profile_install(const std::string& hash);
-	guest_profile_install(hash);
-#endif
-
 	if (!applied.empty() || ar)
 	{
 		// Compare memory changes in memory after executable code sections end

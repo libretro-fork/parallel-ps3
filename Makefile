@@ -73,13 +73,6 @@ HOST_CC ?= cc
 PKG_CONFIG ?= pkg-config
 
 DEFINES := -DLIBRETRO_CORE -DHAVE_VULKAN -DVK_NO_PROTOTYPES -DHAVE_DYLIB -DAL_LIBTYPE_STATIC
-
-# A build made to measure where a game's time goes (make GUEST_PROFILE=1): the
-# functions listed in Emu/Cell/Modules/HLE_PATCHES.cpp are timed and the
-# counts written to the log when the game is unloaded. Not for release.
-ifeq ($(GUEST_PROFILE),1)
-   DEFINES += -DLIBRETRO_GUEST_PROFILE
-endif
 LIBS    :=
 
 # Unix

@@ -2247,9 +2247,11 @@ PPU-d764d35ca136442f72228ab715a629f26994e641:
       the game loads is cut into pieces of 64 KB, and the game gives each piece to a program on the SPUs
       (Sony's EDGE zlib) and waits for it, with a set of such programs started and shut down again for every file; with this patch
       the core decompresses the pieces itself, straight from the game's buffer into the game's buffer, and no
-      such programs are started for a file that is already in memory. Loading is what it is for. The results are the
+      such programs are started for a file that is already in memory. Also big copies of memory: the game's graphics code hands every copy of 16 KB or more to a program on
+      an SPU made for that one copy and waits for it; the core copies it at once instead. Loading and the
+      draw thread are what it is for. The results are the
       same, so it can be switched on and off freely, and save states do not depend on it.
-    Patch Version: 1.1
+    Patch Version: 1.2
     Patch:
       # Decompression. edgeZlibAddInflateQueueElement (0x00EA6E90; called from the game's two decompression streams, at
       # 0x00E04744 and 0x00E061CC) puts one piece - where it is, its size, where it goes, its size there, a counter of pieces
@@ -2268,6 +2270,20 @@ PPU-d764d35ca136442f72228ab715a629f26994e641:
       # game's other stream, which decompresses a file as it is read, goes through
       - [ jumpf, 0x00E05DBC, "RPCS3_HLE_LIBRARY:EdgeZlibInflateFile" ]
       - [ be32, 0x00E05DC0, 0x4E800020 ] # blr // Original cmpwi cr7, r8, 0
+      # Big copies of memory. The game's graphics code copies its data (11 places call it, 0x00CD5CB4) through a routine
+      # (0x00CD5D64) that, for a copy whose two ends are aligned alike, copies the first octets up to a 16-octet
+      # boundary and the last ones below 16 KB itself and gives the middle - every whole 16 KB - to a SPURS task made
+      # for that one copy (SpursTaskDmaCopy, which moves it by DMA), then waits for the task's event flag. Now a copy
+      # below 16 KB goes to the game's own memcpy as it did, and a bigger one is done by the core in one piece
+      # (RPCS3_HLE_LIBRARY: GuestMemoryCopy): no task is made and nothing is waited for. r29, r28 and r31 are where
+      # to, where from and how much
+      - [ be32, 0x00CD5DBC, 0x2B9F3FFF ] # cmplwi cr7, r31, 0x3fff // Original lbz r0, 0(r3)
+      - [ be32, 0x00CD5DC0, 0x409D0020 ] # ble cr7, 0xcd5de0 // the game's memcpy. Original lwz r24, 8(r3)
+      - [ be32, 0x00CD5DC4, 0x7BA30020 ] # clrldi r3, r29, 0x20 // Original cmpwi cr7, r0, 0
+      - [ be32, 0x00CD5DC8, 0x7B840020 ] # clrldi r4, r28, 0x20 // Original lwz r25, 0xc(r3)
+      - [ be32, 0x00CD5DCC, 0x7BE50020 ] # clrldi r5, r31, 0x20 // Original beq cr7, 0xcd5de0
+      - [ jumpf, 0x00CD5DD0, "RPCS3_HLE_LIBRARY:GuestMemoryCopy" ] # Original clrlwi r0, r29, 0x1c
+      - [ be32, 0x00CD5DD4, 0x48000020 ] # b 0xcd5df4 // the routine's end. Original clrlwi r9, r28, 0x1c
   "Skip Intro Logos":
     Games:
       "Dark Souls: Prepare to Die Edition":
