@@ -5742,7 +5742,12 @@ s64 spu_thread::get_ch_value(u32 ch)
 				val = static_cast<u8>(std::min<u32>(val + 1, u8{umax}));
 			}
 
-			if (!retro_atomic_load_acquire_int(&s_is_reservation_data_checking_thread) && utils::get_thread_count() >= 12)// && std::find(raddr_busy_wait_addr.begin(), raddr_busy_wait_addr.end(), raddr) != raddr_busy_wait_addr.end())
+			// One waiting SPU thread at a time is made the one that watches its reservation's data without ever
+			// sleeping, so that a write nothing gave notice of is seen at once. That is a whole host core spent
+			// spinning for as long as any SPU thread waits; it is done only where spinning was asked for ("Enable
+			// SPU Events Busy Loop"). Without it every waiting thread still looks at its data each time its
+			// bounded wait ends
+			if (g_cfg.core.spu_reservation_busy_waiting_enabled && !retro_atomic_load_acquire_int(&s_is_reservation_data_checking_thread) && utils::get_thread_count() >= 12)
 			{
 				if (retro_atomic_cas_int(&s_is_reservation_data_checking_thread, 0, 1))
 				{
