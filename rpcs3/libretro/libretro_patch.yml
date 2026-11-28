@@ -402,7 +402,7 @@ PPU-d764d35ca136442f72228ab715a629f26994e641:
       the game, not once a frame. Effects that made a particle every frame (smoke, sparks, embers) make them
       30 times a second, as Dark Souls Remastered's effect files do, and swaying particles change direction as
       often as at 30.
-    Patch Version: 1.30
+    Patch Version: 1.31
     Patch:
       # The frame's time: in place of the load of the constant 1/30 (0x01876870) into f31 at 0x00145A18
       - [ calloc, 0x00145A1A, 25 ] # Hook 0x00145A18 // Original lfs f31, -0x7f48(r30); returns to 0x00145A1C
@@ -1468,8 +1468,8 @@ PPU-d764d35ca136442f72228ab715a629f26994e641:
       - [ be32, 0x00000000, 0x409C0020 ] # bge cr7, 0x6c
       - [ be32, 0x00000000, 0x3CC03A03 ] # lis r6, 0x3a03 // 0.0005
       - [ be32, 0x00000000, 0x60C6126F ] # ori r6, r6, 0x126f
-      - [ be32, 0x00000000, 0x90CC3F2C ] # stw r6, 0x3f2c(r12)
-      - [ be32, 0x00000000, 0xC02C3F2C ] # lfs f1, 0x3f2c(r12)
+      - [ be32, 0x00000000, 0x90C1FFF8 ] # stw r6, -8(r1)
+      - [ be32, 0x00000000, 0xC021FFF8 ] # lfs f1, -8(r1)
       - [ be32, 0x00000000, 0xFF800800 ] # fcmpu cr7, f0, f1 // an offset above 0 leaves the body higher than its lift put it
       - [ be32, 0x00000000, 0x409D0008 ] # ble cr7, 0x6c
       - [ be32, 0x00000000, 0xFC004850 ] # fneg f0, f9 // put the lift back, as when no ground is found
@@ -1481,8 +1481,8 @@ PPU-d764d35ca136442f72228ab715a629f26994e641:
       - [ be32, 0x00000000, 0xED294828 ] # fsubs f9, f9, f9 // no lift for this body
       - [ be32, 0x00000000, 0xC02C3F44 ] # lfs f1, 0x3f44(r12) // the frame time times 30
       - [ be32, 0x00000000, 0x3CA03F80 ] # lis r5, 0x3f80 // 1.0
-      - [ be32, 0x00000000, 0x90AC3F2C ] # stw r5, 0x3f2c(r12)
-      - [ be32, 0x00000000, 0xC04C3F2C ] # lfs f2, 0x3f2c(r12)
+      - [ be32, 0x00000000, 0x90A1FFF8 ] # stw r5, -8(r1)
+      - [ be32, 0x00000000, 0xC041FFF8 ] # lfs f2, -8(r1)
       - [ be32, 0x00000000, 0xED021028 ] # fsubs f8, f2, f2 // 0
       - [ be32, 0x00000000, 0xFF814000 ] # fcmpu cr7, f1, f8 // not set yet (the first frame): the game's own offset
       - [ be32, 0x00000000, 0x409D0074 ] # ble cr7, 0x110
@@ -1503,8 +1503,8 @@ PPU-d764d35ca136442f72228ab715a629f26994e641:
       - [ be32, 0x00000000, 0xC06C3FB8 ] # lfs f3, 0x3fb8(r12) // pulled so far
       - [ be32, 0x00000000, 0x3CA03E99 ] # lis r5, 0x3e99 // 0.3
       - [ be32, 0x00000000, 0x60A5999A ] # ori r5, r5, 0x999a
-      - [ be32, 0x00000000, 0x90AC3F2C ] # stw r5, 0x3f2c(r12)
-      - [ be32, 0x00000000, 0xC08C3F2C ] # lfs f4, 0x3f2c(r12)
+      - [ be32, 0x00000000, 0x90A1FFF8 ] # stw r5, -8(r1)
+      - [ be32, 0x00000000, 0xC081FFF8 ] # lfs f4, -8(r1)
       - [ be32, 0x00000000, 0xECA41828 ] # fsubs f5, f4, f3 // what is left of 0.3
       - [ be32, 0x00000000, 0xFCA5416E ] # fsel f5, f5, f5, f8 // not below 0
       - [ be32, 0x00000000, 0xECC40072 ] # fmuls f6, f4, f1 // this frame's share
@@ -1539,12 +1539,12 @@ PPU-d764d35ca136442f72228ab715a629f26994e641:
       - [ be32, 0x00000000, 0xC02C3F44 ] # lfs f1, 0x3f44(r12) // x: the frame time times 30
       - [ be32, 0x00000000, 0xC0AC3FAC ] # lfs f5, 0x3fac(r12) // how far into this 30th of a second the frame ends, in seconds
       - [ be32, 0x00000000, 0x3CC041F0 ] # lis r6, 0x41f0 // 30
-      - [ be32, 0x00000000, 0x90CC3F2C ] # stw r6, 0x3f2c(r12)
-      - [ be32, 0x00000000, 0xC0CC3F2C ] # lfs f6, 0x3f2c(r12)
+      - [ be32, 0x00000000, 0x90C1FFF8 ] # stw r6, -8(r1)
+      - [ be32, 0x00000000, 0xC0C1FFF8 ] # lfs f6, -8(r1)
       - [ be32, 0x00000000, 0xECA501B2 ] # fmuls f5, f5, f6 // r: the same in 30ths of a second
       - [ be32, 0x00000000, 0x3CC03F80 ] # lis r6, 0x3f80 // 1.0
-      - [ be32, 0x00000000, 0x90CC3F2C ] # stw r6, 0x3f2c(r12)
-      - [ be32, 0x00000000, 0xC04C3F2C ] # lfs f2, 0x3f2c(r12)
+      - [ be32, 0x00000000, 0x90C1FFF8 ] # stw r6, -8(r1)
+      - [ be32, 0x00000000, 0xC041FFF8 ] # lfs f2, -8(r1)
       - [ be32, 0x00000000, 0xECE20828 ] # fsubs f7, f2, f1 // 1 - x: the time before the next step that counts, 1/30 s less that step
       - [ be32, 0x00000000, 0xED61282A ] # fadds f11, f1, f5 // x + r: the time this sum covers
       - [ be32, 0x00000000, 0xED675824 ] # fdivs f11, f7, f11
@@ -1558,15 +1558,15 @@ PPU-d764d35ca136442f72228ab715a629f26994e641:
       - [ be32, 0x00000000, 0xC17F0208 ] # lfs f11, 0x208(r31) // the body's own reach
       - [ be32, 0x00000000, 0x3CC03F99 ] # lis r6, 0x3f99 // 1.2
       - [ be32, 0x00000000, 0x60C6999A ] # ori r6, r6, 0x999a
-      - [ be32, 0x00000000, 0x90CC3F2C ] # stw r6, 0x3f2c(r12)
-      - [ be32, 0x00000000, 0xC0CC3F2C ] # lfs f6, 0x3f2c(r12)
+      - [ be32, 0x00000000, 0x90C1FFF8 ] # stw r6, -8(r1)
+      - [ be32, 0x00000000, 0xC0C1FFF8 ] # lfs f6, -8(r1)
       - [ be32, 0x00000000, 0xED8B21B8 ] # fmsubs f12, f11, f6, f4 // the next step's reach: 1.2 times its own less that
       - [ be32, 0x00000000, 0xEDAC5828 ] # fsubs f13, f12, f11
       - [ be32, 0x00000000, 0xFD8D62EE ] # fsel f12, f13, f11, f12 // at most its own
       - [ be32, 0x00000000, 0x3CC03D4C ] # lis r6, 0x3d4c // 0.05
       - [ be32, 0x00000000, 0x60C6CCCD ] # ori r6, r6, 0xcccd
-      - [ be32, 0x00000000, 0x90CC3F2C ] # stw r6, 0x3f2c(r12)
-      - [ be32, 0x00000000, 0xC0CC3F2C ] # lfs f6, 0x3f2c(r12)
+      - [ be32, 0x00000000, 0x90C1FFF8 ] # stw r6, -8(r1)
+      - [ be32, 0x00000000, 0xC0C1FFF8 ] # lfs f6, -8(r1)
       - [ be32, 0x00000000, 0xECCB01B2 ] # fmuls f6, f11, f6
       - [ be32, 0x00000000, 0xEDAC3028 ] # fsubs f13, f12, f6
       - [ be32, 0x00000000, 0xFD8D332E ] # fsel f12, f13, f12, f6 // at least a 20th of it
@@ -1641,8 +1641,8 @@ PPU-d764d35ca136442f72228ab715a629f26994e641:
       - [ be32, 0x00000000, 0xEC2208BA ] # fmadds f1, f2, f2, f1
       - [ be32, 0x00000000, 0xEC20082C ] # fsqrts f1, f1 // along the ground
       - [ be32, 0x00000000, 0x3D404248 ] # lis r10, 0x4248 // 50
-      - [ be32, 0x00000000, 0x914C3F2C ] # stw r10, 0x3f2c(r12)
-      - [ be32, 0x00000000, 0xC06C3F2C ] # lfs f3, 0x3f2c(r12)
+      - [ be32, 0x00000000, 0x9141FFF8 ] # stw r10, -8(r1)
+      - [ be32, 0x00000000, 0xC061FFF8 ] # lfs f3, -8(r1)
       - [ be32, 0x00000000, 0xFF811800 ] # fcmpu cr7, f1, f3
       - [ be32, 0x00000000, 0x409C0128 ] # bge cr7, 0x1d8
       - [ be32, 0x00000000, 0xC08C3D08 ] # lfs f4, 0x3d08(r12)
@@ -1670,14 +1670,14 @@ PPU-d764d35ca136442f72228ab715a629f26994e641:
       - [ be32, 0x00000000, 0x409E0044 ] # bne cr7, 0x150
       - [ be32, 0x00000000, 0x3D403CA3 ] # lis r10, 0x3ca3 // free: held from now on if more than 0.02 was asked for
       - [ be32, 0x00000000, 0x614AD70A ] # ori r10, r10, 0xd70a
-      - [ be32, 0x00000000, 0x914C3F2C ] # stw r10, 0x3f2c(r12)
-      - [ be32, 0x00000000, 0xC0EC3F2C ] # lfs f7, 0x3f2c(r12)
+      - [ be32, 0x00000000, 0x9141FFF8 ] # stw r10, -8(r1)
+      - [ be32, 0x00000000, 0xC0E1FFF8 ] # lfs f7, -8(r1)
       - [ be32, 0x00000000, 0xFF853800 ] # fcmpu cr7, f5, f7
       - [ be32, 0x00000000, 0x409D0064 ] # ble cr7, 0x188
       - [ be32, 0x00000000, 0x3D403E99 ] # lis r10, 0x3e99 // and less than 0.3 of it covered
       - [ be32, 0x00000000, 0x614A999A ] # ori r10, r10, 0x999a
-      - [ be32, 0x00000000, 0x914C3F2C ] # stw r10, 0x3f2c(r12)
-      - [ be32, 0x00000000, 0xC0EC3F2C ] # lfs f7, 0x3f2c(r12)
+      - [ be32, 0x00000000, 0x9141FFF8 ] # stw r10, -8(r1)
+      - [ be32, 0x00000000, 0xC0E1FFF8 ] # lfs f7, -8(r1)
       - [ be32, 0x00000000, 0xECE70172 ] # fmuls f7, f7, f5
       - [ be32, 0x00000000, 0xFF863800 ] # fcmpu cr7, f6, f7
       - [ be32, 0x00000000, 0x409C0048 ] # bge cr7, 0x188
@@ -1686,13 +1686,13 @@ PPU-d764d35ca136442f72228ab715a629f26994e641:
       - [ be32, 0x00000000, 0x4800003C ] # b 0x188
       - [ be32, 0x00000000, 0x3D403ADE ] # lis r10, 0x3ade // held: free again if next to nothing was asked for (0.05 a second)
       - [ be32, 0x00000000, 0x614AD289 ] # ori r10, r10, 0xd289
-      - [ be32, 0x00000000, 0x914C3F2C ] # stw r10, 0x3f2c(r12)
-      - [ be32, 0x00000000, 0xC0EC3F2C ] # lfs f7, 0x3f2c(r12)
+      - [ be32, 0x00000000, 0x9141FFF8 ] # stw r10, -8(r1)
+      - [ be32, 0x00000000, 0xC0E1FFF8 ] # lfs f7, -8(r1)
       - [ be32, 0x00000000, 0xFF853800 ] # fcmpu cr7, f5, f7
       - [ be32, 0x00000000, 0x409D001C ] # ble cr7, 0x180
       - [ be32, 0x00000000, 0x3D403F00 ] # lis r10, 0x3f00 // or half of it or more was covered
-      - [ be32, 0x00000000, 0x914C3F2C ] # stw r10, 0x3f2c(r12)
-      - [ be32, 0x00000000, 0xC0EC3F2C ] # lfs f7, 0x3f2c(r12)
+      - [ be32, 0x00000000, 0x9141FFF8 ] # stw r10, -8(r1)
+      - [ be32, 0x00000000, 0xC0E1FFF8 ] # lfs f7, -8(r1)
       - [ be32, 0x00000000, 0xECE70172 ] # fmuls f7, f7, f5
       - [ be32, 0x00000000, 0xFF863800 ] # fcmpu cr7, f6, f7
       - [ be32, 0x00000000, 0x419C000C ] # blt cr7, 0x188
@@ -1709,8 +1709,8 @@ PPU-d764d35ca136442f72228ab715a629f26994e641:
       - [ be32, 0x00000000, 0x48354286 ] # ba 0x354284 // held and no 30th of a second ended: no move this frame (the end of the physics step)
       - [ be32, 0x00000000, 0xD0810100 ] # stfs f4, 0x100(r1) // the move of all the time since the last one
       - [ be32, 0x00000000, 0x3D403F80 ] # lis r10, 0x3f80 // 1.0
-      - [ be32, 0x00000000, 0x914C3F2C ] # stw r10, 0x3f2c(r12)
-      - [ be32, 0x00000000, 0xC0EC3F2C ] # lfs f7, 0x3f2c(r12)
+      - [ be32, 0x00000000, 0x9141FFF8 ] # stw r10, -8(r1)
+      - [ be32, 0x00000000, 0xC0E1FFF8 ] # lfs f7, -8(r1)
       - [ be32, 0x00000000, 0xECE72024 ] # fdivs f7, f7, f4
       - [ be32, 0x00000000, 0xD0E10110 ] # stfs f7, 0x110(r1)
       - [ be32, 0x00000000, 0x39400001 ] # li r10, 1
@@ -1864,8 +1864,8 @@ PPU-d764d35ca136442f72228ab715a629f26994e641:
       - [ be32, 0x00000000, 0xC02C3F44 ] # lfs f1, 0x3f44(r12) // x: the frame time times 30
       - [ be32, 0x00000000, 0x3D603F4C ] # lis r11, 0x3f4c // 0.8
       - [ be32, 0x00000000, 0x616BCCCD ] # ori r11, r11, 0xcccd
-      - [ be32, 0x00000000, 0x916C3F2C ] # stw r11, 0x3f2c(r12)
-      - [ be32, 0x00000000, 0xC04C3F2C ] # lfs f2, 0x3f2c(r12)
+      - [ be32, 0x00000000, 0x9161FFF8 ] # stw r11, -8(r1)
+      - [ be32, 0x00000000, 0xC041FFF8 ] # lfs f2, -8(r1)
       - [ be32, 0x00000000, 0xEC621028 ] # fsubs f3, f2, f2 // 0
       - [ be32, 0x00000000, 0xFF811800 ] # fcmpu cr7, f1, f3
       - [ be32, 0x00000000, 0x409D00B0 ] # ble cr7, 0xd4
@@ -1875,11 +1875,11 @@ PPU-d764d35ca136442f72228ab715a629f26994e641:
       - [ be32, 0x00000000, 0x409D00A0 ] # ble cr7, 0xd4
       - [ be32, 0x00000000, 0x3D603D08 ] # lis r11, 0x3d08 // 1/30
       - [ be32, 0x00000000, 0x616B8889 ] # ori r11, r11, 0x8889
-      - [ be32, 0x00000000, 0x916C3F2C ] # stw r11, 0x3f2c(r12)
-      - [ be32, 0x00000000, 0xC08C3F2C ] # lfs f4, 0x3f2c(r12)
+      - [ be32, 0x00000000, 0x9161FFF8 ] # stw r11, -8(r1)
+      - [ be32, 0x00000000, 0xC081FFF8 ] # lfs f4, -8(r1)
       - [ be32, 0x00000000, 0x3D603F80 ] # lis r11, 0x3f80 // 1.0
-      - [ be32, 0x00000000, 0x916C3F2C ] # stw r11, 0x3f2c(r12)
-      - [ be32, 0x00000000, 0xC12C3F2C ] # lfs f9, 0x3f2c(r12)
+      - [ be32, 0x00000000, 0x9161FFF8 ] # stw r11, -8(r1)
+      - [ be32, 0x00000000, 0xC121FFF8 ] # lfs f9, -8(r1)
       - [ be32, 0x00000000, 0x39600000 ] # li r11, 0
       - [ be32, 0x00000000, 0xFCA00090 ] # fmr f5, f0
       - [ be32, 0x00000000, 0xFD001890 ] # fmr f8, f3
@@ -1891,23 +1891,23 @@ PPU-d764d35ca136442f72228ab715a629f26994e641:
       - [ be32, 0x00000000, 0x2F8B0800 ] # cmpwi cr7, r11, 2048
       - [ be32, 0x00000000, 0x419CFFE8 ] # blt cr7, 0x60
       - [ be32, 0x00000000, 0x3D6041F0 ] # lis r11, 0x41f0 // longer than 2048 steps: the time times 30 and a half
-      - [ be32, 0x00000000, 0x916C3F2C ] # stw r11, 0x3f2c(r12)
-      - [ be32, 0x00000000, 0xC0CC3F2C ] # lfs f6, 0x3f2c(r12)
+      - [ be32, 0x00000000, 0x9161FFF8 ] # stw r11, -8(r1)
+      - [ be32, 0x00000000, 0xC0C1FFF8 ] # lfs f6, -8(r1)
       - [ be32, 0x00000000, 0xED0001B2 ] # fmuls f8, f0, f6
       - [ be32, 0x00000000, 0x3D603F00 ] # lis r11, 0x3f00
-      - [ be32, 0x00000000, 0x916C3F2C ] # stw r11, 0x3f2c(r12)
-      - [ be32, 0x00000000, 0xC0CC3F2C ] # lfs f6, 0x3f2c(r12)
+      - [ be32, 0x00000000, 0x9161FFF8 ] # stw r11, -8(r1)
+      - [ be32, 0x00000000, 0xC0C1FFF8 ] # lfs f6, -8(r1)
       - [ be32, 0x00000000, 0xED08302A ] # fadds f8, f8, f6
       - [ be32, 0x00000000, 0xED08482A ] # fadds f8, f8, f9 // n + 1
       - [ be32, 0x00000000, 0xECA80132 ] # fmuls f5, f8, f4 // (n + 1) / 30
       - [ be32, 0x00000000, 0xC0CC3F40 ] # lfs f6, 0x3f40(r12) // the frame time
       - [ be32, 0x00000000, 0x3D603FC0 ] # lis r11, 0x3fc0 // 1.5
-      - [ be32, 0x00000000, 0x916C3F2C ] # stw r11, 0x3f2c(r12)
-      - [ be32, 0x00000000, 0xC0EC3F2C ] # lfs f7, 0x3f2c(r12)
+      - [ be32, 0x00000000, 0x9161FFF8 ] # stw r11, -8(r1)
+      - [ be32, 0x00000000, 0xC0E1FFF8 ] # lfs f7, -8(r1)
       - [ be32, 0x00000000, 0xECA629FC ] # fnmsubs f5, f6, f7, f5 // less a frame and a half
       - [ be32, 0x00000000, 0x3D603F00 ] # lis r11, 0x3f00 // only if that leaves more than half a frame
-      - [ be32, 0x00000000, 0x916C3F2C ] # stw r11, 0x3f2c(r12)
-      - [ be32, 0x00000000, 0xC0EC3F2C ] # lfs f7, 0x3f2c(r12)
+      - [ be32, 0x00000000, 0x9161FFF8 ] # stw r11, -8(r1)
+      - [ be32, 0x00000000, 0xC0E1FFF8 ] # lfs f7, -8(r1)
       - [ be32, 0x00000000, 0xECE701B2 ] # fmuls f7, f7, f6
       - [ be32, 0x00000000, 0xFF853800 ] # fcmpu cr7, f5, f7
       - [ be32, 0x00000000, 0x409D0008 ] # ble cr7, 0xd4
@@ -1918,8 +1918,8 @@ PPU-d764d35ca136442f72228ab715a629f26994e641:
       - [ be32, 0x00000000, 0xC02C3F44 ] # lfs f1, 0x3f44(r12) // x: the frame time times 30
       - [ be32, 0x00000000, 0x3D603F4C ] # lis r11, 0x3f4c // 0.8
       - [ be32, 0x00000000, 0x616BCCCD ] # ori r11, r11, 0xcccd
-      - [ be32, 0x00000000, 0x916C3F2C ] # stw r11, 0x3f2c(r12)
-      - [ be32, 0x00000000, 0xC04C3F2C ] # lfs f2, 0x3f2c(r12)
+      - [ be32, 0x00000000, 0x9161FFF8 ] # stw r11, -8(r1)
+      - [ be32, 0x00000000, 0xC041FFF8 ] # lfs f2, -8(r1)
       - [ be32, 0x00000000, 0xEC621028 ] # fsubs f3, f2, f2 // 0
       - [ be32, 0x00000000, 0xFF811800 ] # fcmpu cr7, f1, f3
       - [ be32, 0x00000000, 0x409D00B0 ] # ble cr7, 0xd4
@@ -1929,11 +1929,11 @@ PPU-d764d35ca136442f72228ab715a629f26994e641:
       - [ be32, 0x00000000, 0x409D00A0 ] # ble cr7, 0xd4
       - [ be32, 0x00000000, 0x3D603D08 ] # lis r11, 0x3d08 // 1/30
       - [ be32, 0x00000000, 0x616B8889 ] # ori r11, r11, 0x8889
-      - [ be32, 0x00000000, 0x916C3F2C ] # stw r11, 0x3f2c(r12)
-      - [ be32, 0x00000000, 0xC08C3F2C ] # lfs f4, 0x3f2c(r12)
+      - [ be32, 0x00000000, 0x9161FFF8 ] # stw r11, -8(r1)
+      - [ be32, 0x00000000, 0xC081FFF8 ] # lfs f4, -8(r1)
       - [ be32, 0x00000000, 0x3D603F80 ] # lis r11, 0x3f80 // 1.0
-      - [ be32, 0x00000000, 0x916C3F2C ] # stw r11, 0x3f2c(r12)
-      - [ be32, 0x00000000, 0xC12C3F2C ] # lfs f9, 0x3f2c(r12)
+      - [ be32, 0x00000000, 0x9161FFF8 ] # stw r11, -8(r1)
+      - [ be32, 0x00000000, 0xC121FFF8 ] # lfs f9, -8(r1)
       - [ be32, 0x00000000, 0x39600000 ] # li r11, 0
       - [ be32, 0x00000000, 0xFCA00090 ] # fmr f5, f0
       - [ be32, 0x00000000, 0xFD001890 ] # fmr f8, f3
@@ -1945,23 +1945,23 @@ PPU-d764d35ca136442f72228ab715a629f26994e641:
       - [ be32, 0x00000000, 0x2F8B0800 ] # cmpwi cr7, r11, 2048
       - [ be32, 0x00000000, 0x419CFFE8 ] # blt cr7, 0x60
       - [ be32, 0x00000000, 0x3D6041F0 ] # lis r11, 0x41f0 // longer than 2048 steps: the time times 30 and a half
-      - [ be32, 0x00000000, 0x916C3F2C ] # stw r11, 0x3f2c(r12)
-      - [ be32, 0x00000000, 0xC0CC3F2C ] # lfs f6, 0x3f2c(r12)
+      - [ be32, 0x00000000, 0x9161FFF8 ] # stw r11, -8(r1)
+      - [ be32, 0x00000000, 0xC0C1FFF8 ] # lfs f6, -8(r1)
       - [ be32, 0x00000000, 0xED0001B2 ] # fmuls f8, f0, f6
       - [ be32, 0x00000000, 0x3D603F00 ] # lis r11, 0x3f00
-      - [ be32, 0x00000000, 0x916C3F2C ] # stw r11, 0x3f2c(r12)
-      - [ be32, 0x00000000, 0xC0CC3F2C ] # lfs f6, 0x3f2c(r12)
+      - [ be32, 0x00000000, 0x9161FFF8 ] # stw r11, -8(r1)
+      - [ be32, 0x00000000, 0xC0C1FFF8 ] # lfs f6, -8(r1)
       - [ be32, 0x00000000, 0xED08302A ] # fadds f8, f8, f6
       - [ be32, 0x00000000, 0xED08482A ] # fadds f8, f8, f9 // n + 1
       - [ be32, 0x00000000, 0xECA80132 ] # fmuls f5, f8, f4 // (n + 1) / 30
       - [ be32, 0x00000000, 0xC0CC3F40 ] # lfs f6, 0x3f40(r12) // the frame time
       - [ be32, 0x00000000, 0x3D603FC0 ] # lis r11, 0x3fc0 // 1.5
-      - [ be32, 0x00000000, 0x916C3F2C ] # stw r11, 0x3f2c(r12)
-      - [ be32, 0x00000000, 0xC0EC3F2C ] # lfs f7, 0x3f2c(r12)
+      - [ be32, 0x00000000, 0x9161FFF8 ] # stw r11, -8(r1)
+      - [ be32, 0x00000000, 0xC0E1FFF8 ] # lfs f7, -8(r1)
       - [ be32, 0x00000000, 0xECA629FC ] # fnmsubs f5, f6, f7, f5 // less a frame and a half
       - [ be32, 0x00000000, 0x3D603F00 ] # lis r11, 0x3f00 // only if that leaves more than half a frame
-      - [ be32, 0x00000000, 0x916C3F2C ] # stw r11, 0x3f2c(r12)
-      - [ be32, 0x00000000, 0xC0EC3F2C ] # lfs f7, 0x3f2c(r12)
+      - [ be32, 0x00000000, 0x9161FFF8 ] # stw r11, -8(r1)
+      - [ be32, 0x00000000, 0xC0E1FFF8 ] # lfs f7, -8(r1)
       - [ be32, 0x00000000, 0xECE701B2 ] # fmuls f7, f7, f6
       - [ be32, 0x00000000, 0xFF853800 ] # fcmpu cr7, f5, f7
       - [ be32, 0x00000000, 0x409D0008 ] # ble cr7, 0xd4
@@ -1984,11 +1984,11 @@ PPU-d764d35ca136442f72228ab715a629f26994e641:
       - [ be32, 0x00000000, 0x409D0064 ] # ble cr7, 0x7c
       - [ be32, 0x00000000, 0x3D203D08 ] # lis r9, 0x3d08 // 1/30
       - [ be32, 0x00000000, 0x61298889 ] # ori r9, r9, 0x8889
-      - [ be32, 0x00000000, 0x912C3F2C ] # stw r9, 0x3f2c(r12)
-      - [ be32, 0x00000000, 0xC08C3F2C ] # lfs f4, 0x3f2c(r12)
+      - [ be32, 0x00000000, 0x9121FFE0 ] # stw r9, -0x20(r1)
+      - [ be32, 0x00000000, 0xC081FFE0 ] # lfs f4, -0x20(r1)
       - [ be32, 0x00000000, 0x3D203F80 ] # lis r9, 0x3f80 // 1.0
-      - [ be32, 0x00000000, 0x912C3F2C ] # stw r9, 0x3f2c(r12)
-      - [ be32, 0x00000000, 0xC12C3F2C ] # lfs f9, 0x3f2c(r12)
+      - [ be32, 0x00000000, 0x9121FFE0 ] # stw r9, -0x20(r1)
+      - [ be32, 0x00000000, 0xC121FFE0 ] # lfs f9, -0x20(r1)
       - [ be32, 0x00000000, 0x39200000 ] # li r9, 0
       - [ be32, 0x00000000, 0xFCA00090 ] # fmr f5, f0
       - [ be32, 0x00000000, 0xFD001890 ] # fmr f8, f3

@@ -4,6 +4,11 @@ What changed in the libretro core of this fork, newest first. Changes that come 
 
 ## Unreleased
 
+- **Dark Souls: Prepare to Die Edition (EU): Unlock FPS code no longer shares a temporary between threads.** Not yet run on a game; whether this is the cause of the reported crashes is not known.
+  - **Why:** reported that since a few patches the game crashes at random after a while ("The PS3 application has likely crashed"). No crash line was in the report, so the cause is not known. Reading the patches of 0682 to 0689 again turned up one thing that can go wrong by chance: the code added to the character physics, the status effects and the interval effects made its numbers (0.3, 1/30 and so on) by way of one word of memory that the once-a-frame code uses too. If the game runs any two of these on different threads at the same moment, one can pick up the other's number, and a wrong number in the physics can end in a crash.
+  - **What changed:** "Unlock FPS" (version 1.31): those pieces of code make their numbers on their own thread's stack. Only the once-a-frame code still uses the shared word.
+  - **Tests:** the patch applied to the decrypted executable; `test_game_patches` passes; the CPU-emulator runs of 0683, 0684 and 0686 give the same results as before.
+
 - **Dark Souls: Prepare to Die Edition (EU): "Graphics Detail" gets a trial setting for the glare's buffers.** Not yet run on a game.
   - **Why:** asked to look into the glare (bloom) at a higher resolution. The glare takes the bright parts of a quarter-size copy of the scene, blurs them, copies the result down to an eighth and blurs that three more times; the two blurred pictures are added to the scene. Its shaders are in the game's data, not in the executable, so the patch can change the size of the pictures but not how wide the blur is in their pixels. Whether a bigger picture gives a finer glow of the same width or a narrower one depends on how the shaders are given their step, which could not be read from the executable.
   - **What changed:** "Graphics Detail" (version 1.4) has a third setting, "Glare Buffers": Game Default, Double or Quadruple, which makes the glare's two quarter-size and two eighth-size pictures that many times bigger. It is there to be looked at.
