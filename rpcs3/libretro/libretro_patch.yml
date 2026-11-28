@@ -402,7 +402,7 @@ PPU-d764d35ca136442f72228ab715a629f26994e641:
       the game, not once a frame. Effects that made a particle every frame (smoke, sparks, embers) make them
       30 times a second, as Dark Souls Remastered's effect files do, and swaying particles change direction as
       often as at 30.
-    Patch Version: 1.31
+    Patch Version: 1.32
     Patch:
       # The frame's time: in place of the load of the constant 1/30 (0x01876870) into f31 at 0x00145A18
       - [ calloc, 0x00145A1A, 25 ] # Hook 0x00145A18 // Original lfs f31, -0x7f48(r30); returns to 0x00145A1C
@@ -1370,8 +1370,8 @@ PPU-d764d35ca136442f72228ab715a629f26994e641:
       - [ be32, 0x00000000, 0x81450000 ] # lwz r10, 0(r5) // the instruction the hook took the place of
       # The pull onto the ground. Each physics step of a character's body (0x003536A0) lifts it by its step height, moves
       # it, then puts it down on the ground found below (0x00352CE8): by the offset at 0xb4 of the body, which is minus the
-      # lift on flat ground and reaches at most the body's reach (0x208, 0.4 for the player) further down. Two things in it
-      # go by the frame and not by time, and both are put right here.
+      # lift on flat ground and reaches at most the body's reach (0x208, 0.4 for the player) further down. Three things in
+      # it go by the frame and not by time, and are put right here.
       # Sliding off the bottom of a ladder into the void: there the lift is left out but the offset is still applied, on
       # every frame until the body finds ground: once at 30 frames a second, four times as often at 120, which took the
       # character through the floor. A step without the lift now pulls by the frame's share of 0.3 (0x01BD3F44 is the
@@ -1381,129 +1381,105 @@ PPU-d764d35ca136442f72228ab715a629f26994e641:
       # steps in that time the ground could fall away four times as fast and still hold the character, which glued it to
       # rounded edges and carried it down them. The reach of a step is now 1.2 times the body's own, less what the steps
       # of the last 1/30 s already pulled down beyond their lift, and between a 20th of the body's own and all of it. The
-      # body's own value is put back as soon as the ground has been found. What was pulled is kept per body in the unused
-      # end of the executable's data (0x01BD3500, 128 places of 16 bytes: the body, the pull in this 30th of a second and
-      # in the one before, the next step's reach).
+      # body's own value is put back as soon as the ground has been found.
       # Walls lifting characters: when the look for ground starts inside a wall beside the body it finds "ground" at the
       # lifted height, the offset comes out above 0 and the body ends the step higher than before, on every frame while
-      # the wall is there: a step a frame, so four times as high at 120 frames a second as at 30. Above 30 frames a second
-      # such a step puts the lift back as if no ground had been found.
+      # the wall is there. Above 30 frames a second such a step puts the lift back as if no ground had been found.
       # At 30 frames a second and below nothing changes.
-      # First, the lift notes whose body it raised (0x01BD3FB0) and how far (0x01BD3FC0)
-      - [ calloc, 0x003538DA, 4 ] # Hook 0x003538D8 // Original stfs f1, 0xc4(r1); returns to 0x003538DC
-      - [ be32, 0x00000000, 0x3D8001BD ] # lis r12, 0x1bd
-      - [ be32, 0x00000000, 0x93EC3FB0 ] # stw r31, 0x3fb0(r12)
-      - [ be32, 0x00000000, 0xD02C3FC0 ] # stfs f1, 0x3fc0(r12)
-      - [ be32, 0x00000000, 0xD02100C4 ] # stfs f1, 0xc4(r1) // the instruction the hook took the place of
-      # Before the ground is looked for: the body's place in the list (kept at 0x01BD3FC8 for the rest of the step) and,
-      # if it has a reach for this step, that reach in place of its own (kept at 0x01BD3FC4)
-      - [ calloc, 0x00353722, 33 ] # Hook 0x00353720 // Original mr r3, r26; returns to 0x00353724
-      - [ be32, 0x00000000, 0x3D8001BD ] # lis r12, 0x1bd
+      # The game runs these steps on more than one thread (ChrProxyThreadMan), so nothing a step needs later is kept in
+      # shared memory: the lift is read back from the step's own stack (0xc4, set to 0 as the step begins), the body's
+      # own reach waits in r25 and its place in the list in r28 (two registers the step no longer uses by then, saved and
+      # put back by the step itself), and numbers are made on the stack. What was pulled is kept per body in the unused
+      # end of the executable's data (0x01BD3500, 64 places of 32 bytes by the body's address: the body, the pull in this
+      # 30th of a second and in the one before, the next step's reach, the ladder pull so far and the clock of the last
+      # step without a lift). Two bodies that fall on one place only lose their history; a reach read from there is
+      # held between a 20th of the body's own and all of it before it is used.
+      # As the step begins: no lift yet
+      - [ calloc, 0x003536CE, 3 ] # Hook 0x003536CC // Original lbz r0, 0x1d4(r3); returns to 0x003536D0
       - [ be32, 0x00000000, 0x38000000 ] # li r0, 0
-      - [ be32, 0x00000000, 0x900C3FC8 ] # stw r0, 0x3fc8(r12)
-      - [ be32, 0x00000000, 0x816C3D18 ] # lwz r11, 0x3d18(r12) // a move of the player made as at 30 frames a second (see below): the game is left alone
-      - [ be32, 0x00000000, 0x2F8B0000 ] # cmpwi cr7, r11, 0
-      - [ be32, 0x00000000, 0x409E006C ] # bne cr7, 0x80
+      - [ be32, 0x00000000, 0x900100C4 ] # stw r0, 0xc4(r1)
+      - [ be32, 0x00000000, 0x880301D4 ] # lbz r0, 0x1d4(r3) // the instruction the hook took the place of
+      # Before the ground is looked for: the body's place in the list and, if it has a reach for this step, that reach in
+      # place of its own. A move of the player made as at 30 frames a second (0x01BD3D18 names its body; see below) is
+      # left alone
+      - [ calloc, 0x00353722, 43 ] # Hook 0x00353720 // Original mr r3, r26; returns to 0x00353724
+      - [ be32, 0x00000000, 0x3D8001BD ] # lis r12, 0x1bd
+      - [ be32, 0x00000000, 0x3B200000 ] # li r25, 0
+      - [ be32, 0x00000000, 0x3B800000 ] # li r28, 0
+      - [ be32, 0x00000000, 0x816C3D18 ] # lwz r11, 0x3d18(r12)
+      - [ be32, 0x00000000, 0x7F8BF800 ] # cmpw cr7, r11, r31
+      - [ be32, 0x00000000, 0x419E0094 ] # beq cr7, 0xa8
       - [ be32, 0x00000000, 0x816C3F44 ] # lwz r11, 0x3f44(r12) // the frame time times 30, as a whole number: above 0 and below 1.0, or the game is left alone
       - [ be32, 0x00000000, 0x2F8B0000 ] # cmpwi cr7, r11, 0
-      - [ be32, 0x00000000, 0x409D0060 ] # ble cr7, 0x80
+      - [ be32, 0x00000000, 0x409D0088 ] # ble cr7, 0xa8
       - [ be32, 0x00000000, 0x3C003F80 ] # lis r0, 0x3f80
       - [ be32, 0x00000000, 0x7F8B0000 ] # cmpw cr7, r11, r0
-      - [ be32, 0x00000000, 0x409C0054 ] # bge cr7, 0x80
-      - [ be32, 0x00000000, 0x57EB0576 ] # rlwinm r11, r31, 0, 21, 27 // the place: bits 4 to 10 of the body's address, times 16
-      - [ be32, 0x00000000, 0x7D6B6214 ] # add r11, r11, r12
-      - [ be32, 0x00000000, 0x396B3500 ] # addi r11, r11, 0x3500
-      - [ be32, 0x00000000, 0x916C3FC8 ] # stw r11, 0x3fc8(r12)
-      - [ be32, 0x00000000, 0x800B0000 ] # lwz r0, 0(r11)
+      - [ be32, 0x00000000, 0x409C007C ] # bge cr7, 0xa8
+      - [ be32, 0x00000000, 0x57FC0D74 ] # rlwinm r28, r31, 1, 21, 26 // the place: bits 4 to 9 of the body's address, times 32
+      - [ be32, 0x00000000, 0x7F9C6214 ] # add r28, r28, r12
+      - [ be32, 0x00000000, 0x3B9C3500 ] # addi r28, r28, 0x3500
+      - [ be32, 0x00000000, 0x801C0000 ] # lwz r0, 0(r28)
       - [ be32, 0x00000000, 0x7F80F800 ] # cmpw cr7, r0, r31
-      - [ be32, 0x00000000, 0x419E001C ] # beq cr7, 0x64
-      - [ be32, 0x00000000, 0x93EB0000 ] # stw r31, 0(r11) // another body's place, or an empty one: start again
+      - [ be32, 0x00000000, 0x419E0024 ] # beq cr7, 0x68
+      - [ be32, 0x00000000, 0x93FC0000 ] # stw r31, 0(r28) // another body's place, or an empty one: start again
       - [ be32, 0x00000000, 0x38000000 ] # li r0, 0
-      - [ be32, 0x00000000, 0x900B0004 ] # stw r0, 4(r11)
-      - [ be32, 0x00000000, 0x900B0008 ] # stw r0, 8(r11)
-      - [ be32, 0x00000000, 0x900B000C ] # stw r0, 0xc(r11)
-      - [ be32, 0x00000000, 0x48000020 ] # b 0x80
-      - [ be32, 0x00000000, 0x800B000C ] # lwz r0, 0xc(r11)
+      - [ be32, 0x00000000, 0x901C0004 ] # stw r0, 4(r28)
+      - [ be32, 0x00000000, 0x901C0008 ] # stw r0, 8(r28)
+      - [ be32, 0x00000000, 0x901C000C ] # stw r0, 0xc(r28)
+      - [ be32, 0x00000000, 0x901C0010 ] # stw r0, 0x10(r28)
+      - [ be32, 0x00000000, 0x901C0014 ] # stw r0, 0x14(r28)
+      - [ be32, 0x00000000, 0x48000044 ] # b 0xa8
+      - [ be32, 0x00000000, 0x801C000C ] # lwz r0, 0xc(r28)
       - [ be32, 0x00000000, 0x2F800000 ] # cmpwi cr7, r0, 0
-      - [ be32, 0x00000000, 0x409D0014 ] # ble cr7, 0x80
-      - [ be32, 0x00000000, 0x801F0208 ] # lwz r0, 0x208(r31)
-      - [ be32, 0x00000000, 0x900C3FC4 ] # stw r0, 0x3fc4(r12)
-      - [ be32, 0x00000000, 0x800B000C ] # lwz r0, 0xc(r11)
-      - [ be32, 0x00000000, 0x901F0208 ] # stw r0, 0x208(r31)
+      - [ be32, 0x00000000, 0x409D0038 ] # ble cr7, 0xa8
+      - [ be32, 0x00000000, 0xC01C000C ] # lfs f0, 0xc(r28) // the reach for this step
+      - [ be32, 0x00000000, 0xC1BF0208 ] # lfs f13, 0x208(r31) // the body's own
+      - [ be32, 0x00000000, 0x3C003D4C ] # lis r0, 0x3d4c // held between a 20th of its own
+      - [ be32, 0x00000000, 0x6000CCCD ] # ori r0, r0, 0xcccd
+      - [ be32, 0x00000000, 0x9001FFF8 ] # stw r0, -8(r1)
+      - [ be32, 0x00000000, 0xC181FFF8 ] # lfs f12, -8(r1)
+      - [ be32, 0x00000000, 0xED8C0372 ] # fmuls f12, f12, f13
+      - [ be32, 0x00000000, 0xED606028 ] # fsubs f11, f0, f12
+      - [ be32, 0x00000000, 0xFC0B602E ] # fsel f0, f11, f0, f12
+      - [ be32, 0x00000000, 0xED606828 ] # fsubs f11, f0, f13 // and all of it
+      - [ be32, 0x00000000, 0xFC0B036E ] # fsel f0, f11, f13, f0
+      - [ be32, 0x00000000, 0x833F0208 ] # lwz r25, 0x208(r31)
+      - [ be32, 0x00000000, 0xD01F0208 ] # stfs f0, 0x208(r31)
       - [ be32, 0x00000000, 0x7F43D378 ] # mr r3, r26 // the instruction the hook took the place of
       # After it: the body's own reach back
-      - [ calloc, 0x0035372A, 8 ] # Hook 0x00353728 // Original lbz r0, 0x1d4(r31); returns to 0x0035372C
-      - [ be32, 0x00000000, 0x3D8001BD ] # lis r12, 0x1bd
-      - [ be32, 0x00000000, 0x816C3FC4 ] # lwz r11, 0x3fc4(r12)
-      - [ be32, 0x00000000, 0x2F8B0000 ] # cmpwi cr7, r11, 0
-      - [ be32, 0x00000000, 0x419E0010 ] # beq cr7, 0x1c
-      - [ be32, 0x00000000, 0x917F0208 ] # stw r11, 0x208(r31)
-      - [ be32, 0x00000000, 0x39600000 ] # li r11, 0
-      - [ be32, 0x00000000, 0x916C3FC4 ] # stw r11, 0x3fc4(r12)
+      - [ calloc, 0x0035372A, 4 ] # Hook 0x00353728 // Original lbz r0, 0x1d4(r31); returns to 0x0035372C
+      - [ be32, 0x00000000, 0x2F990000 ] # cmpwi cr7, r25, 0
+      - [ be32, 0x00000000, 0x419E0008 ] # beq cr7, 0xc
+      - [ be32, 0x00000000, 0x933F0208 ] # stw r25, 0x208(r31)
       - [ be32, 0x00000000, 0x881F01D4 ] # lbz r0, 0x1d4(r31) // the instruction the hook took the place of
-      # Then where the offset is read. For the ladder: 0x01BD3FB4 is the body being counted, 0x01BD3FB8 how far it was
-      # pulled, 0x01BD3FBC the clock at its last step without the lift. For the reach: what this step pulled beyond its
-      # lift goes into this 30th of a second's sum (0x01BD3FA8 says how many of those ended in this frame, 0x01BD3FAC how
-      # far into the current one the frame ends), and the next step's reach is made from the sums
-      - [ calloc, 0x0035376E, 125 ] # Hook 0x0035376C // Original lfs f0, 0x84(r1); returns to 0x00353770
+      # Then where the offset is read
+      - [ calloc, 0x0035376E, 88 ] # Hook 0x0035376C // Original lfs f0, 0x84(r1); returns to 0x00353770
       - [ be32, 0x00000000, 0xC0010084 ] # lfs f0, 0x84(r1) // the offset (the instruction the hook took the place of)
       - [ be32, 0x00000000, 0x3D8001BD ] # lis r12, 0x1bd
-      - [ be32, 0x00000000, 0xC12C3FC0 ] # lfs f9, 0x3fc0(r12) // this step's lift, 0 without one
-      - [ be32, 0x00000000, 0x80AC3FB0 ] # lwz r5, 0x3fb0(r12) // the body the lift raised, read once
-      - [ be32, 0x00000000, 0x38C00000 ] # li r6, 0
-      - [ be32, 0x00000000, 0x90CC3FB0 ] # stw r6, 0x3fb0(r12)
-      - [ be32, 0x00000000, 0x90CC3FC0 ] # stw r6, 0x3fc0(r12)
-      - [ be32, 0x00000000, 0x80EC3D18 ] # lwz r7, 0x3d18(r12) // a move of the player made as at 30 frames a second (see below): the game's own offset
-      - [ be32, 0x00000000, 0x2F870000 ] # cmpwi cr7, r7, 0
-      - [ be32, 0x00000000, 0x409E00EC ] # bne cr7, 0x110
-      - [ be32, 0x00000000, 0x80EC3FB4 ] # lwz r7, 0x3fb4(r12)
-      - [ be32, 0x00000000, 0x7F85F800 ] # cmpw cr7, r5, r31
-      - [ be32, 0x00000000, 0x409E0050 ] # bne cr7, 0x80
-      - [ be32, 0x00000000, 0x80AC3F44 ] # lwz r5, 0x3f44(r12) // lifted. Walls lifting characters: above 30 frames a second (the frame time times 30 above 0 and below 0.999)
-      - [ be32, 0x00000000, 0x2F850000 ] # cmpwi cr7, r5, 0
-      - [ be32, 0x00000000, 0x409D0030 ] # ble cr7, 0x6c
-      - [ be32, 0x00000000, 0x3CC03F7F ] # lis r6, 0x3f7f
-      - [ be32, 0x00000000, 0x60C6BE77 ] # ori r6, r6, 0xbe77
-      - [ be32, 0x00000000, 0x7F853000 ] # cmpw cr7, r5, r6
-      - [ be32, 0x00000000, 0x409C0020 ] # bge cr7, 0x6c
-      - [ be32, 0x00000000, 0x3CC03A03 ] # lis r6, 0x3a03 // 0.0005
-      - [ be32, 0x00000000, 0x60C6126F ] # ori r6, r6, 0x126f
-      - [ be32, 0x00000000, 0x90C1FFF8 ] # stw r6, -8(r1)
-      - [ be32, 0x00000000, 0xC021FFF8 ] # lfs f1, -8(r1)
-      - [ be32, 0x00000000, 0xFF800800 ] # fcmpu cr7, f0, f1 // an offset above 0 leaves the body higher than its lift put it
-      - [ be32, 0x00000000, 0x409D0008 ] # ble cr7, 0x6c
-      - [ be32, 0x00000000, 0xFC004850 ] # fneg f0, f9 // put the lift back, as when no ground is found
-      - [ be32, 0x00000000, 0x38C00000 ] # li r6, 0
-      - [ be32, 0x00000000, 0x7F87F800 ] # cmpw cr7, r7, r31 // this body starts counting again
-      - [ be32, 0x00000000, 0x409E009C ] # bne cr7, 0x110
-      - [ be32, 0x00000000, 0x90CC3FB8 ] # stw r6, 0x3fb8(r12)
-      - [ be32, 0x00000000, 0x48000094 ] # b 0x110
-      - [ be32, 0x00000000, 0xED294828 ] # fsubs f9, f9, f9 // no lift for this body
-      - [ be32, 0x00000000, 0xC02C3F44 ] # lfs f1, 0x3f44(r12) // the frame time times 30
-      - [ be32, 0x00000000, 0x3CA03F80 ] # lis r5, 0x3f80 // 1.0
-      - [ be32, 0x00000000, 0x90A1FFF8 ] # stw r5, -8(r1)
-      - [ be32, 0x00000000, 0xC041FFF8 ] # lfs f2, -8(r1)
-      - [ be32, 0x00000000, 0xED021028 ] # fsubs f8, f2, f2 // 0
-      - [ be32, 0x00000000, 0xFF814000 ] # fcmpu cr7, f1, f8 // not set yet (the first frame): the game's own offset
-      - [ be32, 0x00000000, 0x409D0074 ] # ble cr7, 0x110
-      - [ be32, 0x00000000, 0xFF811000 ] # fcmpu cr7, f1, f2 // 30 frames a second or fewer: the game's own offset
-      - [ be32, 0x00000000, 0x409C006C ] # bge cr7, 0x110
-      - [ be32, 0x00000000, 0x80CC3F04 ] # lwz r6, 0x3f04(r12) // this frame's clock (80,000,000 ticks a second)
+      - [ be32, 0x00000000, 0x80EC3D18 ] # lwz r7, 0x3d18(r12) // a move of the player made as at 30 frames a second: the game's own offset
       - [ be32, 0x00000000, 0x7F87F800 ] # cmpw cr7, r7, r31
-      - [ be32, 0x00000000, 0x409E0018 ] # bne cr7, 0xc8
-      - [ be32, 0x00000000, 0x80EC3FBC ] # lwz r7, 0x3fbc(r12)
+      - [ be32, 0x00000000, 0x419E0150 ] # beq cr7, 0x160
+      - [ be32, 0x00000000, 0x2F9C0000 ] # cmpwi cr7, r28, 0 // no place in the list: not above 30 frames a second
+      - [ be32, 0x00000000, 0x419E0148 ] # beq cr7, 0x160
+      - [ be32, 0x00000000, 0xC12100C4 ] # lfs f9, 0xc4(r1) // this step's lift, 0 without one
+      - [ be32, 0x00000000, 0xED094828 ] # fsubs f8, f9, f9 // 0
+      - [ be32, 0x00000000, 0xFF894000 ] # fcmpu cr7, f9, f8
+      - [ be32, 0x00000000, 0x419D006C ] # bgt cr7, 0x94
+      - [ be32, 0x00000000, 0xFD204090 ] # fmr f9, f8
+      - [ be32, 0x00000000, 0xC02C3F44 ] # lfs f1, 0x3f44(r12) // no lift: the frame time times 30
+      - [ be32, 0x00000000, 0x80CC3F04 ] # lwz r6, 0x3f04(r12) // this frame's clock (80,000,000 ticks a second)
+      - [ be32, 0x00000000, 0x80FC0014 ] # lwz r7, 0x14(r28)
+      - [ be32, 0x00000000, 0x90DC0014 ] # stw r6, 0x14(r28)
       - [ be32, 0x00000000, 0x7CE73050 ] # subf r7, r7, r6
-      - [ be32, 0x00000000, 0x3CA00131 ] # lis r5, 0x131 // a quarter of a second
+      - [ be32, 0x00000000, 0x3CA00131 ] # lis r5, 0x131 // a quarter of a second since the last such step: count again
       - [ be32, 0x00000000, 0x7F872840 ] # cmplw cr7, r7, r5
-      - [ be32, 0x00000000, 0x409D0010 ] # ble cr7, 0xd4
-      - [ be32, 0x00000000, 0x93EC3FB4 ] # stw r31, 0x3fb4(r12)
+      - [ be32, 0x00000000, 0x409D000C ] # ble cr7, 0x58
       - [ be32, 0x00000000, 0x38A00000 ] # li r5, 0
-      - [ be32, 0x00000000, 0x90AC3FB8 ] # stw r5, 0x3fb8(r12)
-      - [ be32, 0x00000000, 0x90CC3FBC ] # stw r6, 0x3fbc(r12)
-      - [ be32, 0x00000000, 0xC06C3FB8 ] # lfs f3, 0x3fb8(r12) // pulled so far
-      - [ be32, 0x00000000, 0x3CA03E99 ] # lis r5, 0x3e99 // 0.3
-      - [ be32, 0x00000000, 0x60A5999A ] # ori r5, r5, 0x999a
-      - [ be32, 0x00000000, 0x90A1FFF8 ] # stw r5, -8(r1)
+      - [ be32, 0x00000000, 0x90BC0010 ] # stw r5, 0x10(r28)
+      - [ be32, 0x00000000, 0xC07C0010 ] # lfs f3, 0x10(r28) // pulled so far
+      - [ be32, 0x00000000, 0x3CC03E99 ] # lis r6, 0x3e99 // 0.3
+      - [ be32, 0x00000000, 0x60C6999A ] # ori r6, r6, 0x999a
+      - [ be32, 0x00000000, 0x90C1FFF8 ] # stw r6, -8(r1)
       - [ be32, 0x00000000, 0xC081FFF8 ] # lfs f4, -8(r1)
       - [ be32, 0x00000000, 0xECA41828 ] # fsubs f5, f4, f3 // what is left of 0.3
       - [ be32, 0x00000000, 0xFCA5416E ] # fsel f5, f5, f5, f8 // not below 0
@@ -1511,31 +1487,35 @@ PPU-d764d35ca136442f72228ab715a629f26994e641:
       - [ be32, 0x00000000, 0xECE62828 ] # fsubs f7, f6, f5
       - [ be32, 0x00000000, 0xFCE7316E ] # fsel f7, f7, f5, f6 // the smaller of the two
       - [ be32, 0x00000000, 0xEC63382A ] # fadds f3, f3, f7
-      - [ be32, 0x00000000, 0xD06C3FB8 ] # stfs f3, 0x3fb8(r12)
+      - [ be32, 0x00000000, 0xD07C0010 ] # stfs f3, 0x10(r28)
       - [ be32, 0x00000000, 0xECE72024 ] # fdivs f7, f7, f4
       - [ be32, 0x00000000, 0xEC0001F2 ] # fmuls f0, f0, f7 // the offset, cut to that part
-      - [ be32, 0x00000000, 0x80AC3FC8 ] # lwz r5, 0x3fc8(r12) // the body's place in the list, if it has one this step
-      - [ be32, 0x00000000, 0x2F850000 ] # cmpwi cr7, r5, 0
-      - [ be32, 0x00000000, 0x419E00DC ] # beq cr7, 0x1f4
-      - [ be32, 0x00000000, 0x38C00000 ] # li r6, 0
-      - [ be32, 0x00000000, 0x90CC3FC8 ] # stw r6, 0x3fc8(r12)
-      - [ be32, 0x00000000, 0xED094828 ] # fsubs f8, f9, f9 // 0
+      - [ be32, 0x00000000, 0x48000028 ] # b 0xb8
+      - [ be32, 0x00000000, 0x38A00000 ] # li r5, 0 // lifted: the ladder count starts again
+      - [ be32, 0x00000000, 0x90BC0010 ] # stw r5, 0x10(r28)
+      - [ be32, 0x00000000, 0x3CC03A03 ] # lis r6, 0x3a03 // an offset above 0 leaves the body higher than its lift put it
+      - [ be32, 0x00000000, 0x60C6126F ] # ori r6, r6, 0x126f
+      - [ be32, 0x00000000, 0x90C1FFF8 ] # stw r6, -8(r1)
+      - [ be32, 0x00000000, 0xC021FFF8 ] # lfs f1, -8(r1)
+      - [ be32, 0x00000000, 0xFF800800 ] # fcmpu cr7, f0, f1
+      - [ be32, 0x00000000, 0x409D0008 ] # ble cr7, 0xb8
+      - [ be32, 0x00000000, 0xFC004850 ] # fneg f0, f9 // put the lift back, as when no ground is found
       - [ be32, 0x00000000, 0xED40482A ] # fadds f10, f0, f9
       - [ be32, 0x00000000, 0xFD405050 ] # fneg f10, f10
       - [ be32, 0x00000000, 0xFD4A42AE ] # fsel f10, f10, f10, f8 // how far below where the move left it the body is put: the pull
-      - [ be32, 0x00000000, 0xC0650004 ] # lfs f3, 4(r5) // the sum of this 30th of a second
-      - [ be32, 0x00000000, 0xC0850008 ] # lfs f4, 8(r5) // and of the one before
-      - [ be32, 0x00000000, 0x80CC3FA8 ] # lwz r6, 0x3fa8(r12)
+      - [ be32, 0x00000000, 0xC07C0004 ] # lfs f3, 4(r28) // the sum of this 30th of a second
+      - [ be32, 0x00000000, 0xC09C0008 ] # lfs f4, 8(r28) // and of the one before
+      - [ be32, 0x00000000, 0x80CC3FA8 ] # lwz r6, 0x3fa8(r12) // the 30ths of a second that ended in this frame
       - [ be32, 0x00000000, 0x2F860000 ] # cmpwi cr7, r6, 0
-      - [ be32, 0x00000000, 0x419E0018 ] # beq cr7, 0x15c
-      - [ be32, 0x00000000, 0xFC801890 ] # fmr f4, f3 // one ended in this frame: its sum becomes the one before
+      - [ be32, 0x00000000, 0x419E0018 ] # beq cr7, 0xec
+      - [ be32, 0x00000000, 0xFC801890 ] # fmr f4, f3 // one ended: its sum becomes the one before
       - [ be32, 0x00000000, 0x2F860001 ] # cmpwi cr7, r6, 1
-      - [ be32, 0x00000000, 0x419E0008 ] # beq cr7, 0x158
+      - [ be32, 0x00000000, 0x419E0008 ] # beq cr7, 0xe8
       - [ be32, 0x00000000, 0xFC804090 ] # fmr f4, f8 // more than one ended: nothing was pulled in the one before
       - [ be32, 0x00000000, 0xFC604090 ] # fmr f3, f8
       - [ be32, 0x00000000, 0xEC63502A ] # fadds f3, f3, f10
-      - [ be32, 0x00000000, 0xD0650004 ] # stfs f3, 4(r5)
-      - [ be32, 0x00000000, 0xD0850008 ] # stfs f4, 8(r5)
+      - [ be32, 0x00000000, 0xD07C0004 ] # stfs f3, 4(r28)
+      - [ be32, 0x00000000, 0xD09C0008 ] # stfs f4, 8(r28)
       - [ be32, 0x00000000, 0xC02C3F44 ] # lfs f1, 0x3f44(r12) // x: the frame time times 30
       - [ be32, 0x00000000, 0xC0AC3FAC ] # lfs f5, 0x3fac(r12) // how far into this 30th of a second the frame ends, in seconds
       - [ be32, 0x00000000, 0x3CC041F0 ] # lis r6, 0x41f0 // 30
@@ -1545,7 +1525,7 @@ PPU-d764d35ca136442f72228ab715a629f26994e641:
       - [ be32, 0x00000000, 0x3CC03F80 ] # lis r6, 0x3f80 // 1.0
       - [ be32, 0x00000000, 0x90C1FFF8 ] # stw r6, -8(r1)
       - [ be32, 0x00000000, 0xC041FFF8 ] # lfs f2, -8(r1)
-      - [ be32, 0x00000000, 0xECE20828 ] # fsubs f7, f2, f1 // 1 - x: the time before the next step that counts, 1/30 s less that step
+      - [ be32, 0x00000000, 0xECE20828 ] # fsubs f7, f2, f1 // 1 - x: the time before the next step that counts
       - [ be32, 0x00000000, 0xED61282A ] # fadds f11, f1, f5 // x + r: the time this sum covers
       - [ be32, 0x00000000, 0xED675824 ] # fdivs f11, f7, f11
       - [ be32, 0x00000000, 0xED8B1028 ] # fsubs f12, f11, f2
@@ -1561,16 +1541,7 @@ PPU-d764d35ca136442f72228ab715a629f26994e641:
       - [ be32, 0x00000000, 0x90C1FFF8 ] # stw r6, -8(r1)
       - [ be32, 0x00000000, 0xC0C1FFF8 ] # lfs f6, -8(r1)
       - [ be32, 0x00000000, 0xED8B21B8 ] # fmsubs f12, f11, f6, f4 // the next step's reach: 1.2 times its own less that
-      - [ be32, 0x00000000, 0xEDAC5828 ] # fsubs f13, f12, f11
-      - [ be32, 0x00000000, 0xFD8D62EE ] # fsel f12, f13, f11, f12 // at most its own
-      - [ be32, 0x00000000, 0x3CC03D4C ] # lis r6, 0x3d4c // 0.05
-      - [ be32, 0x00000000, 0x60C6CCCD ] # ori r6, r6, 0xcccd
-      - [ be32, 0x00000000, 0x90C1FFF8 ] # stw r6, -8(r1)
-      - [ be32, 0x00000000, 0xC0C1FFF8 ] # lfs f6, -8(r1)
-      - [ be32, 0x00000000, 0xECCB01B2 ] # fmuls f6, f11, f6
-      - [ be32, 0x00000000, 0xEDAC3028 ] # fsubs f13, f12, f6
-      - [ be32, 0x00000000, 0xFD8D332E ] # fsel f12, f13, f12, f6 // at least a 20th of it
-      - [ be32, 0x00000000, 0xD185000C ] # stfs f12, 0xc(r5)
+      - [ be32, 0x00000000, 0xD19C000C ] # stfs f12, 0xc(r28) // (held to its limits when it is used)
       # Lips a little above a step. A lip up to the step height is stepped over; a higher one with a rounded or sloped edge
       # is climbed by creeping: each physics step the lifted body rides a little way up the edge and is left there, until
       # it is far enough over to come up onto the lip. How far one step's move gets decides it, and at 120 frames a second
@@ -1582,8 +1553,9 @@ PPU-d764d35ca136442f72228ab715a629f26994e641:
       # that more than 2 cm) was covered; it ends when a move covers half of its distance or more, in the air, on a
       # ladder, and at 30 frames a second or below, where nothing changes. Kept at 0x01BD3D00: the player's body, whether
       # it is held to 30 moves a second (4), the time since its last move (8), the distance asked for since the last 30th
-      # of a second ended (0xc), where it was then (0x10 x, 0x14 z), whether this step is such a move (0x18; the
+      # of a second ended (0xc), where it was then (0x10 x, 0x14 z), the body while its step is such a move (0x18; the
       # ground-pull code above then leaves the step alone, as at 30 frames a second) and the clock of its last step (0x1c).
+      # Only the player's own step writes there; the steps of other bodies, which may run on other threads, only compare.
       # First, where the movement code calls the physics step: the body is the player's if the character it belongs to
       # (4 of the movement object) is the player (0x30 of the object at 0x01B43610)
       - [ calloc, 0x0048561A, 10 ] # Hook 0x00485618 // Original lfs f1, 0x340(r9); returns to 0x0048561C
@@ -1599,26 +1571,26 @@ PPU-d764d35ca136442f72228ab715a629f26994e641:
       - [ be32, 0x00000000, 0xC0290340 ] # lfs f1, 0x340(r9) // the instruction the hook took the place of
       # Then in the physics step, after the frame's speed has been worked out (v31) and before the move: r31 is the body,
       # f29 the frame time, 0x100 and 0x110 of the stack the time and 1 / time the move is made with
-      - [ calloc, 0x0035414A, 127 ] # Hook 0x00354148 // Original lbz r29, 0x1d6(r31); returns to 0x0035414C
+      - [ calloc, 0x0035414A, 126 ] # Hook 0x00354148 // Original lbz r29, 0x1d6(r31); returns to 0x0035414C
       - [ be32, 0x00000000, 0x3D8001BD ] # lis r12, 0x1bd
       - [ be32, 0x00000000, 0x38000000 ] # li r0, 0
-      - [ be32, 0x00000000, 0x900C3D18 ] # stw r0, 0x3d18(r12)
       - [ be32, 0x00000000, 0x816C3D00 ] # lwz r11, 0x3d00(r12)
       - [ be32, 0x00000000, 0x7F8BF800 ] # cmpw cr7, r11, r31
-      - [ be32, 0x00000000, 0x409E01E4 ] # bne cr7, 0x1f8
+      - [ be32, 0x00000000, 0x409E01E4 ] # bne cr7, 0x1f4
+      - [ be32, 0x00000000, 0x900C3D18 ] # stw r0, 0x3d18(r12) // only the player's own step writes any of this
       - [ be32, 0x00000000, 0x816C3F44 ] # lwz r11, 0x3f44(r12) // the frame time times 30: above 0 and below 0.999
       - [ be32, 0x00000000, 0x2F8B0000 ] # cmpwi cr7, r11, 0
-      - [ be32, 0x00000000, 0x409D01B8 ] # ble cr7, 0x1d8
+      - [ be32, 0x00000000, 0x409D01B4 ] # ble cr7, 0x1d4
       - [ be32, 0x00000000, 0x3D403F7F ] # lis r10, 0x3f7f
       - [ be32, 0x00000000, 0x614ABE77 ] # ori r10, r10, 0xbe77
       - [ be32, 0x00000000, 0x7F8B5000 ] # cmpw cr7, r11, r10
-      - [ be32, 0x00000000, 0x409C01A8 ] # bge cr7, 0x1d8
+      - [ be32, 0x00000000, 0x409C01A4 ] # bge cr7, 0x1d4
       - [ be32, 0x00000000, 0x897F01D4 ] # lbz r11, 0x1d4(r31) // not on a ladder
       - [ be32, 0x00000000, 0x2F8B0000 ] # cmpwi cr7, r11, 0
-      - [ be32, 0x00000000, 0x409E019C ] # bne cr7, 0x1d8
+      - [ be32, 0x00000000, 0x409E0198 ] # bne cr7, 0x1d4
       - [ be32, 0x00000000, 0x817F0194 ] # lwz r11, 0x194(r31) // on the ground: no time in the air
       - [ be32, 0x00000000, 0x2F8B0000 ] # cmpwi cr7, r11, 0
-      - [ be32, 0x00000000, 0x419D0190 ] # bgt cr7, 0x1d8
+      - [ be32, 0x00000000, 0x419D018C ] # bgt cr7, 0x1d4
       - [ be32, 0x00000000, 0x814C3F04 ] # lwz r10, 0x3f04(r12) // this frame's clock (80,000,000 ticks a second)
       - [ be32, 0x00000000, 0x816C3D1C ] # lwz r11, 0x3d1c(r12)
       - [ be32, 0x00000000, 0x914C3D1C ] # stw r10, 0x3d1c(r12)
@@ -1644,7 +1616,7 @@ PPU-d764d35ca136442f72228ab715a629f26994e641:
       - [ be32, 0x00000000, 0x9141FFF8 ] # stw r10, -8(r1)
       - [ be32, 0x00000000, 0xC061FFF8 ] # lfs f3, -8(r1)
       - [ be32, 0x00000000, 0xFF811800 ] # fcmpu cr7, f1, f3
-      - [ be32, 0x00000000, 0x409C0128 ] # bge cr7, 0x1d8
+      - [ be32, 0x00000000, 0x409C0124 ] # bge cr7, 0x1d4
       - [ be32, 0x00000000, 0xC08C3D08 ] # lfs f4, 0x3d08(r12)
       - [ be32, 0x00000000, 0xEC84E82A ] # fadds f4, f4, f29 // the time since the last move
       - [ be32, 0x00000000, 0xD08C3D08 ] # stfs f4, 0x3d08(r12)
@@ -1703,7 +1675,7 @@ PPU-d764d35ca136442f72228ab715a629f26994e641:
       - [ be32, 0x00000000, 0xD0AC3D0C ] # stfs f5, 0x3d0c(r12)
       - [ be32, 0x00000000, 0x814C3D04 ] # lwz r10, 0x3d04(r12)
       - [ be32, 0x00000000, 0x7D4A4B79 ] # or. r10, r10, r9 // held now or until this frame
-      - [ be32, 0x00000000, 0x41820030 ] # beq 0x1cc
+      - [ be32, 0x00000000, 0x4182002C ] # beq 0x1c8
       - [ be32, 0x00000000, 0x2F8B0000 ] # cmpwi cr7, r11, 0
       - [ be32, 0x00000000, 0x409E0008 ] # bne cr7, 0x1ac
       - [ be32, 0x00000000, 0x48354286 ] # ba 0x354284 // held and no 30th of a second ended: no move this frame (the end of the physics step)
@@ -1713,11 +1685,10 @@ PPU-d764d35ca136442f72228ab715a629f26994e641:
       - [ be32, 0x00000000, 0xC0E1FFF8 ] # lfs f7, -8(r1)
       - [ be32, 0x00000000, 0xECE72024 ] # fdivs f7, f7, f4
       - [ be32, 0x00000000, 0xD0E10110 ] # stfs f7, 0x110(r1)
-      - [ be32, 0x00000000, 0x39400001 ] # li r10, 1
-      - [ be32, 0x00000000, 0x914C3D18 ] # stw r10, 0x3d18(r12)
+      - [ be32, 0x00000000, 0x93EC3D18 ] # stw r31, 0x3d18(r12)
       - [ be32, 0x00000000, 0x39400000 ] # li r10, 0
       - [ be32, 0x00000000, 0x914C3D08 ] # stw r10, 0x3d08(r12)
-      - [ be32, 0x00000000, 0x48000024 ] # b 0x1f8
+      - [ be32, 0x00000000, 0x48000024 ] # b 0x1f4
       - [ be32, 0x00000000, 0x38000000 ] # li r0, 0
       - [ be32, 0x00000000, 0x900C3D04 ] # stw r0, 0x3d04(r12)
       - [ be32, 0x00000000, 0x900C3D08 ] # stw r0, 0x3d08(r12)
