@@ -176,6 +176,10 @@ public:
 	bool ReadHeader(bool verbose = true);
 	u64 ReadData(u64 pos, u8* data, u64 size, bool verbose = true);
 
+	// The most blocks ReadWholeBlocks takes at a time (their hashes are read onto the stack)
+	static constexpr u32 max_whole_blocks = 64;
+	bool ReadWholeBlocks(u32 first_block, u32 count, u8* out, u64 length, bool verbose);
+
 	fs::stat_t get_stat() override
 	{
 		fs::stat_t stats = edata_file.get_stat();
