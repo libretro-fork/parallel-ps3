@@ -4,6 +4,14 @@ What changed in the libretro core of this fork, newest first. Changes that come 
 
 ## Unreleased
 
+- **"HLE Emulation" 1.5 for Dark Souls PTDE (EU): five more copies of whole graphics resources are done by the core.** Not yet run on a game.
+  - **Why:** asked for: keep adding to "HLE Emulation" piece by piece. After the texture copy of 1.4, the rest of the graphics code's calls to the game's memcpy were read through for copies of a whole resource made once, when the resource is made.
+  - **What changed:** five calls, one instruction each, go to the core's `GuestMemoryCopy`: a texture from a file with a 128-octet header (0x00D9F1E4), a texture filled one piece at a time (0x00D9EAD4), and three routines that take memory from the graphics allocator and fill it from the data given to them (0x00DA0BA8, 0x00DA24D4, 0x00DA42D8). What those three make (vertices, indices or something else) was not worked out.
+  - **The cost:** a call out of the game's code is dearer than a call inside it, so a small resource is made a little slower by this (around a tenth of a microsecond, by reckoning, not measured) and a big one a good deal faster. They were chosen because each runs once per resource, not every frame; that was read from their shape (each takes new memory first), not seen in a run.
+  - **Not taken:** the copy of a texture's last 15 octets or fewer, the string routines' copies, and four routines whose use was not clear (0x00D95700 and its three neighbours).
+  - **Looked at and left:** the game's memcpy as a whole (a test of the size in front of the big copies would have to live in a patch cave, which the core runs one instruction at a time, and that would slow every copy of middling size), and the stream that decompresses a file as it is read (it already decompresses from its read buffer straight into the caller's memory; there is no buffer in between to take out).
+  - **Demon's Souls:** it does not carry this memcpy (the one copy of it there is a library's, with 523 callers); where its graphics code copies resources was not found.
+
 - **"HLE Emulation" 1.4 for Dark Souls PTDE (EU): a texture's data is copied by the core.** Not yet run on a game.
   - **Why:** asked for: keep adding to "HLE Emulation" piece by piece. When the game makes a texture (0x00D9D030) it copies the texture's data whole into the memory it has just taken for it, with its own memcpy, which moves eight octets at a time. Textures are the big copies of a load.
   - **What changed:** one instruction, the call at 0x00D9D14C: the core's `GuestMemoryCopy` (already there for the graphics code's big copies) in place of the game's memcpy. Same arguments, same result.

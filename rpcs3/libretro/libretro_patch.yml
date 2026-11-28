@@ -2265,10 +2265,10 @@ PPU-d764d35ca136442f72228ab715a629f26994e641:
       (Sony's EDGE zlib) and waits for it, with a set of such programs started and shut down again for every file; with this patch
       the core decompresses the pieces itself, straight from the game's buffer into the game's buffer, and no
       such programs are started at all, for a file already in memory or for one decompressed as it is read. Also big copies of memory: the game's graphics code hands every copy of 16 KB or more to a program on
-      an SPU made for that one copy and waits for it; the core copies it at once instead, and so it does the data of every texture as the texture is made. Loading and the
+      an SPU made for that one copy and waits for it; the core copies it at once instead, and so it does the data of textures and of other graphics resources as they are made. Loading and the
       draw thread are what it is for. The results are the
       same, so it can be switched on and off freely, and save states do not depend on it.
-    Patch Version: 1.4
+    Patch Version: 1.5
     Patch:
       # Decompression. edgeZlibAddInflateQueueElement (0x00EA6E90; called from the game's two decompression streams, at
       # 0x00E04744 and 0x00E061CC) puts one piece - where it is, its size, where it goes, its size there, a counter of pieces
@@ -2306,6 +2306,16 @@ PPU-d764d35ca136442f72228ab715a629f26994e641:
       # (GuestMemoryCopy takes and returns what memcpy does). The game's other copies are left alone: most are a few
       # octets, and calling out of the game's code for those would cost more than it saves
       - [ jumpf, 0x00D9D14C, "RPCS3_HLE_LIBRARY:GuestMemoryCopy" ] # Original bl 0x112d30 (memcpy)
+      # The same for the graphics code's other copies of whole resources, each made once when the resource is: a
+      # texture from a file with a 128-octet header, its data after the header (0x00D9F058); a texture filled one
+      # piece at a time (0x00D9E470; its other copy, the last 15 octets or fewer, stays the game's); and three routines
+      # that take memory from the graphics allocator and fill it from the data they were given (0x00DA087C, 0x00DA21A8,
+      # 0x00DA3FE8). A small resource gains nothing by it and pays for leaving the game's code; a big one gains far more
+      - [ jumpf, 0x00D9F1E4, "RPCS3_HLE_LIBRARY:GuestMemoryCopy" ] # Original bl 0x112d30 (memcpy)
+      - [ jumpf, 0x00D9EAD4, "RPCS3_HLE_LIBRARY:GuestMemoryCopy" ] # Original bl 0x112d30 (memcpy)
+      - [ jumpf, 0x00DA0BA8, "RPCS3_HLE_LIBRARY:GuestMemoryCopy" ] # Original bl 0x112d30 (memcpy)
+      - [ jumpf, 0x00DA24D4, "RPCS3_HLE_LIBRARY:GuestMemoryCopy" ] # Original bl 0x112d30 (memcpy)
+      - [ jumpf, 0x00DA42D8, "RPCS3_HLE_LIBRARY:GuestMemoryCopy" ] # Original bl 0x112d30 (memcpy)
       # A file decompressed as it is read. That stream (its reader is the other caller of the function above) keeps a
       # block of memory (0x14 of it) with a SPURS taskset, an event flag and room for the inflate tasks. The first time it
       # is opened it made the taskset, the event flag with an lv2 event queue, a queue for the pieces and the tasks; each
