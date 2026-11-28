@@ -4,6 +4,11 @@ What changed in the libretro core of this fork, newest first. Changes that come 
 
 ## Unreleased
 
+- **Dark Souls: Prepare to Die Edition (EU): characters further away update every frame (Unlock FPS).** Not yet run on a game.
+  - **Why:** each frame the game sorts the active characters by distance and updates only the nearest every frame; the next group every second frame and the rest every fifth, each time with two or five frames' worth of time. That saved CPU time on a PS3 and made characters further away move in steps: at 120 frames a second still only 24 times a second for the furthest.
+  - **What changed:** "Unlock FPS" (version 1.28) gives both groups the every-frame rate. Characters the game has switched off, and the ones in rooms that are not shown (which are not drawn either), are left as they are. More characters are now updated per frame, so busy places cost more CPU time than before.
+  - **Tests:** the patch applied to the decrypted executable; `test_game_patches` passes.
+
 - **Dark Souls: Prepare to Die Edition (EU): no frame skip with Unlock FPS.** Not yet run on a game.
   - **Why:** asked whether the game lowers its frame rate on purpose, or sleeps, in places like Blighttown. It does, in its normal modes: the game has four flip modes (30FPS, 30FPS(DS1), 30FPS(NO SKIP), 60FPS(NO SKIP)), and the two 30FPS ones with skip drop drawn frames and wait more vblanks per frame when drawing falls behind. Nothing in it is tied to an area; Blighttown is simply where drawing fell behind on a PS3.
   - **What was found:** "Unlock FPS" already sets 60FPS(NO SKIP), and the object the draw thread makes for that mode answers "draw, never skip" to every question. Its flips wait for one vblank through a semaphore the vblank handler signals; the only sleeps left are 30 microsecond waits for room in the graphics command buffer. So the frame rate with the patch follows the core's VBlank Frequency and the host's speed, nothing else.

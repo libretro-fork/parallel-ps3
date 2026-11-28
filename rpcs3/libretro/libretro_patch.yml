@@ -402,7 +402,7 @@ PPU-d764d35ca136442f72228ab715a629f26994e641:
       the game, not once a frame. Effects that made a particle every frame (smoke, sparks, embers) make them
       30 times a second, as Dark Souls Remastered's effect files do, and swaying particles change direction as
       often as at 30.
-    Patch Version: 1.27
+    Patch Version: 1.28
     Patch:
       # The frame's time: in place of the load of the constant 1/30 (0x01876870) into f31 at 0x00145A18
       - [ calloc, 0x00145A1A, 25 ] # Hook 0x00145A18 // Original lfs f31, -0x7f48(r30); returns to 0x00145A1C
@@ -2016,6 +2016,14 @@ PPU-d764d35ca136442f72228ab715a629f26994e641:
       # controller for a flip (0x00D3D5B0), a flip asked for with frame skip (r4 = 1) takes the plain controller too,
       # which waits one vblank a frame (in place of the branch to the frame-skip one)
       - [ be32, 0x00D3D618, 0x419E0018 ] # beq cr7, 0xd3d630 // Original beq cr7, 0xd3d7c4
+      # Characters further away update every frame. Each frame the world's character pass (0x0047966C) sorts the active
+      # characters by distance and gives each an update rate (0xf4 of the character): 0, every frame, for the nearest
+      # (as many as 0x1c of the manager says), 2 for the next (up to 0x20 of it) and 5 for the rest. The update loop
+      # (0x00473364) then runs a character with rate 2 or 5 only on every second or fifth frame, with that many times the
+      # frame time (0x00473CCC), so further away they moved in steps. Both rates are made 0. Characters the game has
+      # switched off (rate -1) and the ones in rooms that are not shown (-2) are left as they are
+      - [ be32, 0x00479C64, 0x3BE00000 ] # li r31, 0 // Original li r31, 5
+      - [ be32, 0x0047A3F8, 0x3BE00000 ] # li r31, 0 // Original li r31, 2
   "LOD/Texture Detail":
     Games:
       "Dark Souls: Prepare to Die Edition":
