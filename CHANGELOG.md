@@ -4,6 +4,11 @@ What changed in the libretro core of this fork, newest first. Changes that come 
 
 ## Unreleased
 
+- **Dark Souls PTDE (EU): a patch, "Six SPUs for the Job System".** Not yet run on a game; an experiment, off unless turned on.
+  - **Why:** in the scene being worked on the game's main thread waits for SPU jobs, and with the job system cut to three SPU threads the frame rate halved. The game starts SPURS on five SPUs (its setting "PS3.SPURS.MaxUsableSpu", 5 where there is none). FMOD holds two: its mixer, which waits by reading two counters in turn and never gives its SPU back, and a second task that serves it. Three are left for everything else, each at about 83 % of a host core.
+  - **What it does:** one instruction (0x00D126E4): the number of SPUs given to the job system's manager is 6. A PS3 has six for a game to use.
+  - **Not known:** whether the game's job chains and tasksets let a sixth SPU take their work (their priority tables and contention limits were not read), and whether anything in the game counts on five.
+
 - **"Accurate SPU Reservations" on "Enabled, Fast Writes": a signal to the job system from an SPU program wakes one waiting SPU thread, not all of them.** Not yet run on a game. The default setting is unchanged.
   - **Why:** the overlay's per-thread lines, Dark Souls PTDE against Demon's Souls: SPU threads with nothing to do wait at the same place in both (the SPURS kernel's wait for its reservation to be lost), at 5 to 6 % of a host core each in Demon's Souls and about 80 % in Dark Souls. They are woken by every write to the SPURS instance's first line. In Dark Souls FMOD's SPU mixer signals its workload on that line for each small request it finishes, so all of them were woken many thousands of times a second, each to find nothing and wait again.
   - **What changed** (`vm.cpp`, `SPUThread.cpp`): with the setting, a successful conditional write to that line by a program on an SPU, other than the SPURS kernel's own (which already gave notice only when a thread went idle), wakes one waiter (`vm::reservation_notifier_notify_one`). The others see the write when their bounded wait ends, 100 or 200 microseconds, or are woken by the next such write. Writes from the PPU side wake all waiters as before.
