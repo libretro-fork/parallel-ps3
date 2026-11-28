@@ -4,6 +4,11 @@ What changed in the libretro core of this fork, newest first. Changes that come 
 
 ## Unreleased
 
+- **Dark Souls: Prepare to Die Edition (EU): effect trails keep their length at high frame rates (Unlock FPS).** Not yet run on a game.
+  - **Why:** the ribbon behind sorceries, projectiles and some attacks is drawn through a history of points that is sized, when the trail starts, for its lifetime at one new point every 1/60 s at most. Most trails add a point every frame, so above 60 frames a second the history fills before the lifetime is over and the oldest points are dropped early: at 120 the trail was half as long, at 240 a quarter.
+  - **What changed:** "Unlock FPS" (version 1.29): the time between two points is at least what the trail's history has room for, just under 1/60 s when it holds the lifetime at that rate and else just under 1/30 s (the rule of the PC frame-rate mod). The trail's head still follows the effect every frame. At 30 frames a second nothing changes.
+  - **Tests:** the patch applied to the decrypted executable; `test_game_patches` passes. The code was run in a CPU emulator against the PC mod's rule for 1080 mixes of step, lifetime, points between and history size: all equal.
+
 - **Dark Souls: Prepare to Die Edition (EU): characters further away update every frame (Unlock FPS).** Not yet run on a game.
   - **Why:** each frame the game sorts the active characters by distance and updates only the nearest every frame; the next group every second frame and the rest every fifth, each time with two or five frames' worth of time. That saved CPU time on a PS3 and made characters further away move in steps: at 120 frames a second still only 24 times a second for the furthest.
   - **What changed:** "Unlock FPS" (version 1.28) gives both groups the every-frame rate. Characters the game has switched off, and the ones in rooms that are not shown (which are not drawn either), are left as they are. More characters are now updated per frame, so busy places cost more CPU time than before.
