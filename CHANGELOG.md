@@ -4,6 +4,11 @@ What changed in the libretro core of this fork, newest first. Changes that come 
 
 ## Unreleased
 
+- **Dark Souls: Prepare to Die Edition (EU): sprint stamina drain keeps the game's pace (Unlock FPS).** Not yet run on a game.
+  - **Why:** while sprinting the game adds the frame time to a timer and takes one point of stamina each time it reaches 0.1 s, then sets the timer to 0 and throws away what was over, so every point waits whole frames. With "Unlock FPS" the game steps by the real frame time, a hair more or less than 1/30 s, so at 30 frames a second a point waited a fourth frame about half of the time: about 13% less drain than the game's 10 points a second. At 120 it could wait a 13th frame, and at rates that do not divide 0.1 s it always ran slow.
+  - **What changed:** "Unlock FPS" (version 1.30) takes the interval off the timer in place of setting it to 0, so the drain is 10 points a second at any frame rate (as the PC frame-rate mod does).
+  - **Tests:** the patch applied to the decrypted executable; `test_game_patches` passes.
+
 - **Dark Souls: Prepare to Die Edition (EU): effect trails keep their length at high frame rates (Unlock FPS).** Not yet run on a game.
   - **Why:** the ribbon behind sorceries, projectiles and some attacks is drawn through a history of points that is sized, when the trail starts, for its lifetime at one new point every 1/60 s at most. Most trails add a point every frame, so above 60 frames a second the history fills before the lifetime is over and the oldest points are dropped early: at 120 the trail was half as long, at 240 a quarter.
   - **What changed:** "Unlock FPS" (version 1.29): the time between two points is at least what the trail's history has room for, just under 1/60 s when it holds the lifetime at that rate and else just under 1/30 s (the rule of the PC frame-rate mod). The trail's head still follows the effect every frame. At 30 frames a second nothing changes.

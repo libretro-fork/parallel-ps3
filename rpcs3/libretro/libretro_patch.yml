@@ -402,7 +402,7 @@ PPU-d764d35ca136442f72228ab715a629f26994e641:
       the game, not once a frame. Effects that made a particle every frame (smoke, sparks, embers) make them
       30 times a second, as Dark Souls Remastered's effect files do, and swaying particles change direction as
       often as at 30.
-    Patch Version: 1.29
+    Patch Version: 1.30
     Patch:
       # The frame's time: in place of the load of the constant 1/30 (0x01876870) into f31 at 0x00145A18
       - [ calloc, 0x00145A1A, 25 ] # Hook 0x00145A18 // Original lfs f31, -0x7f48(r30); returns to 0x00145A1C
@@ -2103,6 +2103,18 @@ PPU-d764d35ca136442f72228ab715a629f26994e641:
       - [ be32, 0x00000000, 0x618CB4E8 ] # ori r12, r12, 0xb4e8
       - [ be32, 0x00000000, 0x9181FFF8 ] # stw r12, -8(r1)
       - [ be32, 0x00000000, 0xC1A1FFF8 ] # lfs f13, -8(r1)
+      # Sprint stamina. While the character spends stamina its update (0x00415680) adds the frame time to a timer (0x168
+      # of the character); when that reaches the interval (0.1 s, the number at 0x019F5208) one point of stamina is taken
+      # and the timer is set to 0, throwing away what was over. So every point waits whole frames: with the real frame
+      # time, a hair more or less than 1/30 s, a fourth frame about half of the time at 30 frames a second (about 13%
+      # less drain than the game's 10 points a second), and a 13th frame at 120. The interval is now taken off the timer
+      # in place of the 0, which makes it 10 points a second at any frame rate (as the PC frame-rate mod does)
+      - [ calloc, 0x00415E9A, 5 ] # Hook 0x00415E98 // Original stw r0, 0x168(r29) (r0 = 0); returns to 0x00415E9C
+      - [ be32, 0x00000000, 0x813E8570 ] # lwz r9, -0x7a90(r30) // the interval
+      - [ be32, 0x00000000, 0xC1BD0168 ] # lfs f13, 0x168(r29)
+      - [ be32, 0x00000000, 0xC0090000 ] # lfs f0, 0(r9)
+      - [ be32, 0x00000000, 0xEDAD0028 ] # fsubs f13, f13, f0
+      - [ be32, 0x00000000, 0xD1BD0168 ] # stfs f13, 0x168(r29)
   "LOD/Texture Detail":
     Games:
       "Dark Souls: Prepare to Die Edition":
