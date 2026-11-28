@@ -630,7 +630,16 @@ namespace vk
 			ui.status_flags.clear(rsx::overlays::status_bits::invalidate_image_cache);
 		}
 
-		for (auto& command : ui.get_compiled().draw_commands)
+		// Drawn from what the overlay keeps where it keeps it, else from a copy made now
+		const rsx::overlays::compiled_resource* const kept = ui.get_compiled_kept();
+		rsx::overlays::compiled_resource made;
+
+		if (!kept)
+		{
+			made = ui.get_compiled();
+		}
+
+		for (auto& command : (kept ? *kept : made).draw_commands)
 		{
 			num_drawable_elements = static_cast<u32>(command.verts.size());
 

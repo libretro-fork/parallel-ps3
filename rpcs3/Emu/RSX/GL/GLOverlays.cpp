@@ -454,7 +454,16 @@ namespace gl
 			ui.status_flags.clear(rsx::overlays::status_bits::invalidate_image_cache);
 		}
 
-		for (auto& cmd : ui.get_compiled().draw_commands)
+		// Drawn from what the overlay keeps where it keeps it, else from a copy made now
+		const rsx::overlays::compiled_resource* const kept = ui.get_compiled_kept();
+		rsx::overlays::compiled_resource made;
+
+		if (!kept)
+		{
+			made = ui.get_compiled();
+		}
+
+		for (auto& cmd : (kept ? *kept : made).draw_commands)
 		{
 			set_primitive_type(cmd.config.primitives);
 			upload_vertex_data(cmd.verts.data(), ::size32(cmd.verts));

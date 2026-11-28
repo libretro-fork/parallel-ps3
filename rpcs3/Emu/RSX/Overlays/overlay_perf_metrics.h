@@ -123,6 +123,16 @@ namespace rsx
 			void update(u64 timestamp_us) override;
 
 			compiled_resource get_compiled() override;
+			const compiled_resource* get_compiled_kept() override;
+
+		private:
+			// The text and its titles put together, made again only when one of them changed: it was put
+			// together, with the memory for it taken and given back, on every frame
+			compiled_resource m_kept;
+			compiled_resource m_kept_nothing;
+			bool m_kept_made = false;
+
+		public:
 		};
 
 		void reset_performance_overlay();

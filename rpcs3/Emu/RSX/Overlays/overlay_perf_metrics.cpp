@@ -738,6 +738,29 @@ namespace rsx
 			}
 		}
 
+		const compiled_resource* perf_metrics_overlay::get_compiled_kept()
+		{
+			if (!retro_atomic_load_acquire_int(&visible))
+			{
+				return &m_kept_nothing;
+			}
+
+			if (m_framerate_graph_enabled || m_frametime_graph_enabled)
+			{
+				// The graphs change with every frame
+				return nullptr;
+			}
+
+			if (!m_kept_made || !m_body.is_compiled() || !m_titles.is_compiled())
+			{
+				m_kept = m_body.get_compiled();
+				m_kept.add(m_titles.get_compiled());
+				m_kept_made = true;
+			}
+
+			return &m_kept;
+		}
+
 		compiled_resource perf_metrics_overlay::get_compiled()
 		{
 			if (!retro_atomic_load_acquire_int(&visible))

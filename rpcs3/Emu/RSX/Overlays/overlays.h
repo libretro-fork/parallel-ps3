@@ -67,6 +67,10 @@ namespace rsx
 			virtual void update(u64 /*timestamp_us*/) {}
 			virtual compiled_resource get_compiled() = 0;
 
+			// What get_compiled() would return, kept by an overlay whose picture does not change every frame:
+			// the renderer draws from it and no copy is made. NULL (most overlays): get_compiled() is asked
+			virtual const compiled_resource* get_compiled_kept() { return nullptr; }
+
 			// The renderer, before update: what other threads handed over
 			virtual void take_input() {}
 
