@@ -4,6 +4,12 @@ What changed in the libretro core of this fork, newest first. Changes that come 
 
 ## Unreleased
 
+- **Dark Souls: Prepare to Die Edition (EU): the glare trial setting is taken out again; the game's data files were read.** Not yet run on a game.
+  - **Why:** the game's own archive (dvdbnd) was provided. Its post-process shaders are the set of Microsoft's HDR lighting sample: DownScale4x4, BrightPassFilter, GaussBlur5x5, DownScale2x2, Bloom, Star and the luminance ones, beside the game's depth of field, light shafts and FXAA. Their sample offsets and weights are not in the shaders: each has a list of places the game writes them to before drawing (26 in GaussBlur5x5: 13 offsets, 13 weights), and the game works them out from the size of the picture being read, one step a pixel (0x00602B40). So on bigger glare pictures the blur covers the same number of pixels and the glow gets narrower by that much: the "Glare Buffers" trial of the patch before could only do that.
+  - **What changed:** "Graphics Detail" (version 1.5) no longer has "Glare Buffers". The glare is as the game makes it.
+  - **Also checked with the archive:** the rule that thins out the effects at high frame rates (0679, which changes the time between particles as an effect file loads) was run over all 3849 effect files of the PS3 game: they have the header and tables the rule expects, and it changes 3530 emitters in 1501 files, nearly all from 1/60 s and some from 0, and nothing else.
+  - **Tests:** the patch applied to the decrypted executable; `test_game_patches` passes.
+
 - **Dark Souls: Prepare to Die Edition (EU): Unlock FPS code no longer shares a temporary between threads.** Not yet run on a game; whether this is the cause of the reported crashes is not known.
   - **Why:** reported that since a few patches the game crashes at random after a while ("The PS3 application has likely crashed"). No crash line was in the report, so the cause is not known. Reading the patches of 0682 to 0689 again turned up one thing that can go wrong by chance: the code added to the character physics, the status effects and the interval effects made its numbers (0.3, 1/30 and so on) by way of one word of memory that the once-a-frame code uses too. If the game runs any two of these on different threads at the same moment, one can pick up the other's number, and a wrong number in the physics can end in a crash.
   - **What changed:** "Unlock FPS" (version 1.31): those pieces of code make their numbers on their own thread's stack. Only the once-a-frame code still uses the shared word.
