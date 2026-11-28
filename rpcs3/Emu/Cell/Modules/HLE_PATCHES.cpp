@@ -308,7 +308,7 @@ namespace guest_profile
 	u32 s_count = 0;
 	u32 s_exit_addr = 0;
 
-	struct stat
+	struct site_stat
 	{
 		retro_atomic_64_t calls;
 		retro_atomic_64_t ticks;
@@ -316,7 +316,7 @@ namespace guest_profile
 	};
 
 	// [0] the game's main thread, [1] every other
-	stat s_stats[2][max_sites];
+	site_stat s_stats[2][max_sites];
 	retro_atomic_64_t s_first_tick;
 	retro_atomic_64_t s_last_tick;
 
@@ -413,7 +413,7 @@ void GuestProfileExit(ppu_thread& ppu, ppu_opcode_t, be_t<u32>*, ppu_intrp_func*
 
 	if (--t.inside[f.site] == 0)
 	{
-		stat& st = s_stats[ppu.id == 0x1000000 ? 0 : 1][f.site];
+		site_stat& st = s_stats[ppu.id == 0x1000000 ? 0 : 1][f.site];
 		const s64 took = static_cast<s64>(now - f.entered);
 		retro_atomic_fetch_add_64(&st.calls, 1);
 		retro_atomic_fetch_add_64(&st.ticks, took);
@@ -490,7 +490,7 @@ void guest_profile_report()
 	{
 		for (u32 i = 0; i < s_count; i++)
 		{
-			const stat& st = s_stats[kind][i];
+			const site_stat& st = s_stats[kind][i];
 			const s64 calls = retro_atomic_load_acquire_64(&st.calls);
 
 			if (!calls || per_ms <= 0)
