@@ -3196,6 +3196,12 @@ void retro_unload_game(void)
         // thread of the game is left to be in one
         edge_inflate_free();
 
+#ifdef LIBRETRO_GUEST_PROFILE
+        // A build made to measure: what it counted, to the log
+        extern void guest_profile_report();
+        guest_profile_report();
+#endif
+
         // The object caches' files, and what was read of them that no
         // compiler has kept
         jit_close_object_packs();
