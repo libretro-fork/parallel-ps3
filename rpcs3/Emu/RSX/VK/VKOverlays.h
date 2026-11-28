@@ -152,6 +152,11 @@ namespace vk
 		::owned_ptr_table<texture> m_temp_images;
 		rsx::overlays::primitive_type m_current_primitive_type = rsx::overlays::primitive_type::quad_list;
 
+		// A list of quads of more than one (text: a quad for each letter) is drawn as one list of triangles,
+		// six corners made from each quad's four here; it was one draw call for each quad
+		std::vector<::vertex> m_quad_triangles;
+		bool m_quads_as_triangles = false;
+
 		static constexpr u32 vertex_push_constants_size = 68;
 		static constexpr u32 fragment_push_constants_size = 60;
 

@@ -590,7 +590,7 @@ namespace vk
 
 	void ui_overlay_renderer::emit_geometry(vk::command_buffer& cmd, glsl::program* program)
 	{
-		if (m_current_primitive_type == rsx::overlays::primitive_type::quad_list)
+		if (m_current_primitive_type == rsx::overlays::primitive_type::quad_list && !m_quads_as_triangles)
 		{
 			// Emulate quads with disjointed triangle strips
 			u32 first = 0;
@@ -642,9 +642,35 @@ namespace vk
 		for (auto& command : (kept ? *kept : made).draw_commands)
 		{
 			num_drawable_elements = static_cast<u32>(command.verts.size());
-
-			upload_vertex_data(command.verts.data(), num_drawable_elements);
 			set_primitive_type(command.config.primitives);
+			m_quads_as_triangles = command.config.primitives == rsx::overlays::primitive_type::quad_list && num_drawable_elements >= 8;
+
+			if (m_quads_as_triangles)
+			{
+				// Each quad's corners come in strip order: 0 1 2, then 2 1 3
+				const u32 quads = num_drawable_elements / 4;
+				m_quad_triangles.resize(usz{quads} * 6);
+
+				for (u32 q = 0; q < quads; q++)
+				{
+					const auto* const from = &command.verts[usz{q} * 4];
+					auto* const to = &m_quad_triangles[usz{q} * 6];
+					to[0] = from[0];
+					to[1] = from[1];
+					to[2] = from[2];
+					to[3] = from[2];
+					to[4] = from[1];
+					to[5] = from[3];
+				}
+
+				num_drawable_elements = quads * 6;
+				upload_vertex_data(m_quad_triangles.data(), num_drawable_elements);
+				renderpass_config.set_primitive_type(VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST);
+			}
+			else
+			{
+				upload_vertex_data(command.verts.data(), num_drawable_elements);
+			}
 
 			m_time = command.config.get_sinus_value();
 			m_texture_type = rsx::overlays::texture_sampling_mode::texture2D;
