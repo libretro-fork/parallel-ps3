@@ -4438,7 +4438,16 @@ bool spu_thread::process_mfc_cmd()
 							if (getllar_busy_waiting_switch == umax && getllar_spin_count == 4)
 							{
 								// Hidden value to force busy waiting (100 to 1 are dynamically adjusted, 0 is not)
-								if (!g_cfg.core.spu_getllar_spin_optimization_disabled)
+								if (!g_cfg.core.spu_getllar_spin_optimization_disabled && !g_cfg.core.spu_reservation_busy_waiting_enabled)
+								{
+									// A program that reads the same reservation over and over is waiting for its data
+									// to change. It sleeps on the reservation's notifier, with a bound, below; it
+									// spins instead only where spinning was asked for ("Enable SPU Events Busy Loop").
+									// Spinning here kept every such SPU thread at a whole host core while it waited
+									getllar_evaluate_time = now;
+									getllar_busy_waiting_switch = 0;
+								}
+								else if (!g_cfg.core.spu_getllar_spin_optimization_disabled)
 								{
 									getllar_evaluate_time = now;
 									auto& history = getllar_wait_time[(addr % SPU_LS_SIZE) / 128];

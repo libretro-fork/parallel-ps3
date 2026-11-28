@@ -4,6 +4,12 @@ What changed in the libretro core of this fork, newest first. Changes that come 
 
 ## Unreleased
 
+- **An SPU program that waits by reading one reservation over and over sleeps instead of spinning, unless "Enable SPU Events Busy Loop" is on.** Not yet run on a game.
+  - **Why:** the overlay's new lines, Dark Souls, two scenes: all SPU threads together 3.69 and 3.72 host cores, the busiest at 100 %, at 87 and at 50 frames a second. The same load whatever the scene shows is not work, it is waiting. The game's SPU programs wait for work by reading a reservation (GETLLAR) in a loop; the core recognises such a loop and then either spins on the host or sleeps on the reservation's notifier with a bound of 100 microseconds, by a rule that with the setting it was given (100) chooses spinning nearly always.
+  - **What changed** (`SPUThread.cpp`): with the option off, a recognised loop always sleeps on the notifier; a write to the reservation wakes it at once and the bound catches a write that gave no notice. With the option on, and with "Disable SPU GETLLAR Spin Optimization", it is as before.
+  - **What it may cost:** work handed to a sleeping SPU thread starts when it is woken (a thread wake-up) and no longer the instant the data changes. Whether the frame rate feels that is not known; the option brings the spinning back.
+  - **What limits the frame rate in those two scenes** is none of this: the RSX thread is at 94 % of a core in both, the game's main thread at about 60 %.
+
 - **Performance overlay: the PPU, SPU and RSX figures are of the last interval, and the busiest thread of each kind is shown.** Not yet run on a game.
   - **Why:** two screenshots of Dark Souls, one at 92 frames a second and one at 50, showed the same split between PPU, SPU and RSX (19 : 66 : 14). The overlay added each interval's thread time to totals it never cleared, so the three shares were the average since the overlay came up, loading included, and did not describe the scene on screen. And shares of the whole machine cannot show what limits the frame rate: that is one thread with no time left.
   - **What changed** (`overlay_perf_metrics.cpp`): the thread time is counted per interval. At the highest detail level three lines follow, in units of one host core: all PPU threads together and the PPU thread that used the most, with its name; the same for the SPU threads; and the RSX thread. A thread near 100 % is the limit. The lines are left out where the rate of the time stamp counter is not known.

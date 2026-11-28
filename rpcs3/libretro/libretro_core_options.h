@@ -524,7 +524,7 @@ struct retro_core_option_v2_definition option_defs_us[] = {
     },
     {
         "rpcs3_spu_events_busy_loop", "Enable SPU Events Busy Loop", NULL,
-        "Lets SPU threads spin while they wait for events instead of sleeping, and keeps one waiting SPU thread spinning at all times to watch for writes (a whole CPU core). Can help a few games, costs CPU time.",
+        "Lets SPU threads spin while they wait, for events and in loops that read one reservation over and over, instead of sleeping, and keeps one waiting SPU thread spinning at all times to watch for writes. Each spinning thread takes a whole CPU core. Can help a few games.",
         NULL, "debug",
         { {"disabled", NULL}, {"enabled", NULL}, {NULL, NULL} },
         "disabled"
