@@ -2115,38 +2115,50 @@ PPU-d764d35ca136442f72228ab715a629f26994e641:
       - [ be32, 0x00000000, 0xC0090000 ] # lfs f0, 0(r9)
       - [ be32, 0x00000000, 0xEDAD0028 ] # fsubs f13, f13, f0
       - [ be32, 0x00000000, 0xD1BD0168 ] # stfs f13, 0x168(r29)
-  "LOD/Texture Detail":
+  "Graphics Detail":
     Games:
       "Dark Souls: Prepare to Die Edition":
         BLES01765: [ All ]
     Author: "LibretroAdmin"
     Notes: >-
-      "Game Default" changes nothing. The other settings do two things. Characters and objects keep the more
-      detailed versions of their model further away: the game picks one of three versions by distance from the
-      camera, and High, Very High and Highest make it pick as if things were 2, 4 and 8 times nearer. And the
-      water is drawn at the game's full resolution: the mirrored scene it reflects (a quarter of the screen's
-      width and height in the game, 256x180) and the picture of its surface (half, 512x360) both become
-      1024x720, which costs some speed where there is water. If far characters are drawn with parts missing,
-      go down a step: the most detailed version was not made to be drawn from far away.
+      Two settings; with both at "Game Default" nothing changes. "Model Detail": characters and objects keep
+      the more detailed versions of their model further away. The game picks one of three versions by distance
+      from the camera, and High, Very High and Highest make it pick as if things were 2, 4 and 8 times nearer
+      (if far characters are drawn with parts missing, go down a step: the most detailed version was not made
+      to be drawn from far away). "Reduced-Size Buffers": the game draws several things into pictures smaller
+      than the scene and stretches them over it. "Water" draws the water at the scene's size: the mirrored
+      scene it reflects (a quarter of the width and height in the game) and the picture of its surface (half).
+      "Water and Effects" also draws the effects (fire, glows, mist, fog, smoke), the copy of the scene the
+      water bends and the depth of field starts from, and the depth they are drawn against, all half size in
+      the game, at the scene's size. The glare (bloom) is left as it is: it is made by blurring quarter- and
+      eighth-size pictures on purpose, and its width would shrink with a bigger picture. All of these sizes
+      follow the core's resolution scale already; this setting is about their size next to the scene's. It
+      costs speed and video memory.
     Configurable Values:
-      "Detail":
+      "Model Detail":
         Type: long_enum
-        Value: 0x38000002
+        Value: 0x38000000
         Allowed Values:
-          "Game Default": 0x38000002
-          "High": 0x38000004
-          "Very High": 0x38000008
-          "Highest": 0x3800000C
-    Patch Version: 1.2
+          "Game Default": 0x38000000
+          "High": 0x38000001
+          "Very High": 0x38000002
+          "Highest": 0x38000003
+      "Reduced-Size Buffers":
+        Type: long_enum
+        Value: 0x38000006
+        Allowed Values:
+          "Game Default": 0x38000006
+          "Water": 0x38000004
+          "Water and Effects": 0x38000000
+    Patch Version: 1.3
     Patch:
-      # The setting is one instruction, li r0, N, used at each place below. The low two bits of N are the shift the water's
-      # targets are made with (2 the game's, 0 full size); the rest is how many times the models' distance is halved
-      # The model's LOD pick (0x001DDFF0: the distance in f1 against the area's LOD_BANK row; returns level 0, 1 or 2): the
-      # distance it is given is halved that many times first. (Version 1.1 returned level 0 always, and far characters were
-      # drawn with parts missing.)
+      # Each setting is one instruction, li r0, N, used at each place below.
+      # "Model Detail": N is how many times the models' distance is halved. The model's LOD pick (0x001DDFF0: the distance
+      # in f1 against the area's LOD_BANK row; returns level 0, 1 or 2) is given the distance halved that many times.
+      # (Version 1.1 returned level 0 always, and far characters were drawn with parts missing.)
       - [ calloc, 0x001DDFF2, 10 ] # Hook 0x001DDFF0 // Original stdu r1, -0xb0(r1) (the cave's last instruction); returns to 0x001DDFF4
-      - [ be32, 0x00000000, "Detail" ] # li r0, N
-      - [ be32, 0x00000000, 0x7C001671 ] # srawi. r0, r0, 2
+      - [ be32, 0x00000000, "Model Detail" ] # li r0, N
+      - [ be32, 0x00000000, 0x7C000379 ] # or. r0, r0, r0
       - [ be32, 0x00000000, 0x4182001C ] # beq 0x24
       - [ be32, 0x00000000, 0x3D803F00 ] # lis r12, 0x3f00 // 0.5, by way of the stack's red zone
       - [ be32, 0x00000000, 0x9181FFF8 ] # stw r12, -8(r1)
@@ -2155,35 +2167,70 @@ PPU-d764d35ca136442f72228ab715a629f26994e641:
       - [ be32, 0x00000000, 0xEC210032 ] # fmuls f1, f1, f0
       - [ be32, 0x00000000, 0x4200FFFC ] # bdnz 0x1c
       - [ be32, 0x00000000, 0xF821FF51 ] # stdu r1, -0xb0(r1)
-      # The mirrored scene's depth buffer, as the game makes its render targets: the screen's size shifted right by 2. The shift is by N now
-      - [ be32, 0x0022A9D4, "Detail" ] # li r0, N // Original srawi r4, r4, 2
+      # "Reduced-Size Buffers": the low two bits of N are the shift the water's mirror targets are made with (2 the game's,
+      # 0 the scene's size), bit 2 the shift of the half-size targets of the effects (1 the game's, 0 the scene's size).
+      # The game makes all its render targets in one function (0x00229E20) from the scene's size (1024x720), shifted right.
+      # The mirrored scene's depth buffer (0x120 of the targets): the scene's size shifted right by 2 in the game
+      - [ be32, 0x0022A9D4, "Reduced-Size Buffers" ] # li r0, N // Original srawi r4, r4, 2
       - [ be32, 0x0022A9D8, 0x70000003 ] # andi. r0, r0, 3 // Original addze r4, r4
       - [ be32, 0x0022A9DC, 0x7C840630 ] # sraw r4, r4, r0 // Original srawi r5, r5, 2
       - [ be32, 0x0022A9E0, 0x7CA50630 ] # sraw r5, r5, r0 // Original addze r5, r5
-      # The mirrored scene's colour target (the first of the three quarter-size ones; the mirror pass at 0x003755BC draws into it and the water reads it at 0x0036D7D0)
-      - [ be32, 0x0022AA64, "Detail" ] # li r0, N // Original srawi r4, r4, 2
+      # The mirrored scene's colour target (0x108, the first of the three quarter-size ones; the mirror pass at 0x003755BC draws into it and the water reads it at 0x0036D7D0)
+      - [ be32, 0x0022AA64, "Reduced-Size Buffers" ] # li r0, N // Original srawi r4, r4, 2
       - [ be32, 0x0022AA68, 0x70000003 ] # andi. r0, r0, 3 // Original addze r4, r4
       - [ be32, 0x0022AA6C, 0x7C840630 ] # sraw r4, r4, r0 // Original srawi r5, r5, 2
       - [ be32, 0x0022AA70, 0x7CA50630 ] # sraw r5, r5, r0 // Original addze r5, r5
       # The water surface's target: its size (512x360, at 0x019F3EFC) is copied as the game starts to the two words its
-      # target is made from (0x00378734) and its shader is told (0x0036D30C). With "Highest" both are doubled
-      - [ calloc, 0x00319F1A, 8 ] # Hook 0x00319F18 // Original lwz r10, 0(r7); returns to 0x00319F1C
-      - [ be32, 0x00000000, "Detail" ] # li r0, N
+      # target is made from (0x00378734) and its shader is told (0x0036D30C). With "Water" and up both are doubled
+      - [ calloc, 0x00319F1A, 9 ] # Hook 0x00319F18 // Original lwz r10, 0(r7); returns to 0x00319F1C
+      - [ be32, 0x00000000, "Reduced-Size Buffers" ] # li r0, N
+      - [ be32, 0x00000000, 0x540007BE ] # rlwinm r0, r0, 0, 30, 31
       - [ be32, 0x00000000, 0x81470000 ] # lwz r10, 0(r7) // the height
       - [ be32, 0x00000000, 0x81080000 ] # lwz r8, 0(r8) // the width again (r0 had it)
       - [ be32, 0x00000000, 0x2F800002 ] # cmpwi cr7, r0, 2
-      - [ be32, 0x00000000, 0x419E000C ] # beq cr7, 0x1c
+      - [ be32, 0x00000000, 0x419E000C ] # beq cr7, 0x20
       - [ be32, 0x00000000, 0x5508083C ] # slwi r8, r8, 1
       - [ be32, 0x00000000, 0x554A083C ] # slwi r10, r10, 1
       - [ be32, 0x00000000, 0x7D004378 ] # mr r0, r8
       # The water surface's pass (0x00373F3C) draws over the half-size depth buffer the effects use (0x100 of the targets) and
-      # clears it first. A full-size picture needs a full-size depth: with "Highest" it takes the mirrored scene's (0x120), full-size too now
-      - [ calloc, 0x00373F8E, 5 ] # Hook 0x00373F8C // Original lwz r26, 0x100(r11); returns to 0x00373F90
-      - [ be32, 0x00000000, "Detail" ] # li r0, N
+      # clears it first. A full-size picture needs a full-size depth: with "Water" and up it takes the mirrored scene's (0x120), full-size too then
+      - [ calloc, 0x00373F8E, 6 ] # Hook 0x00373F8C // Original lwz r26, 0x100(r11); returns to 0x00373F90
+      - [ be32, 0x00000000, "Reduced-Size Buffers" ] # li r0, N
+      - [ be32, 0x00000000, 0x540007BE ] # rlwinm r0, r0, 0, 30, 31
       - [ be32, 0x00000000, 0x834B0100 ] # lwz r26, 0x100(r11)
       - [ be32, 0x00000000, 0x2F800002 ] # cmpwi cr7, r0, 2
-      - [ be32, 0x00000000, 0x419E0008 ] # beq cr7, 0x14
+      - [ be32, 0x00000000, 0x419E0008 ] # beq cr7, 0x18
       - [ be32, 0x00000000, 0x834B0120 ] # lwz r26, 0x120(r11)
+      # The effects' targets, made at the scene's size shifted right by 1 in the game; the shift is bit 2 of N now. Three of
+      # the four half-size colour targets are drawn against the half-size depth buffer and take its size with it; the
+      # passes name their targets and set no sizes of their own. The fourth (0xd8, the depth of field's own) and the
+      # quarter- and eighth-size ones the glare is blurred in keep their sizes.
+      # 0xdc: drawn by the pass at 0x00376F8C, read at 0x00377CA0
+      - [ be32, 0x0022A790, "Reduced-Size Buffers" ] # li r0, N // Original srawi r4, r4, 1
+      - [ be32, 0x0022A794, 0x5400F7FE ] # rlwinm r0, r0, 30, 31, 31 // Original addze r4, r4
+      - [ be32, 0x0022A798, 0x7C840630 ] # sraw r4, r4, r0 // Original srawi r5, r5, 1
+      - [ be32, 0x0022A79C, 0x7CA50630 ] # sraw r5, r5, r0 // Original addze r5, r5
+      # 0xe0: the copy of the scene (0x00374E84) the water bends (0x0036CECC) and the depth of field starts from (0x0061A0F4, 0x0061F2D8)
+      - [ be32, 0x0022A7E8, "Reduced-Size Buffers" ] # li r0, N // Original srawi r4, r4, 1
+      - [ be32, 0x0022A7EC, 0x5400F7FE ] # rlwinm r0, r0, 30, 31, 31 // Original addze r4, r4
+      - [ be32, 0x0022A7F0, 0x7C840630 ] # sraw r4, r4, r0 // Original srawi r5, r5, 1
+      - [ be32, 0x0022A7F4, 0x7CA50630 ] # sraw r5, r5, r0 // Original addze r5, r5
+      # 0xe4: the effects (the pass at 0x00374680; put over the scene at 0x00609290, 0x0060B5D8, 0x0060C790 and 0x0060E7D8)
+      - [ be32, 0x0022A840, "Reduced-Size Buffers" ] # li r0, N // Original srawi r4, r4, 1
+      - [ be32, 0x0022A844, 0x5400F7FE ] # rlwinm r0, r0, 30, 31, 31 // Original addze r4, r4
+      - [ be32, 0x0022A848, 0x7C840630 ] # sraw r4, r4, r0 // Original srawi r5, r5, 1
+      - [ be32, 0x0022A84C, 0x7CA50630 ] # sraw r5, r5, r0 // Original addze r5, r5
+      # 0x100: the depth buffer those three are drawn against
+      - [ be32, 0x0022A924, "Reduced-Size Buffers" ] # li r0, N // Original srawi r4, r4, 1
+      - [ be32, 0x0022A928, 0x5400F7FE ] # rlwinm r0, r0, 30, 31, 31 // Original addze r4, r4
+      - [ be32, 0x0022A92C, 0x7C840630 ] # sraw r4, r4, r0 // Original srawi r5, r5, 1
+      - [ be32, 0x0022A930, 0x7CA50630 ] # sraw r5, r5, r0 // Original addze r5, r5
+      # 0x104: that depth buffer as a texture
+      - [ be32, 0x0022A994, "Reduced-Size Buffers" ] # li r0, N // Original srawi r5, r5, 1
+      - [ be32, 0x0022A998, 0x5400F7FE ] # rlwinm r0, r0, 30, 31, 31 // Original addze r5, r5
+      - [ be32, 0x0022A99C, 0x7CA50630 ] # sraw r5, r5, r0 // Original lwz r4, 0x100(r28)
+      - [ be32, 0x0022A9A0, 0x809C0100 ] # lwz r4, 0x100(r28) // Original srawi r6, r6, 1
+      - [ be32, 0x0022A9A4, 0x7CC60630 ] # sraw r6, r6, r0 // Original addze r6, r6
   "Skip Intro Logos":
     Games:
       "Dark Souls: Prepare to Die Edition":
