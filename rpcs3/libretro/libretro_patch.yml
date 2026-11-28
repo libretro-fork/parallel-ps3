@@ -2130,10 +2130,11 @@ PPU-d764d35ca136442f72228ab715a629f26994e641:
       scene it reflects (a quarter of the width and height in the game) and the picture of its surface (half).
       "Water and Effects" also draws the effects (fire, glows, mist, fog, smoke), the copy of the scene the
       water bends and the depth of field starts from, and the depth they are drawn against, all half size in
-      the game, at the scene's size. The glare (bloom) is left as it is: it is made by blurring quarter- and
-      eighth-size pictures on purpose, and its width would shrink with a bigger picture. All of these sizes
-      follow the core's resolution scale already; this setting is about their size next to the scene's. It
-      costs speed and video memory.
+      the game, at the scene's size. The glare (bloom) is made by blurring quarter- and
+      eighth-size pictures on purpose. "Glare Buffers" (a trial) makes those pictures twice or four times as
+      big: the glow is drawn finer, but its blur is a fixed number of their pixels wide, so it may come out
+      narrower than the game's. All of these sizes follow the core's resolution scale already; these settings
+      are about their size next to the scene's. They cost speed and video memory.
     Configurable Values:
       "Model Detail":
         Type: long_enum
@@ -2150,7 +2151,14 @@ PPU-d764d35ca136442f72228ab715a629f26994e641:
           "Game Default": 0x38000006
           "Water": 0x38000004
           "Water and Effects": 0x38000000
-    Patch Version: 1.3
+      "Glare Buffers":
+        Type: long_enum
+        Value: 0x38000002
+        Allowed Values:
+          "Game Default": 0x38000002
+          "Double": 0x38000001
+          "Quadruple": 0x38000000
+    Patch Version: 1.4
     Patch:
       # Each setting is one instruction, li r0, N, used at each place below.
       # "Model Detail": N is how many times the models' distance is halved. The model's LOD pick (0x001DDFF0: the distance
@@ -2231,6 +2239,29 @@ PPU-d764d35ca136442f72228ab715a629f26994e641:
       - [ be32, 0x0022A99C, 0x7CA50630 ] # sraw r5, r5, r0 // Original lwz r4, 0x100(r28)
       - [ be32, 0x0022A9A0, 0x809C0100 ] # lwz r4, 0x100(r28) // Original srawi r6, r6, 1
       - [ be32, 0x0022A9A4, 0x7CC60630 ] # sraw r6, r6, r0 // Original addze r6, r6
+      # "Glare Buffers": N is the shift the glare's two quarter-size targets are made with (2 the game's), and one more is
+      # that of its two eighth-size ones. The glare (0x0061B4B0) takes the bright parts of a quarter-size copy of the
+      # scene into 0x10c, blurs that, copies it down to an eighth (0x12c) and blurs it three times between 0x128 and
+      # 0x12c; the two are then added to the scene (0x0061EA54). The copy of the scene it starts from is in the water's
+      # mirror target (0x108), which "Reduced-Size Buffers" makes bigger.
+      # 0x10c and 0x110, the quarter-size ones
+      - [ be32, 0x0022AAF4, "Glare Buffers" ] # li r0, N // Original srawi r4, r4, 2
+      - [ be32, 0x0022AAF8, 0x7C840630 ] # sraw r4, r4, r0 // Original addze r4, r4
+      - [ be32, 0x0022AAFC, 0x7CA50630 ] # sraw r5, r5, r0 // Original srawi r5, r5, 2
+      - [ be32, 0x0022AB00, 0x60000000 ] # nop // Original addze r5, r5
+      - [ be32, 0x0022AB4C, "Glare Buffers" ] # li r0, N // Original srawi r4, r4, 2
+      - [ be32, 0x0022AB50, 0x7C840630 ] # sraw r4, r4, r0 // Original addze r4, r4
+      - [ be32, 0x0022AB54, 0x7CA50630 ] # sraw r5, r5, r0 // Original srawi r5, r5, 2
+      - [ be32, 0x0022AB58, 0x60000000 ] # nop // Original addze r5, r5
+      # 0x128 and 0x12c, the eighth-size ones
+      - [ be32, 0x0022ABA4, "Glare Buffers" ] # li r0, N // Original srawi r4, r4, 3
+      - [ be32, 0x0022ABA8, 0x30000001 ] # addic r0, r0, 1 // Original addze r4, r4
+      - [ be32, 0x0022ABAC, 0x7C840630 ] # sraw r4, r4, r0 // Original srawi r5, r5, 3
+      - [ be32, 0x0022ABB0, 0x7CA50630 ] # sraw r5, r5, r0 // Original addze r5, r5
+      - [ be32, 0x0022AC34, "Glare Buffers" ] # li r0, N // Original srawi r4, r4, 3
+      - [ be32, 0x0022AC38, 0x30000001 ] # addic r0, r0, 1 // Original addze r4, r4
+      - [ be32, 0x0022AC3C, 0x7C840630 ] # sraw r4, r4, r0 // Original srawi r5, r5, 3
+      - [ be32, 0x0022AC40, 0x7CA50630 ] # sraw r5, r5, r0 // Original addze r5, r5
   "Skip Intro Logos":
     Games:
       "Dark Souls: Prepare to Die Edition":
