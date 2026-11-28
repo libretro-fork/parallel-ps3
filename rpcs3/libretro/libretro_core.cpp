@@ -64,6 +64,7 @@
 #include "Emu/RSX/Null/NullGSRender.h"
 #include "Emu/IdManager.h"
 #include "Emu/Cell/PPUThread.h"
+#include "Emu/Cell/SPUThread.h"
 #include "Emu/savestate_utils.hpp"
 #include "Emu/VFS.h"
 #include "Emu/emu_callbacks.h"
@@ -3501,17 +3502,35 @@ static bool make_state()
             // threads are inside right now (a state is refused while any call
             // that holds the savestate guard is in flight - a game save, most
             // often), named here because RPCS3's message on screen says only
-            // "game saving is in progress" for all of them
-            std::string calls;
+            // "game saving is in progress" for all of them.
+            // And where each thread is: asking for a state is the one thing
+            // that can still be done with a game that has locked up, and its
+            // threads' places and call stacks are what tells why. A line a
+            // thread, so that none is cut off
+            log_cb(RETRO_LOG_WARN, "RPCS3: the game cannot be saved right now (savestate guard count %d). Threads:\n",
+                static_cast<int>(retro_atomic_load_acquire_int(&g_fxo->get<hle_locks_t>().lock_val)));
             idm::select<named_thread<ppu_thread>>([&](u32 id, named_thread<ppu_thread>& ppu)
             {
                 const char* const now = ppu.current_function;
                 const char* const last = ppu.last_function;
-                if (now || last)
-                    fmt::append(calls, " [0x%x: %s%s%s]", id, now ? "in " : "last ", now ? now : last, "");
+                std::string line;
+                fmt::append(line, "[0x%x %s] %s at 0x%x, lr 0x%x, %s %s, stack:", id, *ppu.ppu_tname.load(),
+                    (ppu.state & cpu_flag::wait) ? "waiting" : "running", ppu.cia, static_cast<u32>(ppu.lr),
+                    now ? "in" : "last", now ? now : last ? last : "-");
+                int frames = 0;
+                for (const auto& frame : ppu.dump_callstack_list())
+                {
+                    if (frames++ == 16)
+                        break;
+                    fmt::append(line, " 0x%x", frame.first);
+                }
+                log_cb(RETRO_LOG_WARN, "RPCS3:  %s\n", line.c_str());
             });
-            log_cb(RETRO_LOG_WARN, "RPCS3: the game cannot be saved right now (savestate guard count %d). Threads:%s\n",
-                static_cast<int>(retro_atomic_load_acquire_int(&g_fxo->get<hle_locks_t>().lock_val)), calls.c_str());
+            idm::select<named_thread<spu_thread>>([&](u32 id, named_thread<spu_thread>& spu)
+            {
+                log_cb(RETRO_LOG_WARN, "RPCS3:  [SPU 0x%x %s] %s at 0x%x\n", id, spu.get_name().c_str(),
+                    (spu.state & cpu_flag::wait) ? "waiting" : "running", static_cast<unsigned>(spu.pc));
+            });
         }
         return false;
     }
