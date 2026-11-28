@@ -3606,7 +3606,17 @@ bool spu_thread::do_putllc(const spu_mfc_cmd& args)
 	{
 		if (raddr)
 		{
-			if (raddr != spurs_addr || pc != 0x11e4)
+			if (raddr == spurs_addr && pc != 0x11e4 && g_cfg.core.spu_reservation_cas_writes)
+			{
+				// A write to the SPURS instance's first line by a program on an SPU (not by the SPURS kernel
+				// itself, below): a signal to a workload, or work made ready. Every SPU thread with nothing to
+				// do waits on this line, and waking all of them for each such write has all but one find
+				// nothing and wait again - in Dark Souls, where the sound mixer signals without end, they spent
+				// four fifths of a host core each doing that. One is woken; the rest see the write when their
+				// bounded wait ends (100 or 200 microseconds), or are woken by the next write
+				vm::reservation_notifier_notify_one(addr, rtime);
+			}
+			else if (raddr != spurs_addr || pc != 0x11e4)
 			{
 				vm::reservation_notifier_notify(addr, rtime);
 			}

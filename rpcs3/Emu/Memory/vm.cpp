@@ -586,6 +586,32 @@ namespace vm
 		return nullptr;
 	}
 
+	void reservation_notifier_notify_one(u32 raddr, u64 rtime)
+	{
+		const auto waiter = reservation_notifier(raddr, rtime);
+
+		if (!(reservation_waiter_load(waiter) >> 32))
+		{
+			// Nobody waits
+			return;
+		}
+
+		// The flag is made even as for a notification of all, so that a waiter that looks at it goes on; there
+		// may be waiters left asleep when it is even already, and one of them is still woken
+		reservation_waiter_op(waiter, [](u32& wait_flag, u32&)
+		{
+			if (wait_flag % 2 == 1)
+			{
+				wait_flag++;
+				return true;
+			}
+
+			return false;
+		});
+
+		retro_waitaddr_notify_one(reservation_waiter_flag(waiter));
+	}
+
 	u64 reservation_lock_internal(u32 addr, reservation_t* res)
 	{
 		for (u64 i = 0;; i++)

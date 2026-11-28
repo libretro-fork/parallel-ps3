@@ -244,6 +244,11 @@ namespace vm
 	// flag to wake later (reservation_notifier_wake), if there were waiters
 	const void* reservation_notifier_notify(u32 raddr, u64 rtime, bool postpone = false);
 
+	// As reservation_notifier_notify, but one waiter is woken, not all of them: for a write that hands one
+	// piece of work to whichever of several threads waiting on the reservation takes it. The others see the
+	// write when their own bounded wait ends
+	void reservation_notifier_notify_one(u32 raddr, u64 rtime);
+
 	u64 reservation_lock_internal(u32, reservation_t*);
 
 	void reservation_shared_lock_internal(reservation_t*);
