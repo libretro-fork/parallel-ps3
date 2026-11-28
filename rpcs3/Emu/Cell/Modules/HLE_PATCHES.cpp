@@ -86,12 +86,14 @@ void WaitForSPUsToEmptySNRs(ppu_thread& ppu, u32 spu_id, u32 snr_mask)
 // the segment is decoded at once, from the game's buffer into the game's
 // buffer (edge_inflate.c), and the counter and the flag are left as the task
 // would leave them; the task is never given the segment. The arguments are
-// that function's: its ninth, on the stack, is 1 for a stored segment
+// that function's: its ninth, on the stack, is 1 for a deflated segment and 0
+// for a stored one (the game passes bit 0 of the segment's flags in the
+// file's table, where its files have 1 for every deflated segment)
 s32 EdgeZlibInflateElement(ppu_thread& ppu, u32 /*queue*/, u32 in, u32 in_size, u32 out, u32 out_size, u32 counter, u32 event_flag, u16 bits)
 {
 	const u32 how = vm::read32(static_cast<u32>(ppu.gpr[1]) + 0x74);
 	const u32 counter_addr = counter & ~3u;
-	const bool stored = ((counter | how) & 1) != 0;
+	const bool stored = ((counter | how) & 1) == 0;
 
 	// A segment whose buffers are not the game's to read and write is left
 	// alone, as a task that faulted on it would leave it; the game is told
@@ -162,8 +164,91 @@ s32 EdgeZlibInflateElement(ppu_thread& ppu, u32 /*queue*/, u32 in, u32 in_size, 
 	return CELL_OK;
 }
 
+// The routine that decompresses a whole file held in memory with EDGE zlib
+// (FromSoftware's Dantelion engine: Demon's Souls, Dark Souls), done on the
+// calling thread: a game's entry in the patch file puts this at that
+// routine's start (jumpf) and a return after it. The game's routine checks
+// the file's table of segments ("EgdT": at 0x10 the size of a decoded segment,
+// 64 KiB at most; the count at 0x1c and segments from 0x24 in version 0x10100,
+// at 0x18 and from 0x20 otherwise; a segment is its offset in 8 octets, its
+// size and whether it is deflated), makes a SPURS taskset with inflate tasks
+// and their memory, queues every segment, waits for an event flag, shuts the
+// taskset down, joins it and frees the memory; then it notes the decoded size
+// and one of its arguments in its object and returns 1, or -0x10000 for a
+// table it will not take. Here: the same checks, the segments decoded one
+// after the other from the game's buffer into the game's buffer, the same two
+// notes and the same answers - and no taskset. The arguments are the
+// routine's: its object, where to decode to, how much, the compressed data,
+// a value it only keeps, and the header in front of the table
+s32 EdgeZlibInflateFile(ppu_thread&, u32 self, u32 out, u32 out_size, u32 in, u32 kept, u32 header)
+{
+	constexpr s32 refused = -0x10000;
+
+	if (!header || !vm::check_addr(header + 8, vm::page_readable, 0x24))
+	{
+		return refused;
+	}
+
+	const u32 table = header + 8;
+
+	if (vm::read32(table) != 0x45676454u) // "EgdT"
+	{
+		return refused;
+	}
+
+	const bool newer = vm::read32(table + 4) == 0x10100u;
+	const u32 count = vm::read32(table + (newer ? 0x1c : 0x18));
+	const u32 segment_size = vm::read32(table + 0x10);
+
+	if (!count || !segment_size || segment_size > 0x10000 || (out & 0x7f))
+	{
+		return refused;
+	}
+
+	const u32 segments = table + (newer ? 0x24 : 0x20);
+
+	if (count > 0x100000 || !vm::check_addr(segments, vm::page_readable, count * 16) || !vm::check_addr(self, vm::page_writable, 0x1c))
+	{
+		return refused;
+	}
+
+	u32 done = 0;
+
+	for (u32 i = 0; i < count; i++, done += segment_size)
+	{
+		// The last segment is what is left of the decoded size
+		if (done >= out_size)
+		{
+			break;
+		}
+
+		const u32 size = std::min<u32>(segment_size, out_size - done);
+		const u32 from = in + static_cast<u32>(vm::read64(segments + i * 16));
+		const u32 from_size = vm::read32(segments + i * 16 + 8);
+		const bool stored = !(vm::read32(segments + i * 16 + 12) & 1);
+
+		// A segment outside the game's memory is left alone, as a task that
+		// faulted on it would leave it
+		if (from_size && vm::check_addr(from, vm::page_readable, from_size) && vm::check_addr(out + done, vm::page_writable, size))
+		{
+			edge_inflate_segment(vm::_ptr<const u8>(from), from_size, vm::_ptr<u8>(out + done), size, stored);
+		}
+	}
+
+	// The counter of segments still to do, which the tasks bring to 0
+	if (const u32 counter = vm::read32(self + 0xc); counter && vm::check_addr(counter, vm::page_writable, 4))
+	{
+		vm::write32(counter, 0);
+	}
+
+	vm::write32(self + 0x18, kept);
+	vm::write32(self + 0x14, out_size);
+	return 1;
+}
+
 DECLARE(ppu_module_manager::hle_patches)("RPCS3_HLE_LIBRARY", []()
 {
 	REG_FUNC(RPCS3_HLE_LIBRARY, WaitForSPUsToEmptySNRs);
 	REG_FUNC(RPCS3_HLE_LIBRARY, EdgeZlibInflateElement);
+	REG_FUNC(RPCS3_HLE_LIBRARY, EdgeZlibInflateFile);
 });

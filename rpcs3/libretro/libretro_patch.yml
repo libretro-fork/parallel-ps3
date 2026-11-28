@@ -371,10 +371,11 @@ PPU-83681f6110d33442329073b72b8dc88a2f677172:
       Work the game hands to the PS3's processors is done by the core itself where the core knows exactly what
       that work is, in place of running the game's own code for it. So far: decompression. Every compressed file
       the game loads is cut into pieces of 64 KB, and the game gives each piece to a program on the SPUs
-      (Sony's EDGE zlib) and waits for it; with this patch each piece is decompressed at once by the core,
-      straight from the game's buffer into the game's buffer. Loading is what it is for. The results are the
+      (Sony's EDGE zlib) and waits for it, with a set of such programs started and shut down again for every file; with this patch
+      the core decompresses the pieces itself, straight from the game's buffer into the game's buffer, and no
+      such programs are started for a file that is already in memory. Loading is what it is for. The results are the
       same, so it can be switched on and off freely, and save states do not depend on it.
-    Patch Version: 1.0
+    Patch Version: 1.1
     Patch:
       # Decompression. edgeZlibAddInflateQueueElement (0x00C98E88; called from the game's two decompression streams, at
       # 0x00BD5C28 and 0x00BD8630) puts one piece - where it is, its size, where it goes, its size there, a counter of pieces
@@ -386,6 +387,14 @@ PPU-83681f6110d33442329073b72b8dc88a2f677172:
       # (the same code as in Dark Souls: Prepare to Die Edition, instruction for instruction)
       - [ jumpf, 0x00C98E88, "RPCS3_HLE_LIBRARY:EdgeZlibInflateElement" ]
       - [ be32, 0x00C98E8C, 0x4E800020 ] # blr // Original mflr r0
+      # A whole file held in memory. The routine for it (0x00BD8218) checks the file's table of pieces, makes a SPURS
+      # taskset with inflate tasks and their memory, queues every piece through the function above, waits for the event
+      # flag, shuts the taskset down, joins it and frees the memory - for every file. The core's own routine is called
+      # in its place with the same arguments: the same checks and answers, the pieces decompressed one after the other,
+      # the same two values noted in the routine's object, and no taskset (the same code as in Dark Souls but for one
+      # instruction of padding)
+      - [ jumpf, 0x00BD8218, "RPCS3_HLE_LIBRARY:EdgeZlibInflateFile" ]
+      - [ be32, 0x00BD821C, 0x4E800020 ] # blr // Original cmpwi cr7, r8, 0
 
 # Dark Souls: Prepare to Die Edition (EU disc, BLES01765): Unlock FPS for the executable RPCS3's patch.yml has
 # no patch for (its own is for another build of the game, PPU-03679186..., and does nothing on this one)
@@ -2236,10 +2245,11 @@ PPU-d764d35ca136442f72228ab715a629f26994e641:
       Work the game hands to the PS3's processors is done by the core itself where the core knows exactly what
       that work is, in place of running the game's own code for it. So far: decompression. Every compressed file
       the game loads is cut into pieces of 64 KB, and the game gives each piece to a program on the SPUs
-      (Sony's EDGE zlib) and waits for it; with this patch each piece is decompressed at once by the core,
-      straight from the game's buffer into the game's buffer. Loading is what it is for. The results are the
+      (Sony's EDGE zlib) and waits for it, with a set of such programs started and shut down again for every file; with this patch
+      the core decompresses the pieces itself, straight from the game's buffer into the game's buffer, and no
+      such programs are started for a file that is already in memory. Loading is what it is for. The results are the
       same, so it can be switched on and off freely, and save states do not depend on it.
-    Patch Version: 1.0
+    Patch Version: 1.1
     Patch:
       # Decompression. edgeZlibAddInflateQueueElement (0x00EA6E90; called from the game's two decompression streams, at
       # 0x00E04744 and 0x00E061CC) puts one piece - where it is, its size, where it goes, its size there, a counter of pieces
@@ -2250,6 +2260,14 @@ PPU-d764d35ca136442f72228ab715a629f26994e641:
       # The tasks the game starts for a file find their queue empty until the game shuts them down, as it does
       - [ jumpf, 0x00EA6E90, "RPCS3_HLE_LIBRARY:EdgeZlibInflateElement" ]
       - [ be32, 0x00EA6E94, 0x4E800020 ] # blr // Original mflr r0
+      # A whole file held in memory. The routine for it (0x00E05DBC) checks the file's table of pieces, makes a SPURS
+      # taskset with inflate tasks and their memory, queues every piece through the function above, waits for the event
+      # flag, shuts the taskset down, joins it and frees the memory - for every file. The core's own routine is called
+      # in its place with the same arguments: the same checks and answers, the pieces decompressed one after the other,
+      # the same two values noted in the routine's object, and no taskset. The function above is still what the
+      # game's other stream, which decompresses a file as it is read, goes through
+      - [ jumpf, 0x00E05DBC, "RPCS3_HLE_LIBRARY:EdgeZlibInflateFile" ]
+      - [ be32, 0x00E05DC0, 0x4E800020 ] # blr // Original cmpwi cr7, r8, 0
   "Skip Intro Logos":
     Games:
       "Dark Souls: Prepare to Die Edition":
