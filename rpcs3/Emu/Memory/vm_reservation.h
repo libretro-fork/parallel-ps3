@@ -249,6 +249,9 @@ namespace vm
 	// write when their own bounded wait ends
 	void reservation_notifier_notify_one(u32 raddr, u64 rtime);
 
+	// Notes the first line of a SPURS instance: with "SPU Reservation CAS Writes" a write to it wakes one waiter
+	void reservation_spurs_line(u32 addr);
+
 	u64 reservation_lock_internal(u32, reservation_t*);
 
 	void reservation_shared_lock_internal(reservation_t*);

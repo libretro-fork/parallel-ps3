@@ -1582,6 +1582,7 @@ void spu_thread::cpu_task()
 			if (group->name.ends_with("CellSpursKernelGroup"sv) && vm::check_addr(arg))
 			{
 				spurs_addr = arg;
+				vm::reservation_spurs_line(arg & -128);
 				retro_atomic_fetch_add_int(&group->spurs_running, 1);
 			}
 			else

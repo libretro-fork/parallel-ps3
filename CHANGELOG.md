@@ -4,6 +4,11 @@ What changed in the libretro core of this fork, newest first. Changes that come 
 
 ## Unreleased
 
+- **"Enabled, Fast Writes": any write to the job system's first line wakes one waiting SPU thread, whoever made it.** Not yet run on a game. The default setting is unchanged.
+  - **Why:** the change before this one woke one waiter for such a write by a program on an SPU, and the overlay showed no difference: with "Six SPUs for the Job System" on, four SPU threads with nothing to do still stood at 74 % of a host core each. The writes that wake them come from elsewhere as well - a PPU thread signalling a workload (the sound's PPU side does it for every request), and the SPURS kernel itself when a thread goes idle.
+  - **What changed** (`vm.cpp`, `SPUThread.cpp`): the first line of each SPURS instance is noted when its SPU threads start, and with the setting `vm::reservation_notifier_notify` wakes one waiter for that line whatever the caller. The others see the write when their bounded wait ends (100 or 200 microseconds) or are woken by the next write.
+  - **What it may cost:** as before, work made ready for two threads by one write reaches the second up to 200 microseconds late. The noted lines are kept until the core is unloaded; one left from an earlier game would only make a wait on that address in the next end by its bound.
+
 - **Dark Souls PTDE (EU): a patch, "Six SPUs for the Job System".** Not yet run on a game; an experiment, off unless turned on.
   - **Why:** in the scene being worked on the game's main thread waits for SPU jobs, and with the job system cut to three SPU threads the frame rate halved. The game starts SPURS on five SPUs (its setting "PS3.SPURS.MaxUsableSpu", 5 where there is none). FMOD holds two: its mixer, which waits by reading two counters in turn and never gives its SPU back, and a second task that serves it. Three are left for everything else, each at about 83 % of a host core.
   - **What it does:** one instruction (0x00D126E4): the number of SPUs given to the job system's manager is 6. A PS3 has six for a game to use.
