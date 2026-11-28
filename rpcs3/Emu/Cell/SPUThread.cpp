@@ -4310,6 +4310,11 @@ u32 evaluate_spin_optimization(std::span<u8> stats, u64 evaluate_time, const cfg
 
 bool spu_thread::process_mfc_cmd()
 {
+	if (ch_mfc_cmd.cmd != MFC_GETLLAR_CMD)
+	{
+		mfc_other_cmds++;
+	}
+
 	// Stall infinitely if MFC queue is full
 	while (mfc_size >= 16) [[unlikely]]
 	{
@@ -4354,6 +4359,62 @@ bool spu_thread::process_mfc_cmd()
 
 		const u32 addr = ch_mfc_cmd.eal & -128;
 		const auto& data = vm::_ref<spu_rdata_t>(addr);
+
+		// A program that waits by reading two or more reservations in turn (FMOD's mixer in Dark Souls: two
+		// counters, over and over, taking a whole SPU thread each) is not seen by the check further down, which
+		// is for one reservation read again while it is held. A reservation read 64 times running by the same
+		// instruction, each within half a millisecond of the last, with nothing written to it between
+		// and with no other MFC command (a transfer, a write) by this thread in between, is such a wait: from
+		// then on each read first sleeps on the reservation's notifier, until it is written or 100
+		// microseconds pass. A write to it, or any other command, starts the count again, so a program that
+		// looks at a reservation between pieces of work is left alone. Not where spinning was asked for
+		if (raddr && raddr != addr && !g_cfg.core.spu_getllar_spin_optimization_disabled && !g_cfg.core.spu_reservation_busy_waiting_enabled)
+		{
+			getllar_poll_t* poll = nullptr;
+
+			for (auto& p : getllar_polls)
+			{
+				if (p.addr == addr && p.pc == pc)
+				{
+					poll = &p;
+					break;
+				}
+			}
+
+			const u64 time_now = vm::reservation_time(addr) & -128;
+
+			if (poll && poll->rtime == time_now && poll->others == mfc_other_cmds && now - poll->tsc < 2'000'000)
+			{
+				if (poll->count < 64)
+				{
+					poll->count++;
+				}
+				else
+				{
+					state += cpu_flag::wait;
+
+					if (auto [wait_var, flag_val] = vm::reservation_notifier_begin_wait(addr, time_now); wait_var)
+					{
+						vm::reservation_notifier_wait(wait_var, flag_val, 100);
+						vm::reservation_notifier_end_wait(*wait_var);
+					}
+
+					static_cast<void>(test_stopped());
+					now = utils::get_tsc();
+				}
+			}
+			else
+			{
+				if (!poll)
+				{
+					poll = &getllar_polls[getllar_poll_next++ % getllar_polls.size()];
+				}
+
+				*poll = {addr, pc, time_now, now, 0, mfc_other_cmds};
+			}
+
+			poll->tsc = now;
+		}
 
 		if (addr == last_faddr)
 		{

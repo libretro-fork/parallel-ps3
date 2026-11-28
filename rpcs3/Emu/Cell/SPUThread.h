@@ -1133,6 +1133,25 @@ public:
 	u64 last_gtsc = 0;
 	u32 last_getllar = umax; // LS address of last GETLLAR (if matches current GETLLAR we can let the thread rest)
 	u32 last_getllar_gpr1 = umax;
+	// The last few reservations read (GETLLAR) from somewhere else than the one held, for a program that waits by
+	// reading two or more reservations in turn: where, by which instruction, the reservation's time then, when
+	// (time stamp counter) and how many times running it was read with nothing written to it
+	struct getllar_poll_t
+	{
+		u32 addr = 0;
+		u32 pc = 0;
+		u64 rtime = 0;
+		u64 tsc = 0;
+		u32 count = 0;
+		u32 others = 0; // mfc_other_cmds then
+	};
+
+	// MFC commands other than GETLLAR so far: a wait by reading reservations gives none
+	u32 mfc_other_cmds = 0;
+
+	std::array<getllar_poll_t, 4> getllar_polls{};
+	u32 getllar_poll_next = 0;
+
 	u32 last_getllar_addr = umax;
 	u32 last_getllar_lsa = umax;
 	u32 getllar_spin_count = 0;
