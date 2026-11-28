@@ -269,7 +269,7 @@ struct retro_core_option_v2_definition option_defs_us[] = {
     },
     {
         "rpcs3_multithreaded_rsx", "Multithreaded RSX", NULL,
-        "Moves part of the RSX work to a second thread. Off by default, as in RPCS3; it can help on CPUs with few fast cores, phones included.",
+        "Moves part of the RSX work to a second thread. Off by default, as in RPCS3; it can help on CPUs with few fast cores, phones included. A change takes effect the next time content is started.",
         NULL, "gpu",
         { {"disabled", NULL}, {"enabled", NULL}, {NULL, NULL} },
         "disabled"

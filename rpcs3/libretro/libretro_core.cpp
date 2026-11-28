@@ -836,8 +836,13 @@ static void libretro_apply_core_options()
     // Strict Rendering
     g_cfg.video.strict_rendering_mode.set(get_option_value("rpcs3_strict_rendering", "disabled") == "enabled");
 
-    // Multithreaded RSX
-    g_cfg.video.multithreaded_rsx.set(get_option_value("rpcs3_multithreaded_rsx", "disabled") == "enabled");
+    // Multithreaded RSX: read when content starts and left alone while it runs. The second thread looks at the
+    // setting once, as it starts, and ends there if it is off; turned on later, work was handed to a thread
+    // that no longer existed and the RSX thread waited for it for good
+    if (!game_loaded)
+    {
+        g_cfg.video.multithreaded_rsx.set(get_option_value("rpcs3_multithreaded_rsx", "disabled") == "enabled");
+    }
 
     libretro_apply_vblank_option();
 

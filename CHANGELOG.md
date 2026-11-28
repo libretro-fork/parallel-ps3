@@ -4,6 +4,10 @@ What changed in the libretro core of this fork, newest first. Changes that come 
 
 ## Unreleased
 
+- **Turning "Multithreaded RSX" on while a game runs no longer hangs it: the option is read when content starts.** Not yet run on a game.
+  - **Why:** reported: the program hangs when the option is switched in game. The second RSX thread looks at the setting once, when it starts, and ends at once if it is off. Switched on later, the RSX thread handed work to a ring nobody read and then waited for it to be done.
+  - **What changed** (`libretro_core.cpp`): the setting is taken from the option only while no content is loaded; a change made in game is applied the next time content is started, and the option's text says so. Switching it off in game would have been unsafe as well (work done at once ahead of work still queued).
+
 - **An SPU program that waits by reading one reservation over and over sleeps instead of spinning, unless "Enable SPU Events Busy Loop" is on.** Not yet run on a game.
   - **Why:** the overlay's new lines, Dark Souls, two scenes: all SPU threads together 3.69 and 3.72 host cores, the busiest at 100 %, at 87 and at 50 frames a second. The same load whatever the scene shows is not work, it is waiting. The game's SPU programs wait for work by reading a reservation (GETLLAR) in a loop; the core recognises such a loop and then either spins on the host or sleeps on the reservation's notifier with a bound of 100 microseconds, by a rule that with the setting it was given (100) chooses spinning nearly always.
   - **What changed** (`SPUThread.cpp`): with the option off, a recognised loop always sleeps on the notifier; a write to the reservation wakes it at once and the bound catches a write that gave no notice. With the option on, and with "Disable SPU GETLLAR Spin Optimization", it is as before.
