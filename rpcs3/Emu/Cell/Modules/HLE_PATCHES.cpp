@@ -306,7 +306,6 @@ namespace guest_profile
 
 	const site* s_sites = nullptr;
 	u32 s_count = 0;
-	u32 s_exit_addr = 0;
 
 	struct site_stat
 	{
@@ -337,13 +336,32 @@ namespace guest_profile
 
 	thread_local thread_frames tl_frames{};
 
-	// Frames of functions that were left without returning (a longjmp past them)
-	void drop_below(thread_frames& t, u32 sp, bool or_equal)
+	// The note of a call is found again by the stack pointer the call was made with, wherever it is in the list: a
+	// function left without returning (a longjmp past it, as Lua's errors are) leaves its note behind, and a game
+	// that runs several stacks on one thread does not return in the order it called
+	void forget(thread_frames& t, u32 at)
 	{
-		while (t.count && (t.frames[t.count - 1].sp < sp || (or_equal && t.frames[t.count - 1].sp == sp)))
+		t.inside[t.frames[at].site]--;
+		t.count--;
+
+		for (u32 i = at; i < t.count; i++)
 		{
-			t.inside[t.frames[--t.count].site]--;
+			t.frames[i] = t.frames[i + 1];
 		}
+	}
+
+	// The newest note made with this stack pointer, or max_depth
+	u32 find(const thread_frames& t, u32 sp)
+	{
+		for (u32 i = t.count; i--;)
+		{
+			if (t.frames[i].sp == sp)
+			{
+				return i;
+			}
+		}
+
+		return max_depth;
 	}
 }
 
@@ -379,12 +397,28 @@ void GuestProfileEnter(ppu_thread& ppu)
 	}
 
 	auto& t = tl_frames;
-	drop_below(t, sp, true);
+
+	// A note left by a call from this same place on the stack that never returned
+	if (const u32 old = find(t, sp); old != max_depth)
+	{
+		forget(t, old);
+	}
+
+	// Where GuestProfileExit is in the game's memory: asked for now, not as the functions are given their calls,
+	// which is before the core's functions have been given their places there (it is 0 until then, and a
+	// function sent back to 0 is the end of the game)
+	const u32 exit_addr = g_fxo->get<ppu_function_manager>().func_addr(FIND_FUNC(GuestProfileExit), true);
+
+	if (!exit_addr)
+	{
+		// Nowhere to return through yet: this call is not timed
+		return;
+	}
 
 	if (t.count == max_depth)
 	{
-		// Too deep to follow: this call is not timed
-		return;
+		// Full of notes: the oldest is one left behind
+		forget(t, 0);
 	}
 
 	frame& f = t.frames[t.count++];
@@ -395,7 +429,7 @@ void GuestProfileEnter(ppu_thread& ppu)
 	t.inside[index]++;
 
 	// The function returns to GuestProfileExit
-	call.saved_lr = s_exit_addr;
+	call.saved_lr = exit_addr;
 }
 
 void GuestProfileExit(ppu_thread& ppu, ppu_opcode_t, be_t<u32>*, ppu_intrp_func*)
@@ -406,12 +440,19 @@ void GuestProfileExit(ppu_thread& ppu, ppu_opcode_t, be_t<u32>*, ppu_intrp_func*
 	const u32 sp = static_cast<u32>(ppu.gpr[1]);
 	auto& t = tl_frames;
 
-	drop_below(t, sp, false);
-	ensure(t.count && t.frames[t.count - 1].sp == sp);
+	const u32 at = find(t, sp);
 
-	const frame f = t.frames[--t.count];
+	if (at == max_depth)
+	{
+		// The note of this call is gone, and with it where the function was to return to: nothing to do but stop
+		fmt::throw_exception("GUEST_PROFILE: a timed function returned (sp=0x%x) with no note of its call", sp);
+	}
 
-	if (--t.inside[f.site] == 0)
+	const frame f = t.frames[at];
+	const bool outermost = t.inside[f.site] == 1;
+	forget(t, at);
+
+	if (outermost)
 	{
 		site_stat& st = s_stats[ppu.id == 0x1000000 ? 0 : 1][f.site];
 		const s64 took = static_cast<s64>(now - f.entered);
@@ -452,7 +493,6 @@ void guest_profile_install(const std::string& hash)
 			continue;
 		}
 
-		s_exit_addr = g_fxo->get<ppu_function_manager>().func_addr(FIND_FUNC(GuestProfileExit), true);
 		s_sites = g.sites;
 		s_count = g.count;
 
