@@ -4,6 +4,12 @@ What changed in the libretro core of this fork, newest first. Changes that come 
 
 ## Unreleased
 
+- **A core option, "Usable SPUs": 6 (a PS3's) or 7; and Dark Souls' patch is "SPUs for the Job System", 6 or 7.** Not yet run on a game. The default is 6 and nothing changes with it.
+  - **Why:** asked for. In Dark Souls each SPU thread added to the job system raised the frame rate (five to six: about 74 to 82 frames a second in the scene tested); the core held a game to six.
+  - **What changed in the core** (`sys_spu.cpp`, `system_config.h`): the number of SPUs a game is told it may use (sys_spu_initialize), the largest SPU thread group and the limit checks go by the setting. The word that counts the groups in use had room for groups of 1 to 6 threads, 8 bits each; it is 6 bits each for 1 to 7. "Maximum Number of SPURS Threads" on "Auto" no longer holds a group of seven to six.
+  - **What changed in the patch** (1.1): the number is a choice, 6 or 7. Seven with the core option at 6 is refused by the emulated system and the game's job system does not start.
+  - **Not known:** whether the PS3's own job library (libsre, run as the PS3 runs it) takes seven, and whether the game does.
+
 - **Taken out again: the three changes to how idle SPU threads are woken under "Enabled, Fast Writes".** They made no difference that could be seen.
   - **Which:** a signal from an SPU program waking one waiter; any write to the job system's first line waking one waiter; and an idle SPURS kernel waiting on when its line was written but read the same (the three entries below this one and the "Six SPUs" entry). "Enabled, Fast Writes" is again only what it was first: an SPU conditional write of one 16-byte piece without stopping every thread.
   - **Why:** each was built on the reading that Dark Souls' job SPU threads, at about three quarters of a host core each, were idle threads woken for nothing. With six SPUs the four job threads stand at the same 75 % each whatever is done to the wake-ups, and the frame rate rose when a thread was added: they are doing the game's jobs, shared out evenly among them. The changes carried a risk (work reaching a second thread late) for no gain, so they do not stay.

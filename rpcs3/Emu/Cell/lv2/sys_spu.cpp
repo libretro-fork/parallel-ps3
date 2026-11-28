@@ -1,4 +1,5 @@
 #include "stdafx.h"
+#include "Emu/system_config.h"
 #include "sys_spu.h"
 
 #include "Emu/System.h"
@@ -457,16 +458,22 @@ struct limits_data
 //   bits  3-4   groups cooperating with the system
 //   bits  5-7   raw SPUs
 //   bits  8-10  max_raw, bits 11-13 max_spu (sys_spu_initialize's)
-//   bits 14-61  the groups with a scheduler, counted by their size: 8 bits
-//               for each of 1 to 6 threads (a larger one never passes)
+//   bits 14-55  the groups with a scheduler, counted by their size: 6 bits
+//               for each of 1 to 7 threads (a larger one never passes)
+// A PS3 gives a game 6 SPUs; "Usable SPUs" (usable_spus) can make it 7.
 // The groups' part is what the scan of every group made of them before.
+static u32 usable_spus()
+{
+	return static_cast<u32>(g_cfg.core.usable_spus);
+}
+
 struct spu_limits_t
 {
-	retro_atomic_64_t word{static_cast<s64>(u64{6} << 11)};
+	retro_atomic_64_t word{static_cast<s64>(u64{usable_spus()} << 11)};
 
 	static u32 get(u64 w, u32 shift, u32 bits) { return static_cast<u32>(w >> shift) & ((1u << bits) - 1); }
 	static u64 put(u32 v, u32 shift) { return u64{v} << shift; }
-	static constexpr u32 sched_shift(u32 num) { return 14 + 8 * (num - 1); }
+	static constexpr u32 sched_shift(u32 num) { return 14 + 6 * (num - 1); }
 
 	spu_limits_t() = default;
 
@@ -508,7 +515,7 @@ struct spu_limits_t
 
 		if (use_scheduler)
 		{
-			return num >= 1 && num <= 6 ? put(1, sched_shift(num)) : 0;
+			return num >= 1 && num <= 7 ? put(1, sched_shift(num)) : 0;
 		}
 
 		return put(num, 0);
@@ -523,7 +530,7 @@ struct spu_limits_t
 		const u32 spu_limit = init.spu_limit != umax ? init.spu_limit : get(w, 11, 3);
 		const u32 raw_limit = init.raw_limit != umax ? init.raw_limit : get(w, 8, 3);
 
-		if (spu_limit + raw_limit > 6 || physical_spus_count > spu_limit || controllable_spu_count > spu_limit)
+		if (spu_limit + raw_limit > usable_spus() || physical_spus_count > spu_limit || controllable_spu_count > spu_limit)
 		{
 			return false;
 		}
@@ -544,9 +551,9 @@ struct spu_limits_t
 			controllable_spu_count = std::max<u32>(controllable_spu_count, 1);
 		}
 
-		for (u32 num = 6; num >= 1; num--)
+		for (u32 num = 7; num >= 1; num--)
 		{
-			if (get(w, sched_shift(num), 8))
+			if (get(w, sched_shift(num), 6))
 			{
 				controllable_spu_count = std::max<u32>(controllable_spu_count, num);
 				break;
@@ -557,7 +564,7 @@ struct spu_limits_t
 		const u32 raw_limit = init.raw_limit != umax ? init.raw_limit : get(w, 8, 3);
 
 		// physical_spus_count >= spu_limit returns EBUSY, not EINVAL!
-		if (spu_limit + raw_limit > 6 || raw_spu_count > raw_limit || physical_spus_count >= spu_limit || controllable_spu_count > spu_limit)
+		if (spu_limit + raw_limit > usable_spus() || raw_spu_count > raw_limit || physical_spus_count >= spu_limit || controllable_spu_count > spu_limit)
 		{
 			return false;
 		}
@@ -630,7 +637,7 @@ error_code sys_spu_initialize(ppu_thread& ppu, u32 max_usable_spu, u32 max_raw_s
 	}
 
 	// NOTE: This value can be changed by VSH in theory
-	max_usable_spu = 6;
+	max_usable_spu = usable_spus();
 
 	// Checked against what is in use and set in one compare-and-swap
 	if (!limits.take(limits_data{.spu_limit = max_usable_spu - max_raw_spu, .raw_limit = max_raw_spu}, 0,
@@ -1129,7 +1136,7 @@ error_code sys_spu_thread_group_create(ppu_thread& ppu, vm::ptr<u32> id, u32 num
 	bool use_scheduler = true;
 	bool use_memct = !!(type & SYS_SPU_THREAD_GROUP_TYPE_MEMORY_FROM_CONTAINER);
 	bool needs_root = false;
-	u32 max_threads = 6;
+	u32 max_threads = usable_spus();
 	u32 min_threads = 1;
 	u32 mem_size = 0;
 	lv2_memory_container* ct{};

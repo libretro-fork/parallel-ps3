@@ -607,9 +607,15 @@ static void libretro_apply_core_options()
     // Max SPURS Threads
     std::string spurs = get_option_value("rpcs3_max_spurs_threads", "auto");
     if (spurs == "auto")
-        g_cfg.core.max_spurs_threads.set(6);
+        g_cfg.core.max_spurs_threads.set(7);
     else
         g_cfg.core.max_spurs_threads.set(std::stoi(spurs));
+
+    // Usable SPUs: read when content starts (the game is told once, as it starts up)
+    if (!game_loaded)
+    {
+        g_cfg.core.usable_spus.set(get_option_value("rpcs3_usable_spus", "6") == "7" ? 7 : 6);
+    }
 
     // ==================== GPU OPTIONS ====================
     // Default Resolution: what the game is told the display is. Only between

@@ -2329,7 +2329,7 @@ PPU-d764d35ca136442f72228ab715a629f26994e641:
       - [ be32, 0x00E04724, 0x39200000 ] # li r9, 0 // no event flag. Original addi r9, r8, 0x1900
       - [ be32, 0x00E053B0, 0x48000034 ] # b 0xe053e4 // Original bl cellSpursShutdownTaskset (then join, detach)
       - [ be32, 0x00E0550C, 0x48000034 ] # b 0xe05540 // Original bl cellSpursShutdownTaskset (then join, detach)
-  "Six SPUs for the Job System":
+  "SPUs for the Job System":
     Games:
       "Dark Souls: Prepare to Die Edition":
         BLES01765: [ All ]
@@ -2337,14 +2337,22 @@ PPU-d764d35ca136442f72228ab715a629f26994e641:
     Notes: >-
       The game starts its job system (SPURS) on five of the PS3's six SPUs, or on as many as its setting
       "PS3.SPURS.MaxUsableSpu" says. Its sound (FMOD) keeps two of them for itself, one of which only waits,
-      which leaves three for animation, physics and the rest, and under emulation those three are what the
-      frame rate waits for. With this patch the job system is started on six. An experiment: whether the
-      game's jobs spread onto the sixth has not been seen. Takes effect when the game is started.
-    Patch Version: 1.0
+      which leaves three for animation, physics and the rest, and under emulation those are what the frame
+      rate waits for. With this patch the job system is started on six, or on seven: seven needs the core
+      option "Usable SPUs" at 7 as well, or the game does not start its job system at all. Takes effect when
+      the game is started.
+    Configurable Values:
+      "SPUs":
+        Type: long_enum
+        Value: 0x38800006
+        Allowed Values:
+          "6": 0x38800006
+          "7 (with Usable SPUs at 7)": 0x38800007
+    Patch Version: 1.1
     Patch:
       # Where the job system's manager is set up (0x00D73BC8, called from 0x00D126EC) with the number of SPUs read
-      # from the game's settings (r24; none there means 5): 6 in its place
-      - [ be32, 0x00D126E4, 0x38800006 ] # li r4, 6 // Original extsw r4, r24
+      # from the game's settings (r24; none there means 5): the number chosen in its place
+      - [ be32, 0x00D126E4, "SPUs" ] # li r4, N // Original extsw r4, r24
   "Skip Intro Logos":
     Games:
       "Dark Souls: Prepare to Die Edition":

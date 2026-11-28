@@ -430,6 +430,13 @@ struct retro_core_option_v2_definition option_defs_us[] = {
         "auto"
     },
     {
+        "rpcs3_usable_spus", "Usable SPUs", NULL,
+        "How many SPUs a game may use. A PS3 has 6. With 7 a game that is patched to ask for a seventh (Dark Souls: \"SPUs for the Job System\" in the Patch Manager) gets one more SPU thread for its jobs; a game that is not asks for what it always did. No game was made for 7. Takes effect when content is started.",
+        NULL, "threads",
+        { {"6", "6 (PS3)"}, {"7", "7"}, {NULL, NULL} },
+        "6"
+    },
+    {
         "rpcs3_max_preempt_count", "Max Power Saving CPU-Preemptions", NULL,
         "How many times a frame RPCS3 may pause the CPU threads to save power, as in RPCS3. 0 turns it off.",
         NULL, "threads",
