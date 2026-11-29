@@ -1382,3 +1382,6 @@ public:
 		}
 	}
 };
+
+// The EDGE geometry jobs the core has done ("Native Geometry Jobs"), and those it left to the game by reason
+usz spu_edge_geom_counts(usz* counts, usz n);

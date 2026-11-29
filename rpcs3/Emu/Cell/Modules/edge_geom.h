@@ -272,7 +272,22 @@ typedef struct edge_geom_job
    const uint8_t *model;      /* +0x80: the model's matrix, three rows */
    unsigned spu;              /* the SPU it runs on */
    unsigned drawn;            /* out: the indexes drawn (0 for none) */
+   unsigned declined;         /* out: EDGE_GEOM_DECLINED_*, why the job was not done */
 } edge_geom_job_t;
+
+/* Why edge_geom_run did not do a job */
+#define EDGE_GEOM_DECLINED_NOT           0  /* it did */
+#define EDGE_GEOM_DECLINED_INPUTS        1  /* an input missing or short */
+#define EDGE_GEOM_DECLINED_TABLES        2  /* more than four uniform tables */
+#define EDGE_GEOM_DECLINED_VERTEXES      3  /* more vertexes than EDGE_GEOM_MAX_VERTEXES */
+#define EDGE_GEOM_DECLINED_INDEXES       4  /* more indexes than EDGE_GEOM_MAX_INDEXES */
+#define EDGE_GEOM_DECLINED_HOLE          5  /* the hole not on 16 bytes, or too big */
+#define EDGE_GEOM_DECLINED_VERTEX_INPUT  6  /* a vertex layout not done here */
+#define EDGE_GEOM_DECLINED_MATRICES      7  /* more matrices than EDGE_GEOM_MAX_MATRICES */
+#define EDGE_GEOM_DECLINED_SKINNING      8  /* a skinning not done here (matrix format 2, ...) */
+#define EDGE_GEOM_DECLINED_INDEX_STREAM  9  /* the index input refused */
+#define EDGE_GEOM_DECLINED_INDEX_RANGE   10 /* an index past the vertexes */
+#define EDGE_GEOM_DECLINED_COUNT         11
 
 /* Everything a job works in, the caller's (about 600 KB: keep one per
  * thread, made once) */
@@ -304,6 +319,34 @@ typedef struct edge_geom_scratch
  * limits above, a stage not done here, the job's own stops), with
  * nothing written. */
 int edge_geom_run(edge_geom_job_t *job, const edge_geom_memory_t *m, edge_geom_scratch_t *scratch);
+
+/* For the build for x86 hosts with FMA3: set to 1 where the host has
+ * AVX-512 (F, VL, DQ and BW), and the transform for culling is done 16
+ * vertexes at a time (edge_geom_avx512.c) */
+extern int edge_geom_host_avx512;
+
+/* The culling transform's vertexes, 16 at a time: @setup as
+ * edge_geom.c's cull_setup makes it. Only where the host has AVX-512 */
+void edge_geom_transform_avx512(const float *setup, const edge_geom_cell_t *positions, unsigned vertexes, edge_geom_cell_t *out);
+
+/* Triangle culling (edge_geom_cull_triangles), 16 triangles at a time:
+ * @facing_sign the sign bit that turns the area for the mode and the
+ * index flavour. Only where the host has AVX-512 */
+unsigned edge_geom_cull_triangles_avx512(const edge_geom_cell_t *screen, uint16_t *indexes, unsigned count,
+      unsigned mode, unsigned samples, uint32_t facing_sign);
+
+/* The same built for x86 hosts with FMA3 (edge_geom_fma.c): the same
+ * results, with the multiply-adds inline. Only on x86, and only to be
+ * called where the host has FMA3 */
+int edge_geom_run_fma(edge_geom_job_t *job, const edge_geom_memory_t *m, edge_geom_scratch_t *scratch);
+
+/* Its stages, for the tests */
+int edge_geom_begin_fma(edge_geom_t *g, const uint8_t *config, edge_geom_cell_t *storage);
+int edge_geom_ds_vertex_input_fma(edge_geom_t *g, const uint8_t *in);
+int edge_geom_skin_fma(edge_geom_t *g, const uint8_t *matrices, unsigned count, float *scratch);
+void edge_geom_cull_transform_fma(const edge_geom_t *g, const uint8_t *view, edge_geom_cell_t *out);
+unsigned edge_geom_cull_triangles_fma(const edge_geom_t *g, const edge_geom_cell_t *screen,
+      uint16_t *indexes, unsigned count, unsigned mode, unsigned samples);
 
 #ifdef __cplusplus
 }

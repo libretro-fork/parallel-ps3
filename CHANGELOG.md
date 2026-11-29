@@ -4,6 +4,14 @@ What changed in the libretro core of this fork, newest first. Changes that come 
 
 ## Unreleased
 
+- **Native geometry jobs: faster, and the overlay says how they went.** Not yet run on a game.
+  - **Why the first run was slower:** the native job's multiply-adds were `fmaf` calls, and the core is built for x86 without FMA, so MinGW's `fmaf` - a function done in software - ran for every one of them (33 places). Measured here on one batch of 300 skinned vertexes and 400 triangles: 43 microseconds a job.
+  - **Now:** `edge_geom_fma.c` builds the same code a second time for hosts with FMA3, the multiply-adds inline; skinning works a vertex at a time in one register, as the SPU does (the three multiply-adds of x', y' and z' side by side). `edge_geom_avx512.c` does the transform for culling and the triangle culling 16 at a time where the host has AVX-512. The same batch: 21 microseconds with FMA3, 10 to 13 with AVX-512. For comparison, the game's job takes about 54,000 SPU instructions on it, so this is around what the emulated SPU code costs, not yet clearly below it; skinning with weights, the vertex input and the index decompression are still one at a time.
+  - On a PC without FMA3 every job is left to the game.
+  - **The overlay** has a line "Geometry jobs: N native" with, when some were left to the game, how many and why (inputs, tables, vertexes, indexes, hole, layout, matrices, skinning, stream, range, descriptor, room, no FMA), counted since the overlay's text was last made.
+  - **Fixed on the way:** the quarter-pixel culling test takes two bits of the next triangle's y, and the native code had that y as 0 when the next triangle had already been thrown out; the job works it out for every triangle. Subtractions in the culling hold infinity to the largest float first, as the core's compiled SPU code does.
+  - **Tests:** the FMA3 and AVX-512 builds are compared with the plain one on every stage and every whole job, with special values (zeros of either sign, infinities, not-a-number, denormals) in matrices and positions; not-a-number's sign is left free, since which of two the multiply-add passes on is the instruction's choice and changes nothing the job does. New culling cases put triangles above the top of the screen and far outside it. Mutants of the new code fail the test.
+
 - **Fixed the core's link with the native geometry job.** `edge_geom.h` closed its `extern "C"` block before the declarations added for the output stages and the whole job, so `SPUThread.cpp` asked for a C++ name of `edge_geom_run` that the C file does not have, and the DLL did not link. The block now closes at the end of the header, and `make check` in the tests fails if anything is declared after it.
 
 - **Dark Souls: new game patch "Native Geometry Jobs" (off until tried).** Not yet run on a game.

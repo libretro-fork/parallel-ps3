@@ -2393,9 +2393,12 @@ PPU-d764d35ca136442f72228ab715a629f26994e641:
       of their time on it. With this patch the core does that job itself, in native code, on the SPU thread the
       job was given to, in place of emulating the SPU program: the same triangles, the same commands, written
       to the same places through the same SPU memory unit. Batches bigger than the native code takes are left to
-      the game's own job. Back faces are culled as on a PS3 whether or not "Geometry Jobs Cull Back Faces" is
-      on. Not yet run on a game. Takes effect when the game is started.
-    Patch Version: 1.0
+      the game's own job, and so are all of them on a PC without FMA3 (the native code would be slower there).
+      AVX-512 is used where the PC has it. Back faces are culled as on a PS3 whether or not "Geometry Jobs Cull
+      Back Faces" is on. The performance overlay shows how many jobs were done natively, and why the others were
+      not. Run once: slower than the SPU program then (the multiply-adds were done in software); not yet run
+      since. Takes effect when the game is started.
+    Patch Version: 1.1
     Patch:
       # The job is data of the executable (0x016EC780), copied to an SPU each time it is run. Its main (job 0x5410)
       # starts with a stop the core takes as "do this job here"; when the core does not take the job it does the

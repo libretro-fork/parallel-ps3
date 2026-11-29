@@ -5,8 +5,20 @@
 #include <string.h>
 
 /* One rounding for a multiply and add, as the SPU has it and as the
- * core's compiled SPU code has it on a host with FMA */
+ * core's compiled SPU code has it on a host with FMA. Built as it is,
+ * the C library's fmaf (on x86 without FMA in the build, a function done
+ * in software: slow); built by edge_geom_fma.c, the host's FMA
+ * instruction, inline */
+#ifdef EDGE_GEOM_FMA_BUILD
+#include <immintrin.h>
+static float host_fma(float a, float b, float c)
+{
+   return _mm_cvtss_f32(_mm_fmadd_ss(_mm_set_ss(a), _mm_set_ss(b), _mm_set_ss(c)));
+}
+#else
 extern float fmaf(float x, float y, float z);
+#define host_fma fmaf
+#endif
 
 const edge_geom_build_t edge_geom_build_dark_souls =
 {
@@ -67,7 +79,7 @@ static float job_fm(float a, float b)
 
 static float job_fma(float a, float b, float c)
 {
-   return a == 0.0f || b == 0.0f ? c : fmaf(a, b, c);
+   return a == 0.0f || b == 0.0f ? c : host_fma(a, b, c);
 }
 
 static float job_held(float f)
@@ -78,9 +90,14 @@ static float job_held(float f)
    return float_of(u);
 }
 
+static float job_fs(float a, float b)
+{
+   return a - job_held(b);
+}
+
 static float job_fnms(float a, float b, float c)
 {
-   return fmaf(-job_held(a), job_held(b), c);
+   return host_fma(-job_held(a), job_held(b), c);
 }
 
 size_t edge_geom_table_cells(unsigned num_vertexes)
@@ -368,16 +385,57 @@ static void matrix_as_is(float *q, const uint8_t *raw)
       q[k] = be_float(raw + k * 4);
 }
 
+#ifdef EDGE_GEOM_FMA_BUILD
+/* The job's multiply-add and multiply four lanes at a time (job_fma,
+ * job_fm): a lane with a zero to multiply keeps the addend, or is +0 */
+static __m128 vjob_fma(__m128 a, __m128 b, __m128 c)
+{
+   const __m128 zero = _mm_setzero_ps();
+   const __m128 keep = _mm_or_ps(_mm_cmpeq_ps(a, zero), _mm_cmpeq_ps(b, zero));
+   return _mm_blendv_ps(_mm_fmadd_ps(a, b, c), c, keep);
+}
+
+static __m128 vjob_fm(__m128 a, __m128 b)
+{
+   const __m128 zero = _mm_setzero_ps();
+   const __m128 keep = _mm_or_ps(_mm_cmpeq_ps(a, zero), _mm_cmpeq_ps(b, zero));
+   return _mm_andnot_ps(keep, _mm_mul_ps(a, b));
+}
+
+/* skin_position, a vertex in one register as the SPU does it: the three
+ * multiply-adds of x', y' and z' (and the w lane's) side by side, the
+ * position's lanes turned for each */
+static void skin_position_v(edge_geom_cell_t *p, __m128 q0, __m128 q1, __m128 q2)
+{
+   const __m128 zero = _mm_setzero_ps();
+   const __m128 pos  = _mm_loadu_ps(&p[0].f);
+   const __m128 c0   = _mm_blend_ps(q0, _mm_set1_ps(1.0f), 8);
+   const __m128 c1   = _mm_blend_ps(q1, zero, 8);
+   const __m128 c2   = _mm_blend_ps(q2, zero, 8);
+   const __m128 t01  = _mm_shuffle_ps(q0, q1, _MM_SHUFFLE(3, 3, 3, 3));
+   const __m128 t    = _mm_shuffle_ps(t01, _mm_blend_ps(zero, q2, 8), _MM_SHUFFLE(0, 3, 2, 0));
+   __m128 r          = vjob_fma(pos, c0, t);
+   r = vjob_fma(_mm_shuffle_ps(pos, pos, _MM_SHUFFLE(3, 0, 2, 1)), c1, r);
+   r = vjob_fma(_mm_shuffle_ps(pos, pos, _MM_SHUFFLE(3, 1, 0, 2)), c2, r);
+   _mm_storeu_ps(&p[0].f, r);
+}
+#endif
+
 /* One position through one matrix: three multiply-adds from the inside
  * out, each rounding once, in the job's order */
 static void skin_position(edge_geom_cell_t *p, const float *q)
 {
+#ifdef EDGE_GEOM_FMA_BUILD
+   skin_position_v(p, _mm_loadu_ps(q), _mm_loadu_ps(q + 4), _mm_loadu_ps(q + 8));
+   return;
+#else
    const float x = p[0].f, y = p[1].f, z = p[2].f, w = p[3].f;
 
    p[0].f = job_fma(z, q[8],  job_fma(y, q[4], job_fma(x, q[0], q[3])));
    p[1].f = job_fma(x, q[9],  job_fma(z, q[5], job_fma(y, q[1], q[7])));
    p[2].f = job_fma(y, q[10], job_fma(x, q[6], job_fma(z, q[2], q[11])));
    p[3].f = job_fma(w, 0.0f,  job_fma(w, 0.0f, job_fma(w, 1.0f, 0.0f)));
+#endif
 }
 
 int edge_geom_skin(edge_geom_t *g, const uint8_t *matrices, unsigned count, float *scratch)
@@ -451,10 +509,23 @@ int edge_geom_skin(edge_geom_t *g, const uint8_t *matrices, unsigned count, floa
          }
       }
 
+#ifdef EDGE_GEOM_FMA_BUILD
+      {
+         const __m128 w0 = _mm_set1_ps(weights[0].f), w1 = _mm_set1_ps(weights[1].f);
+         const __m128 w2 = _mm_set1_ps(weights[2].f), w3 = _mm_set1_ps(weights[3].f);
+         __m128 b[3];
+         for (e = 0; e < 3; e++)
+            b[e] = vjob_fma(w3, _mm_loadu_ps(m[3] + e * 4), vjob_fma(w2, _mm_loadu_ps(m[2] + e * 4),
+                   vjob_fma(w1, _mm_loadu_ps(m[1] + e * 4), vjob_fm(w0, _mm_loadu_ps(m[0] + e * 4)))));
+         skin_position_v(g->positions + v * 4, b[0], b[1], b[2]);
+         (void)q;
+      }
+#else
       for (e = 0; e < 12; e++)
          q[e] = job_fma(weights[3].f, m[3][e], job_fma(weights[2].f, m[2][e], job_fma(weights[1].f, m[1][e], job_fm(weights[0].f, m[0][e]))));
 
       skin_position(g->positions + v * 4, q);
+#endif
    }
 
    return 1;
@@ -575,26 +646,20 @@ static float job_reciprocal(float w)
    return job_fma(job_fnms(r, w, 1.0f), r, r);
 }
 
-void edge_geom_cull_transform(const edge_geom_t *g, const uint8_t *view, edge_geom_cell_t *out)
+/* What the transform takes from the view, in the order
+ * edge_geom_transform_avx512 takes it: the joined rows (16), the
+ * viewport's scale (3) and offset (3), the scissor's x and y ends and the
+ * depth range's ends, low then high (6) */
+#define CULL_SETUP_FLOATS 28
+
+static void cull_setup(const uint8_t *view, float *setup)
 {
-   const unsigned vertexes = (g->num_vertexes + 3) & ~3u;
-   const float low_x  = (float)(((unsigned)view[0x30] << 8) | view[0x31]);
-   const float low_y  = (float)(((unsigned)view[0x32] << 8) | view[0x33]);
-   const float high_x = (float)(((((unsigned)view[0x30] << 8) | view[0x31]) + (((unsigned)view[0x34] << 8) | view[0x35])) & 0xffff);
-   const float high_y = (float)(((((unsigned)view[0x32] << 8) | view[0x33]) + (((unsigned)view[0x36] << 8) | view[0x37])) & 0xffff);
    const float depth_a = be_float(view + 0x38), depth_b = be_float(view + 0x3c);
-   const float low_z  = depth_a > depth_b ? depth_b : depth_a;
-   const float high_z = depth_a > depth_b ? depth_a : depth_b;
-   float local[12], row[4][4], scale[3], offset[3];
-   unsigned i, k, v;
+   float local[12];
+   unsigned i, k;
 
    for (k = 0; k < 12; k++)
       local[k] = be_float(view + k * 4);
-   for (k = 0; k < 3; k++)
-   {
-      scale[k]  = be_float(view + 0x80 + k * 4);
-      offset[k] = be_float(view + 0x90 + k * 4);
-   }
 
    /* The view's rows through the model's: three rows and the row
     * (0, 0, 0, 1) the model leaves out */
@@ -603,8 +668,41 @@ void edge_geom_cull_transform(const edge_geom_t *g, const uint8_t *view, edge_ge
       const float mx = be_float(view + 0x40 + i * 16),     my = be_float(view + 0x40 + i * 16 + 4);
       const float mz = be_float(view + 0x40 + i * 16 + 8), mw = be_float(view + 0x40 + i * 16 + 12);
       for (k = 0; k < 4; k++)
-         row[i][k] = job_fma(mw, k == 3 ? 1.0f : 0.0f, job_fma(mz, local[8 + k], job_fma(my, local[4 + k], job_fm(mx, local[k]))));
+         setup[i * 4 + k] = job_fma(mw, k == 3 ? 1.0f : 0.0f, job_fma(mz, local[8 + k], job_fma(my, local[4 + k], job_fm(mx, local[k]))));
    }
+   for (k = 0; k < 3; k++)
+   {
+      setup[16 + k] = be_float(view + 0x80 + k * 4);
+      setup[19 + k] = be_float(view + 0x90 + k * 4);
+   }
+   setup[22] = (float)(((unsigned)view[0x30] << 8) | view[0x31]);
+   setup[23] = (float)(((((unsigned)view[0x30] << 8) | view[0x31]) + (((unsigned)view[0x34] << 8) | view[0x35])) & 0xffff);
+   setup[24] = (float)(((unsigned)view[0x32] << 8) | view[0x33]);
+   setup[25] = (float)(((((unsigned)view[0x32] << 8) | view[0x33]) + (((unsigned)view[0x36] << 8) | view[0x37])) & 0xffff);
+   setup[26] = depth_a > depth_b ? depth_b : depth_a;
+   setup[27] = depth_a > depth_b ? depth_a : depth_b;
+}
+
+#ifdef EDGE_GEOM_FMA_BUILD
+int edge_geom_host_avx512;
+#endif
+
+void edge_geom_cull_transform(const edge_geom_t *g, const uint8_t *view, edge_geom_cell_t *out)
+{
+   const unsigned vertexes = (g->num_vertexes + 3) & ~3u;
+   float setup[CULL_SETUP_FLOATS];
+   const float *row = setup, *scale = setup + 16, *offset = setup + 19;
+   unsigned i, v;
+
+   cull_setup(view, setup);
+
+#ifdef EDGE_GEOM_FMA_BUILD
+   if (edge_geom_host_avx512)
+   {
+      edge_geom_transform_avx512(setup, g->positions, vertexes, out);
+      return;
+   }
+#endif
 
    for (v = 0; v < vertexes; v++)
    {
@@ -614,7 +712,7 @@ void edge_geom_cull_transform(const edge_geom_t *g, const uint8_t *view, edge_ge
       uint32_t sign, flags;
 
       for (i = 0; i < 4; i++)
-         clip[i] = job_fma(z, row[i][2], job_fma(y, row[i][1], job_fma(x, row[i][0], row[i][3])));
+         clip[i] = job_fma(z, row[i * 4 + 2], job_fma(y, row[i * 4 + 1], job_fma(x, row[i * 4 + 0], row[i * 4 + 3])));
 
       rec  = job_reciprocal(clip[3]);
       sign = bits_of(clip[3]) & 0x80000000u;
@@ -622,9 +720,9 @@ void edge_geom_cull_transform(const edge_geom_t *g, const uint8_t *view, edge_ge
       sy   = job_fma(float_of(bits_of(job_fm(clip[1], rec)) ^ sign), scale[1], offset[1]);
       sz   = job_fma(float_of(bits_of(job_fm(clip[2], rec)) ^ sign), scale[2], offset[2]);
 
-      flags = (sx > high_x ? 0x80 : 0) | (low_x > sx ? 0x40 : 0)
-            | (sy > high_y ? 0x20 : 0) | (low_y > sy ? 0x10 : 0)
-            | (sz > high_z ? 0x08 : 0) | (low_z > sz ? 0x04 : 0)
+      flags = (sx > setup[23] ? 0x80 : 0) | (setup[22] > sx ? 0x40 : 0)
+            | (sy > setup[25] ? 0x20 : 0) | (setup[24] > sy ? 0x10 : 0)
+            | (sz > setup[27] ? 0x08 : 0) | (setup[26] > sz ? 0x04 : 0)
             | (clip[3] > 0.0f ? 0x02 : 0);
 
       out[v * 4 + 0].f = sx;
@@ -679,6 +777,11 @@ unsigned edge_geom_cull_triangles(const edge_geom_t *g, const edge_geom_cell_t *
    if (mode > 3)
       return 0;
 
+#ifdef EDGE_GEOM_FMA_BUILD
+   if (edge_geom_host_avx512)
+      return edge_geom_cull_triangles_avx512(screen, indexes, count, mode, samples, sign);
+#endif
+
    for (t = 0; t < triangles; t += 4)
    {
       uint32_t low_x[4], low_y[5], wide[4], high[4];
@@ -704,6 +807,22 @@ unsigned edge_geom_cull_triangles(const edge_geom_t *g, const edge_geom_cell_t *
          all = a[2].u & b[2].u & c[2].u;
          any = a[2].u | b[2].u | c[2].u;
 
+         /* The box around it, in quarter pixels, worked out for each
+          * triangle of the four whatever becomes of it (the next test
+          * looks at the next one's) */
+         min_x = a[0].f > b[0].f ? b[0].f : a[0].f;
+         min_x = min_x > c[0].f ? c[0].f : min_x;
+         max_x = a[0].f > b[0].f ? a[0].f : b[0].f;
+         max_x = max_x > c[0].f ? max_x : c[0].f;
+         min_y = a[1].f > b[1].f ? b[1].f : a[1].f;
+         min_y = min_y > c[1].f ? c[1].f : min_y;
+         max_y = a[1].f > b[1].f ? a[1].f : b[1].f;
+         max_y = max_y > c[1].f ? max_y : c[1].f;
+         low_x[k] = quarter_pixels(min_x);
+         low_y[k] = quarter_pixels(min_y);
+         wide[k]  = quarter_pixels(max_x) - low_x[k];
+         high[k]  = quarter_pixels(max_y) - low_y[k];
+
          /* Outside one side of the view, all three */
          if (all & 0xfc)
          {
@@ -718,9 +837,9 @@ unsigned edge_geom_cull_triangles(const edge_geom_t *g, const edge_geom_cell_t *
          /* Facing away: twice the triangle's area on the screen, signed.
           * The two ways of sampling come to it by different operations */
          if (samples == 5)
-            area = job_fm(b[0].f - a[0].f, c[1].f - a[1].f) - job_fm(b[1].f - a[1].f, c[0].f - a[0].f);
+            area = job_fs(job_fm(job_fs(b[0].f, a[0].f), job_fs(c[1].f, a[1].f)), job_fm(job_fs(b[1].f, a[1].f), job_fs(c[0].f, a[0].f)));
          else
-            area = fmaf(job_held(b[0].f - a[0].f), job_held(c[1].f - a[1].f), -job_fm(b[1].f - a[1].f, c[0].f - a[0].f));
+            area = host_fma(job_held(job_fs(b[0].f, a[0].f)), job_held(job_fs(c[1].f, a[1].f)), -job_fm(job_fs(b[1].f, a[1].f), job_fs(c[0].f, a[0].f)));
          if (mode != 1 && float_of(bits_of(area) ^ sign) > 0.0f)
          {
             reject |= 1u << k;
@@ -739,19 +858,6 @@ unsigned edge_geom_cull_triangles(const edge_geom_t *g, const edge_geom_cell_t *
             continue;
          }
 
-         min_x = a[0].f > b[0].f ? b[0].f : a[0].f;
-         min_x = min_x > c[0].f ? c[0].f : min_x;
-         max_x = a[0].f > b[0].f ? a[0].f : b[0].f;
-         max_x = max_x > c[0].f ? max_x : c[0].f;
-         min_y = a[1].f > b[1].f ? b[1].f : a[1].f;
-         min_y = min_y > c[1].f ? c[1].f : min_y;
-         max_y = a[1].f > b[1].f ? a[1].f : b[1].f;
-         max_y = max_y > c[1].f ? max_y : c[1].f;
-
-         low_x[k] = quarter_pixels(min_x);
-         low_y[k] = quarter_pixels(min_y);
-         wide[k]  = quarter_pixels(max_x) - low_x[k];
-         high[k]  = quarter_pixels(max_y) - low_y[k];
          reject  |= 0x10u << k;   /* to be looked at below */
       }
 
@@ -1017,6 +1123,12 @@ static void put_hole(const edge_geom_memory_t *m, uint32_t hole, const uint32_t 
    m->put(m->user, hole, bytes, n * 4, 1);
 }
 
+static int decline(edge_geom_job_t *job, unsigned why)
+{
+   job->declined = why;
+   return 0;
+}
+
 int edge_geom_run(edge_geom_job_t *job, const edge_geom_memory_t *m, edge_geom_scratch_t *scratch)
 {
    const uint8_t *config = job->input[7];
@@ -1027,50 +1139,54 @@ int edge_geom_run(edge_geom_job_t *job, const edge_geom_memory_t *m, edge_geom_s
    unsigned count, matrix_size, k;
    uint8_t record[32];
 
-   if (!config || job->input_size[7] < 16 || !job->input[6] || job->input_size[6] < 0x80)
-      return 0;
    job->drawn = 0;
-   if ((config[0] & 15) + 1 > 5 || (((unsigned)config[8] << 8) | config[9]) > EDGE_GEOM_MAX_VERTEXES)
-      return 0;
+   if (!config || job->input_size[7] < 16 || !job->input[6] || job->input_size[6] < 0x80)
+      return decline(job, EDGE_GEOM_DECLINED_INPUTS);
+   if ((config[0] & 15) + 1 > 5)
+      return decline(job, EDGE_GEOM_DECLINED_TABLES);
+   if ((((unsigned)config[8] << 8) | config[9]) > EDGE_GEOM_MAX_VERTEXES)
+      return decline(job, EDGE_GEOM_DECLINED_VERTEXES);
    count = ((unsigned)config[10] << 8) | config[11];
-   if (count > EDGE_GEOM_MAX_INDEXES || (job->hole & 15) || (job->hole & 127) + (hole_quads ? hole_quads * 16 : 4) > 0x10000)
-      return 0;
+   if (count > EDGE_GEOM_MAX_INDEXES)
+      return decline(job, EDGE_GEOM_DECLINED_INDEXES);
+   if ((job->hole & 15) || (job->hole & 127) + (hole_quads ? hole_quads * 16 : 4) > 0x10000)
+      return decline(job, EDGE_GEOM_DECLINED_HOLE);
 
    /* The vertexes */
    if (!edge_geom_begin(&g, config, scratch->tables) || !job->input[3])
-      return 0;
+      return decline(job, EDGE_GEOM_DECLINED_INPUTS);
    if (!edge_geom_ds_vertex_input(&g, job->input[3]))
-      return 0;
+      return decline(job, EDGE_GEOM_DECLINED_VERTEX_INPUT);
 
    /* Skinning: as many matrices as the input holds */
    matrix_size = config[7] ? 0x40 : 0x30;
    if (job->input_size[2] / matrix_size > EDGE_GEOM_MAX_MATRICES)
-      return 0;
+      return decline(job, EDGE_GEOM_DECLINED_MATRICES);
    if (!edge_geom_skin(&g, job->input[2], job->input_size[2] / matrix_size, scratch->matrices))
-      return 0;
+      return decline(job, EDGE_GEOM_DECLINED_SKINNING);
 
    /* The triangles */
    if (count)
    {
       const unsigned flavour = config[6] >> 4;
       if (!job->input[0])
-         return 0;
+         return decline(job, EDGE_GEOM_DECLINED_INPUTS);
       if (flavour == 2 || flavour == 3)
       {
          if (!edge_geom_decompress_indexes(job->input[0], job->input_size[0], count, scratch->indexes))
-            return 0;
+            return decline(job, EDGE_GEOM_DECLINED_INDEX_STREAM);
       }
       else
       {
          if (job->input_size[0] < count * 2)
-            return 0;
+            return decline(job, EDGE_GEOM_DECLINED_INDEX_STREAM);
          for (k = 0; k < count; k++)
             scratch->indexes[k] = (uint16_t)(((unsigned)job->input[0][k * 2] << 8) | job->input[0][k * 2 + 1]);
       }
       for (k = 0; k < count; k++)
       {
          if (scratch->indexes[k] >= ((g.num_vertexes + 3) & ~3u))
-            return 0;
+            return decline(job, EDGE_GEOM_DECLINED_INDEX_RANGE);
       }
    }
 
@@ -1153,5 +1269,6 @@ int edge_geom_run(edge_geom_job_t *job, const edge_geom_memory_t *m, edge_geom_s
 
    command_end(&w);
    put_hole(m, job->hole, w.words, w.room);
+   job->declined = EDGE_GEOM_DECLINED_NOT;
    return 1;
 }

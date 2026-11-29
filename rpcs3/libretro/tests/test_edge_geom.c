@@ -206,6 +206,24 @@ static void packed_input(unsigned num_vertexes, unsigned flavour, unsigned bits,
 /* Skinning after the vertex input: any matrices in the format @format,
  * bones within @count of them, weights of any value (a model's add up to
  * one; these need not) */
+/* The same bits, but that a not-a-number is any not-a-number: which of
+ * two not-a-numbers a multiply-add passes on, and so its sign, is the
+ * instruction's choice (the C library's, the compiler's, the core's
+ * compiled SPU code's), and nothing the job does with one depends on it */
+static int same_cells(const edge_geom_cell_t *a, const edge_geom_cell_t *b, unsigned n)
+{
+   unsigned i;
+   for (i = 0; i < n; i++)
+   {
+      const int a_nan = (a[i].u & 0x7fffffffu) > 0x7f800000u, b_nan = (b[i].u & 0x7fffffffu) > 0x7f800000u;
+      if (a[i].u != b[i].u && !(a_nan && b_nan))
+         return 0;
+   }
+   return 1;
+}
+
+static unsigned s_skin_turn;
+
 static void skin(unsigned num_vertexes, unsigned flavour, unsigned format, unsigned count)
 {
    static edge_geom_cell_t storage[4 * 4 * 264];
@@ -249,11 +267,47 @@ static void skin(unsigned num_vertexes, unsigned flavour, unsigned format, unsig
       spu_ref_set_ls32(s_spu, MATRICES_AT + i * 4, u);
    }
 
+   /* Every third time, special values among them: zeros of either sign
+    * (a product with a zero keeps the addend), infinities, not-a-number,
+    * the largest float, a denormal */
+   if (s_skin_turn++ % 3 == 2)
+   {
+      static const uint32_t special[10] = { 0x00000000, 0x80000000, 0x3f800000, 0xbf800000, 0x40200000, 0x7f800000, 0xff800000, 0x7fc00000, 0x7f7fffff, 0x00000003 };
+      for (i = 0; i < count * stride / 4; i++)
+      {
+         if (next_byte() % 5 == 0)
+            spu_ref_set_ls32(s_spu, MATRICES_AT + i * 4, special[next_byte() % 10]);
+      }
+      for (i = 0; i < 264; i++)
+      {
+         unsigned k;
+         for (k = 0; k < 3; k++)
+         {
+            if (next_byte() % 5 == 0)
+               spu_ref_set_ls32(s_spu, INPUT_AT + i * vertex + k * 4, special[next_byte() % 10]);
+         }
+      }
+   }
+
    /* The host first: the job rewrites the matrices where they are */
    memset(storage, 0xee, sizeof(storage));
    TEST_CHECK(edge_geom_begin(&g, config, storage));
    TEST_CHECK(edge_geom_ds_vertex_input(&g, s_spu->ls + INPUT_AT));
    TEST_CHECK(edge_geom_skin(&g, s_spu->ls + MATRICES_AT, count, scratch));
+
+   /* The build for hosts with FMA, where the test's host has it: the same */
+#if defined(__x86_64__) || defined(__i386__)
+   if (__builtin_cpu_supports("fma"))
+   {
+      static edge_geom_cell_t fma_storage[4 * 4 * 264];
+      edge_geom_t f;
+      memset(fma_storage, 0xee, sizeof(fma_storage));
+      TEST_CHECK(edge_geom_begin_fma(&f, config, fma_storage));
+      TEST_CHECK(edge_geom_ds_vertex_input_fma(&f, s_spu->ls + INPUT_AT));
+      TEST_CHECK(edge_geom_skin_fma(&f, s_spu->ls + MATRICES_AT, count, scratch));
+      TEST_CHECK(same_cells(fma_storage, storage, sizeof(storage) / 4));
+   }
+#endif
 
    memset(s_spu->ls + CTX_AT, 0, 0x200);
    memcpy(s_spu->ls + CTX_AT, config, 16);
@@ -378,6 +432,30 @@ static float some_float(float low, float high)
    return low + (high - low) * (float)(((unsigned)next_byte() << 8) | next_byte()) / 65535.0f;
 }
 
+/* The builds for hosts with FMA and with AVX-512, where the test's host
+ * has them: the same cells as the build as it is, and nothing past them */
+static void host_builds_transform(const edge_geom_t *g, const uint8_t *view, const edge_geom_cell_t *expected, unsigned cells)
+{
+#if defined(__x86_64__) || defined(__i386__)
+   static edge_geom_cell_t out[4 * 320];
+   unsigned wide;
+   if (!__builtin_cpu_supports("fma"))
+      return;
+   for (wide = 0; wide < 2; wide++)
+   {
+      if (wide && !(__builtin_cpu_supports("avx512f") && __builtin_cpu_supports("avx512vl") && __builtin_cpu_supports("avx512dq") && __builtin_cpu_supports("avx512bw")))
+         break;
+      edge_geom_host_avx512 = (int)wide;
+      memset(out, 0xee, sizeof(out));
+      edge_geom_cull_transform_fma(g, view, out);
+      TEST_CHECK(same_cells(out, expected, cells * 4) && out[cells * 4].u == 0xeeeeeeeeu);
+   }
+   edge_geom_host_avx512 = 0;
+#else
+   (void)g; (void)view; (void)expected; (void)cells;
+#endif
+}
+
 /* The culling transform: matrices, scissor, depth range and viewport of
  * the test's making; positions of a model's size, with a few the
  * division has to cope with (@hard 1: w of zero, of either sign, too small
@@ -399,7 +477,7 @@ static void cull_transform(unsigned num_vertexes, int hard)
    spu_ref_set_ls32(s_spu, CTX_AT + 0x5c, TABLES_AT);
 
    for (k = 0; k < 12; k++)
-      put_float(CTX_AT + 0xa0 + k * 4, hard == 1 ? (k % 5 ? 0.0f : 1.0f) : some_float(-2.0f, 2.0f));
+      put_float(CTX_AT + 0xa0 + k * 4, hard == 1 ? (k % 5 ? (next_byte() & 1 ? -0.0f : 0.0f) : 1.0f) : some_float(-2.0f, 2.0f));
    for (k = 0; k < 16; k++)
       put_float(CTX_AT + 0xe0 + k * 4, some_float(-2.0f, 2.0f));
    if (hard == 1)
@@ -438,11 +516,38 @@ static void cull_transform(unsigned num_vertexes, int hard)
    memset(s_spu->ls + TABLES_AT, 0xee, 8 * TABLE_GAP);
    for (i = 0; i < rounded * 4; i++)
    {
-      static const uint32_t hard_w[8] = { 0x00000000, 0x80000000, 0x00000001, 0x807fffff, 0x00800000, 0x7f7fffff, 0xff7fffff, 0x7e800000 };
+      /* w of zero either sign, too small for a normal float, huge, and with
+       * the mantissas whose estimate's interpolation goes below its base */
+      static const uint32_t hard_w[16] = { 0x00000000, 0x80000000, 0x00000001, 0x807fffff, 0x00800000, 0x7f7fffff, 0xff7fffff, 0x7e800000,
+                                           0x3fffffff, 0xbfffffff, 0x407fffff, 0x3ffffc00, 0x3fc7ffff, 0x3f87ffff, 0x3ff7ffff, 0xc0ffffff };
       positions[i].f = some_float(-3.0f, 3.0f);
       if (hard == 1 && i % 4 == 2 && next_byte() % 3 == 0)
-         positions[i].u = hard_w[next_byte() & 7];
+         positions[i].u = hard_w[next_byte() & 15];
+      /* x and y of zero, either sign, against rows with zeros of either sign */
+      if (hard == 1 && i % 4 < 2 && next_byte() % 4 == 0)
+         positions[i].u = next_byte() & 1 ? 0x80000000u : 0;
       spu_ref_set_ls32(s_spu, TABLES_AT + i * 4, positions[i].u);
+   }
+
+   if (hard == 3)
+   {
+      /* Special values in the matrices and the positions: zeros of either
+       * sign against the others, infinities, not-a-number, the largest
+       * float, a denormal */
+      static const uint32_t special[10] = { 0x00000000, 0x80000000, 0x3f800000, 0xbf800000, 0x40200000, 0x7f800000, 0xff800000, 0x7fc00000, 0x7f7fffff, 0x00000003 };
+      for (k = 0; k < 12 + 16; k++)
+      {
+         if (next_byte() % 3 == 0)
+            spu_ref_set_ls32(s_spu, CTX_AT + (k < 12 ? 0xa0 + k * 4 : 0xe0 + (k - 12) * 4), special[next_byte() % 10]);
+      }
+      for (i = 0; i < rounded * 4; i++)
+      {
+         if (next_byte() % 4 == 0)
+         {
+            positions[i].u = special[next_byte() % 10];
+            spu_ref_set_ls32(s_spu, TABLES_AT + i * 4, positions[i].u);
+         }
+      }
    }
 
    TEST_CHECK(call_stage(s_build->entry_cull_transform, 0));
@@ -452,6 +557,7 @@ static void cull_transform(unsigned num_vertexes, int hard)
    g.positions    = positions;
    memset(out, 0xee, sizeof(out));
    edge_geom_cull_transform(&g, s_spu->ls + CTX_AT + 0xa0, out);
+   host_builds_transform(&g, s_spu->ls + CTX_AT + 0xa0, out, rounded);
 
    /* What the job wrote, and that neither wrote past it */
    TEST_CHECK(same_table(out, out_at, rounded));
@@ -460,8 +566,12 @@ static void cull_transform(unsigned num_vertexes, int hard)
 
 #define INDEXES_AT 0x20000
 
+static uint16_t s_other[2][3 * 152];
+static unsigned s_other_count[2];
+static int s_other_ran[2];
+
 /* Triangle culling: a view looking down z, vertexes spread a little past
- * its edges and its depth range (or, @tiny, all within a few pixels of
+ * its edges and its depth range (or, @tiny 1 and 2, all within a few pixels of
  * one place, or within a fraction of a pixel, for the triangles too small
  * to draw), some behind the eye; triangles of any
  * three of them. With @fixed the job has the one instruction of the game
@@ -520,8 +630,19 @@ static void cull(unsigned mode, unsigned samples, unsigned index_flavour, int ti
    for (i = 0; i < rounded; i++)
    {
       const float z = some_float(0.2f, 3.0f);
-      positions[i * 4 + 0].f = (tiny ? 0.3f + some_float(-0.004f, 0.004f) * (tiny > 1 ? 0.1f : 1.0f) : some_float(-1.3f, 1.3f)) * z;
-      positions[i * 4 + 1].f = (tiny ? -0.2f + some_float(-0.004f, 0.004f) * (tiny > 1 ? 0.1f : 1.0f) : some_float(-1.3f, 1.3f)) * z;
+      positions[i * 4 + 0].f = (tiny ? 0.3f + some_float(-0.004f, 0.004f) * (tiny >= 2 ? 0.1f : 1.0f) : some_float(-1.3f, 1.3f)) * z;
+      positions[i * 4 + 1].f = (tiny ? -0.2f + some_float(-0.004f, 0.004f) * (tiny >= 2 ? 0.1f : 1.0f) : some_float(-1.3f, 1.3f)) * z;
+      /* @tiny 3: half of them above the top of the screen (a negative y on
+       * it), for the bits the quarter-pixel test takes from the next
+       * triangle's y; 4: half of them so far out the quarter pixels are
+       * held at the ends of 32 bits */
+      if (tiny == 3 && (i & 1))
+         positions[i * 4 + 1].f = some_float(1.0f, 1.3f) * z;
+      if (tiny == 4 && (i & 1))
+      {
+         positions[i * 4 + 0].f = some_float(-2e9f, 2e9f) * z;
+         positions[i * 4 + 1].f = some_float(-2e9f, 2e9f) * z;
+      }
       positions[i * 4 + 2].f = next_byte() % 32 ? z : -z;
       positions[i * 4 + 3].f = 1.0f;
       if (!i)
@@ -553,7 +674,35 @@ static void cull(unsigned mode, unsigned samples, unsigned index_flavour, int ti
    g.num_vertexes = num_vertexes;
    g.positions    = positions;
    edge_geom_cull_transform(&g, s_spu->ls + CTX_AT + 0xa0, screen);
+   /* The builds for hosts with FMA and AVX-512, where the test's host has
+    * them, from the same list: the same triangles kept */
+#if defined(__x86_64__) || defined(__i386__)
+   if (__builtin_cpu_supports("fma"))
+   {
+      static uint16_t other[3 * 152];
+      unsigned wide;
+      for (wide = 0; wide < 2; wide++)
+      {
+         if (wide && !(__builtin_cpu_supports("avx512f") && __builtin_cpu_supports("avx512vl") && __builtin_cpu_supports("avx512dq") && __builtin_cpu_supports("avx512bw")))
+            break;
+         edge_geom_host_avx512 = (int)wide;
+         memcpy(other, indexes, sizeof(other));
+         s_other_count[wide] = edge_geom_cull_triangles_fma(&g, screen, other, triangles * 3, mode, samples);
+         memcpy(s_other[wide], other, sizeof(other));
+         s_other_ran[wide] = 1;
+      }
+      edge_geom_host_avx512 = 0;
+   }
+#endif
    got    = edge_geom_cull_triangles(&g, screen, indexes, triangles * 3, mode, samples);
+   for (k = 0; k < 2; k++)
+   {
+      if (s_other_ran[k])
+      {
+         TEST_CHECK(s_other_count[k] == got && !memcmp(s_other[k], indexes, got * 2));
+         s_other_ran[k] = 0;
+      }
+   }
    mode_1 = edge_geom_cull_triangles(&g, screen, as_mode_1, triangles * 3, mode > 3 ? mode : mode ? 1 : 0, samples);
 
    /* The job's count (returned, and left in its context) and its indexes */
@@ -891,6 +1040,9 @@ static void allocate(void)
 #define HOLE_AREA   0xf0000
 
 static edge_geom_scratch_t s_scratch;
+static uint8_t s_fma_mem[MEM_SIZE];
+static unsigned s_fma_drawn;
+static int s_fma_ran;
 
 static void put_f(uint8_t *p, float f)
 {
@@ -1078,10 +1230,37 @@ static void whole_job(void)
    s_spu->wrch = no_wrch;
    memcpy(s_spu->ls + JOB_AT + s_build->cull_join_constant, s_job + s_build->cull_join_constant, 4);
 
+   /* The build for hosts with FMA, where the test's host has it, on its
+    * own copy of memory: the same as the build as it is, to the byte */
+#if defined(__x86_64__) || defined(__i386__)
+   if (__builtin_cpu_supports("fma"))
+   {
+      static uint8_t plain_mem[MEM_SIZE];
+      static unsigned turn;
+      edge_geom_job_t fma_job = job;
+      /* Every other job with the 16-wide transform, where the host has it */
+      edge_geom_host_avx512 = __builtin_cpu_supports("avx512f") && __builtin_cpu_supports("avx512vl")
+         && __builtin_cpu_supports("avx512dq") && __builtin_cpu_supports("avx512bw") && (turn++ & 1);
+      memcpy(plain_mem, s_host_mem, MEM_SIZE);
+      s_host_waits = s_host_putllc = s_host_reads = 0;
+      s_reservation = 0;
+      s_puts = 0;
+      TEST_CHECK(edge_geom_run_fma(&fma_job, &host, &s_scratch));
+      memcpy(s_fma_mem, s_host_mem, MEM_SIZE);
+      memcpy(s_host_mem, plain_mem, MEM_SIZE);
+      s_fma_drawn = fma_job.drawn;
+      s_fma_ran = 1;
+   }
+#endif
    s_host_waits = s_host_putllc = s_host_reads = 0;
    s_reservation = 0;
    s_puts = 0;
    got = edge_geom_run(&job, &host, &s_scratch);
+   if (s_fma_ran)
+   {
+      TEST_CHECK(!memcmp(s_fma_mem, s_host_mem, MEM_SIZE) && s_fma_drawn == job.drawn);
+      s_fma_ran = 0;
+   }
    TEST_CHECK(got);
    if (!got)
       return;
@@ -1226,8 +1405,8 @@ int main(void)
    }
 
    /* The culling transform: a vertex to 300; plain, hard, and on the edges */
-   for (c = 0; c < 180; c++)
-      cull_transform(1 + (((unsigned)next_byte() << 8) | next_byte()) % 300, c % 3);
+   for (c = 0; c < 240; c++)
+      cull_transform(1 + (((unsigned)next_byte() << 8) | next_byte()) % 300, c % 4);
 
    /* Triangle culling: every mode (and two the job has no meaning for),
     * every way of sampling, both windings; the job with the game patch's
@@ -1238,8 +1417,8 @@ int main(void)
       {
          for (samples = 0; samples <= 6; samples++)
          {
-            for (round = 0; round < 24; round++)
-               cull(mode, samples, round & 3, round % 3, round < 18);
+            for (round = 0; round < 30; round++)
+               cull(mode, samples, round & 3, round % 5, round < 20);
          }
       }
    }

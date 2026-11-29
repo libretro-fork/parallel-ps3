@@ -791,6 +791,35 @@ namespace rsx
 							}
 						}
 
+						// The EDGE geometry jobs since the text was last made: done by the core, or left to the game and why
+						{
+							static usz s_geometry_before[16]{};
+							static const char* const s_geometry_why[] = {"done", "inputs", "tables", "vertexes", "indexes", "hole", "layout", "matrices", "skinning", "stream", "range", "descriptor", "room", "no FMA"};
+							usz now[16]{};
+							const usz kinds = spu_edge_geom_counts(now, std::size(now));
+							usz total = 0;
+
+							for (usz i = 0; i < kinds; i++)
+							{
+								total += now[i] - s_geometry_before[i];
+							}
+
+							if (total)
+							{
+								fmt::append(m_spu_lines, "\n  Geometry jobs: %u native", static_cast<u32>(now[0] - s_geometry_before[0]));
+
+								for (usz i = 1; i < kinds && i < std::size(s_geometry_why); i++)
+								{
+									if (now[i] != s_geometry_before[i])
+									{
+										fmt::append(m_spu_lines, ", %u %s", static_cast<u32>(now[i] - s_geometry_before[i]), s_geometry_why[i]);
+									}
+								}
+							}
+
+							std::memcpy(s_geometry_before, now, sizeof(now));
+						}
+
 						// The threads to look at until the text is next made, their looks begun again
 						{
 							u32 count = 0;

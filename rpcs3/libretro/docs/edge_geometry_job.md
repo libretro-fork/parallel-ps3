@@ -302,6 +302,15 @@ a PS3 does.
 - Declined (more than 8 inputs, a batch past the limits, no room for the hole in the in/out buffer): the two
   replaced instructions are done (`il $2, 0xfd50`; `stqd $81, -32($1)`) and the SPU goes on at main + 8.
 
+### Speed
+
+- One batch of 300 skinned vertexes (four bones) and 400 triangles, back faces culled: the game's job takes about
+  54,000 SPU instructions (25,000 unskinned, 44,000 with one bone), counted on the reference SPU.
+- The native job on the same batch (a 2.3 GHz Xeon here): 43 us built as it is (the C library's `fmaf`; on MinGW
+  without FMA in the build, in software), 21 us with FMA3, 10 to 13 us with AVX-512. Per stage with AVX-512:
+  vertex input 2.8 us, skinning 4.3, transform 1.0, culling 1.2; the rest (index copies, offset, commands) about 3.
+- Still one at a time: skinning with weights (one vertex a register), the vertex input, the index decompression.
+
 ### The tests' reference SPU and floats
 
 The reference SPU does single-precision arithmetic as the core's compiled SPU code does at its usual setting

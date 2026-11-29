@@ -6683,6 +6683,19 @@ namespace
 {
 	constexpr u32 edge_geom_stop_code = 0xED6;
 
+	// How the jobs went: [0] done here, then each EDGE_GEOM_DECLINED_* reason, then
+	// the core's own: a job descriptor not taken, no room in local storage, a host without FMA3
+	constexpr u32 edge_geom_declined_descriptor = EDGE_GEOM_DECLINED_COUNT;
+	constexpr u32 edge_geom_declined_room = EDGE_GEOM_DECLINED_COUNT + 1;
+	constexpr u32 edge_geom_declined_no_fma = EDGE_GEOM_DECLINED_COUNT + 2;
+	retro_atomic_size_t g_edge_geom_counts[EDGE_GEOM_DECLINED_COUNT + 3]{};
+
+	bool edge_geom_count(u32 why)
+	{
+		retro_atomic_inc_size(&g_edge_geom_counts[why]);
+		return false;
+	}
+
 	struct edge_geom_spu
 	{
 		spu_thread* spu;
@@ -6772,9 +6785,20 @@ namespace
 		const u32 descriptor = spu.gpr[4]._u32[3] & 0x3fff0;
 		const u32 inputs = (spu._ref<u16>(descriptor + 0x0a) >> 3) & 0x1fff;
 
+#if defined(ARCH_X64)
+		// The native code's 16-wide transform and culling where the host has AVX-512 (F, CD, BW, DQ, VL)
+		static const bool has_fma = (edge_geom_host_avx512 = utils::has_avx512() ? 1 : 0, utils::has_fma3());
+
+		if (!has_fma)
+		{
+			// The native code's multiply-adds would be done in software: slower than the SPU's code
+			return edge_geom_count(edge_geom_declined_no_fma);
+		}
+#endif
+
 		if (inputs > 8 || (spu.gpr[4]._u32[3] & 7))
 		{
-			return false;
+			return edge_geom_count(edge_geom_declined_descriptor);
 		}
 
 		edge_geom_job_t job{};
@@ -6788,7 +6812,7 @@ namespace
 
 			if (ptr + size > SPU_LS_SIZE)
 			{
-				return false;
+				return edge_geom_count(edge_geom_declined_descriptor);
 			}
 
 			job.input[i] = size ? spu._ptr<u8>(ptr) : nullptr;
@@ -6799,14 +6823,14 @@ namespace
 
 		if (!job.input[0] || !job.input[7] || job.input_size[7] < 16)
 		{
-			return false;
+			return edge_geom_count(EDGE_GEOM_DECLINED_INPUTS);
 		}
 
 		// The indexes are put from where the job decompresses them, over input 0
 		const u32 index_count = job.input[7][10] * 256u + job.input[7][11];
 		if (static_cast<u32>(job.input[0] - spu._ptr<u8>(0)) + ((index_count * 2 + 15) & ~15u) > SPU_LS_SIZE)
 		{
-			return false;
+			return edge_geom_count(edge_geom_declined_room);
 		}
 
 		job.control = spu._ref<u32>(descriptor + 0x70);
@@ -6824,7 +6848,7 @@ namespace
 
 		if (hole_ls + hole_bytes > spu._ref<u32>(context) + spu._ref<u32>(descriptor + 0x14) || hole_ls + hole_bytes > SPU_LS_SIZE)
 		{
-			return false;
+			return edge_geom_count(edge_geom_declined_room);
 		}
 
 		if (!scratch)
@@ -6835,8 +6859,27 @@ namespace
 		edge_geom_spu e{&spu, ((spu.gpr[1]._u32[3] & 0x3fff0) - 0x180) & ~127u, static_cast<u32>(job.input[0] - spu._ptr<u8>(0)), hole_ls, spu._ref<u32>(context + 0x24) & 31};
 		const edge_geom_memory_t memory{&e, edge_geom_get_line, edge_geom_put_line_reserved, edge_geom_put_line, edge_geom_get_word, edge_geom_wait, edge_geom_put};
 
-		return edge_geom_run(&job, &memory, scratch.get()) != 0;
+#if defined(ARCH_X64)
+		const bool done = edge_geom_run_fma(&job, &memory, scratch.get()) != 0;
+#else
+		const bool done = edge_geom_run(&job, &memory, scratch.get()) != 0;
+#endif
+		retro_atomic_inc_size(&g_edge_geom_counts[done ? 0 : job.declined]);
+		return done;
 	}
+}
+
+// The counts since the game started: [0] done here, [1..] declined, by reason (see above). Returns how many
+usz spu_edge_geom_counts(usz* counts, usz n)
+{
+	usz i = 0;
+
+	for (; i < n && i < std::size(g_edge_geom_counts); i++)
+	{
+		counts[i] = retro_atomic_load_relaxed_size(&g_edge_geom_counts[i]);
+	}
+
+	return i;
 }
 
 bool spu_thread::stop_and_signal(u32 code)

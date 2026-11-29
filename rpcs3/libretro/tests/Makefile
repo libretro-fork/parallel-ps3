@@ -689,8 +689,8 @@ test_spu_ref: test_spu_ref.c test_common.h spu_ref.c spu_ref.h spu_ref_ops.inc
 # The EDGE geometry job for the host against the game's own job on the
 # reference SPU. The job is the game's: EDGE_GEOM_EBOOT is the path of its
 # decrypted executable, and the test passes without comparing when unset. C89
-test_edge_geom: test_edge_geom.c test_common.h spu_ref.c spu_ref.h spu_ref_ops.inc ../../Emu/Cell/Modules/edge_geom.c ../../Emu/Cell/Modules/edge_geom.h
-	$(CC) $(CFLAGS) $(TEST_STD) -pedantic -Wno-unused-function $(SANITIZE) -o $@ test_edge_geom.c spu_ref.c ../../Emu/Cell/Modules/edge_geom.c $(LDFLAGS) $(LDLIBS)
+test_edge_geom: test_edge_geom.c test_common.h spu_ref.c spu_ref.h spu_ref_ops.inc ../../Emu/Cell/Modules/edge_geom.c ../../Emu/Cell/Modules/edge_geom_fma.c ../../Emu/Cell/Modules/edge_geom_avx512.c ../../Emu/Cell/Modules/edge_geom.h
+	$(CC) $(CFLAGS) $(TEST_STD) -pedantic -Wno-unused-function $(SANITIZE) -o $@ test_edge_geom.c spu_ref.c ../../Emu/Cell/Modules/edge_geom.c ../../Emu/Cell/Modules/edge_geom_fma.c ../../Emu/Cell/Modules/edge_geom_avx512.c $(LDFLAGS) $(LDLIBS)
 
 # The TSC's frequency from a perf event's page: the module and the test as C89
 test_tsc_perf: test_tsc_perf.c test_common.h ../../util/tsc_perf.c ../../util/tsc_perf.h
