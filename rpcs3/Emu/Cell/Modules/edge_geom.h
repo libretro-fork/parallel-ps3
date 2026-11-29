@@ -263,7 +263,9 @@ int edge_geom_allocate(const edge_geom_memory_t *m, uint32_t control, uint32_t b
 /* One job, as the SPURS job manager hands it over */
 typedef struct edge_geom_job
 {
-   const uint8_t *input[8];   /* the DMA list's buffers, as loaded */
+   const uint8_t *input[8];   /* the DMA list's buffers, as loaded; each readable 16 bytes past its size,
+                               * as the job's are in its local storage (the index stream is read up to
+                               * two bytes past, and the vertexes up to three vertexes past, as the job does) */
    uint32_t input_size[8];
    uint32_t control;          /* descriptor +0x70: the output buffers */
    uint32_t hole;             /* +0x74: the hole in the command buffer */

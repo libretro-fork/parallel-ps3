@@ -297,7 +297,8 @@ a PS3 does.
   list's sizes & 0x7FFF), and `edge_geom_run` does the job.
 - Through the SPU's own MFC: GETLLAR / PUTLLC / PUTLLUC from 128 bytes below the stack; the indexes PUT from
   input 0's place (where the job decompresses them), the hole PUTF from past the inputs at the hole's 128-byte
-  phase (where the job builds it), both with the job context's tag (+0x24). The consumer is read straight from
+  phase 16 bytes past the indexes put (where the job builds it: after culling, its free pointer is the kept
+  indexes' end rounded to 16), both with the job context's tag (+0x24). The consumer is read straight from
   memory; the ring-full pause marks the thread waiting and looks for a stop or pause.
 - Declined (more than 8 inputs, a batch past the limits, no room for the hole in the in/out buffer): the two
   replaced instructions are done (`il $2, 0xfd50`; `stqd $81, -32($1)`) and the SPU goes on at main + 8.

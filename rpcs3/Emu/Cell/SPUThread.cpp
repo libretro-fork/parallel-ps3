@@ -6701,7 +6701,7 @@ namespace
 		spu_thread* spu;
 		u32 line_ls;   // 128 bytes of local storage for the atomic lines (below the stack)
 		u32 index_ls;  // where the job keeps its indexes (input 0)
-		u32 hole_ls;   // where the job builds the hole's commands (at the hole's 128-byte phase)
+		u32 free_ls;   // where its free space starts: past the indexes put
 		u32 tag;
 	};
 
@@ -6765,7 +6765,19 @@ namespace
 	void edge_geom_put(void* user, u32 ea, const void* data, u32 size, int fenced)
 	{
 		auto& e = *static_cast<edge_geom_spu*>(user);
-		const u32 lsa = fenced ? e.hole_ls : e.index_ls;
+		u32 lsa = e.index_ls;
+
+		if (fenced)
+		{
+			// The hole: past the indexes (still being put from local storage), as the job places it
+			lsa = ((e.free_ls + 16) & ~127u) | (ea & 127);
+			lsa += lsa < e.free_ls + 16 ? 128 : 0;
+		}
+		else
+		{
+			e.free_ls = e.index_ls + size;
+		}
+
 		std::memcpy(e.spu->_ptr<u8>(lsa), data, size);
 
 		for (u32 done = 0; done < size;)
@@ -6803,21 +6815,20 @@ namespace
 
 		edge_geom_job_t job{};
 		u32 at = spu._ref<u32>(context);
-		u32 end = at;
 
 		for (u32 i = 0; i < inputs; i++)
 		{
 			const u32 size = spu._ref<u32>(descriptor + 0x30 + i * 8) & 0x7fff;
 			const u32 ptr = at | (spu._ref<u32>(descriptor + 0x34 + i * 8) & 15);
 
-			if (ptr + size > SPU_LS_SIZE)
+			// Each input readable 16 bytes past its end, in local storage as the job reads it
+			if (ptr + size + 16 > SPU_LS_SIZE)
 			{
 				return edge_geom_count(edge_geom_declined_descriptor);
 			}
 
 			job.input[i] = size ? spu._ptr<u8>(ptr) : nullptr;
 			job.input_size[i] = size;
-			end = size ? std::max(end, ptr + size) : end;
 			at = (at + ((size + 15) & ~15u)) & 0x3fff0;
 		}
 
@@ -6840,13 +6851,13 @@ namespace
 		job.model = spu._ptr<u8>(descriptor + 0x80);
 		job.spu = spu._ref<u32>(0x1c8);
 
-		// Where the job would build the hole's commands: past its inputs, at the hole's phase in 128 bytes,
-		// inside its in/out buffer
+		// The job builds the hole's commands where its free space starts after culling: 16 bytes past its
+		// indexes (rounded to 16), at the hole's phase in 128 bytes - over inputs it is done with. The most
+		// that can take, with every index kept, must be in local storage
 		const u32 hole_bytes = job.input[7][1] ? job.input[7][1] * 16u : 4u;
-		u32 hole_ls = ((end + 16) & ~127u) | (job.hole & 127);
-		hole_ls += hole_ls < end + 16 ? 128 : 0;
+		const u32 index_ls = static_cast<u32>(job.input[0] - spu._ptr<u8>(0));
 
-		if (hole_ls + hole_bytes > spu._ref<u32>(context) + spu._ref<u32>(descriptor + 0x14) || hole_ls + hole_bytes > SPU_LS_SIZE)
+		if (index_ls + ((index_count * 2 + 15) & ~15u) + 16 + 128 + hole_bytes > SPU_LS_SIZE)
 		{
 			return edge_geom_count(edge_geom_declined_room);
 		}
@@ -6856,7 +6867,7 @@ namespace
 			scratch = std::make_unique<edge_geom_scratch_t>();
 		}
 
-		edge_geom_spu e{&spu, ((spu.gpr[1]._u32[3] & 0x3fff0) - 0x180) & ~127u, static_cast<u32>(job.input[0] - spu._ptr<u8>(0)), hole_ls, spu._ref<u32>(context + 0x24) & 31};
+		edge_geom_spu e{&spu, ((spu.gpr[1]._u32[3] & 0x3fff0) - 0x180) & ~127u, index_ls, index_ls, spu._ref<u32>(context + 0x24) & 31};
 		const edge_geom_memory_t memory{&e, edge_geom_get_line, edge_geom_put_line_reserved, edge_geom_put_line, edge_geom_get_word, edge_geom_wait, edge_geom_put};
 
 #if defined(ARCH_X64)

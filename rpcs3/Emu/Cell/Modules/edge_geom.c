@@ -1173,7 +1173,9 @@ int edge_geom_run(edge_geom_job_t *job, const edge_geom_memory_t *m, edge_geom_s
          return decline(job, EDGE_GEOM_DECLINED_INPUTS);
       if (flavour == 2 || flavour == 3)
       {
-         if (!edge_geom_decompress_indexes(job->input[0], job->input_size[0], count, scratch->indexes))
+         /* The decompression looks at up to two bytes past the stream, as
+          * the job does: they are the caller's (see edge_geom_job_t) */
+         if (!edge_geom_decompress_indexes(job->input[0], job->input_size[0] + 2, count, scratch->indexes))
             return decline(job, EDGE_GEOM_DECLINED_INDEX_STREAM);
       }
       else
