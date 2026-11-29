@@ -44,7 +44,8 @@ typedef struct edge_geom_build
    uint32_t entry_main_call;    /* the call of main: the start-up is done */
    uint32_t entry_vertex_input;
    uint32_t entry_skin;         /* (the context, the matrices, how many) */
-   uint32_t entry_indexes;      /* (the context, the index input) */
+   uint32_t entry_indexes;
+   uint32_t entry_cull_transform; /* the culling transform (called with the context) */      /* (the context, the index input) */
 } edge_geom_build_t;
 
 extern const edge_geom_build_t edge_geom_build_dark_souls;
@@ -115,6 +116,31 @@ int edge_geom_skin(edge_geom_t *g, const uint8_t *matrices, unsigned count, floa
  * @count ask for within @size bytes, or whose deltas are wider than 15
  * bits. */
 int edge_geom_decompress_indexes(const uint8_t *in, size_t size, unsigned count, uint16_t *out);
+
+/* The culling transform: every position of the batch to the screen, with
+ * the sides of the view it is outside of. @view is the 0xA0 bytes at the
+ * job's context +0xA0, big-endian as the job has them:
+ *   +0x00  the model's matrix, three rows of four floats
+ *   +0x30  the scissor: x, y, width, height (halfwords; x + width and
+ *          y + height wrap at 16 bits, as the job's do)
+ *   +0x38  the two ends of the depth range (floats, either order)
+ *   +0x40  the view and projection matrix, four rows of four floats
+ *   +0x80  the viewport's scale (x, y, z; a fourth float unused)
+ *   +0x90  the viewport's offset (the same)
+ * @out takes four cells a vertex, the count rounded up to four vertexes
+ * (the job writes that many, to the table after the last the
+ * configuration counts): x and y on the screen, the flags, and zero.
+ * The flags: 0x80 right of the scissor, 0x40 left of it, 0x20 and 0x10
+ * past it in y, 0x08 past the far end of the depth range and 0x04 before
+ * the near end, 0x02 in front of the eye (w above zero). The positions'
+ * fourth cells are not read.
+ *
+ * The arithmetic is the job's, operation for operation: the rows of the
+ * two matrices joined by multiply-adds, each clip value three
+ * multiply-adds from the row's last element, the division by w a
+ * reciprocal (the SPU's estimate, one step of Newton's) with w's sign
+ * taken back out, and the viewport one multiply-add. */
+void edge_geom_cull_transform(const edge_geom_t *g, const uint8_t *view, edge_geom_cell_t *out);
 
 #ifdef __cplusplus
 }

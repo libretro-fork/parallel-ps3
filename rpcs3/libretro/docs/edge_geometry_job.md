@@ -156,6 +156,24 @@ matrix (0x30 bytes when the configuration's matrix format, byte 7, is 0, else 0x
   SPU with one triangle); the host refuses it.
 - Done for the host (`edge_geom_decompress_indexes`) and compared.
 
+### The culling transform (0x45E0)
+
+- Called with the context alone (the culling stage calls it through a pointer kept at context +0x184, with the
+  word at +0x188).
+- Reads, from the context: the model's matrix at +0xA0 (three rows), the scissor at +0xD0 (x, y, width, height
+  as halfwords) and the two ends of the depth range at +0xD8 (floats), the view and projection matrix at +0xE0
+  (four rows), the viewport's scale at +0x120 and offset at +0x130. Positions from the table at context +0x5C.
+- Writes four words a vertex - x and y on the screen, flags, zero - to the uniform table after the last one the
+  configuration counts, for the count rounded up to four. Flags: 0x80 x past the scissor's far edge, 0x40 before
+  its near edge, 0x20 and 0x10 the same in y, 0x08 past the greater end of the depth range, 0x04 before the
+  lesser, 0x02 w above zero. On an edge is not outside.
+- Arithmetic: row i of the joined matrix is `fma(M[i].w, (0,0,0,1), fma(M[i].z, L[2], fma(M[i].y, L[1],
+  M[i].x * L[0])))`; a clip value is `fma(z, R.z, fma(y, R.y, fma(x, R.x, R.w)))`; 1/w is the estimate and its
+  interpolation (frest, fi) and then `fma(fnms(r, w, 1), r, r)`; each of x, y, z is multiplied by it, has w's
+  sign bit taken out again (exclusive or), and goes through `fma(v, scale, offset)`. The scissor's far edges
+  are x + width and y + height in 16 bits.
+- Done for the host (`edge_geom_cull_transform`) and compared.
+
 ### Not yet read
 
 The rest of the context, the formats of each input buffer, and every stage's inner work.

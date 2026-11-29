@@ -15,7 +15,8 @@ const edge_geom_build_t edge_geom_build_dark_souls =
    0x00e0, 0x010c,
    0x7388,
    0x8060,
-   0x69f0
+   0x69f0,
+   0x45e0
 };
 
 static uint32_t be32(const uint8_t *p)
@@ -496,4 +497,102 @@ int edge_geom_decompress_indexes(const uint8_t *in, size_t size, unsigned count,
    }
 
    return 1;
+}
+
+/* The reciprocal estimate's fractions, as the core has them
+ * (spu_frest_fraction_lut, Emu/Cell/SPUThread.cpp) */
+static const uint32_t frest_fraction[32] =
+{
+   0x7FFBE0, 0x7F87A6, 0x70EF72, 0x708B40, 0x638B12, 0x633AEA, 0x5792C4, 0x574AA0,
+   0x4CCA7E, 0x4C9262, 0x430A44, 0x42D62A, 0x3A2E12, 0x39FDFA, 0x3215E4, 0x31F1D2,
+   0x2AA9BE, 0x2A85AC, 0x23D59A, 0x23BD8E, 0x1D8576, 0x1D8576, 0x17AD5A, 0x17AD5A,
+   0x124543, 0x124543, 0x0D392D, 0x0D392D, 0x08851A, 0x08851A, 0x041D07, 0x041D07
+};
+
+static uint32_t bits_of(float f)
+{
+   uint32_t u;
+   memcpy(&u, &f, 4);
+   return u;
+}
+
+/* 1 / @w as the job has it: the SPU's estimate and its interpolation (in
+ * whole numbers, as the core's compiled SPU code), then one step of
+ * Newton's in two multiply-adds */
+static float job_reciprocal(float w)
+{
+   const uint32_t a        = bits_of(w);
+   const uint32_t exponent = (a >> 23) & 0xff;
+   const uint32_t estimate = frest_fraction[(a >> 18) & 31] | (a & 0x80000000u)
+      | (!exponent ? 0x7f800000u : exponent <= 253 ? (253 - exponent) << 23 : 0);
+   const uint32_t base     = (estimate & 0x007ffc00u) << 9;
+   const uint32_t ymul     = (estimate & 0x3ff) * (a & 0x7ffff);
+   const int      under    = ymul > base;
+   uint32_t       expo     = (estimate & 0xff800000u) - (under ? 0x00800000u : 0);
+   float          r;
+
+   if ((expo & 0x7fffffffu) > 0x7f7fffffu)
+      expo = (expo & 0x80000000u) | 0x7f7fffffu;
+   r = float_of(expo | (((base - ymul) >> (under ? 8 : 9)) & 0x007fffffu));
+
+   return fmaf(fmaf(-r, w, 1.0f), r, r);
+}
+
+void edge_geom_cull_transform(const edge_geom_t *g, const uint8_t *view, edge_geom_cell_t *out)
+{
+   const unsigned vertexes = (g->num_vertexes + 3) & ~3u;
+   const float low_x  = (float)(((unsigned)view[0x30] << 8) | view[0x31]);
+   const float low_y  = (float)(((unsigned)view[0x32] << 8) | view[0x33]);
+   const float high_x = (float)(((((unsigned)view[0x30] << 8) | view[0x31]) + (((unsigned)view[0x34] << 8) | view[0x35])) & 0xffff);
+   const float high_y = (float)(((((unsigned)view[0x32] << 8) | view[0x33]) + (((unsigned)view[0x36] << 8) | view[0x37])) & 0xffff);
+   const float depth_a = be_float(view + 0x38), depth_b = be_float(view + 0x3c);
+   const float low_z  = depth_a > depth_b ? depth_b : depth_a;
+   const float high_z = depth_a > depth_b ? depth_a : depth_b;
+   float local[12], row[4][4], scale[3], offset[3];
+   unsigned i, k, v;
+
+   for (k = 0; k < 12; k++)
+      local[k] = be_float(view + k * 4);
+   for (k = 0; k < 3; k++)
+   {
+      scale[k]  = be_float(view + 0x80 + k * 4);
+      offset[k] = be_float(view + 0x90 + k * 4);
+   }
+
+   /* The view's rows through the model's: three rows and the row
+    * (0, 0, 0, 1) the model leaves out */
+   for (i = 0; i < 4; i++)
+   {
+      const float mx = be_float(view + 0x40 + i * 16),     my = be_float(view + 0x40 + i * 16 + 4);
+      const float mz = be_float(view + 0x40 + i * 16 + 8), mw = be_float(view + 0x40 + i * 16 + 12);
+      for (k = 0; k < 4; k++)
+         row[i][k] = fmaf(mw, k == 3 ? 1.0f : 0.0f, fmaf(mz, local[8 + k], fmaf(my, local[4 + k], mx * local[k])));
+   }
+
+   for (v = 0; v < vertexes; v++)
+   {
+      const edge_geom_cell_t *p = g->positions + v * 4;
+      const float x = p[0].f, y = p[1].f, z = p[2].f;
+      float clip[4], rec, sx, sy, sz;
+      uint32_t sign, flags;
+
+      for (i = 0; i < 4; i++)
+         clip[i] = fmaf(z, row[i][2], fmaf(y, row[i][1], fmaf(x, row[i][0], row[i][3])));
+
+      rec  = job_reciprocal(clip[3]);
+      sign = bits_of(clip[3]) & 0x80000000u;
+      sx   = fmaf(float_of(bits_of(clip[0] * rec) ^ sign), scale[0], offset[0]);
+      sy   = fmaf(float_of(bits_of(clip[1] * rec) ^ sign), scale[1], offset[1]);
+      sz   = fmaf(float_of(bits_of(clip[2] * rec) ^ sign), scale[2], offset[2]);
+
+      flags = (sx > high_x ? 0x80 : 0) | (low_x > sx ? 0x40 : 0)
+            | (sy > high_y ? 0x20 : 0) | (low_y > sy ? 0x10 : 0)
+            | (sz > high_z ? 0x08 : 0) | (low_z > sz ? 0x04 : 0)
+            | (clip[3] > 0.0f ? 0x02 : 0);
+
+      out[v * 4 + 0].f = sx;
+      out[v * 4 + 1].f = sy;
+      out[v * 4 + 2].u = flags;
+      out[v * 4 + 3].u = 0;
+   }
 }

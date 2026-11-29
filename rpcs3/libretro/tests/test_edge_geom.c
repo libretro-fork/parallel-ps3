@@ -355,6 +355,98 @@ static void indexes(unsigned triangles, unsigned width, unsigned flavour)
    TEST_CHECK(i == triangles * 3);
 }
 
+static void put_float(uint32_t at, float f)
+{
+   uint32_t u;
+   memcpy(&u, &f, 4);
+   spu_ref_set_ls32(s_spu, at, u);
+}
+
+static float some_float(float low, float high)
+{
+   return low + (high - low) * (float)(((unsigned)next_byte() << 8) | next_byte()) / 65535.0f;
+}
+
+/* The culling transform: matrices, scissor, depth range and viewport of
+ * the test's making; positions of a model's size, with a few the
+ * division has to cope with (@hard 1: w of zero, of either sign, too small
+ * for a normal float, and huge) */
+static void cull_transform(unsigned num_vertexes, int hard)
+{
+   static edge_geom_cell_t positions[4 * 304], out[4 * 304];
+   const unsigned rounded = (num_vertexes + 3) & ~3u;
+   const uint32_t out_at = TABLES_AT + 3 * TABLE_GAP * 2;
+   edge_geom_t g;
+   unsigned i, k;
+
+   memset(s_spu->ls + CTX_AT, 0, 0x200);
+   s_spu->ls[CTX_AT + 0] = 0x83;
+   s_spu->ls[CTX_AT + 8] = (uint8_t)(num_vertexes >> 8);
+   s_spu->ls[CTX_AT + 9] = (uint8_t)num_vertexes;
+   for (i = 0; i < 4; i++)
+      spu_ref_set_ls32(s_spu, CTX_AT + 0x10 + i * 4, TABLES_AT + i * TABLE_GAP * 2);
+   spu_ref_set_ls32(s_spu, CTX_AT + 0x5c, TABLES_AT);
+
+   for (k = 0; k < 12; k++)
+      put_float(CTX_AT + 0xa0 + k * 4, hard == 1 ? (k % 5 ? 0.0f : 1.0f) : some_float(-2.0f, 2.0f));
+   for (k = 0; k < 16; k++)
+      put_float(CTX_AT + 0xe0 + k * 4, some_float(-2.0f, 2.0f));
+   if (hard == 1)
+   {
+      /* w is z, to the bit */
+      static const float last_row[4] = { 0.0f, 0.0f, 1.0f, 0.0f };
+      for (k = 0; k < 4; k++)
+         put_float(CTX_AT + 0x110 + k * 4, last_row[k]);
+   }
+   for (k = 0; k < 8; k++)
+      s_spu->ls[CTX_AT + 0xd0 + k] = (k & 1) ? next_byte() : (uint8_t)(next_byte() & (k < 4 ? (hard ? 0xff : 0) : 7));
+   put_float(CTX_AT + 0xd8, some_float(0.0f, 1.0f));
+   put_float(CTX_AT + 0xdc, some_float(0.0f, 1.0f));
+   put_float(CTX_AT + 0x120, some_float(100.0f, 900.0f));
+   put_float(CTX_AT + 0x124, some_float(-600.0f, -100.0f));
+   put_float(CTX_AT + 0x128, some_float(0.1f, 1.0f));
+   put_float(CTX_AT + 0x130, some_float(100.0f, 900.0f));
+   put_float(CTX_AT + 0x134, some_float(100.0f, 600.0f));
+   put_float(CTX_AT + 0x138, some_float(0.0f, 1.0f));
+   if (hard == 2)
+   {
+      /* Every vertex on an edge of the scissor and an end of the depth
+       * range, to the bit: on the edge is not outside */
+      const unsigned x = ((unsigned)s_spu->ls[CTX_AT + 0xd0] << 8) | s_spu->ls[CTX_AT + 0xd1];
+      const unsigned y = ((unsigned)s_spu->ls[CTX_AT + 0xd2] << 8) | s_spu->ls[CTX_AT + 0xd3];
+      const unsigned w = ((unsigned)s_spu->ls[CTX_AT + 0xd4] << 8) | s_spu->ls[CTX_AT + 0xd5];
+      const unsigned h = ((unsigned)s_spu->ls[CTX_AT + 0xd6] << 8) | s_spu->ls[CTX_AT + 0xd7];
+      const unsigned which = next_byte();
+      for (k = 0; k < 3; k++)
+         put_float(CTX_AT + 0x120 + k * 4, 0.0f);
+      put_float(CTX_AT + 0x130, (float)(which & 1 ? x : (x + w) & 0xffff));
+      put_float(CTX_AT + 0x134, (float)(which & 2 ? y : (y + h) & 0xffff));
+      spu_ref_set_ls32(s_spu, CTX_AT + 0x138, spu_ref_ls32(s_spu, which & 4 ? CTX_AT + 0xd8 : CTX_AT + 0xdc));
+   }
+
+   memset(s_spu->ls + TABLES_AT, 0xee, 8 * TABLE_GAP);
+   for (i = 0; i < rounded * 4; i++)
+   {
+      static const uint32_t hard_w[8] = { 0x00000000, 0x80000000, 0x00000001, 0x807fffff, 0x00800000, 0x7f7fffff, 0xff7fffff, 0x7e800000 };
+      positions[i].f = some_float(-3.0f, 3.0f);
+      if (hard == 1 && i % 4 == 2 && next_byte() % 3 == 0)
+         positions[i].u = hard_w[next_byte() & 7];
+      spu_ref_set_ls32(s_spu, TABLES_AT + i * 4, positions[i].u);
+   }
+
+   TEST_CHECK(call_stage(s_build->entry_cull_transform, 0));
+
+   memset(&g, 0, sizeof(g));
+   g.num_vertexes = num_vertexes;
+   g.positions    = positions;
+   memset(out, 0xee, sizeof(out));
+   edge_geom_cull_transform(&g, s_spu->ls + CTX_AT + 0xa0, out);
+
+   /* What the job wrote, and that neither wrote past it */
+   TEST_CHECK(same_table(out, out_at, rounded));
+   TEST_CHECK(spu_ref_ls32(s_spu, out_at + rounded * 16) == 0xeeeeeeeeu && out[rounded * 4].u == 0xeeeeeeeeu);
+}
+
 int main(void)
 {
    const char *path = getenv("EDGE_GEOM_EBOOT");
@@ -444,6 +536,10 @@ int main(void)
          }
       }
    }
+
+   /* The culling transform: a vertex to 300; plain, hard, and on the edges */
+   for (c = 0; c < 180; c++)
+      cull_transform(1 + (((unsigned)next_byte() << 8) | next_byte()) % 300, c % 3);
 
    free(s_spu);
    free(file);

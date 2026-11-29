@@ -584,12 +584,19 @@ int spu_ref_run(spu_ref_t *spu, uint32_t until, uint64_t max_steps)
             g[rt] = t;
             break;
          case SPU_OP_FI:
+            /* As the core's compiled SPU code has it (SPULLVMRecompiler.cpp):
+             * in whole numbers, the fraction cut off and not rounded, and
+             * the exponent a step down where the product is the greater */
             for (i = 0; i < 4; i++)
             {
-               const float base = f_of((b.w[i] & 0x007ffc00u) | 0x3f800000u);
-               const float step = (float)(int32_t)(b.w[i] & 0x3ff) * cvt_scale(-13);
-               const float y = (float)(int32_t)(a.w[i] & 0x7ffff) * cvt_scale(-19);
-               t.w[i] = (b.w[i] & 0xff800000u) | (u_of(base - step * y) & 0x007fffffu);
+               const uint32_t base  = (b.w[i] & 0x007ffc00u) << 9;
+               const uint32_t ymul  = (b.w[i] & 0x3ff) * (a.w[i] & 0x7ffff);
+               const int      under = ymul > base;
+               const uint32_t bnew  = (base - ymul) >> (under ? 8 : 9);
+               uint32_t       expo  = (b.w[i] & 0xff800000u) - (under ? 0x00800000u : 0);
+               if ((expo & 0x7fffffffu) > 0x7f7fffffu)
+                  expo = (expo & 0x80000000u) | 0x7f7fffffu;
+               t.w[i] = expo | (bnew & 0x007fffffu);
             }
             g[rt] = t;
             break;
