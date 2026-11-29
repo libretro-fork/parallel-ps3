@@ -2356,6 +2356,32 @@ PPU-d764d35ca136442f72228ab715a629f26994e641:
       # Where the job system's manager is set up (0x00D73BC8, called from 0x00D126EC) with the number of SPUs read
       # from the game's settings (r24; none there means 5): the number chosen in its place
       - [ be32, 0x00D126E4, "SPUs" ] # li r4, N // Original extsw r4, r24
+  "Geometry Jobs Cull Back Faces":
+    Games:
+      "Dark Souls: Prepare to Die Edition":
+        BLES01765: [ All ]
+    Author: "LibretroAdmin"
+    Notes: >-
+      Every model the game draws goes through a job on the SPUs (Sony's EDGE geometry) that, among other things,
+      throws out the triangles that cannot be seen before they are sent to the graphics chip: those outside the
+      view, those too small to cover a pixel, and those facing away from the camera. The job joins those three
+      tests with a float calculation on all-ones values that only comes out right on the SPU's own float
+      arithmetic; on the emulator's usual SPU float setting the "facing away" test is lost, and every such
+      triangle is kept and sent on - about half of the triangles of a closed model. This patch changes one
+      constant of the job so the calculation comes out the same on the emulator as on a PS3. The picture is the
+      same (the graphics chip drops those triangles itself); there is less for the SPUs to write out and for the
+      graphics side to take in. It changes nothing if the game asks the job for no back-face culling. Not yet
+      run on a game. Takes effect when the game is started.
+    Patch Version: 1.0
+    Patch:
+      # The job is data of the executable (0x016EC780, 0xAC60 bytes), copied to an SPU when it is run. In its
+      # triangle culling (job 0x49D0) the three results - masks of all ones or zero - are joined at job 0x4F08 by
+      # fnms r90, r8, r70, r3 (r3 - r8 * r70): r3 outside the view, r8 facing away, r70 all ones when back faces
+      # are to be culled and 0 when not. On an SPU all ones times all ones is the largest float, and any result
+      # but zero has the lowest bit the job then gathers. The core's compiled SPU code ("approximate" floats)
+      # holds both to the largest float before multiplying and gets infinity, whose lowest bit is clear. With
+      # 1.0 for all ones in r70 the product is the largest float itself, lowest bit set, on both; 0 stays 0
+      - [ be32, 0x016F13FC, 0x411FC046 ] # ilhu r70, 0x3f80 // Original il r70, -1
   "Skip Intro Logos":
     Games:
       "Dark Souls: Prepare to Die Edition":

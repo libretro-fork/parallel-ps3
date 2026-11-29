@@ -4,6 +4,10 @@ What changed in the libretro core of this fork, newest first. Changes that come 
 
 ## Unreleased
 
+- **Dark Souls: new game patch "Geometry Jobs Cull Back Faces" (off until tried).** Not yet run on a game.
+  - **What was found:** the game's geometry job (Sony's EDGE) is meant to throw out the triangles facing away from the camera before they go to the graphics chip. It joins its tests with a float calculation on all-ones values that only works on the SPU's own float arithmetic; on the emulator's usual SPU float setting the result is infinity where the job expects a number with its lowest bit set, and no triangle is ever thrown out for facing away. This is the emulator's behaviour for any game using this library, not something this core added.
+  - **The patch:** one instruction of the job (`il r70, -1` to `ilhu r70, 0x3f80`, at 0x016F13FC), so the same calculation comes out right on both. The picture does not change - the graphics chip drops those triangles anyway - but the job writes out and the graphics side takes in fewer triangles. If the game does not ask the job for back-face culling, nothing changes.
+  - **Tests:** in `test_edge_geom`, the job as the game has it keeps every triangle that only faces away; with the patch's instruction it keeps what the native version keeps.
 - **The native EDGE geometry job: triangle culling.** Not in the core's build yet.
   - **What it is** (`edge_geom_cull_triangles`): takes out the triangles outside the view, facing away, or too small to cover a place the screen is sampled at, and moves the rest up. Both of the job's loops are covered (one sample a pixel and the variants with two across; the quarter-pixel one), with all three culling modes and both windings.
   - **Floats as the game gets them:** the native stages and the tests' reference SPU now do float arithmetic the way the core's compiled SPU code does (a product with a zero in it is zero; subtracting products hold infinity to the largest float), not plain host arithmetic. For ordinary numbers nothing changes.
