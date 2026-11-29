@@ -28,6 +28,7 @@
 #include "Emu/Cell/timers.hpp"
 
 #include "Emu/RSX/Core/RSXReservationLock.hpp"
+#include "Emu/Cell/Modules/edge_geom.h"
 
 #include <cmath>
 #include <cfenv>
@@ -6672,6 +6673,172 @@ extern void resume_spu_thread_group_from_waiting(spu_thread& spu, std::array<sha
 	(void)notify_spus;
 }
 
+// The EDGE geometry job's main done by the host (Emu/Cell/Modules/edge_geom.c). The game patch puts
+// "stop 0xED6; bi $0" at the start of the job's main: the job manager has loaded the inputs into local
+// storage and calls main with $3 the job context and $4 the job descriptor, as for the job itself. The
+// output space, the indexes and the commands go through this SPU's own MFC, with the job's tag and its
+// local storage, as the job's do, so the reservations, the RSX FIFO's view of the hole and the job
+// manager's wait for the tag are as they were.
+namespace
+{
+	constexpr u32 edge_geom_stop_code = 0xED6;
+
+	struct edge_geom_spu
+	{
+		spu_thread* spu;
+		u32 line_ls;   // 128 bytes of local storage for the atomic lines (below the stack)
+		u32 index_ls;  // where the job keeps its indexes (input 0)
+		u32 hole_ls;   // where the job builds the hole's commands (at the hole's 128-byte phase)
+		u32 tag;
+	};
+
+	void edge_geom_mfc(spu_thread& spu, MFC cmd, u32 lsa, u32 ea, u32 size, u32 tag)
+	{
+		spu.ch_mfc_cmd = {};
+		spu.ch_mfc_cmd.cmd = cmd;
+		spu.ch_mfc_cmd.tag = static_cast<u8>(tag);
+		spu.ch_mfc_cmd.size = static_cast<u16>(size);
+		spu.ch_mfc_cmd.lsa = lsa;
+		spu.ch_mfc_cmd.eal = ea;
+		static_cast<void>(spu.process_mfc_cmd());
+	}
+
+	u32 edge_geom_atomic_status(spu_thread& spu)
+	{
+		u32 status = 0;
+		static_cast<void>(spu.ch_atomic_stat.try_pop(status));
+		return status;
+	}
+
+	void edge_geom_get_line(void* user, u32 ea, u8* line)
+	{
+		auto& e = *static_cast<edge_geom_spu*>(user);
+		edge_geom_mfc(*e.spu, MFC_GETLLAR_CMD, e.line_ls, ea, 128, 0);
+		static_cast<void>(edge_geom_atomic_status(*e.spu));
+		std::memcpy(line, e.spu->_ptr<u8>(e.line_ls), 128);
+	}
+
+	int edge_geom_put_line_reserved(void* user, u32 ea, const u8* line)
+	{
+		auto& e = *static_cast<edge_geom_spu*>(user);
+		std::memcpy(e.spu->_ptr<u8>(e.line_ls), line, 128);
+		edge_geom_mfc(*e.spu, MFC_PUTLLC_CMD, e.line_ls, ea, 128, 0);
+		return edge_geom_atomic_status(*e.spu) == MFC_PUTLLC_SUCCESS;
+	}
+
+	void edge_geom_put_line(void* user, u32 ea, const u8* line)
+	{
+		auto& e = *static_cast<edge_geom_spu*>(user);
+		std::memcpy(e.spu->_ptr<u8>(e.line_ls), line, 128);
+		edge_geom_mfc(*e.spu, MFC_PUTLLUC_CMD, e.line_ls, ea, 128, 0);
+		static_cast<void>(edge_geom_atomic_status(*e.spu));
+	}
+
+	u32 edge_geom_get_word(void*, u32 ea)
+	{
+		retro_atomic_thread_fence_seq_cst();
+		return *vm::get_super_ptr<const be_t<u32>>(ea);
+	}
+
+	int edge_geom_wait(void* user, u32, u32)
+	{
+		// The job reads its decrementer 2400 times and reads the consumer again; here: the same, with the
+		// thread's stop and pause looked at in between, as the core does for a decrementer loop
+		auto& e = *static_cast<edge_geom_spu*>(user);
+		e.spu->state += cpu_flag::wait;
+		return !e.spu->test_stopped();
+	}
+
+	void edge_geom_put(void* user, u32 ea, const void* data, u32 size, int fenced)
+	{
+		auto& e = *static_cast<edge_geom_spu*>(user);
+		const u32 lsa = fenced ? e.hole_ls : e.index_ls;
+		std::memcpy(e.spu->_ptr<u8>(lsa), data, size);
+
+		for (u32 done = 0; done < size;)
+		{
+			const u32 piece = std::min<u32>(size - done, 0x4000);
+			edge_geom_mfc(*e.spu, fenced ? MFC_PUTF_CMD : MFC_PUT_CMD, lsa + done, ea + done, piece, e.tag);
+			done += piece;
+		}
+	}
+
+	// 1 when the job was done here; 0 to run the job's own main (nothing was changed)
+	bool edge_geom_main(spu_thread& spu)
+	{
+		thread_local std::unique_ptr<edge_geom_scratch_t> scratch;
+
+		const u32 context = spu.gpr[3]._u32[3] & 0x3fff0;
+		const u32 descriptor = spu.gpr[4]._u32[3] & 0x3fff0;
+		const u32 inputs = (spu._ref<u16>(descriptor + 0x0a) >> 3) & 0x1fff;
+
+		if (inputs > 8 || (spu.gpr[4]._u32[3] & 7))
+		{
+			return false;
+		}
+
+		edge_geom_job_t job{};
+		u32 at = spu._ref<u32>(context);
+		u32 end = at;
+
+		for (u32 i = 0; i < inputs; i++)
+		{
+			const u32 size = spu._ref<u32>(descriptor + 0x30 + i * 8) & 0x7fff;
+			const u32 ptr = at | (spu._ref<u32>(descriptor + 0x34 + i * 8) & 15);
+
+			if (ptr + size > SPU_LS_SIZE)
+			{
+				return false;
+			}
+
+			job.input[i] = size ? spu._ptr<u8>(ptr) : nullptr;
+			job.input_size[i] = size;
+			end = size ? std::max(end, ptr + size) : end;
+			at = (at + ((size + 15) & ~15u)) & 0x3fff0;
+		}
+
+		if (!job.input[0] || !job.input[7] || job.input_size[7] < 16)
+		{
+			return false;
+		}
+
+		// The indexes are put from where the job decompresses them, over input 0
+		const u32 index_count = job.input[7][10] * 256u + job.input[7][11];
+		if (static_cast<u32>(job.input[0] - spu._ptr<u8>(0)) + ((index_count * 2 + 15) & ~15u) > SPU_LS_SIZE)
+		{
+			return false;
+		}
+
+		job.control = spu._ref<u32>(descriptor + 0x70);
+		job.hole = spu._ref<u32>(descriptor + 0x74);
+		job.cull = spu._ref<u32>(descriptor + 0x78);
+		job.offset = spu._ref<u32>(descriptor + 0x7c);
+		job.model = spu._ptr<u8>(descriptor + 0x80);
+		job.spu = spu._ref<u32>(0x1c8);
+
+		// Where the job would build the hole's commands: past its inputs, at the hole's phase in 128 bytes,
+		// inside its in/out buffer
+		const u32 hole_bytes = job.input[7][1] ? job.input[7][1] * 16u : 4u;
+		u32 hole_ls = ((end + 16) & ~127u) | (job.hole & 127);
+		hole_ls += hole_ls < end + 16 ? 128 : 0;
+
+		if (hole_ls + hole_bytes > spu._ref<u32>(context) + spu._ref<u32>(descriptor + 0x14) || hole_ls + hole_bytes > SPU_LS_SIZE)
+		{
+			return false;
+		}
+
+		if (!scratch)
+		{
+			scratch = std::make_unique<edge_geom_scratch_t>();
+		}
+
+		edge_geom_spu e{&spu, ((spu.gpr[1]._u32[3] & 0x3fff0) - 0x180) & ~127u, static_cast<u32>(job.input[0] - spu._ptr<u8>(0)), hole_ls, spu._ref<u32>(context + 0x24) & 31};
+		const edge_geom_memory_t memory{&e, edge_geom_get_line, edge_geom_put_line_reserved, edge_geom_put_line, edge_geom_get_word, edge_geom_wait, edge_geom_put};
+
+		return edge_geom_run(&job, &memory, scratch.get()) != 0;
+	}
+}
+
 bool spu_thread::stop_and_signal(u32 code)
 {
 	auto set_status_npc = [&]()
@@ -6708,6 +6875,21 @@ bool spu_thread::stop_and_signal(u32 code)
 
 	switch (code)
 	{
+	case edge_geom_stop_code:
+	{
+		if (edge_geom_main(*this))
+		{
+			// On to the "bi $0" after the stop: back to the job manager
+			return true;
+		}
+
+		// Not one the host takes: the two instructions of main the patch replaced, and on into it
+		const u32 main = pc;
+		gpr[2] = v128::from32p(0xfffffd50);
+		_ref<v128>((gpr[1]._s32[3] - 32) & 0x3fff0) = gpr[81];
+		pc = main + 8;
+		return false;
+	}
 	case 0x001:
 	{
 		state += cpu_flag::wait;

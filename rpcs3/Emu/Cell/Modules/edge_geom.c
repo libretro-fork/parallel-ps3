@@ -859,9 +859,8 @@ static int ring_allocate(const edge_geom_memory_t *m, uint8_t *slot, uint32_t by
        * already: give up, or (@blocking) pause and read it again */
       if (fresh)
       {
-         if (!blocking)
+         if (!blocking || !m->wait(m->user, consumer, cursor))
             return 0;
-         m->wait(m->user, consumer, cursor);
       }
       fresh = 1;
    }
@@ -998,14 +997,15 @@ static void command1(command_writer_t *w, uint32_t method, uint32_t arg)
 
 /* The rest of the hole: one command that does nothing, its arguments
  * left as they are. Returns the words to write */
-static unsigned command_end(command_writer_t *w)
+static void command_end(command_writer_t *w)
 {
+   unsigned i;
    if (w->count < w->room)
    {
       w->words[w->count] = 0x40000100u | ((uint32_t)(w->room - w->count - 1) << 18);
-      return w->count + 1;
+      for (i = w->count + 1; i < w->room; i++)
+         w->words[i] = 0;
    }
-   return w->room;
 }
 
 static void put_hole(const edge_geom_memory_t *m, uint32_t hole, const uint32_t *words, unsigned n)
@@ -1014,10 +1014,10 @@ static void put_hole(const edge_geom_memory_t *m, uint32_t hole, const uint32_t 
    unsigned i;
    for (i = 0; i < n; i++)
       put_be32(bytes + i * 4, words[i]);
-   m->put(m->user, hole, bytes, n * 4);
+   m->put(m->user, hole, bytes, n * 4, 1);
 }
 
-int edge_geom_run(const edge_geom_job_t *job, const edge_geom_memory_t *m, edge_geom_scratch_t *scratch)
+int edge_geom_run(edge_geom_job_t *job, const edge_geom_memory_t *m, edge_geom_scratch_t *scratch)
 {
    const uint8_t *config = job->input[7];
    const unsigned hole_quads = job->input[7] ? config[1] : 0;
@@ -1029,6 +1029,7 @@ int edge_geom_run(const edge_geom_job_t *job, const edge_geom_memory_t *m, edge_
 
    if (!config || job->input_size[7] < 16 || !job->input[6] || job->input_size[6] < 0x80)
       return 0;
+   job->drawn = 0;
    if ((config[0] & 15) + 1 > 5 || (((unsigned)config[8] << 8) | config[9]) > EDGE_GEOM_MAX_VERTEXES)
       return 0;
    count = ((unsigned)config[10] << 8) | config[11];
@@ -1106,7 +1107,10 @@ int edge_geom_run(const edge_geom_job_t *job, const edge_geom_memory_t *m, edge_
             bytes[k * 2]     = (uint8_t)(scratch->indexes[k] >> 8);
             bytes[k * 2 + 1] = (uint8_t)scratch->indexes[k];
          }
-         m->put(m->user, be32(record + 0), bytes, count * 2);
+         for (k = count * 2; k & 15; k++)
+            bytes[k] = 0;
+         m->put(m->user, be32(record + 0), bytes, (count * 2 + 15) & ~15u, 0);
+         job->drawn = count;
 
          /* A ring that went round: the graphics chip's caches of what was
           * there before are dropped first */
@@ -1147,6 +1151,7 @@ int edge_geom_run(const edge_geom_job_t *job, const edge_geom_memory_t *m, edge_
       }
    }
 
-   put_hole(m, job->hole, w.words, command_end(&w));
+   command_end(&w);
+   put_hole(m, job->hole, w.words, w.room);
    return 1;
 }

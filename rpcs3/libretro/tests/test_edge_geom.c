@@ -759,18 +759,23 @@ static uint32_t host_get_word(void *user, uint32_t ea)
    return mem32(s_host_mem + ea);
 }
 
-static void host_wait(void *user, uint32_t ea, uint32_t last)
+static int host_wait(void *user, uint32_t ea, uint32_t last)
 {
    (void)user; (void)ea; (void)last;
    s_host_waits++;
+   return 1;
 }
 
 static uint32_t s_put_at[2], s_put_size[2];
 static unsigned s_puts;
 
-static void host_put(void *user, uint32_t ea, const void *data, uint32_t size)
+static int s_put_fenced[2];
+
+static void host_put(void *user, uint32_t ea, const void *data, uint32_t size, int fenced)
 {
    (void)user;
+   if (s_puts < 2)
+      s_put_fenced[s_puts] = fenced;
    memcpy(s_host_mem + ea, data, size);
    if (s_puts < 2)
    {
@@ -1082,21 +1087,44 @@ static void whole_job(void)
       return;
 
    /* What is left unspecified: the indexes' padding to 16 bytes and the
-    * arguments of the hole's last command */
-   if (s_puts == 2)
-   {
-      const uint32_t end = s_put_at[0] + s_put_size[0];
-      memcpy(s_host_mem + end, s_mem + end, ((s_put_size[0] + 15) & ~15u) - s_put_size[0]);
-   }
+    * arguments of the hole's last command (the job's own leftovers) */
+   TEST_CHECK(s_puts == 1 || s_puts == 2);
    if (s_puts)
    {
-      const uint32_t end = s_put_at[s_puts - 1] + s_put_size[s_puts - 1];
-      const uint32_t hole_end = hole + (hole_quads ? hole_quads * 16 : 4);
-      TEST_CHECK(end <= hole_end);
-      if (end < hole_end)
-         memcpy(s_host_mem + end, s_mem + end, hole_end - end);
+      const unsigned n = hole_quads ? hole_quads * 4 : 1;
+      unsigned at = 0, drawn = 0, ended = 0;
+      TEST_CHECK(s_put_fenced[s_puts - 1] && s_put_at[s_puts - 1] == hole && s_put_size[s_puts - 1] == n * 4);
+      /* Walk the commands: the indexes the draws take, and the
+       * do-nothing command at the end, whose arguments are the job's
+       * leftovers */
+      while (at < n)
+      {
+         const uint32_t header = mem32(s_host_mem + hole + at * 4);
+         const unsigned args = (header >> 18) & 0x7ff;
+         if ((header & 0xffff) == 0x100 && at + 1 + args == n)
+         {
+            memcpy(s_host_mem + hole + (at + 1) * 4, s_mem + hole + (at + 1) * 4, args * 4);
+            break;
+         }
+         if ((header & 0xffff) == 0x1808 && args == 1 && at + 1 < n && !mem32(s_host_mem + hole + (at + 1) * 4))
+            ended = 1;
+         if ((header & 0xffff) == 0x1824)
+         {
+            for (k = 0; k < args && at + 1 + k < n; k++)
+               drawn += (mem32(s_host_mem + hole + (at + 1 + k) * 4) >> 24) + 1;
+         }
+         at += header ? 1 + args : 1;
+      }
+      if (s_puts == 2)
+      {
+         /* The indexes: in a put of 16-byte multiples before the hole;
+          * past the last drawn, the job's leftovers */
+         TEST_CHECK(!s_put_fenced[0] && s_put_size[0] == ((job.drawn * 2 + 15) & ~15u));
+         TEST_CHECK(!ended || drawn == job.drawn);
+         memcpy(s_host_mem + s_put_at[0] + job.drawn * 2, s_mem + s_put_at[0] + job.drawn * 2, s_put_size[0] - job.drawn * 2);
+      }
    }
-   TEST_CHECK(s_puts == 1 || s_puts == 2);
+
    TEST_CHECK(!memcmp(s_host_mem, s_mem, MEM_SIZE));
    if (memcmp(s_host_mem, s_mem, MEM_SIZE))
    {

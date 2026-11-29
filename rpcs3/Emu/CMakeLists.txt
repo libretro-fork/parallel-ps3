@@ -247,6 +247,7 @@ target_sources(rpcs3_emu PRIVATE
     Cell/lv2/lv2_lwq.c
     Cell/lv2/lv2_evq.c
     Cell/Modules/gcm_io_pages.c
+    Cell/Modules/edge_geom.c
     Cell/lv2/sys_trace.cpp
     Cell/lv2/sys_tty.cpp
     Cell/lv2/sys_uart.cpp

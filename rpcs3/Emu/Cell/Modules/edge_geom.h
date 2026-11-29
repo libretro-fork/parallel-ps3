@@ -223,10 +223,13 @@ typedef struct edge_geom_memory
    uint32_t (*get_word)(void *user, uint32_t ea);
    /* The ring is full and the job pauses (2400 reads of its decrementer)
     * before it reads the consumer's word at @ea again; @last is what it
-    * read */
-   void (*wait)(void *user, uint32_t ea, uint32_t last);
-   /* @size bytes written at @ea (a PUT) */
-   void (*put)(void *user, uint32_t ea, const void *data, uint32_t size);
+    * read. 1 to go on; 0 to give up (the emulator is stopping): the
+    * allocation then fails, as with no room */
+   int (*wait)(void *user, uint32_t ea, uint32_t last);
+   /* @size bytes written at @ea (a PUT; with @fenced, after every PUT
+    * before it, as the job's PUTF). @size is 16-byte multiples, or for
+    * the hole the hole's size (4, or a multiple of 16) */
+   void (*put)(void *user, uint32_t ea, const void *data, uint32_t size, int fenced);
 } edge_geom_memory_t;
 
 /* Output space for a batch (job 0x1F28): @bytes (the batch's size, the
@@ -272,6 +275,7 @@ typedef struct edge_geom_job
    uint32_t offset;           /* +0x7C: added to the indexes */
    const uint8_t *model;      /* +0x80: the model's matrix, three rows */
    unsigned spu;              /* the SPU it runs on */
+   unsigned drawn;            /* out: the indexes drawn (0 for none) */
 } edge_geom_job_t;
 
 /* Everything a job works in, the caller's (about 600 KB: keep one per
@@ -293,16 +297,16 @@ typedef struct edge_geom_scratch
  * nothing. Inputs: 0 the indexes, 2 the matrices, 3 the vertexes, 6 the
  * view (0x80 bytes), 7 the configuration.
  *
- * What it writes, through @m: the indexes (only as many as there are;
- * the job also writes up to seven more of its own leftovers to round to
- * 16 bytes), the output buffers' lines as edge_geom_allocate, and the
- * hole - every word of it but the arguments of the do-nothing command at
- * its end, which the job fills with whatever its local storage held and
- * the graphics chip skips.
+ * What it writes, through @m: the indexes, padded with zeros to 16 bytes
+ * (the job pads with leftovers of its own), the output buffers' lines as
+ * edge_geom_allocate, and the whole hole, fenced after the indexes; the
+ * arguments of the do-nothing command at the hole's end are zeros (the
+ * job's are whatever its local storage held; the graphics chip skips
+ * them).
  *
  * 1 when done; 0 when the job is one this does not take (more than the
  * limits above, a stage not done here, the job's own stops), with
  * nothing written. */
-int edge_geom_run(const edge_geom_job_t *job, const edge_geom_memory_t *m, edge_geom_scratch_t *scratch);
+int edge_geom_run(edge_geom_job_t *job, const edge_geom_memory_t *m, edge_geom_scratch_t *scratch);
 
 #endif

@@ -289,6 +289,19 @@ a PS3 does.
 - **With 7 SPUs** the seventh SPU's ring line is all zero: start equals end, so it takes from the shared
   buffer only. That is not where the 7-SPU hang was seen; to be looked at again with this in hand.
 
+### In the core
+
+- The game patch "Native Geometry Jobs" makes the first two words of main `stop 0xED6; bi $0`.
+  `spu_thread::stop_and_signal` takes 0xED6 (`edge_geom_main` in `SPUThread.cpp`): the inputs are found as main
+  finds them (from the job context's I/O buffer, each on 16 bytes plus the low 4 bits of its address, by the DMA
+  list's sizes & 0x7FFF), and `edge_geom_run` does the job.
+- Through the SPU's own MFC: GETLLAR / PUTLLC / PUTLLUC from 128 bytes below the stack; the indexes PUT from
+  input 0's place (where the job decompresses them), the hole PUTF from past the inputs at the hole's 128-byte
+  phase (where the job builds it), both with the job context's tag (+0x24). The consumer is read straight from
+  memory; the ring-full pause marks the thread waiting and looks for a stop or pause.
+- Declined (more than 8 inputs, a batch past the limits, no room for the hole in the in/out buffer): the two
+  replaced instructions are done (`il $2, 0xfd50`; `stqd $81, -32($1)`) and the SPU goes on at main + 8.
+
 ### The tests' reference SPU and floats
 
 The reference SPU does single-precision arithmetic as the core's compiled SPU code does at its usual setting
