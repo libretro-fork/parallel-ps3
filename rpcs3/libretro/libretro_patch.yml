@@ -2370,8 +2370,8 @@ PPU-d764d35ca136442f72228ab715a629f26994e641:
       triangle is kept and sent on - about half of the triangles of a closed model. This patch changes one
       constant of the job so the calculation comes out the same on the emulator as on a PS3. The picture is the
       same (the graphics chip drops those triangles itself); there is less for the SPUs to write out and for the
-      graphics side to take in. It changes nothing if the game asks the job for no back-face culling. Not yet
-      run on a game. Takes effect when the game is started.
+      graphics side to take in. It changes nothing if the game asks the job for no back-face culling. Tried
+      once, at Blighttown: nothing was seen missing. Takes effect when the game is started.
     Patch Version: 1.0
     Patch:
       # The job is data of the executable (0x016EC780, 0xAC60 bytes), copied to an SPU when it is run. In its

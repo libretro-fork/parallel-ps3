@@ -4,6 +4,8 @@ What changed in the libretro core of this fork, newest first. Changes that come 
 
 ## Unreleased
 
+- **Dark Souls, "Geometry Jobs Cull Back Faces": tried once.** At Blighttown with the patch on, nothing was seen missing from the picture (80.9 frames a second there; the earlier figures were taken at other spots, so whether it is faster is not known). The patch's notes say so now.
+
 - **The native EDGE geometry job: the index offset and the indexes' output size.** Not in the core's build yet.
   - **What it is:** `edge_geom_offset_indexes` adds the batch's place in the output to every index the way the job does (sixteen at a time as pairs, so a carry out of the second of a pair goes into the first; the rest one by one); `edge_geom_index_output_size` is the space the indexes take in the output.
   - **Tests:** `test_edge_geom` compares both with the game's routines for every count from 0 to 70 and some long ones, with indexes that carry. Mutants fail it: no carry between the pair, the pairs taken all the way to the end, the offset's upper 16 bits used.
