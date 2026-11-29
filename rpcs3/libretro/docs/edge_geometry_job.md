@@ -92,12 +92,18 @@ and on the input format id (byte 2):
 | not 0xFE | 0 (none) | 12 bytes: three floats | positions as x, y, z, 1.0 |
 | not 0xFE | 1 to 3 (up to four bones) | 24 bytes: three floats, four bytes, four signed halfwords | positions; the four bytes as four words; the four halfwords as floats, (2 x + 1) / 65535 |
 | not 0xFE | 4 to 6 (one bone) | 16 bytes: three floats, four bytes | positions; the bytes as words |
-| 0xFE | | a 48-byte header (two vectors, then offsets and counts), then 6 bytes a vertex | not yet read: unsigned halfwords to floats, scaled and offset by the header's vectors |
+| 0xFE | any | a 48-byte header, then 6 bytes: three unsigned halfwords | positions: each halfword times the header's scale plus its offset (one multiply-add); the fourth value is the offset's. Then, for a skinned model, bone numbers and weights from two more parts of the input (below) |
 
-The three plain layouts are done for the host (`edge_geom_ds_vertex_input`) and compared with the job byte for
+The packed layout's header: a scale (+0x00) and an offset (+0x10), four floats each; where the bone numbers are
+(+0x20) and where the weights are (+0x24), from the header's start and on 16-byte boundaries; the bits of a bone
+number (+0x28) and the bones of a vertex (+0x29). It always takes the first three tables. Bone numbers are a
+stream of bits, highest first, unpacked by 0x6768 four vertexes at a time (zeros when a number has no bits).
+Weights are a byte for each bone but the last, times 0x3B808080 (not quite 1/255), the last what is left of 255;
+with skinning flavours 1 to 3 a vertex has two, three or four bones (one stops the job).
+
+All four layouts are done for the host (`edge_geom_ds_vertex_input`) and compared with the job byte for
 byte (`test_edge_geom`): the four bytes go to the four words in order, the weights are one multiply-add each with
-the job's two constants (0x38000080, 0x37800080), the step is four vertexes without skinning and two with. The
-0xFE format is still to be read.
+the job's two constants (0x38000080, 0x37800080), the step is four vertexes without skinning and two with.
 
 ### Not yet read
 

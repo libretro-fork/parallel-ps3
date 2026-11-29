@@ -74,8 +74,9 @@ size_t edge_geom_table_cells(unsigned num_vertexes);
  * weights. The layout is by the configuration's skinning flavour. As the
  * job does, it works on two or four vertexes at a time and reads that far
  * past the last (the input is followed by the job's other inputs). 1 when
- * done; 0 for a layout this does not have yet (format 0xFE) or when no
- * table is free. */
+ * done; 0 for an input the job itself stops at or when no
+ * table is free. The layout is the packed one when the configuration's
+ * input format is 0xFE. */
 int edge_geom_ds_vertex_input(edge_geom_t *g, const uint8_t *in);
 
 #ifdef __cplusplus

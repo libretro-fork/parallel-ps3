@@ -75,6 +75,157 @@ static edge_geom_cell_t *take_table(edge_geom_t *g, unsigned use)
    return NULL;
 }
 
+/* The packed layout (format 0xFE). A 48-byte header: a scale and an offset
+ * (four floats each), where the bone numbers are and where the weights are
+ * (two words, from the header's start), how many bits a bone number has
+ * and how many bones a vertex has (two bytes). Then 6 bytes a vertex:
+ * three unsigned halfwords, each times the scale plus the offset. The
+ * bone numbers are a stream of bits, the first bit the highest; the
+ * weights are a byte each for all of a vertex's bones but the last, whose
+ * weight is what is left of 255. The job does this 4, 8 or 16 vertexes at
+ * a time and writes that far; what is written here ends with the table. */
+static int ds_packed_input(edge_geom_t *g, const uint8_t *in)
+{
+   const float weight_scale = float_of(0x3b808080u); /* not quite 1 / 255: the job's constant */
+   const unsigned flavour = g->config[6] & 15;
+   const unsigned bits = in[0x28], bones_each = in[0x29];
+   const unsigned capacity = (g->num_vertexes + 7) & ~7u;
+   const uint8_t *src;
+   edge_geom_cell_t *pos, *bones, *weights;
+   float scale[4], bias[4];
+   unsigned count, v, k;
+
+   if (g->num_tables < 3)
+      return 0;
+   if (flavour >= 1 && flavour <= 3 && (bones_each < 2 || bones_each > 4))
+      return 0; /* the job stops itself here */
+   if (flavour && (bits > 8 || bones_each > 4))
+      return 0;
+
+   for (k = 0; k < 4; k++)
+   {
+      scale[k] = be_float(in + k * 4);
+      bias[k]  = be_float(in + 16 + k * 4);
+   }
+
+   /* Whatever the tables held, the first three are these now */
+   g->table_use[0] = EDGE_GEOM_TABLE_POSITIONS;
+   g->table_use[1] = EDGE_GEOM_TABLE_SKIN_A;
+   g->table_use[2] = EDGE_GEOM_TABLE_SKIN_B;
+   g->positions = pos     = g->tables[0];
+   g->skin_a    = bones   = g->tables[1];
+   g->skin_b    = weights = g->tables[2];
+
+   for (v = 0, src = in + 0x30; v < capacity; v++, src += 6)
+   {
+      for (k = 0; k < 3; k++)
+         pos[v * 4 + k].f = fmaf((float)(((unsigned)src[k * 2] << 8) | src[k * 2 + 1]), scale[k], bias[k]);
+      pos[v * 4 + 3].f = fmaf(0.0f, scale[3], bias[3]);
+   }
+
+   if (!flavour || flavour > 6)
+      return 1;
+
+   /* Bone numbers */
+   src = in + be32(in + 0x20);
+
+   if (!bits)
+   {
+      count = (g->num_vertexes + 15) & ~15u;
+      if (count > capacity)
+         count = capacity;
+      memset(bones, 0, (size_t)count * 4 * sizeof(*bones));
+   }
+   else
+   {
+      const uint32_t mask = ((uint32_t)1 << bits) - 1;
+      uint32_t at = 0;
+
+      count = (g->num_vertexes + 3) & ~3u;
+
+      for (v = 0; v < count; v++)
+      {
+         for (k = 0; k < 4; k++)
+         {
+            uint32_t value = 0;
+
+            if (k < bones_each)
+            {
+               /* @bits bits from bit @at of the stream */
+               const uint32_t window = ((uint32_t)src[at >> 3] << 16) | ((uint32_t)src[(at >> 3) + 1] << 8) | src[(at >> 3) + 2];
+               value = (window >> (24 - (at & 7) - bits)) & mask;
+               at += bits;
+            }
+
+            bones[v * 4 + k].u = value;
+         }
+      }
+   }
+
+   if (flavour > 3)
+      return 1;
+
+   /* Weights */
+   src = in + be32(in + 0x24);
+
+   if (bones_each == 2)
+   {
+      count = (g->num_vertexes + 15) & ~15u;
+      if (count > capacity)
+         count = capacity;
+
+      for (v = 0; v < count; v++)
+      {
+         weights[v * 4 + 0].f = (float)src[v] * weight_scale;
+         weights[v * 4 + 1].f = (float)(255u - src[v]) * weight_scale;
+         weights[v * 4 + 2].u = 0;
+         weights[v * 4 + 3].u = 0;
+      }
+   }
+   else if (bones_each == 3)
+   {
+      /* Two vertexes to a word: what is left of 255 for both is one
+       * subtraction, and a first vertex whose two weights are more than
+       * 255 borrows from the second's */
+      for (v = 0; v < capacity; v += 2, src += 4)
+      {
+         const uint32_t sums = ((uint32_t)(src[0] + src[1]) << 16) | (uint32_t)(src[2] + src[3]);
+         const uint32_t left = 0x00ff00ffu - sums;
+
+         weights[v * 4 + 0].f = (float)src[0] * weight_scale;
+         weights[v * 4 + 1].f = (float)src[1] * weight_scale;
+         weights[v * 4 + 2].f = (float)(left >> 16) * weight_scale;
+         weights[v * 4 + 3].u = 0;
+         weights[v * 4 + 4].f = (float)src[2] * weight_scale;
+         weights[v * 4 + 5].f = (float)src[3] * weight_scale;
+         weights[v * 4 + 6].f = (float)(left & 255) * weight_scale;
+         weights[v * 4 + 7].u = 0;
+      }
+   }
+   else
+   {
+      count = (g->num_vertexes + 15) & ~15u;
+      if (count > capacity)
+         count = capacity;
+
+      for (v = 0; v < count; v++, src += 3)
+      {
+         /* The three bytes summed in the middle of a word, as the job
+          * does it: their sum is right when it is no more than 255 */
+         const uint32_t word = ((uint32_t)src[0] << 24) | ((uint32_t)src[1] << 16) | ((uint32_t)src[2] << 8);
+         const uint32_t high = (uint32_t)((int32_t)(int16_t)(uint16_t)((unsigned)src[2] << 8) * 256);
+         const uint32_t left = ~(word + high + (word >> 8));
+
+         weights[v * 4 + 0].f = (float)src[0] * weight_scale;
+         weights[v * 4 + 1].f = (float)src[1] * weight_scale;
+         weights[v * 4 + 2].f = (float)src[2] * weight_scale;
+         weights[v * 4 + 3].f = (float)((left >> 16) & 255) * weight_scale;
+      }
+   }
+
+   return 1;
+}
+
 int edge_geom_ds_vertex_input(edge_geom_t *g, const uint8_t *in)
 {
    /* (2 x + 1) / 65535 for a signed halfword x, as the job's two constants */
@@ -84,7 +235,9 @@ int edge_geom_ds_vertex_input(edge_geom_t *g, const uint8_t *in)
    edge_geom_cell_t *pos, *bones = NULL, *weights = NULL;
    unsigned stride, count, v, k;
 
-   if (g->config[2] == 0xfe || flavour > 6)
+   if (g->config[2] == 0xfe)
+      return ds_packed_input(g, in);
+   if (flavour > 6)
       return 0;
 
    if (flavour == 0)

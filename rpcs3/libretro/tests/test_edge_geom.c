@@ -138,6 +138,69 @@ static void vertex_input(unsigned num_vertexes, unsigned flavour, int floats)
    TEST_CHECK((spu_ref_ls32(s_spu, CTX_AT + 0x64) != 0) == (g.skin_b != NULL));
 }
 
+/* The packed layout: a header of the test's making - any scale and
+ * offset, bone numbers of @bits bits and @bones_each to a vertex, the
+ * weights after them - and bytes of any value for the rest */
+static void packed_input(unsigned num_vertexes, unsigned flavour, unsigned bits, unsigned bones_each)
+{
+   static edge_geom_cell_t storage[4 * 4 * 264];
+   edge_geom_t g;
+   uint8_t config[16];
+   unsigned i, capacity = (num_vertexes + 7) & ~7u;
+
+   memset(config, 0, sizeof(config));
+   config[0] = 4;
+   config[2] = 0xfe;
+   config[6] = (uint8_t)flavour;
+   config[8] = (uint8_t)(num_vertexes >> 8);
+   config[9] = (uint8_t)num_vertexes;
+
+   for (i = 0; i < 0x4000; i++)
+      s_spu->ls[INPUT_AT + i] = next_byte();
+   for (i = 0; i < 8; i++)
+   {
+      float f = ((float)s_spu->ls[INPUT_AT + i * 4] - 100.0f) * 0.013f;
+      uint32_t u;
+      memcpy(&u, &f, 4);
+      spu_ref_set_ls32(s_spu, INPUT_AT + i * 4, u);
+   }
+   /* The two parts on 16-byte boundaries, as the job needs the weights */
+   spu_ref_set_ls32(s_spu, INPUT_AT + 0x20, 0x680);
+   spu_ref_set_ls32(s_spu, INPUT_AT + 0x24, 0xb00);
+   s_spu->ls[INPUT_AT + 0x28] = (uint8_t)bits;
+   s_spu->ls[INPUT_AT + 0x29] = (uint8_t)bones_each;
+
+   memset(s_spu->ls + CTX_AT, 0, 0x200);
+   memcpy(s_spu->ls + CTX_AT, config, 16);
+   for (i = 0; i < 4; i++)
+      spu_ref_set_ls32(s_spu, CTX_AT + 0x10 + i * 4, TABLES_AT + i * TABLE_GAP);
+   memset(s_spu->ls + TABLES_AT, 0xee, 4 * TABLE_GAP);
+   TEST_CHECK(call_stage(s_build->entry_vertex_input, INPUT_AT));
+
+   memset(storage, 0xee, sizeof(storage));
+   TEST_CHECK(edge_geom_begin(&g, config, storage));
+   TEST_CHECK(edge_geom_ds_vertex_input(&g, s_spu->ls + INPUT_AT));
+
+   /* Each table as far as the job's is its own (the job writes up to 8
+    * vertexes past that; the host stops with the table), and its mark */
+   for (i = 0; i < 4; i++)
+      TEST_CHECK(s_spu->ls[CTX_AT + 0x160 + i] == g.table_use[i]);
+   TEST_CHECK(same_table(g.tables[0], TABLES_AT, capacity));
+   if (flavour)
+   {
+      /* Bone numbers: 4 vertexes at a time, or zeros to the table's end */
+      const unsigned done = bits ? (num_vertexes + 3) & ~3u : capacity;
+      TEST_CHECK(same_table(g.tables[1], TABLES_AT + TABLE_GAP, done));
+      if (done < capacity)
+         TEST_CHECK(g.tables[1][done * 4].u == 0xeeeeeeeeu && spu_ref_ls32(s_spu, TABLES_AT + TABLE_GAP + done * 16) == 0xeeeeeeeeu);
+   }
+   if (flavour >= 1 && flavour <= 3)
+      TEST_CHECK(same_table(g.tables[2], TABLES_AT + 2 * TABLE_GAP, capacity));
+   TEST_CHECK(spu_ref_ls32(s_spu, CTX_AT + 0x5c) == TABLES_AT && g.positions == g.tables[0]);
+   TEST_CHECK(spu_ref_ls32(s_spu, CTX_AT + 0x60) == TABLES_AT + TABLE_GAP && g.skin_a == g.tables[1]);
+   TEST_CHECK(spu_ref_ls32(s_spu, CTX_AT + 0x64) == TABLES_AT + 2 * TABLE_GAP && g.skin_b == g.tables[2]);
+}
+
 int main(void)
 {
    const char *path = getenv("EDGE_GEOM_EBOOT");
@@ -172,6 +235,25 @@ int main(void)
       {
          vertex_input(counts[c], flavour, 0);
          vertex_input(counts[c], flavour, 1);
+      }
+   }
+
+   /* The packed layout: without skinning, and with every size of bone
+    * number and every number of bones the job takes */
+   for (c = 0; c < sizeof(counts) / sizeof(counts[0]); c++)
+   {
+      unsigned bits, bones_each;
+
+      packed_input(counts[c], 0, 0, 0);
+
+      for (bits = 0; bits <= 8; bits++)
+      {
+         for (bones_each = 1; bones_each <= 4; bones_each++)
+         {
+            if (bones_each >= 2)
+               packed_input(counts[c], 1 + bits % 3, bits, bones_each);
+            packed_input(counts[c], 4 + bits % 3, bits, bones_each);
+         }
       }
    }
 
