@@ -121,14 +121,19 @@ matrix (0x30 bytes when the configuration's matrix format, byte 7, is 0, else 0x
   q2.w, 0)))`, three multiply-adds from the inside out, each one rounding.
 - Flavours 4 to 6 (one bone, 0x84B8): two vertexes at a time; the matrix is the one numbered by the low byte of
   the vertex's first bone word; no weights.
+  Done for the host (`edge_geom_skin`) and compared: the positions come out the same for all three, so the
+  flavours differ only in what is done to the direction tables.
 - Flavours 1 to 3 (0x86A8): the matrices of a vertex's bones blended by its weights first. Not read yet.
 - **The tables at context +0x60, +0x64 and +0x68 are treated as direction vectors of the model (normals and the
   like) and transformed by the same matrices without the translation - and +0x60 and +0x64 are where this game's
   vertex input put the bone numbers and the weights.** So the stage reads a batch's bone numbers and weights,
   and then overwrites them with themselves transformed as if they were normals. Seen on the reference SPU: after
-  skinning, a vertex bound to a matrix that doubles has its bone words and weights doubled. Whether anything
-  after this stage reads those two tables is to be checked; if nothing does, two thirds of this stage's
-  arithmetic is thrown away and the host need not do it.
+  skinning, a vertex bound to a matrix that doubles has its bone words and weights doubled. The context's
+  slots for those tables (+0x60 to +0x68) are read by the skinning stage and its helper 0x0B60 and by nothing
+  after them, so the host leaves that work out; that the output stages do not reach the tables some other way
+  is to be confirmed when they are read.
+- The job keeps a batch's matrices in the uniform table after the last one the configuration counts (the
+  "extra" table), 48 bytes a vertex.
 - How many tables are transformed (one to four) picks one of four loops: 0x8C40, 0x8D28, 0x8E7C and the one after
   0x8684. Flavours 3 and 6 (scaling that is not the same on every axis) take a different way for the direction
   tables (0x8D14), with 0x0B60 to bring them back to length.

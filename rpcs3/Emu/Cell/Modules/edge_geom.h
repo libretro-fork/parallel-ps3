@@ -43,6 +43,7 @@ typedef struct edge_geom_build
    uint32_t entry_start;        /* clears its data, relocates, calls main */
    uint32_t entry_main_call;    /* the call of main: the start-up is done */
    uint32_t entry_vertex_input;
+   uint32_t entry_skin;         /* (the context, the matrices, how many) */
 } edge_geom_build_t;
 
 extern const edge_geom_build_t edge_geom_build_dark_souls;
@@ -78,6 +79,24 @@ size_t edge_geom_table_cells(unsigned num_vertexes);
  * table is free. The layout is the packed one when the configuration's
  * input format is 0xFE. */
 int edge_geom_ds_vertex_input(edge_geom_t *g, const uint8_t *in);
+
+/* Skinning: each vertex's position through the matrix of its bone. @matrices
+ * are the job's input as it is, @count of them, in the format the
+ * configuration says (byte 7): 0 is three rows of four floats, 1 four rows
+ * (the last unused), 3 and up the job's own form. @scratch is room for 12
+ * floats a matrix. The bone is the low byte of the vertex's first bone
+ * word; a number past the last matrix reads what follows the matrices, as
+ * the job does. Four vertexes at a time, as the job. 1 when done or when
+ * the job does nothing (no skinning, no matrices, the configuration's
+ * flag 0x10); 0 for what is not here yet (the flavours with weights, 1 to
+ * 3; matrix format 2) and for a configuration the job reports as an error
+ * (flags without 0x80).
+ *
+ * The job also transforms the tables it takes for normals and the like,
+ * which in this game are the bone numbers and the weights themselves:
+ * that is not done here (nothing after this stage has been found to read
+ * them). */
+int edge_geom_skin(edge_geom_t *g, const uint8_t *matrices, unsigned count, float *scratch);
 
 #ifdef __cplusplus
 }

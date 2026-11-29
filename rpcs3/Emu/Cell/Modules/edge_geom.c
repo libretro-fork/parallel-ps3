@@ -13,7 +13,8 @@ const edge_geom_build_t edge_geom_build_dark_souls =
    "Dark Souls (BLES01765)",
    0x16dc780, 0xac60,
    0x00e0, 0x010c,
-   0x7388
+   0x7388,
+   0x8060
 };
 
 static uint32_t be32(const uint8_t *p)
@@ -289,6 +290,86 @@ int edge_geom_ds_vertex_input(edge_geom_t *g, const uint8_t *in)
             const int x = (int)(((unsigned)in[16 + k * 2] << 8) | in[17 + k * 2]);
             weights[v * 4 + k].f = fmaf((float)(x >= 0x8000 ? x - 0x10000 : x), weight_scale, weight_bias);
          }
+      }
+   }
+
+   return 1;
+}
+
+/* A matrix in the job's own form: q0 = (m00, m11, m22, tx), q1 = (m01,
+ * m12, m20, ty), q2 = (m02, m10, m21, tz), for x' = m00 x + m01 y + m02 z
+ * + tx and so on */
+static void matrix_from_rows(float *q, const uint8_t *rows)
+{
+   q[0]  = be_float(rows + 0);   /* m00 */
+   q[1]  = be_float(rows + 20);  /* m11 */
+   q[2]  = be_float(rows + 40);  /* m22 */
+   q[3]  = be_float(rows + 12);  /* tx */
+   q[4]  = be_float(rows + 4);   /* m01 */
+   q[5]  = be_float(rows + 24);  /* m12 */
+   q[6]  = be_float(rows + 32);  /* m20 */
+   q[7]  = be_float(rows + 28);  /* ty */
+   q[8]  = be_float(rows + 8);   /* m02 */
+   q[9]  = be_float(rows + 16);  /* m10 */
+   q[10] = be_float(rows + 36);  /* m21 */
+   q[11] = be_float(rows + 44);  /* tz */
+}
+
+static void matrix_as_is(float *q, const uint8_t *raw)
+{
+   unsigned k;
+   for (k = 0; k < 12; k++)
+      q[k] = be_float(raw + k * 4);
+}
+
+/* One position through one matrix: three multiply-adds from the inside
+ * out, each rounding once, in the job's order */
+static void skin_position(edge_geom_cell_t *p, const float *q)
+{
+   const float x = p[0].f, y = p[1].f, z = p[2].f, w = p[3].f;
+
+   p[0].f = fmaf(z, q[8],  fmaf(y, q[4], fmaf(x, q[0], q[3])));
+   p[1].f = fmaf(x, q[9],  fmaf(z, q[5], fmaf(y, q[1], q[7])));
+   p[2].f = fmaf(y, q[10], fmaf(x, q[6], fmaf(z, q[2], q[11])));
+   p[3].f = fmaf(w, 0.0f,  fmaf(w, 0.0f, fmaf(w, 1.0f, 0.0f)));
+}
+
+int edge_geom_skin(edge_geom_t *g, const uint8_t *matrices, unsigned count, float *scratch)
+{
+   const unsigned flavour = g->config[6] & 15;
+   const unsigned format  = g->config[7];
+   const unsigned stride  = format == 1 ? 64 : 48;
+   unsigned vertexes, v, m;
+
+   if ((g->config[0] & 0x10) || !count || !flavour)
+      return 1;
+   if (!(g->config[0] & 0x80))
+      return 0;
+   if (flavour < 4 || flavour > 6 || format == 2 || !g->positions || !g->skin_a)
+      return 0;
+
+   for (m = 0; m < count; m++)
+   {
+      if (format <= 1)
+         matrix_from_rows(scratch + m * 12, matrices + m * stride);
+      else
+         matrix_as_is(scratch + m * 12, matrices + m * 48);
+   }
+
+   vertexes = (g->num_vertexes + 3) & ~3u;
+
+   for (v = 0; v < vertexes; v++)
+   {
+      const unsigned bone = g->skin_a[v * 4].u & 0xff;
+
+      if (bone < count)
+         skin_position(g->positions + v * 4, scratch + bone * 12);
+      else
+      {
+         /* Past the last matrix: whatever is there, as the job reads it */
+         float q[12];
+         matrix_as_is(q, matrices + bone * 48);
+         skin_position(g->positions + v * 4, q);
       }
    }
 

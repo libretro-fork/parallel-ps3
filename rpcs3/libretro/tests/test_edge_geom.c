@@ -201,6 +201,74 @@ static void packed_input(unsigned num_vertexes, unsigned flavour, unsigned bits,
    TEST_CHECK(spu_ref_ls32(s_spu, CTX_AT + 0x64) == TABLES_AT + 2 * TABLE_GAP && g.skin_b == g.tables[2]);
 }
 
+#define MATRICES_AT 0x28000
+
+/* Skinning after the vertex input, for the flavours with one bone: any
+ * matrices in the format @format, bones within @count of them */
+static void skin_one_bone(unsigned num_vertexes, unsigned flavour, unsigned format, unsigned count)
+{
+   static edge_geom_cell_t storage[4 * 4 * 264];
+   static float scratch[64 * 12];
+   edge_geom_t g;
+   uint8_t config[16];
+   const unsigned stride = format == 1 ? 64 : 48;
+   unsigned i;
+
+   memset(config, 0, sizeof(config));
+   config[0] = 0x84;
+   config[6] = (uint8_t)flavour;
+   config[7] = (uint8_t)format;
+   config[8] = (uint8_t)(num_vertexes >> 8);
+   config[9] = (uint8_t)num_vertexes;
+
+   /* Vertexes: floats of a model's size, a bone below @count */
+   for (i = 0; i < 264 * 16; i++)
+      s_spu->ls[INPUT_AT + i] = next_byte();
+   for (i = 0; i < 264; i++)
+   {
+      unsigned k;
+      for (k = 0; k < 3; k++)
+      {
+         float f = ((float)s_spu->ls[INPUT_AT + i * 16 + k * 4] - 128.0f) * 0.37f + (float)s_spu->ls[INPUT_AT + i * 16 + k * 4 + 1] * 0.001f;
+         uint32_t u;
+         memcpy(&u, &f, 4);
+         spu_ref_set_ls32(s_spu, INPUT_AT + i * 16 + k * 4, u);
+      }
+      s_spu->ls[INPUT_AT + i * 16 + 12] = (uint8_t)(s_spu->ls[INPUT_AT + i * 16 + 12] % count);
+   }
+
+   /* Matrices: floats about a rotation's size, a translation larger */
+   for (i = 0; i < count * stride / 4; i++)
+   {
+      float f = ((float)next_byte() - 128.0f) * (i % 4 == 3 ? 0.9f : 0.011f) + (float)next_byte() * 0.0001f;
+      uint32_t u;
+      memcpy(&u, &f, 4);
+      spu_ref_set_ls32(s_spu, MATRICES_AT + i * 4, u);
+   }
+
+   /* The host first: the job rewrites the matrices where they are */
+   memset(storage, 0xee, sizeof(storage));
+   TEST_CHECK(edge_geom_begin(&g, config, storage));
+   TEST_CHECK(edge_geom_ds_vertex_input(&g, s_spu->ls + INPUT_AT));
+   TEST_CHECK(edge_geom_skin(&g, s_spu->ls + MATRICES_AT, count, scratch));
+
+   memset(s_spu->ls + CTX_AT, 0, 0x200);
+   memcpy(s_spu->ls + CTX_AT, config, 16);
+   /* Four tables and the extra one the job keeps a batch's matrices in */
+   for (i = 0; i < 5; i++)
+      spu_ref_set_ls32(s_spu, CTX_AT + 0x10 + i * 4, TABLES_AT + i * TABLE_GAP);
+   memset(s_spu->ls + TABLES_AT, 0xee, 5 * TABLE_GAP);
+   TEST_CHECK(call_stage(s_build->entry_vertex_input, INPUT_AT));
+   s_spu->gpr[5].w[0] = count;
+   TEST_CHECK(call_stage(s_build->entry_skin, MATRICES_AT));
+
+   /* The positions, four vertexes at a time and no further */
+   TEST_CHECK(same_table(g.tables[0], TABLES_AT, (num_vertexes + 3) & ~3u));
+   if (((num_vertexes + 3) & ~3u) < edge_geom_table_cells(num_vertexes) / 4)
+      TEST_CHECK(g.tables[0][((num_vertexes + 3) & ~3u) * 4].u == 0xeeeeeeeeu
+            && spu_ref_ls32(s_spu, TABLES_AT + ((num_vertexes + 3) & ~3u) * 16) == 0xeeeeeeeeu);
+}
+
 int main(void)
 {
    const char *path = getenv("EDGE_GEOM_EBOOT");
@@ -253,6 +321,23 @@ int main(void)
             if (bones_each >= 2)
                packed_input(counts[c], 1 + bits % 3, bits, bones_each);
             packed_input(counts[c], 4 + bits % 3, bits, bones_each);
+         }
+      }
+   }
+
+   /* Skinning with one bone: the three such flavours, matrices as rows
+    * (three and four) and in the job's own form, one matrix and many */
+   for (c = 0; c < sizeof(counts) / sizeof(counts[0]); c++)
+   {
+      static const unsigned formats[] = { 0, 1, 3 };
+      unsigned f;
+
+      for (flavour = 4; flavour <= 6; flavour++)
+      {
+         for (f = 0; f < 3; f++)
+         {
+            skin_one_bone(counts[c], flavour, formats[f], 1);
+            skin_one_bone(counts[c], flavour, formats[f], 37);
          }
       }
    }
