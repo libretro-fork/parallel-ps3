@@ -11,6 +11,9 @@
 #include <utility>
 
 #include "util/cpu_stats.hpp"
+
+// PPUModule.cpp: where in the game's executable SPU code is, and in which SPU program
+extern u32 ppu_find_spu_code(const u8* code, u32 size, const char** name, u32* offset);
 #include "util/sysinfo.hpp"
 
 namespace rsx
@@ -540,7 +543,7 @@ namespace rsx
 						// nothing of the scene on screen
 						u64 ppu_peak = 0, spu_peak = 0;
 
-						struct spu_look { u64 cycles; u32 pc; bool waiting; u32 id; };
+						struct spu_look { u64 cycles; u32 pc; bool waiting; u32 id; u8 code[16]; bool has_code; };
 						spu_look spu_each[8]{};
 						usz spu_count = 0;
 
@@ -568,7 +571,15 @@ namespace rsx
 							{
 								// Where the thread is as this is read (one look, not an average): a thread that
 								// spins is found at the same place every time
-								spu_each[spu_count++] = {cycles, spu.pc, !!(spu.state & cpu_flag::wait), spu.lv2_id};
+								spu_look& look = spu_each[spu_count++];
+								look = {cycles, spu.pc, !!(spu.state & cpu_flag::wait), spu.lv2_id, {}, false};
+
+								// The code it is at, for the program's name below
+								if (const u32 at = look.pc & 0x3fffc; !look.waiting && spu.ls && at <= SPU_LS_SIZE - sizeof(look.code))
+								{
+									std::memcpy(look.code, spu.ls + at, sizeof(look.code));
+									look.has_code = true;
+								}
 							}
 
 							if (cycles > spu_peak)
@@ -601,9 +612,133 @@ namespace rsx
 
 							m_spu_lines.clear();
 
+							// Which of the game's SPU programs each running thread is in: the code it is at, looked
+							// for in the SPU programs of the game's executable (a millisecond's search, here where
+							// the overlay's text is made and nowhere else; the last ones found are kept). Under the
+							// threads, what the looks so far found most: one look a thread each time the text is
+							// made, always as a frame ends, so it is a tally of looks and not a share of time
+							struct code_found { u8 code[16]; const char* name; u32 addr; u32 offset; };
+							struct code_tally { const char* name; u32 addr; u32 looks; };
+							static code_found s_found[32]{};
+							static u32 s_found_next = 0;
+							static code_tally s_tally[16]{};
+							static u32 s_looks = 0;
+
 							for (usz i = 0; i < spu_count; i++)
 							{
 								fmt::append(m_spu_lines, "\n  SPU %x: %3.0f %% at 0x%05x %s", spu_each[i].id >> 24 & 0xf, 100. * spu_each[i].cycles / core, spu_each[i].pc, spu_each[i].waiting ? "waiting" : "running");
+
+								if (!spu_each[i].has_code)
+								{
+									continue;
+								}
+
+								const code_found* found = nullptr;
+
+								for (const code_found& f : s_found)
+								{
+									if (f.addr && !std::memcmp(f.code, spu_each[i].code, sizeof(f.code)))
+									{
+										found = &f;
+										break;
+									}
+								}
+
+								if (!found)
+								{
+									const char* name = nullptr;
+									u32 offset = 0;
+
+									if (const u32 addr = ppu_find_spu_code(spu_each[i].code, sizeof(spu_each[i].code), &name, &offset))
+									{
+										code_found& f = s_found[s_found_next++ % std::size(s_found)];
+										std::memcpy(f.code, spu_each[i].code, sizeof(f.code));
+										f.name = name;
+										f.addr = addr;
+										f.offset = offset;
+										found = &f;
+									}
+								}
+
+								if (!found)
+								{
+									continue;
+								}
+
+								// A program by its name up to "_spu..." and how far into its image; code that is in
+								// no named program (a SPURS job's) by where it is in the executable
+								const std::string_view full = found->name ? found->name : "";
+								const std::string_view brief = full.substr(0, std::min<usz>(full.find('_'), 24));
+
+								if (found->name)
+								{
+									fmt::append(m_spu_lines, " %s+0x%x", brief, found->offset);
+								}
+								else
+								{
+									fmt::append(m_spu_lines, " exe 0x%x", found->addr);
+								}
+
+								const u32 key = found->name ? 0 : found->addr & ~0xfffu;
+								code_tally* slot = nullptr;
+
+								for (code_tally& t : s_tally)
+								{
+									if (t.looks && t.name == found->name && t.addr == key)
+									{
+										slot = &t;
+										break;
+									}
+								}
+
+								if (!slot)
+								{
+									// A new one takes the place of the least seen
+									slot = std::min_element(std::begin(s_tally), std::end(s_tally), [](const code_tally& a, const code_tally& b) { return a.looks < b.looks; });
+									s_looks -= slot->looks;
+									*slot = {found->name, key, 0};
+								}
+
+								slot->looks++;
+
+								if (++s_looks >= 4096)
+								{
+									// Old looks count for half
+									s_looks = 0;
+
+									for (code_tally& t : s_tally)
+									{
+										t.looks /= 2;
+										s_looks += t.looks;
+									}
+								}
+							}
+
+							if (s_looks)
+							{
+								code_tally top[4]{};
+								std::partial_sort_copy(std::begin(s_tally), std::end(s_tally), std::begin(top), std::end(top), [](const code_tally& a, const code_tally& b) { return a.looks > b.looks; });
+
+								m_spu_lines += "\nSPU code seen running:";
+
+								for (const code_tally& t : top)
+								{
+									if (!t.looks)
+									{
+										break;
+									}
+
+									const std::string_view full = t.name ? t.name : "";
+
+									if (t.name)
+									{
+										fmt::append(m_spu_lines, "\n  %3.0f %% %s", 100. * t.looks / s_looks, full.substr(0, std::min<usz>(full.find('_'), 32)));
+									}
+									else
+									{
+										fmt::append(m_spu_lines, "\n  %3.0f %% exe 0x%x", 100. * t.looks / s_looks, t.addr);
+									}
+								}
 							}
 						}
 

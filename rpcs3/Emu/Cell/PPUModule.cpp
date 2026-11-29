@@ -1233,6 +1233,89 @@ void init_ppu_functions(utils::serial* ar, bool full = false)
 	}
 }
 
+// The SPU programs found in the game's executable - a name and where its image is - for the performance overlay to
+// name what an SPU thread runs. Written as the executable loads, before the game has an SPU thread; the count is
+// published last and the overlay reads no more than it says
+struct spu_image_note
+{
+	u32 addr;
+	u32 size;
+	char name[40];
+};
+
+static spu_image_note s_spu_images[64];
+static retro_atomic_int_t s_spu_image_count{0};
+static retro_atomic_int_t s_spu_code_begin{0}, s_spu_code_end{0}; // u32 addresses
+
+static void ppu_note_spu_image(const std::string& name, u32 addr, u32 size, u32 seg_end)
+{
+	const int count = retro_atomic_load_relaxed_int(&s_spu_image_count);
+
+	if (count >= static_cast<int>(std::size(s_spu_images)))
+	{
+		return;
+	}
+
+	spu_image_note& note = s_spu_images[count];
+	note.addr = addr;
+	note.size = size;
+
+	// The name without its directory, cut to what fits
+	const usz slash = name.find_last_of('/');
+	const std::string_view base = std::string_view(name).substr(slash == umax ? 0 : slash + 1);
+	const usz len = std::min<usz>(base.size(), sizeof(note.name) - 1);
+	std::memcpy(note.name, base.data(), len);
+	note.name[len] = 0;
+
+	if (!count)
+	{
+		retro_atomic_store_release_int(&s_spu_code_begin, static_cast<int>(addr));
+	}
+
+	retro_atomic_store_release_int(&s_spu_code_end, static_cast<int>(seg_end));
+	retro_atomic_store_release_int(&s_spu_image_count, count + 1);
+}
+
+// Where in the game's executable the @size bytes of SPU code at @code are (0: nowhere), and in @name the SPU program
+// they are in with, in @offset, how far into its image - or no name when they are not in one that has a name (a
+// SPURS job's code is not an ELF). For the performance overlay: the search is of every SPU program, a millisecond
+u32 ppu_find_spu_code(const u8* code, u32 size, const char** name, u32* offset)
+{
+	*name = nullptr;
+	*offset = 0;
+
+	const int count = retro_atomic_load_acquire_int(&s_spu_image_count);
+	const u32 begin = static_cast<u32>(retro_atomic_load_acquire_int(&s_spu_code_begin));
+	const u32 end = static_cast<u32>(retro_atomic_load_acquire_int(&s_spu_code_end));
+
+	if (count <= 0 || begin >= end || !vm::check_addr(begin, vm::page_readable, end - begin))
+	{
+		return 0;
+	}
+
+	const std::string_view all(vm::_ptr<const char>(begin), end - begin);
+	const usz pos = all.find(std::string_view(reinterpret_cast<const char*>(code), size));
+
+	if (pos == umax)
+	{
+		return 0;
+	}
+
+	const u32 addr = begin + static_cast<u32>(pos);
+
+	for (int i = 0; i < count; i++)
+	{
+		if (addr >= s_spu_images[i].addr && addr - s_spu_images[i].addr < s_spu_images[i].size)
+		{
+			*name = s_spu_images[i].name;
+			*offset = addr - s_spu_images[i].addr;
+			break;
+		}
+	}
+
+	return addr;
+}
+
 static void ppu_check_patch_spu_images(const ppu_module<lv2_obj>& mod, const ppu_segment& seg)
 {
 	if (!seg.size)
@@ -1543,6 +1626,11 @@ static void ppu_check_patch_spu_images(const ppu_module<lv2_obj>& mod, const ppu
 				// Alternative patch
 				g_fxo->get<patch_engine>().apply(applied, Emu.GetTitleID() + '-' + hash, [&](u32 addr, u32 /*size*/) { return addr + elf_header + prog.p_offset; }, prog.p_filesz, prog.p_vaddr);
 			}
+		}
+
+		if (!is_firmware && _main == &mod)
+		{
+			ppu_note_spu_image(name, seg.addr + prefix_addr, ::narrow<u32>(obj.highest_offset), seg.addr + seg.size);
 		}
 
 		if (applied.empty())
@@ -2584,6 +2672,8 @@ bool ppu_load_exec(const ppu_exec_object& elf, bool virtual_load, const std::str
 	ppu_initialize_modules(&link, ar);
 
 	// Embedded SPU elf patching
+	retro_atomic_store_release_int(&s_spu_image_count, 0);
+
 	for (const auto& seg : _main.segs)
 	{
 		ppu_check_patch_spu_images(_main, seg);
