@@ -564,6 +564,43 @@ static void cull(unsigned mode, unsigned samples, unsigned index_flavour, int ti
    TEST_CHECK(i == want);
 }
 
+/* The offset added to the indexes, and the size they take in the
+ * output: indexes of any value (so some pairs carry), counts that are
+ * and are not a multiple of sixteen */
+static void offset_indexes(unsigned count)
+{
+   static uint16_t indexes[0x900];
+   const unsigned offset = ((unsigned)next_byte() << 24) | ((unsigned)next_byte() << 8) | next_byte();
+   unsigned i;
+
+   memset(s_spu->ls + CTX_AT, 0, 0x200);
+   spu_ref_set_ls32(s_spu, CTX_AT + 0x50, INDEXES_AT);
+   memset(s_spu->ls + INDEXES_AT, 0xee, 0x2010);
+   for (i = 0; i < count; i++)
+   {
+      indexes[i] = (uint16_t)(((unsigned)next_byte() << 8) | next_byte());
+      if (next_byte() & 1)
+         indexes[i] &= 0x3ff;
+      s_spu->ls[INDEXES_AT + i * 2]     = (uint8_t)(indexes[i] >> 8);
+      s_spu->ls[INDEXES_AT + i * 2 + 1] = (uint8_t)indexes[i];
+   }
+
+   /* The upper 16 bits of the job's offset word are not used */
+   s_spu->gpr[5].w[0] = count;
+   TEST_CHECK(call_stage(s_build->entry_offset_indexes, offset));
+   edge_geom_offset_indexes(indexes, count, offset);
+   for (i = 0; i < count; i++)
+   {
+      if ((((unsigned)s_spu->ls[INDEXES_AT + i * 2] << 8) | s_spu->ls[INDEXES_AT + i * 2 + 1]) != indexes[i])
+         break;
+   }
+   TEST_CHECK(i == count);
+   TEST_CHECK(s_spu->ls[INDEXES_AT + count * 2] == 0xee || count * 2 >= 0x2000);
+
+   TEST_CHECK(call_stage(s_build->entry_index_size, count));
+   TEST_CHECK(s_spu->gpr[3].w[0] == edge_geom_index_output_size(count));
+}
+
 int main(void)
 {
    const char *path = getenv("EDGE_GEOM_EBOOT");
@@ -672,6 +709,12 @@ int main(void)
          }
       }
    }
+
+   /* The offset and the output size: counts 0 to 70, and some long ones */
+   for (c = 0; c <= 70; c++)
+      offset_indexes(c);
+   for (c = 0; c < 20; c++)
+      offset_indexes(3 * (1 + next_byte() % 0xff) * 3);
 
    free(s_spu);
    free(file);

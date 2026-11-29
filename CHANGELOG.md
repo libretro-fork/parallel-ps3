@@ -4,6 +4,10 @@ What changed in the libretro core of this fork, newest first. Changes that come 
 
 ## Unreleased
 
+- **The native EDGE geometry job: the index offset and the indexes' output size.** Not in the core's build yet.
+  - **What it is:** `edge_geom_offset_indexes` adds the batch's place in the output to every index the way the job does (sixteen at a time as pairs, so a carry out of the second of a pair goes into the first; the rest one by one); `edge_geom_index_output_size` is the space the indexes take in the output.
+  - **Tests:** `test_edge_geom` compares both with the game's routines for every count from 0 to 70 and some long ones, with indexes that carry. Mutants fail it: no carry between the pair, the pairs taken all the way to the end, the offset's upper 16 bits used.
+
 - **Dark Souls: new game patch "Geometry Jobs Cull Back Faces" (off until tried).** Not yet run on a game.
   - **What was found:** the game's geometry job (Sony's EDGE) is meant to throw out the triangles facing away from the camera before they go to the graphics chip. It joins its tests with a float calculation on all-ones values that only works on the SPU's own float arithmetic; on the emulator's usual SPU float setting the result is infinity where the job expects a number with its lowest bit set, and no triangle is ever thrown out for facing away. This is the emulator's behaviour for any game using this library, not something this core added.
   - **The patch:** one instruction of the job (`il r70, -1` to `ilhu r70, 0x3f80`, at 0x016F13FC), so the same calculation comes out right on both. The picture does not change - the graphics chip drops those triangles anyway - but the job writes out and the graphics side takes in fewer triangles. If the game does not ask the job for back-face culling, nothing changes.

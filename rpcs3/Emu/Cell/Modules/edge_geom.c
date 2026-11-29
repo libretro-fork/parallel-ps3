@@ -18,7 +18,9 @@ const edge_geom_build_t edge_geom_build_dark_souls =
    0x69f0,
    0x45e0,
    0x49c0,
-   0x4c7c
+   0x4c7c,
+   0x5c08,
+   0x7ff8
 };
 
 static uint32_t be32(const uint8_t *p)
@@ -773,4 +775,27 @@ unsigned edge_geom_cull_triangles(const edge_geom_t *g, const edge_geom_cell_t *
    }
 
    return kept * 3;
+}
+
+void edge_geom_offset_indexes(uint16_t *indexes, unsigned count, unsigned offset)
+{
+   const unsigned paired = (count >> 4) << 4;
+   const uint32_t add = (uint32_t)(offset & 0xffff) * 0x10001u;
+   unsigned i;
+
+   /* Sixteen indexes at a time the job adds a word to each pair: the
+    * second index's carry goes into the first */
+   for (i = 0; i < paired; i += 2)
+   {
+      const uint32_t pair = (((uint32_t)indexes[i] << 16) | indexes[i + 1]) + add;
+      indexes[i]     = (uint16_t)(pair >> 16);
+      indexes[i + 1] = (uint16_t)pair;
+   }
+   for (; i < count; i++)
+      indexes[i] = (uint16_t)(indexes[i] + offset);
+}
+
+unsigned edge_geom_index_output_size(unsigned count)
+{
+   return ((((count + 7) & ~7u) * 2) + 127) & ~127u;
 }

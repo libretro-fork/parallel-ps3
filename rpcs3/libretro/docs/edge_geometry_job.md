@@ -207,6 +207,24 @@ matrix (0x30 bytes when the configuration's matrix format, byte 7, is 0, else 0x
   job so patched (and check that the job as it is keeps those triangles).
 - Done for the host (`edge_geom_cull_triangles`) and compared, for both loops.
 
+### Index offset (0x5C08) and output size (0x7FF8)
+
+- 0x5C08 (context, the job descriptor's word at +0x7C, the count after culling): adds the word's low halfword to
+  every index at context +0x50, sixteen at a time with a word add on each pair of halfwords (so the second of a
+  pair carries into the first if it passes 0xFFFF), the rest one at a time with a halfword add.
+- 0x7FF8 (context, count): the output bytes for the indexes - the count rounded up to 8, times 2, rounded up
+  to 128.
+- Both done for the host (`edge_geom_offset_indexes`, `edge_geom_index_output_size`) and compared.
+
+### What main does after culling (read, not yet done for the host)
+
+- No triangles left: 0x1650 and 0x19A8 with a last argument 0 (to be read; presumably filling the game's hole in
+  the command buffer with no draw).
+- Otherwise: the output size, the SPU's number (0x9330, from local storage 0x1C0), and 0x1F28 to take space in
+  the output ring (the per-SPU ring info this SPU's number picks). If that fails, as with no triangles. If it
+  works: 0x1350, 0x1650 with 1, and then main writes the RSX commands itself into the hole (index array
+  address and type, the draw-index-array command, 256 indexes a command word, with a jump for long ones).
+
 ### The tests' reference SPU and floats
 
 The reference SPU does single-precision arithmetic as the core's compiled SPU code does at its usual setting

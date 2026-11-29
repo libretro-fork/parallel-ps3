@@ -47,7 +47,9 @@ typedef struct edge_geom_build
    uint32_t entry_indexes;
    uint32_t entry_cull_transform; /* the culling transform (called with the context) */
    uint32_t entry_cull;           /* triangle culling (context, mode, 0) */
-   uint32_t cull_join_constant;   /* the instruction "Geometry Jobs Cull Back Faces" replaces */      /* (the context, the index input) */
+   uint32_t cull_join_constant;   /* the instruction "Geometry Jobs Cull Back Faces" replaces */
+   uint32_t entry_offset_indexes; /* (context, offset, count) */
+   uint32_t entry_index_size;     /* (context, count) */      /* (the context, the index input) */
 } edge_geom_build_t;
 
 extern const edge_geom_build_t edge_geom_build_dark_souls;
@@ -188,5 +190,18 @@ void edge_geom_cull_transform(const edge_geom_t *g, const uint8_t *view, edge_ge
  * where the job reads whatever follows the indexes. */
 unsigned edge_geom_cull_triangles(const edge_geom_t *g, const edge_geom_cell_t *screen,
       uint16_t *indexes, unsigned count, unsigned mode, unsigned samples);
+
+/* The second stage after culling (job 0x5C08): @offset (the job
+ * descriptor's word at +0x7C; its low 16 bits) added to every index, so
+ * the indexes point into where the batch's vertexes will be in the
+ * output. As the job does it: sixteen indexes at a time it adds to each
+ * pair as one 32-bit number, so a second index that goes past 0xFFFF
+ * carries one into the first of its pair; the rest one by one, with no
+ * carry. */
+void edge_geom_offset_indexes(uint16_t *indexes, unsigned count, unsigned offset);
+
+/* The bytes the indexes take in the output (job 0x7FF8): the count
+ * rounded up to eight, two bytes each, rounded up to 128. */
+unsigned edge_geom_index_output_size(unsigned count);
 
 #endif
