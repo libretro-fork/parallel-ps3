@@ -345,7 +345,9 @@ int edge_geom_skin(edge_geom_t *g, const uint8_t *matrices, unsigned count, floa
       return 1;
    if (!(g->config[0] & 0x80))
       return 0;
-   if (flavour < 4 || flavour > 6 || format == 2 || !g->positions || !g->skin_a)
+   if (flavour > 6 || format == 2 || !g->positions || !g->skin_a)
+      return 0;
+   if (flavour <= 3 && !g->skin_b)
       return 0;
 
    for (m = 0; m < count; m++)
@@ -358,19 +360,55 @@ int edge_geom_skin(edge_geom_t *g, const uint8_t *matrices, unsigned count, floa
 
    vertexes = (g->num_vertexes + 3) & ~3u;
 
+   if (flavour >= 4)
+   {
+      /* One bone: its matrix as it is */
+      for (v = 0; v < vertexes; v++)
+      {
+         const unsigned bone = g->skin_a[v * 4].u & 0xff;
+
+         if (bone < count)
+            skin_position(g->positions + v * 4, scratch + bone * 12);
+         else
+         {
+            /* Past the last matrix: whatever is there, as the job reads it */
+            float q[12];
+            matrix_as_is(q, matrices + bone * 48);
+            skin_position(g->positions + v * 4, q);
+         }
+      }
+
+      return 1;
+   }
+
+   /* Up to four bones: their matrices blended by the weights, value by
+    * value - the first weight's product, then a multiply-add for each of
+    * the others in turn - and the position through the blend */
    for (v = 0; v < vertexes; v++)
    {
-      const unsigned bone = g->skin_a[v * 4].u & 0xff;
+      const edge_geom_cell_t *bones = g->skin_a + v * 4;
+      const edge_geom_cell_t *weights = g->skin_b + v * 4;
+      const float *m[4];
+      float past[4][12], q[12];
+      unsigned k, e;
 
-      if (bone < count)
-         skin_position(g->positions + v * 4, scratch + bone * 12);
-      else
+      for (k = 0; k < 4; k++)
       {
-         /* Past the last matrix: whatever is there, as the job reads it */
-         float q[12];
-         matrix_as_is(q, matrices + bone * 48);
-         skin_position(g->positions + v * 4, q);
+         const unsigned bone = bones[k].u & 0xff;
+
+         if (bone < count)
+            m[k] = scratch + bone * 12;
+         else
+         {
+            matrix_as_is(past[k], matrices + bone * 48);
+            m[k] = past[k];
+         }
       }
+
+      for (e = 0; e < 12; e++)
+         q[e] = fmaf(weights[3].f, m[3][e], fmaf(weights[2].f, m[2][e], fmaf(weights[1].f, m[1][e], weights[0].f * m[0][e])));
+
+      skin_position(g->positions + v * 4, q);
    }
 
    return 1;

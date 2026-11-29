@@ -123,7 +123,10 @@ matrix (0x30 bytes when the configuration's matrix format, byte 7, is 0, else 0x
   the vertex's first bone word; no weights.
   Done for the host (`edge_geom_skin`) and compared: the positions come out the same for all three, so the
   flavours differ only in what is done to the direction tables.
-- Flavours 1 to 3 (0x86A8): the matrices of a vertex's bones blended by its weights first. Not read yet.
+- Flavours 1 to 3 (0x86A8): the matrices of a vertex's four bones (the low byte of each bone word) blended by its
+  four weights first, each of the twelve values on its own: `w3 * m3 + (w2 * m2 + (w1 * m1 + (w0 * m0)))`, the
+  innermost a multiply and the rest multiply-adds; then the position through the blend as above. Done for the
+  host and compared.
 - **The tables at context +0x60, +0x64 and +0x68 are treated as direction vectors of the model (normals and the
   like) and transformed by the same matrices without the translation - and +0x60 and +0x64 are where this game's
   vertex input put the bone numbers and the weights.** So the stage reads a batch's bone numbers and weights,

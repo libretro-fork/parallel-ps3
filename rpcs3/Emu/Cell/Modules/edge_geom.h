@@ -84,13 +84,14 @@ int edge_geom_ds_vertex_input(edge_geom_t *g, const uint8_t *in);
  * are the job's input as it is, @count of them, in the format the
  * configuration says (byte 7): 0 is three rows of four floats, 1 four rows
  * (the last unused), 3 and up the job's own form. @scratch is room for 12
- * floats a matrix. The bone is the low byte of the vertex's first bone
- * word; a number past the last matrix reads what follows the matrices, as
- * the job does. Four vertexes at a time, as the job. 1 when done or when
- * the job does nothing (no skinning, no matrices, the configuration's
- * flag 0x10); 0 for what is not here yet (the flavours with weights, 1 to
- * 3; matrix format 2) and for a configuration the job reports as an error
- * (flags without 0x80).
+ * floats a matrix. With one bone a vertex (flavours 4 to 6) the bone is
+ * the low byte of the vertex's first bone word; with up to four (1 to 3)
+ * the matrices of its four bone words are blended by its four weights. A
+ * number past the last matrix reads what follows the matrices, as the job
+ * does. Four vertexes at a time, as the job. 1 when done or when the job
+ * does nothing (no skinning, no matrices, the configuration's flag 0x10);
+ * 0 for what is not here yet (matrix format 2) and for a configuration
+ * the job reports as an error (flags without 0x80).
  *
  * The job also transforms the tables it takes for normals and the like,
  * which in this game are the bone numbers and the weights themselves:

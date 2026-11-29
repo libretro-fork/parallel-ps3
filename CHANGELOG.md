@@ -4,6 +4,9 @@ What changed in the libretro core of this fork, newest first. Changes that come 
 
 ## Unreleased
 
+- **The native EDGE geometry job: skinning with up to four bones a vertex.** Not in the core's build yet.
+  - **What it is** (`edge_geom_skin`): the three flavours with weights (1 to 3). The matrices of a vertex's four bones are blended value by value - the first weight's product, then one multiply-add for each of the other three in turn - and the position goes through the blend as it does with one bone. With this the positions of every skinning flavour are done; matrix format 2 is still not.
+  - **Tests:** `test_edge_geom` now runs all six flavours, with weights of any value (a model's add up to one; the test's need not). Mutants fail it: the blend in the other order, the bones taken in another order, and the blend with a multiply and an add each rounded where the job rounds once.
 - **The native EDGE geometry job: skinning for models with one bone a vertex.** Not in the core's build yet.
   - **What it is** (`edge_geom.c`, `edge_geom_skin`): the three skinning flavours with one bone (4 to 6): the matrices taken as rows of four floats (three rows, or four with the last unused) or in the job's own form, and each position through its bone's matrix in the job's three multiply-adds, in its order. Not yet: the flavours with weights (1 to 3) and matrix format 2.
   - **Left out on purpose:** the job also transforms the tables it takes for normals, which in this game hold the bone numbers and the weights (see the notes). No later stage reads them through the context's slots for them - the only readers are the skinning stage and its helper - so the host does not do that work. Whether the output stages reach those tables another way is still to be checked there.

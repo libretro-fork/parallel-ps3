@@ -203,15 +203,17 @@ static void packed_input(unsigned num_vertexes, unsigned flavour, unsigned bits,
 
 #define MATRICES_AT 0x28000
 
-/* Skinning after the vertex input, for the flavours with one bone: any
- * matrices in the format @format, bones within @count of them */
-static void skin_one_bone(unsigned num_vertexes, unsigned flavour, unsigned format, unsigned count)
+/* Skinning after the vertex input: any matrices in the format @format,
+ * bones within @count of them, weights of any value (a model's add up to
+ * one; these need not) */
+static void skin(unsigned num_vertexes, unsigned flavour, unsigned format, unsigned count)
 {
    static edge_geom_cell_t storage[4 * 4 * 264];
    static float scratch[64 * 12];
    edge_geom_t g;
    uint8_t config[16];
    const unsigned stride = format == 1 ? 64 : 48;
+   const unsigned vertex = flavour <= 3 ? 24 : 16;
    unsigned i;
 
    memset(config, 0, sizeof(config));
@@ -222,19 +224,20 @@ static void skin_one_bone(unsigned num_vertexes, unsigned flavour, unsigned form
    config[9] = (uint8_t)num_vertexes;
 
    /* Vertexes: floats of a model's size, a bone below @count */
-   for (i = 0; i < 264 * 16; i++)
+   for (i = 0; i < 264 * vertex; i++)
       s_spu->ls[INPUT_AT + i] = next_byte();
    for (i = 0; i < 264; i++)
    {
       unsigned k;
       for (k = 0; k < 3; k++)
       {
-         float f = ((float)s_spu->ls[INPUT_AT + i * 16 + k * 4] - 128.0f) * 0.37f + (float)s_spu->ls[INPUT_AT + i * 16 + k * 4 + 1] * 0.001f;
+         float f = ((float)s_spu->ls[INPUT_AT + i * vertex + k * 4] - 128.0f) * 0.37f + (float)s_spu->ls[INPUT_AT + i * vertex + k * 4 + 1] * 0.001f;
          uint32_t u;
          memcpy(&u, &f, 4);
-         spu_ref_set_ls32(s_spu, INPUT_AT + i * 16 + k * 4, u);
+         spu_ref_set_ls32(s_spu, INPUT_AT + i * vertex + k * 4, u);
       }
-      s_spu->ls[INPUT_AT + i * 16 + 12] = (uint8_t)(s_spu->ls[INPUT_AT + i * 16 + 12] % count);
+      for (k = 0; k < 4; k++)
+         s_spu->ls[INPUT_AT + i * vertex + 12 + k] = (uint8_t)(s_spu->ls[INPUT_AT + i * vertex + 12 + k] % count);
    }
 
    /* Matrices: floats about a rotation's size, a translation larger */
@@ -325,19 +328,20 @@ int main(void)
       }
    }
 
-   /* Skinning with one bone: the three such flavours, matrices as rows
-    * (three and four) and in the job's own form, one matrix and many */
+   /* Skinning: the six flavours (three with up to four bones and weights,
+    * three with one bone), matrices as rows (three and four) and in the
+    * job's own form, one matrix and many */
    for (c = 0; c < sizeof(counts) / sizeof(counts[0]); c++)
    {
       static const unsigned formats[] = { 0, 1, 3 };
       unsigned f;
 
-      for (flavour = 4; flavour <= 6; flavour++)
+      for (flavour = 1; flavour <= 6; flavour++)
       {
          for (f = 0; f < 3; f++)
          {
-            skin_one_bone(counts[c], flavour, formats[f], 1);
-            skin_one_bone(counts[c], flavour, formats[f], 37);
+            skin(counts[c], flavour, formats[f], 1);
+            skin(counts[c], flavour, formats[f], 37);
          }
       }
    }
