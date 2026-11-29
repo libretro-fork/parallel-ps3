@@ -1857,6 +1857,8 @@ check: all
 	@if grep -q "unordered_map<address_range32, section_storage_type\*>" ../../Emu/RSX/Common/texture_cache.h; then echo "the texture cache's flush-always sections are in an STL hash map again"; exit 1; else echo "the texture cache's flush-always sections are a C89 short list"; fi
 	@# The core carries its own game patches (libretro_patch.yml) beside RPCS3's patch.yml, loaded by the patch engine and listed in the Patch Manager
 	@if ! grep -q "load(m_db, get_core_patch_path())" ../../../Utilities/bin_patch.cpp || ! grep -q "get_core_patch_path()" ../libretro_patch_manager.cpp || ! grep -q "g_libretro_core_patch_yml" ../libretro_core.cpp; then echo "the core's own patches (libretro_patch.yml) are no longer installed, loaded or listed"; exit 1; else echo "the core's own patches are installed, loaded and listed"; fi
+	@# The native EDGE geometry job's header: every declaration inside extern "C", or the core's C++ (SPUThread.cpp) links to names the C file does not have
+	@if [ "$$(awk '/^\}$$/{c=NR} END{print c}' ../../Emu/Cell/Modules/edge_geom.h)" != "$$(( $$(wc -l < ../../Emu/Cell/Modules/edge_geom.h) - 3 ))" ]; then echo "edge_geom.h has declarations after its extern \"C\" block"; exit 1; else echo "edge_geom.h is all inside extern \"C\""; fi
 	@# Demon's Souls' in-game debug menu (Select) is in the core's own patches
 	@if ! grep -q "In-Game Debug Menu" ../libretro_patch.yml; then echo "the Demon's Souls in-game debug menu patch is gone from libretro_patch.yml"; exit 1; else echo "the Demon's Souls in-game debug menu patch is in the core's patches"; fi
 	@# turn_calls is gone (a caller queued on a turn waits: a lock without a lock object); it does not come back

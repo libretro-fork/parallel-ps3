@@ -149,10 +149,6 @@ int edge_geom_decompress_indexes(const uint8_t *in, size_t size, unsigned count,
  * taken back out, and the viewport one multiply-add. */
 void edge_geom_cull_transform(const edge_geom_t *g, const uint8_t *view, edge_geom_cell_t *out);
 
-#ifdef __cplusplus
-}
-#endif
-
 /* Triangle culling: the triangles of @indexes (three a triangle, @count
  * indexes) that cannot be seen are taken out, the rest moved up in their
  * order; returns how many indexes are left. @screen is what
@@ -308,5 +304,9 @@ typedef struct edge_geom_scratch
  * limits above, a stage not done here, the job's own stops), with
  * nothing written. */
 int edge_geom_run(edge_geom_job_t *job, const edge_geom_memory_t *m, edge_geom_scratch_t *scratch);
+
+#ifdef __cplusplus
+}
+#endif
 
 #endif
