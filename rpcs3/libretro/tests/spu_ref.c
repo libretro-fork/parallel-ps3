@@ -171,6 +171,15 @@ static uint32_t u_of(float f)
    return u;
 }
 
+/* Infinity and not-a-number to the largest float of their sign */
+static float held(float f)
+{
+   uint32_t u = u_of(f);
+   if ((u & 0x7fffffffu) > 0x7f7fffffu)
+      u = (u & 0x80000000u) | 0x7f7fffffu;
+   return f_of(u);
+}
+
 static int32_t sx(uint32_t v, unsigned bits)
 {
    const uint32_t m = (uint32_t)1 << (bits - 1);
@@ -561,14 +570,20 @@ int spu_ref_run(spu_ref_t *spu, uint32_t until, uint64_t max_steps)
                t.w[i] = (uint32_t)(sx(a.w[i], 16) * sx(b.w[i], 16)) + g[rc].w[i];
             g[rt4] = t;
             break;
-         case SPU_OP_FMA:  F4(fmaf(x, y, z)); g[rt4] = t; break;
-         case SPU_OP_FMS:  F4(fmaf(x, y, -z)); g[rt4] = t; break;
-         case SPU_OP_FNMS: F4(fmaf(-x, y, z)); g[rt4] = t; break;
+         /* As the core's compiled SPU code has them at its usual float
+          * setting ("approximate", SPULLVMRecompiler.cpp): a product with
+          * a zero in it is zero whatever the other is, and FMS and FNMS
+          * hold the two they multiply to the largest float - the SPU has
+          * no infinity or not-a-number, and games use all-ones masks as
+          * numbers */
+         case SPU_OP_FMA:  F4(x == 0.0f || y == 0.0f ? z : fmaf(x, y, z)); g[rt4] = t; break;
+         case SPU_OP_FMS:  F4(fmaf(held(x), held(y), -z)); g[rt4] = t; break;
+         case SPU_OP_FNMS: F4(fmaf(-held(x), held(y), z)); g[rt4] = t; break;
 
          /* Single precision */
          case SPU_OP_FA: F4(x + y); g[rt] = t; break;
-         case SPU_OP_FS: F4(x - y); g[rt] = t; break;
-         case SPU_OP_FM: F4(x * y); g[rt] = t; break;
+         case SPU_OP_FS: F4(x - held(y)); g[rt] = t; break;
+         case SPU_OP_FM: F4(x == 0.0f || y == 0.0f ? 0.0f : x * y); g[rt] = t; break;
          case SPU_OP_FCGT:  for (i = 0; i < 4; i++) t.w[i] = f_of(a.w[i]) > f_of(b.w[i]) ? 0xffffffffu : 0; g[rt] = t; break;
          case SPU_OP_FCEQ:  for (i = 0; i < 4; i++) t.w[i] = f_of(a.w[i]) == f_of(b.w[i]) ? 0xffffffffu : 0; g[rt] = t; break;
          case SPU_OP_FCMGT: for (i = 0; i < 4; i++) t.w[i] = f_of(a.w[i] & 0x7fffffffu) > f_of(b.w[i] & 0x7fffffffu) ? 0xffffffffu : 0; g[rt] = t; break;

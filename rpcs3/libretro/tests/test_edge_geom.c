@@ -447,6 +447,123 @@ static void cull_transform(unsigned num_vertexes, int hard)
    TEST_CHECK(spu_ref_ls32(s_spu, out_at + rounded * 16) == 0xeeeeeeeeu && out[rounded * 4].u == 0xeeeeeeeeu);
 }
 
+#define INDEXES_AT 0x20000
+
+/* Triangle culling: a view looking down z, vertexes spread a little past
+ * its edges and its depth range (or, @tiny, all within a few pixels of
+ * one place, or within a fraction of a pixel, for the triangles too small
+ * to draw), some behind the eye; triangles of any
+ * three of them. With @fixed the job has the one instruction of the game
+ * patch "Geometry Jobs Cull Back Faces" and the host is to give the same
+ * triangles; without it the job, on the core's floats, is to keep every
+ * triangle that only faces away - what mode 1 keeps */
+static void cull(unsigned mode, unsigned samples, unsigned index_flavour, int tiny, int fixed)
+{
+   /* w is z, and depth runs from the plane z = 1: 1 - 1/z, halved and
+    * moved to 1 - 1/2z, against a range the near and far both cut */
+   static const float view_rows[16] = { 1, 0, 0, 0,  0, 1, 0, 0,  0, 0, 1, -1,  0, 0, 1, 0 };
+   static const uint8_t fixed_word[4] = { 0x41, 0x1f, 0xc0, 0x46 }; /* ilhu r70, 0x3f80 */
+   static edge_geom_cell_t positions[4 * 208], screen[4 * 208];
+   static uint16_t indexes[3 * 152], as_mode_1[3 * 152];
+   const unsigned num_vertexes = 3 + next_byte() % 200;
+   const unsigned triangles = 1 + next_byte() % 150;
+   const unsigned rounded = (num_vertexes + 7) & ~7u;
+   edge_geom_t g;
+   unsigned i, k, got, want, mode_1;
+   uint8_t original[4];
+
+   memcpy(original, s_spu->ls + JOB_AT + s_build->cull_join_constant, 4);
+   if (fixed)
+      memcpy(s_spu->ls + JOB_AT + s_build->cull_join_constant, fixed_word, 4);
+
+   memset(s_spu->ls + CTX_AT, 0, 0x200);
+   s_spu->ls[CTX_AT + 0] = 0x83;
+   s_spu->ls[CTX_AT + 6] = (uint8_t)(index_flavour << 4);
+   s_spu->ls[CTX_AT + 8] = (uint8_t)(num_vertexes >> 8);
+   s_spu->ls[CTX_AT + 9] = (uint8_t)num_vertexes;
+   s_spu->ls[CTX_AT + 0x140] = (uint8_t)samples;
+   s_spu->ls[CTX_AT + 0x190] = (uint8_t)((triangles * 3) >> 8);
+   s_spu->ls[CTX_AT + 0x191] = (uint8_t)(triangles * 3);
+   for (i = 0; i < 4; i++)
+      spu_ref_set_ls32(s_spu, CTX_AT + 0x10 + i * 4, TABLES_AT + i * TABLE_GAP * 2);
+   spu_ref_set_ls32(s_spu, CTX_AT + 0x50, INDEXES_AT);
+   spu_ref_set_ls32(s_spu, CTX_AT + 0x58, INDEXES_AT + 0x4000);
+   spu_ref_set_ls32(s_spu, CTX_AT + 0x5c, TABLES_AT);
+   for (k = 0; k < 12; k++)
+      put_float(CTX_AT + 0xa0 + k * 4, k % 5 ? 0.0f : 1.0f);
+   for (k = 0; k < 16; k++)
+      put_float(CTX_AT + 0xe0 + k * 4, view_rows[k]);
+   s_spu->ls[CTX_AT + 0xd4] = 0x05; /* 1280 by 720 */
+   s_spu->ls[CTX_AT + 0xd6] = 0x02;
+   s_spu->ls[CTX_AT + 0xd7] = 0xd0;
+   put_float(CTX_AT + 0xd8, 0.3f);
+   put_float(CTX_AT + 0xdc, 0.8f);
+   put_float(CTX_AT + 0x120, 640.0f);
+   put_float(CTX_AT + 0x124, -360.0f);
+   put_float(CTX_AT + 0x128, 0.5f);
+   put_float(CTX_AT + 0x130, 640.0f);
+   put_float(CTX_AT + 0x134, 360.0f);
+   put_float(CTX_AT + 0x138, 0.5f);
+
+   memset(s_spu->ls + TABLES_AT, 0, 8 * TABLE_GAP);
+   for (i = 0; i < rounded; i++)
+   {
+      const float z = some_float(0.2f, 3.0f);
+      positions[i * 4 + 0].f = (tiny ? 0.3f + some_float(-0.004f, 0.004f) * (tiny > 1 ? 0.1f : 1.0f) : some_float(-1.3f, 1.3f)) * z;
+      positions[i * 4 + 1].f = (tiny ? -0.2f + some_float(-0.004f, 0.004f) * (tiny > 1 ? 0.1f : 1.0f) : some_float(-1.3f, 1.3f)) * z;
+      positions[i * 4 + 2].f = next_byte() % 32 ? z : -z;
+      positions[i * 4 + 3].f = 1.0f;
+      if (!i)
+      {
+         /* What the job reads past the last triangle: on the screen */
+         positions[0].f = 0.1f;
+         positions[1].f = -0.1f;
+         positions[2].f = 1.0f;
+      }
+      for (k = 0; k < 4; k++)
+         spu_ref_set_ls32(s_spu, TABLES_AT + i * 16 + k * 4, positions[i * 4 + k].u);
+   }
+
+   memset(s_spu->ls + INDEXES_AT, 0, 0x4000);
+   for (i = 0; i < triangles * 3; i++)
+   {
+      indexes[i] = (uint16_t)((((unsigned)next_byte() << 8) | next_byte()) % num_vertexes);
+      s_spu->ls[INDEXES_AT + i * 2]     = (uint8_t)(indexes[i] >> 8);
+      s_spu->ls[INDEXES_AT + i * 2 + 1] = (uint8_t)indexes[i];
+   }
+   memcpy(as_mode_1, indexes, sizeof(indexes));
+
+   s_spu->gpr[5].w[0] = 0;
+   TEST_CHECK(call_stage(s_build->entry_cull, mode));
+   memcpy(s_spu->ls + JOB_AT + s_build->cull_join_constant, original, 4);
+
+   memset(&g, 0, sizeof(g));
+   g.config[6]    = (uint8_t)(index_flavour << 4);
+   g.num_vertexes = num_vertexes;
+   g.positions    = positions;
+   edge_geom_cull_transform(&g, s_spu->ls + CTX_AT + 0xa0, screen);
+   got    = edge_geom_cull_triangles(&g, screen, indexes, triangles * 3, mode, samples);
+   mode_1 = edge_geom_cull_triangles(&g, screen, as_mode_1, triangles * 3, mode > 3 ? mode : mode ? 1 : 0, samples);
+
+   /* The job's count (returned, and left in its context) and its indexes */
+   want = ((unsigned)s_spu->ls[CTX_AT + 0x190] << 8) | s_spu->ls[CTX_AT + 0x191];
+   TEST_CHECK(s_spu->gpr[3].w[0] == want);
+   if (!fixed && samples != 5)
+   {
+      /* The job as the game has it, on the core's floats */
+      TEST_CHECK(want == mode_1);
+      TEST_CHECK(got <= want);
+      return;
+   }
+   TEST_CHECK(got == want);
+   for (i = 0; i < want && i < got; i++)
+   {
+      if ((((unsigned)s_spu->ls[INDEXES_AT + i * 2] << 8) | s_spu->ls[INDEXES_AT + i * 2 + 1]) != indexes[i])
+         break;
+   }
+   TEST_CHECK(i == want);
+}
+
 int main(void)
 {
    const char *path = getenv("EDGE_GEOM_EBOOT");
@@ -540,6 +657,21 @@ int main(void)
    /* The culling transform: a vertex to 300; plain, hard, and on the edges */
    for (c = 0; c < 180; c++)
       cull_transform(1 + (((unsigned)next_byte() << 8) | next_byte()) % 300, c % 3);
+
+   /* Triangle culling: every mode (and two the job has no meaning for),
+    * every way of sampling, both windings; the job with the game patch's
+    * instruction, and as the game has it */
+   {
+      unsigned mode, samples, round;
+      for (mode = 0; mode <= 5; mode++)
+      {
+         for (samples = 0; samples <= 6; samples++)
+         {
+            for (round = 0; round < 24; round++)
+               cull(mode, samples, round & 3, round % 3, round < 18);
+         }
+      }
+   }
 
    free(s_spu);
    free(file);

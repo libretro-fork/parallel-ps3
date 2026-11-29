@@ -45,7 +45,9 @@ typedef struct edge_geom_build
    uint32_t entry_vertex_input;
    uint32_t entry_skin;         /* (the context, the matrices, how many) */
    uint32_t entry_indexes;
-   uint32_t entry_cull_transform; /* the culling transform (called with the context) */      /* (the context, the index input) */
+   uint32_t entry_cull_transform; /* the culling transform (called with the context) */
+   uint32_t entry_cull;           /* triangle culling (context, mode, 0) */
+   uint32_t cull_join_constant;   /* the instruction "Geometry Jobs Cull Back Faces" replaces */      /* (the context, the index input) */
 } edge_geom_build_t;
 
 extern const edge_geom_build_t edge_geom_build_dark_souls;
@@ -145,5 +147,46 @@ void edge_geom_cull_transform(const edge_geom_t *g, const uint8_t *view, edge_ge
 #ifdef __cplusplus
 }
 #endif
+
+/* Triangle culling: the triangles of @indexes (three a triangle, @count
+ * indexes) that cannot be seen are taken out, the rest moved up in their
+ * order; returns how many indexes are left. @screen is what
+ * edge_geom_cull_transform made. @mode is the word the job is given for
+ * the stage (its descriptor +0x78): 0 nothing is culled; 1 the triangles
+ * outside the view and those too small to be drawn; 2 and 3 also those
+ * facing away, 3 with the winding the other way round from 2 (and the
+ * configuration's index flavours 0 and 2 the other way round from 1 and
+ * 3); anything above 3 leaves none, as in the job. @samples is the byte
+ * at the job's context +0x140 (+0x70 of the view's buffer): how the
+ * screen is sampled.
+ *
+ * A triangle goes when its three corners are outside the same side of
+ * the view (any of the transform's flags 0xFC on all three). The other
+ * two tests are made only when all three are in front of the eye and
+ * none is before the near end of the depth range:
+ * - facing away: twice the signed area on the screen above zero;
+ * - too small: with @samples other than 5, the corners' x, or their y,
+ *   all round to the same whole number (of half pixels with @samples 3
+ *   and 4); with 5, the box around the triangle, in quarter pixels, does
+ *   not reach a sampling place from where it starts.
+ *
+ * FACING AWAY, AND THE CORE: with @samples other than 5 the job joins
+ * its tests with a float multiply-subtract on all-ones masks, which on a
+ * PS3 comes out as "any of them" because the SPU has no infinity. The
+ * core's compiled SPU code at its usual float setting gives infinity
+ * there, whose lowest bit - the one the job looks at - is clear: no
+ * triangle is ever culled for facing away, on this core or on RPCS3.
+ * This function does what the PS3 does. The game patch "Geometry Jobs
+ * Cull Back Faces" changes one constant of the job so that its own code
+ * comes out as on a PS3 too, and it is against the job patched so that
+ * the tests compare.
+ *
+ * One more thing kept as the job has it: with @samples 5 the two bits
+ * meant to be the quarter pixel the box starts at in y are taken from
+ * the next triangle of each four, sixteen bits up (so they are 0, or 3
+ * for a negative y); past the last triangle they are taken as 0 here,
+ * where the job reads whatever follows the indexes. */
+unsigned edge_geom_cull_triangles(const edge_geom_t *g, const edge_geom_cell_t *screen,
+      uint16_t *indexes, unsigned count, unsigned mode, unsigned samples);
 
 #endif

@@ -174,6 +174,46 @@ matrix (0x30 bytes when the configuration's matrix format, byte 7, is 0, else 0x
   are x + width and y + height in 16 bits.
 - Done for the host (`edge_geom_cull_transform`) and compared.
 
+### Triangle culling (0x49C0 -> 0x49D0)
+
+- Called with the context, the mode (the job descriptor's word at +0x78) and 0. Mode 0 returns at once. It
+  calls the culling transform (or a routine of the caller's kept at context +0x184; the job's main gives none),
+  then goes through the triangles four at a time and writes the kept ones back over the indexes in their order.
+  The new count goes to context +0x190 and is returned; the free pointer is moved to after the kept indexes.
+- There are two loops. The byte at context +0x140 (how the screen is sampled; +0x70 of the view's buffer)
+  picks: 5 the loop at 0x5020, anything else the loop at 0x4D18.
+- Both: a triangle goes when all three corners have one of the transform's flags 0xFC in common. The other tests
+  count only when no corner has flag 0x04 and all have 0x02.
+- Facing away (modes 2 and 3): twice the signed area on the screen, its sign turned for mode 1 and 3 and again
+  for index flavours 0 and 2, above zero. In the loop at 0x4D18 the area is `fms(x1-x0, y2-y0, (y1-y0)*(x2-x0))`,
+  in the loop at 0x5020 two products and a subtraction.
+- Too small, loop at 0x4D18: each corner's x and y through `fma(v, 1.0, 0.5)` (2.0 for sample bytes 3 and 4) and
+  to a whole number toward zero; gone when the three x are equal or the three y are.
+- Too small, loop at 0x5020: the smallest and largest x and y of the corners to whole numbers with two bits of
+  fraction; two 16-entry tables (0x9B90 for x, 0x9BA0 for y) give how far the box must reach, by the quarter
+  pixel it starts at; gone when it reaches neither far enough in x nor in y. The index into the tables is meant
+  to be the two fraction bits of x and of y; the y bits are taken after a shift of the whole 128-bit register
+  by two bytes where a shift of each word by two bits was meant, so they come from the next triangle's y,
+  sixteen bits up.
+- Mode above 3: no triangle is kept.
+- **The loop at 0x4D18 joins its results with float arithmetic on masks**: `fnms r90, r8, r70, r3` at 0x4F08,
+  r3 - r8 * r70, with r3 "outside the view", r8 "facing away" and r70 all ones (modes 2 and 3) or zero - all
+  ones being a large negative number on an SPU, which has no infinity or not-a-number, and the job then
+  gathering the lowest bit of each result. **The core's compiled SPU code does not give what an SPU gives
+  here:** at its usual float setting it holds the two it multiplies to the largest float, the product is
+  infinity, and infinity's lowest bit is clear. So on this core, as on RPCS3, the job never culls a triangle
+  for facing away. The game patch "Geometry Jobs Cull Back Faces" makes r70 1.0 in place of all ones, which
+  gives the SPU's answer on both. The host's culling does what an SPU does, and the tests compare it with the
+  job so patched (and check that the job as it is keeps those triangles).
+- Done for the host (`edge_geom_cull_triangles`) and compared, for both loops.
+
+### The tests' reference SPU and floats
+
+The reference SPU does single-precision arithmetic as the core's compiled SPU code does at its usual setting
+("approximate"), since that is what a game runs on: `fi` in whole numbers; a product with a zero in it is zero
+(`fm`) or leaves the addend alone (`fma`); `fs`, `fms` and `fnms` hold infinity and not-a-number to the largest
+float first. The host's stages do the same (`job_fm`, `job_fma`, `job_fnms` in `edge_geom.c`).
+
 ### Not yet read
 
 The rest of the context, the formats of each input buffer, and every stage's inner work.

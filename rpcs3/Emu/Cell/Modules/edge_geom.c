@@ -16,7 +16,9 @@ const edge_geom_build_t edge_geom_build_dark_souls =
    0x7388,
    0x8060,
    0x69f0,
-   0x45e0
+   0x45e0,
+   0x49c0,
+   0x4c7c
 };
 
 static uint32_t be32(const uint8_t *p)
@@ -37,6 +39,43 @@ static float float_of(uint32_t u)
    float f;
    memcpy(&f, &u, 4);
    return f;
+}
+
+static uint32_t bits_of(float f)
+{
+   uint32_t u;
+   memcpy(&u, &f, 4);
+   return u;
+}
+
+/* The SPU's float arithmetic as the core's compiled SPU code does it at
+ * its usual setting (SPULLVMRecompiler.cpp, "approximate"), which is what
+ * the job runs on: a product with a zero in it is zero whatever the
+ * other number is (job_fm) or leaves the addend as it was (job_fma), and
+ * a multiply-subtract first holds infinity and not-a-number to the
+ * largest float of their sign (job_fnms). For ordinary numbers these are
+ * the plain operations, each rounding once. */
+static float job_fm(float a, float b)
+{
+   return a == 0.0f || b == 0.0f ? 0.0f : a * b;
+}
+
+static float job_fma(float a, float b, float c)
+{
+   return a == 0.0f || b == 0.0f ? c : fmaf(a, b, c);
+}
+
+static float job_held(float f)
+{
+   uint32_t u = bits_of(f);
+   if ((u & 0x7fffffffu) > 0x7f7fffffu)
+      u = (u & 0x80000000u) | 0x7f7fffffu;
+   return float_of(u);
+}
+
+static float job_fnms(float a, float b, float c)
+{
+   return fmaf(-job_held(a), job_held(b), c);
 }
 
 size_t edge_geom_table_cells(unsigned num_vertexes)
@@ -122,8 +161,8 @@ static int ds_packed_input(edge_geom_t *g, const uint8_t *in)
    for (v = 0, src = in + 0x30; v < capacity; v++, src += 6)
    {
       for (k = 0; k < 3; k++)
-         pos[v * 4 + k].f = fmaf((float)(((unsigned)src[k * 2] << 8) | src[k * 2 + 1]), scale[k], bias[k]);
-      pos[v * 4 + 3].f = fmaf(0.0f, scale[3], bias[3]);
+         pos[v * 4 + k].f = job_fma((float)(((unsigned)src[k * 2] << 8) | src[k * 2 + 1]), scale[k], bias[k]);
+      pos[v * 4 + 3].f = job_fma(0.0f, scale[3], bias[3]);
    }
 
    if (!flavour || flavour > 6)
@@ -290,7 +329,7 @@ int edge_geom_ds_vertex_input(edge_geom_t *g, const uint8_t *in)
          for (k = 0; k < 4; k++)
          {
             const int x = (int)(((unsigned)in[16 + k * 2] << 8) | in[17 + k * 2]);
-            weights[v * 4 + k].f = fmaf((float)(x >= 0x8000 ? x - 0x10000 : x), weight_scale, weight_bias);
+            weights[v * 4 + k].f = job_fma((float)(x >= 0x8000 ? x - 0x10000 : x), weight_scale, weight_bias);
          }
       }
    }
@@ -330,10 +369,10 @@ static void skin_position(edge_geom_cell_t *p, const float *q)
 {
    const float x = p[0].f, y = p[1].f, z = p[2].f, w = p[3].f;
 
-   p[0].f = fmaf(z, q[8],  fmaf(y, q[4], fmaf(x, q[0], q[3])));
-   p[1].f = fmaf(x, q[9],  fmaf(z, q[5], fmaf(y, q[1], q[7])));
-   p[2].f = fmaf(y, q[10], fmaf(x, q[6], fmaf(z, q[2], q[11])));
-   p[3].f = fmaf(w, 0.0f,  fmaf(w, 0.0f, fmaf(w, 1.0f, 0.0f)));
+   p[0].f = job_fma(z, q[8],  job_fma(y, q[4], job_fma(x, q[0], q[3])));
+   p[1].f = job_fma(x, q[9],  job_fma(z, q[5], job_fma(y, q[1], q[7])));
+   p[2].f = job_fma(y, q[10], job_fma(x, q[6], job_fma(z, q[2], q[11])));
+   p[3].f = job_fma(w, 0.0f,  job_fma(w, 0.0f, job_fma(w, 1.0f, 0.0f)));
 }
 
 int edge_geom_skin(edge_geom_t *g, const uint8_t *matrices, unsigned count, float *scratch)
@@ -408,7 +447,7 @@ int edge_geom_skin(edge_geom_t *g, const uint8_t *matrices, unsigned count, floa
       }
 
       for (e = 0; e < 12; e++)
-         q[e] = fmaf(weights[3].f, m[3][e], fmaf(weights[2].f, m[2][e], fmaf(weights[1].f, m[1][e], weights[0].f * m[0][e])));
+         q[e] = job_fma(weights[3].f, m[3][e], job_fma(weights[2].f, m[2][e], job_fma(weights[1].f, m[1][e], job_fm(weights[0].f, m[0][e]))));
 
       skin_position(g->positions + v * 4, q);
    }
@@ -509,13 +548,6 @@ static const uint32_t frest_fraction[32] =
    0x124543, 0x124543, 0x0D392D, 0x0D392D, 0x08851A, 0x08851A, 0x041D07, 0x041D07
 };
 
-static uint32_t bits_of(float f)
-{
-   uint32_t u;
-   memcpy(&u, &f, 4);
-   return u;
-}
-
 /* 1 / @w as the job has it: the SPU's estimate and its interpolation (in
  * whole numbers, as the core's compiled SPU code), then one step of
  * Newton's in two multiply-adds */
@@ -535,7 +567,7 @@ static float job_reciprocal(float w)
       expo = (expo & 0x80000000u) | 0x7f7fffffu;
    r = float_of(expo | (((base - ymul) >> (under ? 8 : 9)) & 0x007fffffu));
 
-   return fmaf(fmaf(-r, w, 1.0f), r, r);
+   return job_fma(job_fnms(r, w, 1.0f), r, r);
 }
 
 void edge_geom_cull_transform(const edge_geom_t *g, const uint8_t *view, edge_geom_cell_t *out)
@@ -566,7 +598,7 @@ void edge_geom_cull_transform(const edge_geom_t *g, const uint8_t *view, edge_ge
       const float mx = be_float(view + 0x40 + i * 16),     my = be_float(view + 0x40 + i * 16 + 4);
       const float mz = be_float(view + 0x40 + i * 16 + 8), mw = be_float(view + 0x40 + i * 16 + 12);
       for (k = 0; k < 4; k++)
-         row[i][k] = fmaf(mw, k == 3 ? 1.0f : 0.0f, fmaf(mz, local[8 + k], fmaf(my, local[4 + k], mx * local[k])));
+         row[i][k] = job_fma(mw, k == 3 ? 1.0f : 0.0f, job_fma(mz, local[8 + k], job_fma(my, local[4 + k], job_fm(mx, local[k]))));
    }
 
    for (v = 0; v < vertexes; v++)
@@ -577,13 +609,13 @@ void edge_geom_cull_transform(const edge_geom_t *g, const uint8_t *view, edge_ge
       uint32_t sign, flags;
 
       for (i = 0; i < 4; i++)
-         clip[i] = fmaf(z, row[i][2], fmaf(y, row[i][1], fmaf(x, row[i][0], row[i][3])));
+         clip[i] = job_fma(z, row[i][2], job_fma(y, row[i][1], job_fma(x, row[i][0], row[i][3])));
 
       rec  = job_reciprocal(clip[3]);
       sign = bits_of(clip[3]) & 0x80000000u;
-      sx   = fmaf(float_of(bits_of(clip[0] * rec) ^ sign), scale[0], offset[0]);
-      sy   = fmaf(float_of(bits_of(clip[1] * rec) ^ sign), scale[1], offset[1]);
-      sz   = fmaf(float_of(bits_of(clip[2] * rec) ^ sign), scale[2], offset[2]);
+      sx   = job_fma(float_of(bits_of(job_fm(clip[0], rec)) ^ sign), scale[0], offset[0]);
+      sy   = job_fma(float_of(bits_of(job_fm(clip[1], rec)) ^ sign), scale[1], offset[1]);
+      sz   = job_fma(float_of(bits_of(job_fm(clip[2], rec)) ^ sign), scale[2], offset[2]);
 
       flags = (sx > high_x ? 0x80 : 0) | (low_x > sx ? 0x40 : 0)
             | (sy > high_y ? 0x20 : 0) | (low_y > sy ? 0x10 : 0)
@@ -595,4 +627,150 @@ void edge_geom_cull_transform(const edge_geom_t *g, const uint8_t *view, edge_ge
       out[v * 4 + 2].u = flags;
       out[v * 4 + 3].u = 0;
    }
+}
+
+/* A float to a whole number with two bits of fraction, as the SPU's
+ * conversion: toward zero, held at the ends of 32 bits */
+static uint32_t quarter_pixels(float v)
+{
+   const float s = v * 4.0f;
+   if (s >= 2147483648.0f)
+      return 0x7fffffffu;
+   if (!(s >= -2147483648.0f))
+      return 0x80000000u;
+   return (uint32_t)(int32_t)s;
+}
+
+/* How far, in quarter pixels, a box starting at each quarter of a pixel
+ * has to reach to take in a place the screen is sampled at (the job's
+ * tables at 0x9B90 and 0x9BA0) */
+static const uint8_t reach_x[16] = { 1, 0, 3, 2, 3, 1, 1, 0, 0, 3, 2, 1, 1, 1, 0, 2 };
+static const uint8_t reach_y[16] = { 2, 0, 1, 1, 1, 3, 2, 0, 0, 1, 1, 3, 3, 1, 0, 2 };
+
+/* A float to the nearest whole number the job's way: a half added (one
+ * multiply-add, by @grid: 1, or 2 where there are two samples across a
+ * pixel) and the fraction dropped toward zero */
+static uint32_t whole_pixel(float v, float grid)
+{
+   const float s = job_fma(v, grid, 0.5f);
+   if (s >= 2147483648.0f)
+      return 0x7fffffffu;
+   if (!(s >= -2147483648.0f))
+      return 0x80000000u;
+   return (uint32_t)(int32_t)s;
+}
+
+unsigned edge_geom_cull_triangles(const edge_geom_t *g, const edge_geom_cell_t *screen,
+      uint16_t *indexes, unsigned count, unsigned mode, unsigned samples)
+{
+   const unsigned triangles = count / 3;
+   const unsigned index_flavour = g->config[6] >> 4;
+   const uint32_t sign = (mode == 2 ? 0 : 0x80000000u) ^ (index_flavour == 0 || index_flavour == 2 ? 0x80000000u : 0);
+   const float grid = samples == 3 || samples == 4 ? 2.0f : 1.0f;
+   unsigned t, kept = 0;
+
+   if (!mode)
+      return count;
+   if (mode > 3)
+      return 0;
+
+   for (t = 0; t < triangles; t += 4)
+   {
+      uint32_t low_x[4], low_y[5], wide[4], high[4];
+      unsigned reject = 0, k;
+
+      low_y[4] = 0;
+      for (k = 0; k < 4; k++)
+      {
+         const edge_geom_cell_t *a, *b, *c;
+         float min_x, max_x, min_y, max_y, area;
+         uint32_t all, any;
+
+         low_x[k] = low_y[k] = wide[k] = high[k] = 0;
+         if (t + k >= triangles)
+         {
+            reject |= 1u << k;
+            continue;
+         }
+
+         a = screen + (size_t)indexes[(t + k) * 3 + 0] * 4;
+         b = screen + (size_t)indexes[(t + k) * 3 + 1] * 4;
+         c = screen + (size_t)indexes[(t + k) * 3 + 2] * 4;
+         all = a[2].u & b[2].u & c[2].u;
+         any = a[2].u | b[2].u | c[2].u;
+
+         /* Outside one side of the view, all three */
+         if (all & 0xfc)
+         {
+            reject |= 1u << k;
+            continue;
+         }
+         /* The rest only for a triangle wholly in front of the eye and of
+          * the near end of the depth range */
+         if ((any & 4) || !(all & 2))
+            continue;
+
+         /* Facing away: twice the triangle's area on the screen, signed.
+          * The two ways of sampling come to it by different operations */
+         if (samples == 5)
+            area = job_fm(b[0].f - a[0].f, c[1].f - a[1].f) - job_fm(b[1].f - a[1].f, c[0].f - a[0].f);
+         else
+            area = fmaf(job_held(b[0].f - a[0].f), job_held(c[1].f - a[1].f), -job_fm(b[1].f - a[1].f, c[0].f - a[0].f));
+         if (mode != 1 && float_of(bits_of(area) ^ sign) > 0.0f)
+         {
+            reject |= 1u << k;
+            continue;
+         }
+
+         if (samples != 5)
+         {
+            /* One sample a pixel, at its middle: a triangle whose three
+             * corners round to the same column, or to the same row,
+             * covers none */
+            const uint32_t ax = whole_pixel(a[0].f, grid), bx = whole_pixel(b[0].f, grid), cx = whole_pixel(c[0].f, grid);
+            const uint32_t ay = whole_pixel(a[1].f, grid), by = whole_pixel(b[1].f, grid), cy = whole_pixel(c[1].f, grid);
+            if ((ax == bx && bx == cx) || (ay == by && by == cy))
+               reject |= 1u << k;
+            continue;
+         }
+
+         min_x = a[0].f > b[0].f ? b[0].f : a[0].f;
+         min_x = min_x > c[0].f ? c[0].f : min_x;
+         max_x = a[0].f > b[0].f ? a[0].f : b[0].f;
+         max_x = max_x > c[0].f ? max_x : c[0].f;
+         min_y = a[1].f > b[1].f ? b[1].f : a[1].f;
+         min_y = min_y > c[1].f ? c[1].f : min_y;
+         max_y = a[1].f > b[1].f ? a[1].f : b[1].f;
+         max_y = max_y > c[1].f ? max_y : c[1].f;
+
+         low_x[k] = quarter_pixels(min_x);
+         low_y[k] = quarter_pixels(min_y);
+         wide[k]  = quarter_pixels(max_x) - low_x[k];
+         high[k]  = quarter_pixels(max_y) - low_y[k];
+         reject  |= 0x10u << k;   /* to be looked at below */
+      }
+
+      for (k = 0; k < 4; k++)
+      {
+         if (reject & (0x10u << k))
+         {
+            /* The job takes the quarter of a pixel in y from the wrong
+             * place: the two bits it uses are of the next triangle's y,
+             * sixteen bits up */
+            const unsigned at = (low_x[k] & 3) | (((low_y[k] << 16) | (low_y[k + 1] >> 16)) & 0xc);
+            if ((int32_t)reach_y[at] > (int32_t)high[k] && (int32_t)reach_x[at] > (int32_t)wide[k])
+               reject |= 1u << k;
+         }
+         if (!(reject & (1u << k)))
+         {
+            const uint16_t i0 = indexes[(t + k) * 3], i1 = indexes[(t + k) * 3 + 1], i2 = indexes[(t + k) * 3 + 2];
+            indexes[kept * 3]     = i0;
+            indexes[kept * 3 + 1] = i1;
+            indexes[kept * 3 + 2] = i2;
+            kept++;
+         }
+      }
+   }
+
+   return kept * 3;
 }
