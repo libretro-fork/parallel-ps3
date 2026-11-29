@@ -285,7 +285,10 @@ int spu_ref_run(spu_ref_t *spu, uint32_t until, uint64_t max_steps)
       int i;
 
       if (pc == until)
+      {
+         spu->steps += n;
          return SPU_REF_RETURNED;
+      }
 
       t = g[rt];
 

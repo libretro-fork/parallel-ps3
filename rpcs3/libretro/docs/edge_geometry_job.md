@@ -44,9 +44,36 @@ buffer of the job's DMA list, as the job manager loaded them (the list of their 
 
 When the count after culling is 0 the job skips to the outputs that fill the command hole.
 
+### Running it on the reference SPU
+
+The job runs on `tests/spu_ref.c` as it is: loaded anywhere in local storage, started at 0x00E0 with r3 a job
+context and r4 a job descriptor, it clears its data and relocates itself with no channel used, and main runs
+through set-up (798 instructions with eight empty inputs).
+
+What main takes from its two arguments:
+
+- Job context: the I/O buffer's address (+0x00), the DMA tag (+0x20), a word at +0x24.
+- Job descriptor: the size of the DMA list in bytes (+0x0A, a halfword; eight bytes an entry), the size of the
+  inputs (+0x14), the scratch size (+0x1E), the DMA list itself from +0x30 (a size and an address each), and
+  after it the words main passes on: +0x70 (output buffers), +0x74 (command hole), +0x78 and +0x7C (the two
+  culling passes), and 0x40 bytes from +0x80 copied into the context.
+- The inputs are where the job manager put them: one after another from the I/O buffer, each on a 16-byte
+  boundary plus the low four bits of its address. No more than eight: a ninth pointer would lie in the context.
+
+The context (0x1C0 bytes or more, at main's sp+144) after set-up, found by changing one input at a time:
+
+| Offset | What |
+| --- | --- |
+| +0x000 | the 16 bytes of input 7, the job's configuration: flags and uniform table count, command hole size, the four vertex format ids, the index and skinning flavours, the matrix format (a byte each), then the vertex count and the index count (halfwords) and the indexes' offset (a word) |
+| +0x010 | the DMA tag |
+| +0x0A0 | the 0x40 bytes of the job descriptor from +0x80 |
+| +0x0D0 | the start of input 6 |
+| +0x170 | the DMA tag, the I/O buffer, the end of the inputs |
+| +0x190 | the index count |
+
 ### Not yet read
 
-The context's layout (what 0x0F48 writes), the formats of each input buffer, and every stage's inner work.
+The rest of the context, the formats of each input buffer, and every stage's inner work.
 
 ## How it is to be built
 
