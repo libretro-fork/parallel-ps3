@@ -94,8 +94,10 @@ and on the input format id (byte 2):
 | not 0xFE | 4 to 6 (one bone) | 16 bytes: three floats, four bytes | positions; the bytes as words |
 | 0xFE | | a 48-byte header (two vectors, then offsets and counts), then 6 bytes a vertex | not yet read: unsigned halfwords to floats, scaled and offset by the header's vectors |
 
-Seen on the reference SPU with made-up vertexes (flavours 0, 1 and 4); which byte goes to which word, and the
-0xFE format, are still to be pinned down.
+The three plain layouts are done for the host (`edge_geom_ds_vertex_input`) and compared with the job byte for
+byte (`test_edge_geom`): the four bytes go to the four words in order, the weights are one multiply-add each with
+the job's two constants (0x38000080, 0x37800080), the step is four vertexes without skinning and two with. The
+0xFE format is still to be read.
 
 ### Not yet read
 

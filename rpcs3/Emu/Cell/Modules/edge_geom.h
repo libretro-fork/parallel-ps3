@@ -1,0 +1,85 @@
+/* The EDGE geometry SPURS job, for the host: what the SPU job does with a
+ * model's vertexes and indexes for one draw (unpack, skin, cull, pack,
+ * output), stage by stage, with the results the job's own code gives.
+ * Made from Dark Souls' copy of the job (BLES01765: Sony's EDGE library
+ * with From Software's own vertex input stage); another game's copy is to
+ * be another edge_geom_build_t, not another implementation. See
+ * rpcs3/libretro/docs/edge_geometry_job.md. Being written: the stages
+ * here are the ones done so far. C89. */
+
+#ifndef RPCS3_EDGE_GEOM_H
+#define RPCS3_EDGE_GEOM_H
+
+#include <stddef.h>
+#include <stdint.h>
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+#define EDGE_GEOM_TABLES 16
+
+/* What a uniform table was taken for (the job's own marks) */
+#define EDGE_GEOM_TABLE_FREE      0
+#define EDGE_GEOM_TABLE_POSITIONS 1
+#define EDGE_GEOM_TABLE_SKIN_A    2
+#define EDGE_GEOM_TABLE_SKIN_B    3
+
+/* One of a vertex's four values in a uniform table: a float or a word */
+typedef union edge_geom_cell
+{
+   float    f;
+   uint32_t u;
+} edge_geom_cell_t;
+
+/* Which build of the job: where things are that differ between builds */
+typedef struct edge_geom_build
+{
+   const char *name;
+   /* Where the job binary is in the game's executable, for the tests that
+    * compare with it, and its stages' entries in it */
+   uint32_t file_offset;
+   uint32_t size;
+   uint32_t entry_start;        /* clears its data, relocates, calls main */
+   uint32_t entry_main_call;    /* the call of main: the start-up is done */
+   uint32_t entry_vertex_input;
+} edge_geom_build_t;
+
+extern const edge_geom_build_t edge_geom_build_dark_souls;
+
+/* The job's working state. The tables are the caller's memory: 16 bytes a
+ * vertex, with the vertex count rounded up to 8, as the job has them. */
+typedef struct edge_geom
+{
+   uint8_t           config[16];                    /* the job's configuration, as its input has it */
+   unsigned          num_vertexes;                  /* from the configuration */
+   unsigned          num_tables;                    /* from the configuration */
+   edge_geom_cell_t *tables[EDGE_GEOM_TABLES];
+   uint8_t           table_use[EDGE_GEOM_TABLES];   /* EDGE_GEOM_TABLE_* */
+   edge_geom_cell_t *positions;                     /* the table the positions are in */
+   edge_geom_cell_t *skin_a;                        /* the skinning stage's two */
+   edge_geom_cell_t *skin_b;
+} edge_geom_t;
+
+/* The state for a job with the 16 bytes of @config, its tables @storage
+ * (edge_geom_table_cells() cells for each table the configuration asks
+ * for). 0 when the configuration asks for more tables than there are. */
+int edge_geom_begin(edge_geom_t *g, const uint8_t *config, edge_geom_cell_t *storage);
+
+/* The cells of one table for @num_vertexes */
+size_t edge_geom_table_cells(unsigned num_vertexes);
+
+/* Dark Souls' vertex input: the vertexes at @in unpacked into the first
+ * free tables - positions, and for a skinned model its bone numbers and
+ * weights. The layout is by the configuration's skinning flavour. As the
+ * job does, it works on two or four vertexes at a time and reads that far
+ * past the last (the input is followed by the job's other inputs). 1 when
+ * done; 0 for a layout this does not have yet (format 0xFE) or when no
+ * table is free. */
+int edge_geom_ds_vertex_input(edge_geom_t *g, const uint8_t *in);
+
+#ifdef __cplusplus
+}
+#endif
+
+#endif

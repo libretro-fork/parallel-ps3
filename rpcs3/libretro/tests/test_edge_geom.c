@@ -1,0 +1,184 @@
+/* The EDGE geometry job for the host (Emu/Cell/Modules/edge_geom.c)
+ * against the game's own job, run on the tests' reference SPU: each stage
+ * on made-up inputs, the results compared byte for byte.
+ *
+ * The job is the game's and is not in the tree: the test takes the path
+ * of the game's decrypted executable (EBOOT.ELF) in EDGE_GEOM_EBOOT, and
+ * passes without comparing anything when that is not set. C89. */
+
+#include "test_common.h"
+#include "spu_ref.h"
+#include "../../Emu/Cell/Modules/edge_geom.h"
+
+#include <stdlib.h>
+#include <string.h>
+
+#define JOB_AT    0x10000  /* where the job is put in local storage */
+#define CTX_AT    0x03000  /* the library's context */
+#define INPUT_AT  0x20000
+#define TABLES_AT 0x30000
+#define TABLE_GAP 0x01000
+#define RETURN_AT 0x3fffc
+
+static const edge_geom_build_t *s_build = &edge_geom_build_dark_souls;
+static spu_ref_t *s_spu;
+static uint8_t *s_job;
+static uint32_t s_seed = 12345;
+
+static uint8_t next_byte(void)
+{
+   s_seed = s_seed * 1664525u + 1013904223u;
+   return (uint8_t)(s_seed >> 24);
+}
+
+static int no_rdch(spu_ref_t *spu, unsigned ch, uint32_t *value)
+{
+   (void)spu; (void)ch; (void)value;
+   return 0;
+}
+
+static int no_wrch(spu_ref_t *spu, unsigned ch, uint32_t value)
+{
+   (void)spu; (void)ch; (void)value;
+   return 0;
+}
+
+/* The job in local storage, started up (its data cleared, relocated) */
+static int start_job(void)
+{
+   memset(s_spu, 0, sizeof(*s_spu));
+   s_spu->rdch = no_rdch;
+   s_spu->wrch = no_wrch;
+   memcpy(s_spu->ls + JOB_AT, s_job, s_build->size);
+   s_spu->pc = JOB_AT + s_build->entry_start;
+   s_spu->gpr[1].w[0] = 0x3f000;
+   return spu_ref_run(s_spu, JOB_AT + s_build->entry_main_call, 1000000) == SPU_REF_RETURNED;
+}
+
+/* A stage of the job called with the context and one more argument */
+static int call_stage(uint32_t entry, uint32_t arg)
+{
+   s_spu->pc = JOB_AT + entry;
+   s_spu->gpr[0].w[0] = RETURN_AT;
+   s_spu->gpr[1].w[0] = 0x3e000;
+   s_spu->gpr[3].w[0] = CTX_AT;
+   s_spu->gpr[4].w[0] = arg;
+   return spu_ref_run(s_spu, RETURN_AT, 50000000) == SPU_REF_RETURNED;
+}
+
+/* The cells of a host table as the job has them in local storage */
+static int same_table(const edge_geom_cell_t *cells, uint32_t at, unsigned vertexes)
+{
+   unsigned i;
+   for (i = 0; i < vertexes * 4; i++)
+   {
+      if (spu_ref_ls32(s_spu, at + i * 4) != cells[i].u)
+         return 0;
+   }
+   return 1;
+}
+
+static void vertex_input(unsigned num_vertexes, unsigned flavour, int floats)
+{
+   static edge_geom_cell_t storage[4 * 4 * 264];
+   edge_geom_t g;
+   uint8_t config[16];
+   unsigned i, done;
+
+   memset(config, 0, sizeof(config));
+   config[0] = 4;
+   config[6] = (uint8_t)flavour;
+   config[8] = (uint8_t)(num_vertexes >> 8);
+   config[9] = (uint8_t)num_vertexes;
+
+   /* The same input for both: bytes of any value, or floats of a model's size */
+   for (i = 0; i < 0x2000; i++)
+      s_spu->ls[INPUT_AT + i] = next_byte();
+   if (floats)
+   {
+      for (i = 0; i < 0x800; i++)
+      {
+         float f = ((float)s_spu->ls[INPUT_AT + i * 4] - 128.0f) * 0.37f + (float)s_spu->ls[INPUT_AT + i * 4 + 1] * 0.001f;
+         uint32_t u;
+         memcpy(&u, &f, 4);
+         spu_ref_set_ls32(s_spu, INPUT_AT + i * 4, u);
+      }
+   }
+
+   /* The job's: its context as its set-up leaves it for this */
+   memset(s_spu->ls + CTX_AT, 0, 0x200);
+   memcpy(s_spu->ls + CTX_AT, config, 16);
+   for (i = 0; i < 4; i++)
+      spu_ref_set_ls32(s_spu, CTX_AT + 0x10 + i * 4, TABLES_AT + i * TABLE_GAP);
+   memset(s_spu->ls + TABLES_AT, 0xee, 4 * TABLE_GAP);
+   TEST_CHECK(call_stage(s_build->entry_vertex_input, INPUT_AT));
+
+   /* The host's */
+   memset(storage, 0xee, sizeof(storage));
+   TEST_CHECK(edge_geom_begin(&g, config, storage));
+   TEST_CHECK(edge_geom_ds_vertex_input(&g, s_spu->ls + INPUT_AT));
+
+   done = flavour ? (num_vertexes + 1) & ~1u : (num_vertexes + 3) & ~3u;
+
+   for (i = 0; i < 4; i++)
+   {
+      /* A table is filled as far as the stage goes and no further, and
+       * marked for what it holds */
+      TEST_CHECK(s_spu->ls[CTX_AT + 0x160 + i] == g.table_use[i]);
+      if (g.table_use[i])
+         TEST_CHECK(same_table(g.tables[i], TABLES_AT + i * TABLE_GAP, done));
+      TEST_CHECK(spu_ref_ls32(s_spu, TABLES_AT + i * TABLE_GAP + (g.table_use[i] ? done * 16 : 0)) == 0xeeeeeeeeu);
+      if (g.table_use[i] && done * 4 < edge_geom_table_cells(num_vertexes))
+         TEST_CHECK(g.tables[i][done * 4].u == 0xeeeeeeeeu);
+   }
+
+   TEST_CHECK(spu_ref_ls32(s_spu, CTX_AT + 0x5c) == TABLES_AT);
+   TEST_CHECK(g.positions == g.tables[0]);
+   TEST_CHECK((spu_ref_ls32(s_spu, CTX_AT + 0x60) != 0) == (g.skin_a != NULL));
+   TEST_CHECK((spu_ref_ls32(s_spu, CTX_AT + 0x64) != 0) == (g.skin_b != NULL));
+}
+
+int main(void)
+{
+   const char *path = getenv("EDGE_GEOM_EBOOT");
+   static const unsigned counts[] = { 1, 2, 3, 4, 5, 8, 9, 31, 64, 250 };
+   size_t len = 0;
+   uint8_t *file;
+   unsigned flavour, c;
+
+   if (!path || !*path)
+   {
+      printf("test_edge_geom: skipped (EDGE_GEOM_EBOOT is not set)\n");
+      return 0;
+   }
+
+   file = test_read_file(path, &len);
+   TEST_CHECK(file != NULL && len >= s_build->file_offset + s_build->size);
+   if (!file || len < s_build->file_offset + s_build->size)
+      return 1;
+   s_job = file + s_build->file_offset;
+   TEST_CHECK(memcmp(s_job + 0x30, "JOBCRT", 6) == 0);
+
+   s_spu = (spu_ref_t*)malloc(sizeof(*s_spu));
+   if (!s_spu)
+      return 1;
+   TEST_CHECK(start_job());
+
+   /* The vertex input: every layout it has, counts on and off its two- and
+    * four-vertex steps, bytes of any value and floats of a model's size */
+   for (flavour = 0; flavour <= 6; flavour++)
+   {
+      for (c = 0; c < sizeof(counts) / sizeof(counts[0]); c++)
+      {
+         vertex_input(counts[c], flavour, 0);
+         vertex_input(counts[c], flavour, 1);
+      }
+   }
+
+   free(s_spu);
+   free(file);
+   if (test_failures)
+      return 1;
+   printf("test_edge_geom: ok\n");
+   return 0;
+}
