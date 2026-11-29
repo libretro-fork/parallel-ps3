@@ -1296,6 +1296,10 @@ namespace rsx
 
 	void thread::on_exit()
 	{
+		// The performance overlay's looks at the SPU threads end here
+		m_profiler.mode = 0;
+		rsx_forget_spu_threads();
+
 		if (zcull_ctrl)
 		{
 			zcull_ctrl->sync(this);
@@ -3441,7 +3445,8 @@ namespace rsx
 
 		// Reset current stats
 		m_frame_stats = {};
-		m_profiler.enabled = !!g_cfg.video.debug_overlay;
+		m_profiler.mode = (g_cfg.video.debug_overlay ? +rsx::profiling_timer::timing : 0)
+			| (g_cfg.video.perf_overlay.enabled && g_cfg.video.perf_overlay.level >= detail_level::medium ? +rsx::profiling_timer::looking : 0);
 	}
 
 	f64 thread::get_cached_display_refresh_rate()

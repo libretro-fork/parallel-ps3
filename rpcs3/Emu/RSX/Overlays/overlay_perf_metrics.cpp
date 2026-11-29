@@ -16,6 +16,90 @@
 extern u32 ppu_find_spu_code(const u8* code, u32 size, const char** name, u32* offset);
 #include "util/sysinfo.hpp"
 
+// Where the SPU threads are, looked at many times a frame: the renderer looks each time it starts its timer (several
+// times a draw, rsx::profiling_timer) while the performance overlay shows its per-thread figures, so the looks are
+// spread over the part of the frame in which things are drawn - not one look as the frame ends. All of it is the RSX
+// thread's own: it looks, and it makes the overlay's text from the looks. An SPU thread's pc is where it last made a
+// call out of its compiled code, returned or branched through a register, which is as fine as this gets
+namespace
+{
+	struct spu_look_slot
+	{
+		u32 pc;
+		u32 count; // 0: free
+		u8 code[16]; // what was there the first time
+	};
+
+	struct spu_look_thread
+	{
+		decltype(idm::get_unlocked<named_thread<spu_thread>>(0)) ref;
+		u32 looks;
+		u32 waiting;
+		spu_look_slot slots[64];
+	};
+
+	spu_look_thread s_spu_look[8];
+	u32 s_spu_look_count = 0;
+}
+
+// The threads are let go: as the overlay goes, and as the RSX thread ends (the game's SPU threads are not to outlive
+// its memory)
+void rsx_forget_spu_threads()
+{
+	const u32 count = std::exchange(s_spu_look_count, 0);
+
+	for (u32 i = 0; i < count; i++)
+	{
+		s_spu_look[i].ref.reset();
+	}
+}
+
+void rsx_look_at_spu_threads()
+{
+	for (u32 i = 0; i < s_spu_look_count; i++)
+	{
+		spu_look_thread& t = s_spu_look[i];
+		const spu_thread& spu = *t.ref;
+
+		t.looks++;
+
+		if (spu.state & cpu_flag::wait)
+		{
+			t.waiting++;
+			continue;
+		}
+
+		const u32 pc = spu.pc & 0x3fff0 ? spu.pc & 0x3fffc : 0;
+
+		if (!spu.ls || pc > SPU_LS_SIZE - sizeof(spu_look_slot::code))
+		{
+			continue;
+		}
+
+		const u8* const code = spu.ls + pc;
+
+		// The same place with other code at it is another program's
+		for (u32 at = (pc >> 2) * 0x9e3779b1u >> 26, tries = 0; tries < 8; tries++, at = (at + 1) % std::size(t.slots))
+		{
+			spu_look_slot& slot = t.slots[at];
+
+			if (!slot.count)
+			{
+				slot.pc = pc;
+				slot.count = 1;
+				std::memcpy(slot.code, code, sizeof(slot.code));
+				break;
+			}
+
+			if (slot.pc == pc && !std::memcmp(slot.code, code, 4))
+			{
+				slot.count++;
+				break;
+			}
+		}
+	}
+}
+
 namespace rsx
 {
 	namespace overlays
@@ -488,6 +572,11 @@ namespace rsx
 			}
 		}
 
+		perf_metrics_overlay::~perf_metrics_overlay()
+		{
+			rsx_forget_spu_threads();
+		}
+
 		void perf_metrics_overlay::update(u64 /*timestamp_us*/)
 		{
 			const auto elapsed_update = m_update_timer.GetElapsedTimeInMilliSec();
@@ -543,7 +632,7 @@ namespace rsx
 						// nothing of the scene on screen
 						u64 ppu_peak = 0, spu_peak = 0;
 
-						struct spu_look { u64 cycles; u32 pc; bool waiting; u32 id; u8 code[16]; bool has_code; };
+						struct spu_look { u64 cycles; u32 pc; bool waiting; u32 id; u32 idm_id; };
 						spu_look spu_each[8]{};
 						usz spu_count = 0;
 
@@ -562,7 +651,7 @@ namespace rsx
 							}
 						});
 
-						m_spus = idm::select<named_thread<spu_thread>>([&](u32, named_thread<spu_thread>& spu)
+						m_spus = idm::select<named_thread<spu_thread>>([&](u32 idm_id, named_thread<spu_thread>& spu)
 						{
 							const u64 cycles = thread_ctrl::get_cycles(spu);
 							m_spu_cycles += cycles;
@@ -571,15 +660,7 @@ namespace rsx
 							{
 								// Where the thread is as this is read (one look, not an average): a thread that
 								// spins is found at the same place every time
-								spu_look& look = spu_each[spu_count++];
-								look = {cycles, spu.pc, !!(spu.state & cpu_flag::wait), spu.lv2_id, {}, false};
-
-								// The code it is at, for the program's name below
-								if (const u32 at = look.pc & 0x3fffc; !look.waiting && spu.ls && at <= SPU_LS_SIZE - sizeof(look.code))
-								{
-									std::memcpy(look.code, spu.ls + at, sizeof(look.code));
-									look.has_code = true;
-								}
+								spu_each[spu_count++] = {cycles, spu.pc, !!(spu.state & cpu_flag::wait), spu.lv2_id, idm_id};
 							}
 
 							if (cycles > spu_peak)
@@ -612,134 +693,126 @@ namespace rsx
 
 							m_spu_lines.clear();
 
-							// Which of the game's SPU programs each running thread is in: the code it is at, looked
-							// for in the SPU programs of the game's executable (a millisecond's search, here where
-							// the overlay's text is made and nowhere else; the last ones found are kept). Under the
-							// threads, what the looks so far found most: one look a thread each time the text is
-							// made, always as a frame ends, so it is a tally of looks and not a share of time
+							// For each SPU thread: its share of a core, in how many of the looks since the text was last
+							// made it was waiting, and the three places it was seen at most - by the game's SPU program
+							// and how far into its image, the code looked for in the SPU programs of the game's
+							// executable (a millisecond's search, here where the text is made; the last found are kept),
+							// or by where it is in the executable for code in no named program (a SPURS job's)
 							struct code_found { u8 code[16]; const char* name; u32 addr; u32 offset; };
-							struct code_tally { const char* name; u32 addr; u32 looks; };
-							static code_found s_found[32]{};
+							static code_found s_found[64]{};
 							static u32 s_found_next = 0;
-							static code_tally s_tally[16]{};
-							static u32 s_looks = 0;
 
 							for (usz i = 0; i < spu_count; i++)
 							{
-								fmt::append(m_spu_lines, "\n  SPU %x: %3.0f %% at 0x%05x %s", spu_each[i].id >> 24 & 0xf, 100. * spu_each[i].cycles / core, spu_each[i].pc, spu_each[i].waiting ? "waiting" : "running");
+								spu_look_thread* seen = nullptr;
 
-								if (!spu_each[i].has_code)
+								for (u32 k = 0; k < s_spu_look_count; k++)
 								{
+									if (s_spu_look[k].ref->lv2_id == spu_each[i].id)
+									{
+										seen = &s_spu_look[k];
+										break;
+									}
+								}
+
+								if (!seen || !seen->looks)
+								{
+									fmt::append(m_spu_lines, "\n  SPU %x: %3.0f %% at 0x%05x %s", spu_each[i].id >> 24 & 0xf, 100. * spu_each[i].cycles / core, spu_each[i].pc, spu_each[i].waiting ? "waiting" : "running");
 									continue;
 								}
 
-								const code_found* found = nullptr;
+								fmt::append(m_spu_lines, "\n  SPU %x: %3.0f %%, waiting in %.0f %% of %u looks", spu_each[i].id >> 24 & 0xf, 100. * spu_each[i].cycles / core, 100. * seen->waiting / seen->looks, seen->looks);
 
-								for (const code_found& f : s_found)
+								const spu_look_slot* top[3]{};
+
+								for (const spu_look_slot& slot : seen->slots)
 								{
-									if (f.addr && !std::memcmp(f.code, spu_each[i].code, sizeof(f.code)))
+									const spu_look_slot* in = slot.count ? &slot : nullptr;
+
+									for (const spu_look_slot*& place : top)
 									{
-										found = &f;
-										break;
+										if (in && (!place || in->count > place->count))
+										{
+											std::swap(in, place);
+										}
 									}
 								}
 
-								if (!found)
+								for (const spu_look_slot* slot : top)
 								{
-									const char* name = nullptr;
-									u32 offset = 0;
-
-									if (const u32 addr = ppu_find_spu_code(spu_each[i].code, sizeof(spu_each[i].code), &name, &offset))
-									{
-										code_found& f = s_found[s_found_next++ % std::size(s_found)];
-										std::memcpy(f.code, spu_each[i].code, sizeof(f.code));
-										f.name = name;
-										f.addr = addr;
-										f.offset = offset;
-										found = &f;
-									}
-								}
-
-								if (!found)
-								{
-									continue;
-								}
-
-								// A program by its name up to "_spu..." and how far into its image; code that is in
-								// no named program (a SPURS job's) by where it is in the executable
-								const std::string_view full = found->name ? found->name : "";
-								const std::string_view brief = full.substr(0, std::min<usz>(full.find('_'), 24));
-
-								if (found->name)
-								{
-									fmt::append(m_spu_lines, " %s+0x%x", brief, found->offset);
-								}
-								else
-								{
-									fmt::append(m_spu_lines, " exe 0x%x", found->addr);
-								}
-
-								const u32 key = found->name ? 0 : found->addr & ~0xfffu;
-								code_tally* slot = nullptr;
-
-								for (code_tally& t : s_tally)
-								{
-									if (t.looks && t.name == found->name && t.addr == key)
-									{
-										slot = &t;
-										break;
-									}
-								}
-
-								if (!slot)
-								{
-									// A new one takes the place of the least seen
-									slot = std::min_element(std::begin(s_tally), std::end(s_tally), [](const code_tally& a, const code_tally& b) { return a.looks < b.looks; });
-									s_looks -= slot->looks;
-									*slot = {found->name, key, 0};
-								}
-
-								slot->looks++;
-
-								if (++s_looks >= 4096)
-								{
-									// Old looks count for half
-									s_looks = 0;
-
-									for (code_tally& t : s_tally)
-									{
-										t.looks /= 2;
-										s_looks += t.looks;
-									}
-								}
-							}
-
-							if (s_looks)
-							{
-								code_tally top[4]{};
-								std::partial_sort_copy(std::begin(s_tally), std::end(s_tally), std::begin(top), std::end(top), [](const code_tally& a, const code_tally& b) { return a.looks > b.looks; });
-
-								m_spu_lines += "\nSPU code seen running:";
-
-								for (const code_tally& t : top)
-								{
-									if (!t.looks)
+									if (!slot)
 									{
 										break;
 									}
 
-									const std::string_view full = t.name ? t.name : "";
+									const code_found* found = nullptr;
 
-									if (t.name)
+									for (const code_found& f : s_found)
 									{
-										fmt::append(m_spu_lines, "\n  %3.0f %% %s", 100. * t.looks / s_looks, full.substr(0, std::min<usz>(full.find('_'), 32)));
+										if (f.addr && !std::memcmp(f.code, slot->code, sizeof(f.code)))
+										{
+											found = &f;
+											break;
+										}
+									}
+
+									if (!found)
+									{
+										const char* name = nullptr;
+										u32 offset = 0;
+
+										if (const u32 addr = ppu_find_spu_code(slot->code, sizeof(slot->code), &name, &offset))
+										{
+											code_found& f = s_found[s_found_next++ % std::size(s_found)];
+											std::memcpy(f.code, slot->code, sizeof(f.code));
+											f.name = name;
+											f.addr = addr;
+											f.offset = offset;
+											found = &f;
+										}
+									}
+
+									const f64 share = 100. * slot->count / seen->looks;
+
+									if (found && found->name)
+									{
+										const std::string_view full = found->name;
+										fmt::append(m_spu_lines, "\n     %3.0f %% %s+0x%x", share, full.substr(0, std::min<usz>(full.find('_'), 26)), found->offset);
+									}
+									else if (found)
+									{
+										fmt::append(m_spu_lines, "\n     %3.0f %% exe 0x%x", share, found->addr);
 									}
 									else
 									{
-										fmt::append(m_spu_lines, "\n  %3.0f %% exe 0x%x", 100. * t.looks / s_looks, t.addr);
+										fmt::append(m_spu_lines, "\n     %3.0f %% at 0x%05x", share, slot->pc);
 									}
 								}
 							}
+						}
+
+						// The threads to look at until the text is next made, their looks begun again
+						{
+							u32 count = 0;
+
+							for (usz i = 0; i < spu_count && count < std::size(s_spu_look); i++)
+							{
+								if (auto ref = idm::get_unlocked<named_thread<spu_thread>>(spu_each[i].idm_id))
+								{
+									spu_look_thread& t = s_spu_look[count++];
+									t.ref = std::move(ref);
+									t.looks = 0;
+									t.waiting = 0;
+									std::memset(t.slots, 0, sizeof(t.slots));
+								}
+							}
+
+							for (u32 i = count; i < s_spu_look_count; i++)
+							{
+								s_spu_look[i].ref.reset();
+							}
+
+							s_spu_look_count = count;
 						}
 
 						m_total_cycles = std::max<u64>(1, m_ppu_cycles + m_spu_cycles + m_rsx_cycles);

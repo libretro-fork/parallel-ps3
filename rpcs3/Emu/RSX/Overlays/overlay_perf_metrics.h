@@ -10,6 +10,9 @@ namespace rsx
 	{
 		struct perf_metrics_overlay : overlay
 		{
+			// Lets go of the SPU threads it was looking at
+			~perf_metrics_overlay() override;
+
 		private:
 			// The detail level does not affect frame graphs apart from their width.
 			// none
