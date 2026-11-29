@@ -31,7 +31,7 @@ buffer of the job's DMA list, as the job manager loaded them (the list of their 
 | --- | --- | --- |
 | 0x0F48 | ctx, ptr[7], I/O buffer, scratch size (job+0x1E, 16-byte units), sizes from the job, ptr[6], job+0x80 | set-up of the context |
 | 0x0190 | ctx, end of the last input buffer | where free space starts |
-| 0x7388 -> 0x73A8 | ctx, ptr[3] | vertex decompression (3152 bytes; fixed point to float: 38 `cuflt`); helper 0x6768 unpacks bits |
+| 0x7388 -> 0x73A8 | ctx, ptr[3] | the vertex input unpacked into uniform tables (3152 bytes; 38 `cuflt`); helper 0x6768 unpacks bits. The game's own code: see below |
 | 0x8060 -> 0x8080 | ctx, ptr[2] | skinning (4264 bytes; 86 `fma`, 46 `fm`); 0x0B60 normalises (`frsqest`) |
 | 0x69F0 -> 0x6A08 | ctx, ptr[0] | index decompression (2376 bytes, integer only) |
 | 0x49C0 -> 0x49D0 | ctx, job+0x78 word, 0, 0 | triangle culling (2624 bytes); 0x45E0 transforms the vertexes for it (`frest`, 28 `fma`). Returns the indexes left |
@@ -70,6 +70,32 @@ The context (0x1C0 bytes or more, at main's sp+144) after set-up, found by chang
 | +0x0D0 | the start of input 6 |
 | +0x170 | the DMA tag, the I/O buffer, the end of the inputs |
 | +0x190 | the index count |
+
+More of the context, from running single stages:
+
+| Offset | What |
+| --- | --- |
+| +0x010 | the uniform tables' addresses, a word each: 16 bytes a vertex (four floats or four words), as many tables as the configuration's first byte says in its low four bits, taken one after another from the scratch buffer (job context +0x20) with the vertex count rounded up to 8 |
+| +0x050 | four words: +0x54 the vertex input, +0x58 where free space starts (0x0190 sets it), +0x5C the table the positions are in (0x0208 sets it) |
+| +0x060 | two more table addresses the stages after it use (0x0258 sets the first, 0x0280 the second) |
+| +0x160 | a byte for each uniform table: 0 while it is free, else what took it (1 positions, 2 and 3 the two skinning tables) |
+
+### Vertex input (0x7388): the game's own, not the library's
+
+This stage is From Software's, written for their vertex layouts; the library's own decompression is not what
+main calls. It takes the first free uniform tables and fills them, four vertexes at a time (the count rounded
+up to 4), and what a vertex is depends on the configuration's skinning flavour (the low four bits of byte 6)
+and on the input format id (byte 2):
+
+| Format id | Skinning flavour | A vertex in the input | Tables filled |
+| --- | --- | --- | --- |
+| not 0xFE | 0 (none) | 12 bytes: three floats | positions as x, y, z, 1.0 |
+| not 0xFE | 1 to 3 (up to four bones) | 24 bytes: three floats, four bytes, four signed halfwords | positions; the four bytes as four words; the four halfwords as floats, (2 x + 1) / 65535 |
+| not 0xFE | 4 to 6 (one bone) | 16 bytes: three floats, four bytes | positions; the bytes as words |
+| 0xFE | | a 48-byte header (two vectors, then offsets and counts), then 6 bytes a vertex | not yet read: unsigned halfwords to floats, scaled and offset by the header's vectors |
+
+Seen on the reference SPU with made-up vertexes (flavours 0, 1 and 4); which byte goes to which word, and the
+0xFE format, are still to be pinned down.
 
 ### Not yet read
 
