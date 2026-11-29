@@ -2339,8 +2339,11 @@ PPU-d764d35ca136442f72228ab715a629f26994e641:
       "PS3.SPURS.MaxUsableSpu" says. Its sound (FMOD) keeps two of them for itself, one of which only waits,
       which leaves three for animation, physics and the rest, and under emulation those are what the frame
       rate waits for. With this patch the job system is started on six, or on seven, one more than a PS3 has:
-      the core gives the game seven usable SPUs when seven is picked here. Takes effect when the game is
-      started.
+      the core gives the game seven usable SPUs when seven is picked here. Havok's physics and animation
+      programs for the SPUs keep a block of timing figures for each SPU, found in a list that is not made for
+      more than the game's own number: on a seventh SPU the word read there was 0xFFFFFFFF and the program stopped
+      at it, and on a sixth it was the address of something else, which was then written to. With this patch they
+      keep no timing figures on any SPU. Takes effect when the game is started.
     Configurable Values:
       "SPUs":
         Type: long_enum
@@ -2348,7 +2351,7 @@ PPU-d764d35ca136442f72228ab715a629f26994e641:
         Allowed Values:
           "6": 0x38800006
           "7": 0x38800007
-    Patch Version: 1.2
+    Patch Version: 1.3
     Patch:
       # Where the job system's manager is set up (0x00D73BC8, called from 0x00D126EC) with the number of SPUs read
       # from the game's settings (r24; none there means 5): the number chosen in its place
@@ -2392,3 +2395,111 @@ PPU-d764d35ca136442f72228ab715a629f26994e641:
     Patch:
       # FMOD's PS3 output, as it starts: how far past the block being played it mixes (0x2c0 of its object, read by its mixing thread at 0x000B3B8C)
       - [ be32, 0x000B3550, "Blocks Ahead" ] # subfic r0, r0, N // Original subfic r0, r0, 7: the number less a value from the game's FMOD setup (taken to be 0; not checked on a running game)
+SPU-230e8bdb865f7fc2ede8637e0f5d84970b7415c2:
+  "SPUs for the Job System":
+    Games:
+      "Dark Souls: Prepare to Die Edition":
+        BLES01765: [ All ]
+    Author: "LibretroAdmin"
+    Notes: >-
+      Havok's hkaSpursDeprecated program, one of the six of the game's SPU programs this patch changes: see the
+      patch's notes for the game itself.
+    Patch Version: 1.3
+    Patch:
+      # As a job starts the program reads eight words from the address its job gives it (a list of where each SPU's
+      # block of timing figures is), asks which SPU it is on (0x0BEA8) and takes that SPU's word: 0 is no block, and
+      # the timers are then left alone; any other is read (0x40 of it) and written back to (0x10) as the job ends,
+      # with the figures themselves written to where it points. The words the list had for a sixth, seventh and
+      # eighth SPU were the address of a game global, 0xFFFFFFFF (which the read stopped at) and another global's
+      # address - not blocks of figures: the word taken is 0
+      - [ be32, 0x0000BAF4, 0x40800003 ] # il r3, 0 // Original rotqby r3, r3, r2
+SPU-ee6d866205188db58f99d77b43495e56b2b2b535:
+  "SPUs for the Job System":
+    Games:
+      "Dark Souls: Prepare to Die Edition":
+        BLES01765: [ All ]
+    Author: "LibretroAdmin"
+    Notes: >-
+      Havok's hkaSpursSampleAndCombine program, one of the six of the game's SPU programs this patch changes: see the
+      patch's notes for the game itself.
+    Patch Version: 1.3
+    Patch:
+      # As a job starts the program reads eight words from the address its job gives it (a list of where each SPU's
+      # block of timing figures is), asks which SPU it is on (0x11EE8) and takes that SPU's word: 0 is no block, and
+      # the timers are then left alone; any other is read (0x40 of it) and written back to (0x10) as the job ends,
+      # with the figures themselves written to where it points. The words the list had for a sixth, seventh and
+      # eighth SPU were the address of a game global, 0xFFFFFFFF (which the read stopped at) and another global's
+      # address - not blocks of figures: the word taken is 0
+      - [ be32, 0x00011B34, 0x40800003 ] # il r3, 0 // Original rotqby r3, r3, r2
+SPU-e6abfe34b04fecc424223d94a466ac1f071380e9:
+  "SPUs for the Job System":
+    Games:
+      "Dark Souls: Prepare to Die Edition":
+        BLES01765: [ All ]
+    Author: "LibretroAdmin"
+    Notes: >-
+      Havok's hkpSpursCollide program, one of the six of the game's SPU programs this patch changes: see the
+      patch's notes for the game itself.
+    Patch Version: 1.3
+    Patch:
+      # As a job starts the program reads eight words from the address its job gives it (a list of where each SPU's
+      # block of timing figures is), asks which SPU it is on (0x197E8) and takes that SPU's word: 0 is no block, and
+      # the timers are then left alone; any other is read (0x40 of it) and written back to (0x10) as the job ends,
+      # with the figures themselves written to where it points. The words the list had for a sixth, seventh and
+      # eighth SPU were the address of a game global, 0xFFFFFFFF (which the read stopped at) and another global's
+      # address - not blocks of figures: the word taken is 0
+      - [ be32, 0x00019434, 0x40800003 ] # il r3, 0 // Original rotqby r3, r3, r2
+SPU-4489c9c71c6b5761c9413199c035d998d20f2ec9:
+  "SPUs for the Job System":
+    Games:
+      "Dark Souls: Prepare to Die Edition":
+        BLES01765: [ All ]
+    Author: "LibretroAdmin"
+    Notes: >-
+      Havok's hkpSpursCollisionQuery program, one of the six of the game's SPU programs this patch changes: see the
+      patch's notes for the game itself.
+    Patch Version: 1.3
+    Patch:
+      # As a job starts the program reads eight words from the address its job gives it (a list of where each SPU's
+      # block of timing figures is), asks which SPU it is on (0x19628) and takes that SPU's word: 0 is no block, and
+      # the timers are then left alone; any other is read (0x40 of it) and written back to (0x10) as the job ends,
+      # with the figures themselves written to where it points. The words the list had for a sixth, seventh and
+      # eighth SPU were the address of a game global, 0xFFFFFFFF (which the read stopped at) and another global's
+      # address - not blocks of figures: the word taken is 0
+      - [ be32, 0x00019274, 0x40800003 ] # il r3, 0 // Original rotqby r3, r3, r2
+SPU-f0030ead728d5e821dd45fa9ca3a299d1bb0a8f5:
+  "SPUs for the Job System":
+    Games:
+      "Dark Souls: Prepare to Die Edition":
+        BLES01765: [ All ]
+    Author: "LibretroAdmin"
+    Notes: >-
+      Havok's hkpSpursIntegrate program, one of the six of the game's SPU programs this patch changes: see the
+      patch's notes for the game itself.
+    Patch Version: 1.3
+    Patch:
+      # As a job starts the program reads eight words from the address its job gives it (a list of where each SPU's
+      # block of timing figures is), asks which SPU it is on (0x1F9E8) and takes that SPU's word: 0 is no block, and
+      # the timers are then left alone; any other is read (0x40 of it) and written back to (0x10) as the job ends,
+      # with the figures themselves written to where it points. The words the list had for a sixth, seventh and
+      # eighth SPU were the address of a game global, 0xFFFFFFFF (which the read stopped at) and another global's
+      # address - not blocks of figures: the word taken is 0
+      - [ be32, 0x0001F634, 0x40800003 ] # il r3, 0 // Original rotqby r3, r3, r2
+SPU-fdf139a656e165e07885d7be6910b8abaf7c8376:
+  "SPUs for the Job System":
+    Games:
+      "Dark Souls: Prepare to Die Edition":
+        BLES01765: [ All ]
+    Author: "LibretroAdmin"
+    Notes: >-
+      Havok's hkpSpursRayCastQuery program, one of the six of the game's SPU programs this patch changes: see the
+      patch's notes for the game itself.
+    Patch Version: 1.3
+    Patch:
+      # As a job starts the program reads eight words from the address its job gives it (a list of where each SPU's
+      # block of timing figures is), asks which SPU it is on (0x220E8) and takes that SPU's word: 0 is no block, and
+      # the timers are then left alone; any other is read (0x40 of it) and written back to (0x10) as the job ends,
+      # with the figures themselves written to where it points. The words the list had for a sixth, seventh and
+      # eighth SPU were the address of a game global, 0xFFFFFFFF (which the read stopped at) and another global's
+      # address - not blocks of figures: the word taken is 0
+      - [ be32, 0x00021D34, 0x40800003 ] # il r3, 0 // Original rotqby r3, r3, r2
