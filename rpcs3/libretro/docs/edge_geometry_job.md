@@ -141,6 +141,21 @@ matrix (0x30 bytes when the configuration's matrix format, byte 7, is 0, else 0x
   0x8684. Flavours 3 and 6 (scaling that is not the same on every axis) take a different way for the direction
   tables (0x8D14), with 0x0B60 to bring them back to length.
 
+### Index decompression (0x69F0 -> 0x6A08)
+
+- Called with the context and input 0. Index flavours 2 and 3 are the compressed ones; the indexes are written
+  over the input, and context +0x50 is left pointing at it. The count is the halfword at context +0x190.
+- The stream, most significant bit first:
+  - 8 bytes: u16 how many values are given, u16 bias, u16 bytes of choices, u8 width of a delta in bits, u8 unused.
+  - The choices, a bit a value: 0 the next value in sequence (0, 1, 2, ...), 1 a given value.
+  - The commands, two bits a triangle: 3 is three new values; 0 is (corner 0, corner 2, new); 1 is
+    (corner 2, corner 1, new); 2 is (corner 1, corner 0, new), the corners being the triangle before.
+  - The deltas, each of the header's width: a given value is the given value eight before it, plus its delta,
+    minus the bias (the first eight start from zero).
+- A stream whose header gives a width and no given values makes the job's code run off (seen on the reference
+  SPU with one triangle); the host refuses it.
+- Done for the host (`edge_geom_decompress_indexes`) and compared.
+
 ### Not yet read
 
 The rest of the context, the formats of each input buffer, and every stage's inner work.

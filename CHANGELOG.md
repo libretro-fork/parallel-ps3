@@ -4,6 +4,10 @@ What changed in the libretro core of this fork, newest first. Changes that come 
 
 ## Unreleased
 
+- **The native EDGE geometry job: index decompression.** Not in the core's build yet.
+  - **What it is** (`edge_geom_decompress_indexes`): a batch's compressed triangle list back to three 16-bit indexes a triangle. The stream is a header (how many values are given, a bias, the size of the choices, the width of a delta), a bit a value saying whether it is the next in sequence or given, two bits a triangle saying whether it is three new values or one new value against two corners of the triangle before, and the given values as deltas against the given value eight before. The job decompresses over its own input; the host writes where it is told. A stream too short for what its header says is refused, and so is one that gives its deltas a width and has none (the job's own code runs wild on that one).
+  - **Tests:** `test_edge_geom` makes streams of 1 to 400 triangles with every delta width from 0 to 15, in both compressed flavours, and compares every index with the game's stage run on the reference SPU. Mutants fail it: a command's corners taken wrong, the delta history of another length, the bias added, the command bits read from the other end.
+
 - **The native EDGE geometry job: skinning with up to four bones a vertex.** Not in the core's build yet.
   - **What it is** (`edge_geom_skin`): the three flavours with weights (1 to 3). The matrices of a vertex's four bones are blended value by value - the first weight's product, then one multiply-add for each of the other three in turn - and the position goes through the blend as it does with one bone. With this the positions of every skinning flavour are done; matrix format 2 is still not.
   - **Tests:** `test_edge_geom` now runs all six flavours, with weights of any value (a model's add up to one; the test's need not). Mutants fail it: the blend in the other order, the bones taken in another order, and the blend with a multiply and an add each rounded where the job rounds once.

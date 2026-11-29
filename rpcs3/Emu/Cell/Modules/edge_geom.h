@@ -44,6 +44,7 @@ typedef struct edge_geom_build
    uint32_t entry_main_call;    /* the call of main: the start-up is done */
    uint32_t entry_vertex_input;
    uint32_t entry_skin;         /* (the context, the matrices, how many) */
+   uint32_t entry_indexes;      /* (the context, the index input) */
 } edge_geom_build_t;
 
 extern const edge_geom_build_t edge_geom_build_dark_souls;
@@ -98,6 +99,22 @@ int edge_geom_ds_vertex_input(edge_geom_t *g, const uint8_t *in);
  * that is not done here (nothing after this stage has been found to read
  * them). */
 int edge_geom_skin(edge_geom_t *g, const uint8_t *matrices, unsigned count, float *scratch);
+
+/* The library's compressed triangle list, @count indexes (three a
+ * triangle), into @out. The stream: a count of the values that are not in
+ * sequence, a bias, the number of bytes of one-bit choices (halfwords),
+ * the bits of a delta (a byte) and a byte unused; then the choices, a bit
+ * for each value taken - 0 the next number in sequence, 1 a value given
+ * as a delta; then two bits a triangle - 3 for three new values, 0 to 2 to
+ * keep two corners of the triangle before and take one; then the deltas,
+ * each added (less the bias) to the delta-given value eight before it.
+ * All highest bit first. (The stream's form is as the White Knight
+ * Chronicles 2 recompilation project's notes have it for that game's
+ * build of the library, MIT; it is checked here against Dark Souls'.)
+ * 1 when done; 0 for a stream that is short of what its header and
+ * @count ask for within @size bytes, or whose deltas are wider than 15
+ * bits. */
+int edge_geom_decompress_indexes(const uint8_t *in, size_t size, unsigned count, uint16_t *out);
 
 #ifdef __cplusplus
 }

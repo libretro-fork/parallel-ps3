@@ -272,6 +272,89 @@ static void skin(unsigned num_vertexes, unsigned flavour, unsigned format, unsig
             && spu_ref_ls32(s_spu, TABLES_AT + ((num_vertexes + 3) & ~3u) * 16) == 0xeeeeeeeeu);
 }
 
+static void put_bits(uint8_t *p, size_t *at, unsigned value, unsigned width)
+{
+   unsigned i;
+   for (i = 0; i < width; i++, (*at)++)
+   {
+      if ((value >> (width - 1 - i)) & 1)
+         p[*at >> 3] |= (uint8_t)(0x80 >> (*at & 7));
+   }
+}
+
+/* The compressed triangle list: a stream of the test's making - the first
+ * triangle three new values, the rest any of the four commands, values in
+ * sequence or given as deltas of @width bits, any bias - decompressed by
+ * the job (in place, over its input) and by the host */
+static void indexes(unsigned triangles, unsigned width, unsigned flavour)
+{
+   static uint8_t stream[0x2000], choices[0x400], commands[0x400], deltas[0x1000];
+   static uint16_t out[0x1000];
+   size_t choice_at = 0, command_at = 0, delta_at = 0, total;
+   unsigned given = 0, tokens = 0, t, k, i, bias, choice_bytes;
+   uint32_t at;
+
+   memset(choices, 0, sizeof(choices));
+   memset(commands, 0, sizeof(commands));
+   memset(deltas, 0, sizeof(deltas));
+
+   for (t = 0; t < triangles; t++)
+   {
+      const unsigned command = t ? next_byte() & 3 : 3;
+      put_bits(commands, &command_at, command, 2);
+      for (k = 0; k < (command == 3 ? 3u : 1u); k++, tokens++)
+      {
+         /* With a width, a third of the values are given, and the first is */
+         const unsigned is_given = width && (!given || next_byte() % 3 == 0);
+         put_bits(choices, &choice_at, is_given, 1);
+         if (is_given)
+         {
+            put_bits(deltas, &delta_at, ((unsigned)next_byte() << 8) | next_byte(), width);
+            given++;
+         }
+      }
+   }
+
+   bias = ((unsigned)next_byte() << 8 | next_byte()) & (next_byte() & 1 ? 0xffff : 0xff);
+   choice_bytes = (tokens + 7) / 8;
+   memset(stream, 0, sizeof(stream));
+   stream[0] = (uint8_t)(given >> 8);
+   stream[1] = (uint8_t)given;
+   stream[2] = (uint8_t)(bias >> 8);
+   stream[3] = (uint8_t)bias;
+   stream[4] = (uint8_t)(choice_bytes >> 8);
+   stream[5] = (uint8_t)choice_bytes;
+   stream[6] = (uint8_t)width;
+   memcpy(stream + 8, choices, choice_bytes);
+   memcpy(stream + 8 + choice_bytes, commands, (triangles + 3) / 4);
+   memcpy(stream + 8 + choice_bytes + (triangles + 3) / 4, deltas, (delta_at + 7) / 8);
+   total = 8 + choice_bytes + (triangles + 3) / 4 + (delta_at + 7) / 8;
+
+   /* The host, from its own copy: the job decompresses over its input */
+   TEST_CHECK(edge_geom_decompress_indexes(stream, total + 2, triangles * 3, out));
+   /* Short by a byte, it is refused */
+   TEST_CHECK(!edge_geom_decompress_indexes(stream, total + 1, triangles * 3, out + 0x800) || !triangles);
+
+   memset(s_spu->ls + INPUT_AT, 0xcc, 0x8000);
+   memcpy(s_spu->ls + INPUT_AT, stream, total);
+   memset(s_spu->ls + CTX_AT, 0, 0x200);
+   s_spu->ls[CTX_AT + 6] = (uint8_t)(flavour << 4);
+   s_spu->ls[CTX_AT + 0x190] = (uint8_t)((triangles * 3) >> 8);
+   s_spu->ls[CTX_AT + 0x191] = (uint8_t)(triangles * 3);
+   spu_ref_set_ls32(s_spu, CTX_AT + 0x58, INPUT_AT + (uint32_t)((total + 15) & ~(size_t)15));
+   TEST_CHECK(call_stage(s_build->entry_indexes, INPUT_AT));
+
+   /* Where the job says its indexes are */
+   at = spu_ref_ls32(s_spu, CTX_AT + 0x50);
+   TEST_CHECK(at == INPUT_AT);
+   for (i = 0; i < triangles * 3; i++)
+   {
+      if ((((unsigned)s_spu->ls[at + i * 2] << 8) | s_spu->ls[at + i * 2 + 1]) != out[i])
+         break;
+   }
+   TEST_CHECK(i == triangles * 3);
+}
+
 int main(void)
 {
    const char *path = getenv("EDGE_GEOM_EBOOT");
@@ -342,6 +425,22 @@ int main(void)
          {
             skin(counts[c], flavour, formats[f], 1);
             skin(counts[c], flavour, formats[f], 37);
+         }
+      }
+   }
+
+   /* Index decompression: both compressed flavours, a triangle to 400,
+    * every width of delta the host takes */
+   {
+      static const unsigned triangle_counts[] = { 1, 2, 3, 5, 8, 13, 21, 40, 77, 134, 200, 400 };
+      unsigned width, round;
+
+      for (c = 0; c < sizeof(triangle_counts) / sizeof(triangle_counts[0]); c++)
+      {
+         for (width = 0; width <= 15; width++)
+         {
+            for (round = 0; round < 3; round++)
+               indexes(triangle_counts[c], width, 2 + (round & 1));
          }
       }
    }

@@ -14,7 +14,8 @@ const edge_geom_build_t edge_geom_build_dark_souls =
    0x16dc780, 0xac60,
    0x00e0, 0x010c,
    0x7388,
-   0x8060
+   0x8060,
+   0x69f0
 };
 
 static uint32_t be32(const uint8_t *p)
@@ -409,6 +410,89 @@ int edge_geom_skin(edge_geom_t *g, const uint8_t *matrices, unsigned count, floa
          q[e] = fmaf(weights[3].f, m[3][e], fmaf(weights[2].f, m[2][e], fmaf(weights[1].f, m[1][e], weights[0].f * m[0][e])));
 
       skin_position(g->positions + v * 4, q);
+   }
+
+   return 1;
+}
+
+/* @width bits from bit @at of @p, highest first (@width up to 16) */
+static unsigned stream_bits(const uint8_t *p, size_t at, unsigned width)
+{
+   const uint32_t window = ((uint32_t)p[at >> 3] << 16) | ((uint32_t)p[(at >> 3) + 1] << 8) | p[(at >> 3) + 2];
+   return (unsigned)(window >> (24 - (at & 7) - width)) & ((1u << width) - 1);
+}
+
+int edge_geom_decompress_indexes(const uint8_t *in, size_t size, unsigned count, uint16_t *out)
+{
+   const unsigned triangles = count / 3;
+   unsigned given, bias, choice_bytes, width;
+   const uint8_t *choices, *commands, *deltas;
+   size_t prefix, choice_at = 0;
+   uint16_t before[8];
+   uint16_t corner[3];
+   unsigned next_in_sequence = 0, given_at = 0, t, k;
+
+   if (count % 3)
+      return 0;
+   if (!count)
+      return 1;
+   if (size < 8)
+      return 0;
+
+   given        = ((unsigned)in[0] << 8) | in[1];
+   bias         = ((unsigned)in[2] << 8) | in[3];
+   choice_bytes = ((unsigned)in[4] << 8) | in[5];
+   width        = in[6];
+   prefix       = 8 + (size_t)choice_bytes + (triangles + 3) / 4;
+
+   /* Two bytes past each part are looked at (and not used). A stream that
+    * gives its deltas a width and has none is one the job runs wild on */
+   if (width > 15 || (width && !given) || prefix + ((size_t)given * width + 7) / 8 + 2 > size)
+      return 0;
+
+   choices  = in + 8;
+   commands = choices + choice_bytes;
+   deltas   = in + prefix;
+   memset(before, 0, sizeof(before));
+   corner[0] = corner[1] = corner[2] = 0;
+
+   for (t = 0; t < triangles; t++)
+   {
+      const unsigned command = (commands[t >> 2] >> (6 - (t & 3) * 2)) & 3;
+      const unsigned take = command == 3 ? 3 : 1;
+      uint16_t taken[3];
+
+      for (k = 0; k < take; k++)
+      {
+         if (choice_at >= (size_t)choice_bytes * 8)
+            return 0;
+
+         if (!((choices[choice_at >> 3] >> (7 - (choice_at & 7))) & 1))
+            taken[k] = (uint16_t)next_in_sequence++;
+         else
+         {
+            uint16_t *prior = &before[given_at & 7];
+            if (given_at >= given)
+               return 0;
+            *prior = (uint16_t)(*prior + (width ? stream_bits(deltas, (size_t)given_at * width, width) : 0) - bias);
+            taken[k] = *prior;
+            given_at++;
+         }
+
+         choice_at++;
+      }
+
+      switch (command)
+      {
+         case 0:  corner[1] = corner[2]; corner[2] = taken[0]; break;
+         case 1:  corner[0] = corner[2]; corner[2] = taken[0]; break;
+         case 2:  { const uint16_t c0 = corner[0]; corner[0] = corner[1]; corner[1] = c0; corner[2] = taken[0]; break; }
+         default: corner[0] = taken[0]; corner[1] = taken[1]; corner[2] = taken[2]; break;
+      }
+
+      out[t * 3 + 0] = corner[0];
+      out[t * 3 + 1] = corner[1];
+      out[t * 3 + 2] = corner[2];
    }
 
    return 1;
