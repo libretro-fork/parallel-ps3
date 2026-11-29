@@ -3564,6 +3564,7 @@ namespace rsx
 					const auto delay_us = target_rsx_flip_time - time;
 					lv2_obj::wait_timeout(delay_us, nullptr, false);
 					retro_atomic_fetch_add_64(&performance_counters.idle_time, static_cast<s64>(delay_us));
+					retro_atomic_fetch_add_64(&performance_counters.waited_limit, static_cast<s64>(delay_us));
 				}
 			}
 

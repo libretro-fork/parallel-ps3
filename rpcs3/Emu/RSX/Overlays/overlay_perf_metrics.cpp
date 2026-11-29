@@ -791,6 +791,34 @@ namespace rsx
 							}
 						}
 
+						// What the RSX thread waited for since the text was last made, of the time between: no commands
+						// (the PPU), a jump to itself (a place the PPU or an SPU has yet to patch), a NOP, a semaphore (work
+						// on the SPUs or the PPU still to be done), the frame limit
+						{
+							static s64 s_waited_before[5]{};
+							static u64 s_waited_at = 0;
+							const u64 now_us = get_system_time();
+							const s64 waited[5] =
+							{
+								retro_atomic_load_acquire_64(&rsx_thread.performance_counters.waited_empty),
+								retro_atomic_load_acquire_64(&rsx_thread.performance_counters.waited_spinning),
+								retro_atomic_load_acquire_64(&rsx_thread.performance_counters.waited_nop),
+								retro_atomic_load_acquire_64(&rsx_thread.performance_counters.waited_semaphore),
+								retro_atomic_load_acquire_64(&rsx_thread.performance_counters.waited_limit),
+							};
+
+							if (s_waited_at && now_us > s_waited_at)
+							{
+								const f64 span = static_cast<f64>(now_us - s_waited_at) / 100.;
+								fmt::append(m_spu_lines, "\n  RSX waited: %.0f %% for commands, %.0f %% at jumps to itself, %.0f %% on NOPs, %.0f %% on semaphores, %.0f %% for the frame limit",
+									(waited[0] - s_waited_before[0]) / span, (waited[1] - s_waited_before[1]) / span, (waited[2] - s_waited_before[2]) / span,
+									(waited[3] - s_waited_before[3]) / span, (waited[4] - s_waited_before[4]) / span);
+							}
+
+							std::memcpy(s_waited_before, waited, sizeof(waited));
+							s_waited_at = now_us;
+						}
+
 						// The EDGE geometry jobs since the text was last made: done by the core, or left to the game and why
 						{
 							static usz s_geometry_before[16]{};

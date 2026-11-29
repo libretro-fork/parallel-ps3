@@ -101,6 +101,7 @@ namespace rsx
 
 			RSX(ctx)->fifo_wake_delay();
 			retro_atomic_fetch_add_64(&RSX(ctx)->performance_counters.idle_time, static_cast<s64>((get_system_time() - start)));
+			retro_atomic_fetch_add_64(&RSX(ctx)->performance_counters.waited_semaphore, static_cast<s64>((get_system_time() - start)));
 		}
 
 		void semaphore_release(context* ctx, u32 reg, u32 arg)

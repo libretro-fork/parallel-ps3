@@ -826,7 +826,10 @@ namespace rsx
 			}
 
 			// Update performance counters with time spent in idle mode
-			retro_atomic_fetch_add_64(&performance_counters.idle_time, static_cast<s64>((get_system_time() - performance_counters.FIFO_idle_timestamp)));
+			const s64 idle_us = static_cast<s64>(get_system_time() - performance_counters.FIFO_idle_timestamp);
+			retro_atomic_fetch_add_64(&performance_counters.idle_time, idle_us);
+			retro_atomic_fetch_add_64(state == FIFO::state::empty ? &performance_counters.waited_empty
+				: state == FIFO::state::spinning ? &performance_counters.waited_spinning : &performance_counters.waited_nop, idle_us);
 		}
 
 		do

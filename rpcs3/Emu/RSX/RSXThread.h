@@ -234,6 +234,13 @@ namespace rsx
 		struct
 		{
 			retro_atomic_64_t idle_time{0};  // Time spent idling in microseconds
+			// The same time by what was waited for, never reset (the overlay takes the difference): no commands
+			// (GET at PUT), a jump to itself, a NOP, a semaphore, the frame limit
+			retro_atomic_64_t waited_empty{0};
+			retro_atomic_64_t waited_spinning{0};
+			retro_atomic_64_t waited_nop{0};
+			retro_atomic_64_t waited_semaphore{0};
+			retro_atomic_64_t waited_limit{0};
 			u64 last_update_timestamp = 0; // Timestamp of last load update
 			u64 FIFO_idle_timestamp = 0;   // Timestamp of when FIFO queue becomes idle
 			FIFO::state state = FIFO::state::running;
