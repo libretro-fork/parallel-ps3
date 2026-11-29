@@ -22,7 +22,8 @@ const edge_geom_build_t edge_geom_build_dark_souls =
    0x5c08,
    0x7ff8,
    0x1f28,
-   2400
+   2400,
+   0x5410
 };
 
 static uint32_t be32(const uint8_t *p)
@@ -947,5 +948,205 @@ int edge_geom_allocate(const edge_geom_memory_t *m, uint32_t control, uint32_t b
 
    put_be32(record + 16, ring ? be32(slot + 20) : 0);
    put_be32(record + 12, be32(record + 0) + rounded);
+   return 1;
+}
+
+/* The draw commands as the job lays them into the hole: methods with
+ * their arguments, split so none runs over a 128-byte line of the
+ * hole's address (a word with nothing room for an argument after it
+ * becomes 0, a command that does nothing), and cut off at the end of the
+ * hole */
+typedef struct command_writer
+{
+   uint32_t *words;
+   unsigned  count;
+   unsigned  room;
+   uint32_t  at;      /* the hole's address */
+} command_writer_t;
+
+static void command_word(command_writer_t *w, uint32_t word)
+{
+   if (w->count < w->room)
+      w->words[w->count] = word;
+   w->count++;
+}
+
+static void command(command_writer_t *w, uint32_t method, const uint32_t *args, unsigned n, int same_method)
+{
+   unsigned done = 0;
+   while (done < n)
+   {
+      const unsigned free_words = (128 - ((w->at + w->count * 4) & 127)) / 4;
+      unsigned take, i;
+      if (free_words == 1)
+      {
+         command_word(w, 0);
+         continue;
+      }
+      take = n - done < free_words - 1 ? n - done : free_words - 1;
+      command_word(w, (same_method ? 0x40000000u : 0) | ((uint32_t)take << 18) | (method + (same_method ? 0 : done * 4)));
+      for (i = 0; i < take; i++)
+         command_word(w, args[done + i]);
+      done += take;
+   }
+}
+
+static void command1(command_writer_t *w, uint32_t method, uint32_t arg)
+{
+   command(w, method, &arg, 1, 0);
+}
+
+/* The rest of the hole: one command that does nothing, its arguments
+ * left as they are. Returns the words to write */
+static unsigned command_end(command_writer_t *w)
+{
+   if (w->count < w->room)
+   {
+      w->words[w->count] = 0x40000100u | ((uint32_t)(w->room - w->count - 1) << 18);
+      return w->count + 1;
+   }
+   return w->room;
+}
+
+static void put_hole(const edge_geom_memory_t *m, uint32_t hole, const uint32_t *words, unsigned n)
+{
+   uint8_t bytes[4 * EDGE_GEOM_MAX_HOLE];
+   unsigned i;
+   for (i = 0; i < n; i++)
+      put_be32(bytes + i * 4, words[i]);
+   m->put(m->user, hole, bytes, n * 4);
+}
+
+int edge_geom_run(const edge_geom_job_t *job, const edge_geom_memory_t *m, edge_geom_scratch_t *scratch)
+{
+   const uint8_t *config = job->input[7];
+   const unsigned hole_quads = job->input[7] ? config[1] : 0;
+   command_writer_t w;
+   edge_geom_t g;
+   uint8_t view[0xA0];
+   unsigned count, matrix_size, k;
+   uint8_t record[32];
+
+   if (!config || job->input_size[7] < 16 || !job->input[6] || job->input_size[6] < 0x80)
+      return 0;
+   if ((config[0] & 15) + 1 > 5 || (((unsigned)config[8] << 8) | config[9]) > EDGE_GEOM_MAX_VERTEXES)
+      return 0;
+   count = ((unsigned)config[10] << 8) | config[11];
+   if (count > EDGE_GEOM_MAX_INDEXES || (job->hole & 15) || (job->hole & 127) + (hole_quads ? hole_quads * 16 : 4) > 0x10000)
+      return 0;
+
+   /* The vertexes */
+   if (!edge_geom_begin(&g, config, scratch->tables) || !job->input[3])
+      return 0;
+   if (!edge_geom_ds_vertex_input(&g, job->input[3]))
+      return 0;
+
+   /* Skinning: as many matrices as the input holds */
+   matrix_size = config[7] ? 0x40 : 0x30;
+   if (job->input_size[2] / matrix_size > EDGE_GEOM_MAX_MATRICES)
+      return 0;
+   if (!edge_geom_skin(&g, job->input[2], job->input_size[2] / matrix_size, scratch->matrices))
+      return 0;
+
+   /* The triangles */
+   if (count)
+   {
+      const unsigned flavour = config[6] >> 4;
+      if (!job->input[0])
+         return 0;
+      if (flavour == 2 || flavour == 3)
+      {
+         if (!edge_geom_decompress_indexes(job->input[0], job->input_size[0], count, scratch->indexes))
+            return 0;
+      }
+      else
+      {
+         if (job->input_size[0] < count * 2)
+            return 0;
+         for (k = 0; k < count; k++)
+            scratch->indexes[k] = (uint16_t)(((unsigned)job->input[0][k * 2] << 8) | job->input[0][k * 2 + 1]);
+      }
+      for (k = 0; k < count; k++)
+      {
+         if (scratch->indexes[k] >= ((g.num_vertexes + 3) & ~3u))
+            return 0;
+      }
+   }
+
+   /* Culling, with the view as the job's context has it: the model's
+    * matrix from the descriptor and the 0x80 bytes of input 6 */
+   if (job->cull)
+   {
+      memcpy(view, job->model, 0x30);
+      memcpy(view + 0x30, job->input[6], 0x70);
+      edge_geom_cull_transform(&g, view, scratch->screen);
+      count = edge_geom_cull_triangles(&g, scratch->screen, scratch->indexes, count, job->cull, job->input[6][0x70]);
+   }
+   edge_geom_offset_indexes(scratch->indexes, count, job->offset);
+
+   w.words = scratch->hole;
+   w.count = 0;
+   w.room  = hole_quads ? hole_quads * 4 : 1;
+   w.at    = job->hole;
+
+   if (count)
+   {
+      uint8_t *bytes = (uint8_t *)scratch->tables;   /* free by now */
+      for (k = 0; k < 32; k++)
+         record[k] = 0;
+      if (edge_geom_allocate(m, job->control, edge_geom_index_output_size(count), job->spu, record))
+      {
+         const uint32_t consumer = be32(record + 16);
+         const uint32_t index_at = be32(record + 4) & 0x1fffffffu;
+         uint32_t first = 0, args[2], draws[EDGE_GEOM_MAX_INDEXES / 256 + 2];
+         unsigned left = count, prefix, n = 0;
+
+         for (k = 0; k < count; k++)
+         {
+            bytes[k * 2]     = (uint8_t)(scratch->indexes[k] >> 8);
+            bytes[k * 2 + 1] = (uint8_t)scratch->indexes[k];
+         }
+         m->put(m->user, be32(record + 0), bytes, count * 2);
+
+         /* A ring that went round: the graphics chip's caches of what was
+          * there before are dropped first */
+         if (consumer && record[20])
+         {
+            command1(&w, 0x1710, 0);
+            for (k = 0; k < 3; k++)
+               command1(&w, 0x1714, 0);
+         }
+         command1(&w, 0x1714, 0);
+         args[0] = index_at;
+         args[1] = (be32(record + 8) & 255) | 0x10;
+         command(&w, 0x181c, args, 2, 0);
+         command1(&w, 0x1808, 5);
+         /* Up to the next 128 bytes of the indexes on their own */
+         prefix = (((index_at + 127) & ~127u) - index_at) / 2;
+         if (prefix && left > prefix)
+         {
+            command1(&w, 0x1824, (prefix - 1) << 24);
+            first = prefix;
+            left -= prefix;
+         }
+         while (left)
+         {
+            const unsigned take = left < 256 ? left : 256;
+            draws[n++] = ((uint32_t)(take - 1) << 24) | first;
+            first += take;
+            left -= take;
+         }
+         for (k = 0; k < n; k += 2047)
+            command(&w, 0x1824, draws + k, n - k < 2047 ? n - k : 2047, 1);
+         command1(&w, 0x1808, 0);
+         if (consumer)
+         {
+            command1(&w, 0x1d6c, consumer & 0xff0);
+            command1(&w, 0x1d74, be32(record + 12));
+         }
+      }
+   }
+
+   put_hole(m, job->hole, w.words, command_end(&w));
    return 1;
 }

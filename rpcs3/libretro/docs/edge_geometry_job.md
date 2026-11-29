@@ -39,8 +39,9 @@ buffer of the job's DMA list, as the job manager loaded them (the list of their 
 | 0x7FF8 | ctx, count | the output size to ask for |
 | 0x9330 | | which SPU this is |
 | 0x1F28 -> 0x206C | ctx, job+0x70 word (the output buffers' description), size, where to put the answer, SPU | output space: a ring per SPU or the shared buffer, taken with GETLLAR/PUTLLC (36 channel writes). This is what read address 0 on a seventh SPU |
-| 0x1650 | ctx, the answer, job+0x74 word | output of indexes; 0x1910 does the DMA |
-| 0x19A8 | ctx, the answer, job+0x74 word | output of vertexes and the draw commands (0x1C4C builds RSX commands); 0x25F8 and 0x3950 pack vertexes on the way out (float to fixed: `cflts`, `cfltu`) |
+| 0x1350 | ctx, count, the answer, a record | the indexes PUT to the output space |
+| 0x1650 | ctx, the command writer, job+0x74 word, the answer, 1 | the command writer set up in local storage at the hole's 128-byte phase; the cache-invalidate commands first when the ring wrapped |
+| 0x19A8 | ctx, the command writer, job+0x74 word, the answer, 1 | the ring's semaphore commands, the commands re-split at the hole's 128-byte lines, the rest of the hole filled, PUTF to the hole |
 
 When the count after culling is 0 the job skips to the outputs that fill the command hole.
 
@@ -216,14 +217,45 @@ matrix (0x30 bytes when the configuration's matrix format, byte 7, is 0, else 0x
   to 128.
 - Both done for the host (`edge_geom_offset_indexes`, `edge_geom_index_output_size`) and compared.
 
-### What main does after culling (read, not yet done for the host)
+### What main does after culling: the indexes and the draw commands
 
-- No triangles left: 0x1650 and 0x19A8 with a last argument 0 (to be read; presumably filling the game's hole in
-  the command buffer with no draw).
-- Otherwise: the output size, the SPU's number (0x9330, from local storage 0x1C0), and 0x1F28 to take space in
-  the output ring (the per-SPU ring info this SPU's number picks). If that fails, as with no triangles. If it
-  works: 0x1350, 0x1650 with 1, and then main writes the RSX commands itself into the hole (index array
-  address and type, the draw-index-array command, 256 indexes a command word, with a jump for long ones).
+**Dark Souls' job outputs no vertexes.** Its only output is the culled index list and the draw commands that use
+it; the vertexes the graphics chip draws are the game's own buffers (skinned on the graphics chip). The skinning
+and the transform in the job are there for the culling. (0x25F8 and 0x3950, which pack vertexes, are not reached
+from main.)
+
+- No triangles left, or no output space: the hole is filled with one command that does nothing (method 0x100,
+  not incrementing, as many arguments as fill the hole; the arguments are whatever local storage held).
+- Otherwise the indexes (the count rounded up to 8, 2 bytes each) are PUT to the space, and the commands, in
+  this order:
+  - only if the space came from the ring and the ring wrapped: 0x1710 0, then 0x1714 0 three times;
+  - 0x1714 0; 0x181C with two arguments, the space's address for the graphics chip & 0x1FFFFFFF and its location
+    | 0x10; 0x1808 5;
+  - the draws, 0x1824: first, if the index address is not on 128 bytes and there are more indexes than up to
+    the next 128 bytes, those on their own; then the rest as one non-incrementing 0x1824 with an argument per
+    256 indexes ((n - 1) << 24 | first), in pieces of up to 2047 arguments;
+  - 0x1808 0;
+  - only from the ring: 0x1D6C with the consumer's address & 0xFF0, 0x1D74 with the end of the space (the
+    graphics chip writes that to the consumer's label when it gets there).
+- The commands are laid as they will be in the hole: a method and its arguments never cross a 128-byte line of
+  the hole's address - split there, the method address moving on for incrementing methods; a header that would
+  be the last word of a line becomes a 0 word (a command that does nothing) instead.
+- The hole is config byte 1 quadwords (one word when 0). The commands are cut off at its end (a hole too small
+  gets a broken list, as the job writes it); what is left is filled with one do-nothing command (method 0x100,
+  not split at 128-byte lines).
+- The hole must be on 16 bytes (the job stops otherwise). A 4-byte GETF after the indexes when they are in
+  main memory is an ordering fence only.
+
+### Whole jobs on the reference SPU
+
+main runs to its end on the reference SPU with the test's model of the MFC and of memory. `edge_geom_run` does
+the whole job for the host (inputs 0, 2, 3, 6 and 7; descriptor +0x70 to +0x8C; the SPU's number) and writes
+through the same memory callbacks plus a PUT. Compared on 400 jobs of the test's making - every skinning flavour,
+both matrix formats, compressed and plain indexes, every culling mode and sampling setting, direct, shared and
+ring output (wrapping, lost reservations), holes of 0 to 15 quadwords at every 16-byte phase - every byte of
+memory comes out the same but the indexes' padding (the job's leftovers) and the arguments of the hole's last
+do-nothing command. The job is run with the game patch "Geometry Jobs Cull Back Faces", since the host culls as
+a PS3 does.
 
 ### Output allocation (0x1F28, with 0x0428 for the ring)
 

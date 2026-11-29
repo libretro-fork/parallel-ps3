@@ -44,14 +44,15 @@ typedef struct edge_geom_build
    uint32_t entry_main_call;    /* the call of main: the start-up is done */
    uint32_t entry_vertex_input;
    uint32_t entry_skin;         /* (the context, the matrices, how many) */
-   uint32_t entry_indexes;
+   uint32_t entry_indexes;      /* (the context, the index input) */
    uint32_t entry_cull_transform; /* the culling transform (called with the context) */
    uint32_t entry_cull;           /* triangle culling (context, mode, 0) */
    uint32_t cull_join_constant;   /* the instruction "Geometry Jobs Cull Back Faces" replaces */
    uint32_t entry_offset_indexes; /* (context, offset, count) */
    uint32_t entry_index_size;     /* (context, count) */
    uint32_t entry_allocate;       /* (context, control, bytes, record, SPU) */
-   unsigned wait_reads;           /* decrementer reads in the allocation's pause */      /* (the context, the index input) */
+   unsigned wait_reads;           /* decrementer reads in the allocation's pause */
+   uint32_t entry_main;           /* main (job context, descriptor) */
 } edge_geom_build_t;
 
 extern const edge_geom_build_t edge_geom_build_dark_souls;
@@ -224,6 +225,8 @@ typedef struct edge_geom_memory
     * before it reads the consumer's word at @ea again; @last is what it
     * read */
    void (*wait)(void *user, uint32_t ea, uint32_t last);
+   /* @size bytes written at @ea (a PUT) */
+   void (*put)(void *user, uint32_t ea, const void *data, uint32_t size);
 } edge_geom_memory_t;
 
 /* Output space for a batch (job 0x1F28): @bytes (the batch's size, the
@@ -250,5 +253,56 @@ typedef struct edge_geom_memory
  * batch bigger than half the ring never comes from the ring. */
 int edge_geom_allocate(const edge_geom_memory_t *m, uint32_t control, uint32_t bytes,
       unsigned spu, uint8_t *record);
+
+/* The largest batch edge_geom_run takes; a bigger one is declined (the
+ * job's local storage could not hold one much bigger) */
+#define EDGE_GEOM_MAX_VERTEXES 2048
+#define EDGE_GEOM_MAX_INDEXES  0x6000
+#define EDGE_GEOM_MAX_MATRICES 256
+#define EDGE_GEOM_MAX_HOLE     (255 * 4)
+
+/* One job, as the SPURS job manager hands it over */
+typedef struct edge_geom_job
+{
+   const uint8_t *input[8];   /* the DMA list's buffers, as loaded */
+   uint32_t input_size[8];
+   uint32_t control;          /* descriptor +0x70: the output buffers */
+   uint32_t hole;             /* +0x74: the hole in the command buffer */
+   uint32_t cull;             /* +0x78: the culling mode */
+   uint32_t offset;           /* +0x7C: added to the indexes */
+   const uint8_t *model;      /* +0x80: the model's matrix, three rows */
+   unsigned spu;              /* the SPU it runs on */
+} edge_geom_job_t;
+
+/* Everything a job works in, the caller's (about 600 KB: keep one per
+ * thread, made once) */
+typedef struct edge_geom_scratch
+{
+   edge_geom_cell_t tables[5 * 4 * EDGE_GEOM_MAX_VERTEXES];
+   edge_geom_cell_t screen[4 * EDGE_GEOM_MAX_VERTEXES];
+   float matrices[12 * EDGE_GEOM_MAX_MATRICES];
+   uint16_t indexes[EDGE_GEOM_MAX_INDEXES];
+   uint32_t hole[EDGE_GEOM_MAX_HOLE];
+} edge_geom_scratch_t;
+
+/* The whole job (Dark Souls' main, 0x5410) for the host: the vertexes
+ * unpacked and skinned, the triangles decompressed, culled and moved to
+ * the batch's place, the indexes put in the output space and the draw
+ * commands into the hole in the command buffer - or, when no triangle is
+ * left or there is no space, the hole filled with a command that does
+ * nothing. Inputs: 0 the indexes, 2 the matrices, 3 the vertexes, 6 the
+ * view (0x80 bytes), 7 the configuration.
+ *
+ * What it writes, through @m: the indexes (only as many as there are;
+ * the job also writes up to seven more of its own leftovers to round to
+ * 16 bytes), the output buffers' lines as edge_geom_allocate, and the
+ * hole - every word of it but the arguments of the do-nothing command at
+ * its end, which the job fills with whatever its local storage held and
+ * the graphics chip skips.
+ *
+ * 1 when done; 0 when the job is one this does not take (more than the
+ * limits above, a stage not done here, the job's own stops), with
+ * nothing written. */
+int edge_geom_run(const edge_geom_job_t *job, const edge_geom_memory_t *m, edge_geom_scratch_t *scratch);
 
 #endif

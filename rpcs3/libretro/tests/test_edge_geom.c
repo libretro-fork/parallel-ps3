@@ -286,13 +286,15 @@ static void put_bits(uint8_t *p, size_t *at, unsigned value, unsigned width)
  * triangle three new values, the rest any of the four commands, values in
  * sequence or given as deltas of @width bits, any bias - decompressed by
  * the job (in place, over its input) and by the host */
-static void indexes(unsigned triangles, unsigned width, unsigned flavour)
+/* A compressed triangle list of the test's making into @stream: the first
+ * triangle three new values, the rest any of the four commands, values in
+ * sequence or given as deltas of @width bits, a bias of up to @bias_mask.
+ * Returns its size */
+static size_t index_stream(uint8_t *stream, unsigned triangles, unsigned width, unsigned bias_mask)
 {
-   static uint8_t stream[0x2000], choices[0x400], commands[0x400], deltas[0x1000];
-   static uint16_t out[0x1000];
-   size_t choice_at = 0, command_at = 0, delta_at = 0, total;
-   unsigned given = 0, tokens = 0, t, k, i, bias, choice_bytes;
-   uint32_t at;
+   static uint8_t choices[0x400], commands[0x400], deltas[0x1000];
+   size_t choice_at = 0, command_at = 0, delta_at = 0;
+   unsigned given = 0, tokens = 0, t, k, bias, choice_bytes;
 
    memset(choices, 0, sizeof(choices));
    memset(commands, 0, sizeof(commands));
@@ -315,9 +317,9 @@ static void indexes(unsigned triangles, unsigned width, unsigned flavour)
       }
    }
 
-   bias = ((unsigned)next_byte() << 8 | next_byte()) & (next_byte() & 1 ? 0xffff : 0xff);
+   bias = ((unsigned)next_byte() << 8 | next_byte()) & bias_mask;
    choice_bytes = (tokens + 7) / 8;
-   memset(stream, 0, sizeof(stream));
+   memset(stream, 0, 0x2000);
    stream[0] = (uint8_t)(given >> 8);
    stream[1] = (uint8_t)given;
    stream[2] = (uint8_t)(bias >> 8);
@@ -328,7 +330,16 @@ static void indexes(unsigned triangles, unsigned width, unsigned flavour)
    memcpy(stream + 8, choices, choice_bytes);
    memcpy(stream + 8 + choice_bytes, commands, (triangles + 3) / 4);
    memcpy(stream + 8 + choice_bytes + (triangles + 3) / 4, deltas, (delta_at + 7) / 8);
-   total = 8 + choice_bytes + (triangles + 3) / 4 + (delta_at + 7) / 8;
+   return 8 + choice_bytes + (triangles + 3) / 4 + (delta_at + 7) / 8;
+}
+
+static void indexes(unsigned triangles, unsigned width, unsigned flavour)
+{
+   static uint8_t stream[0x2000];
+   static uint16_t out[0x1000];
+   const size_t total = index_stream(stream, triangles, width, next_byte() & 1 ? 0xffff : 0xff);
+   unsigned i;
+   uint32_t at;
 
    /* The host, from its own copy: the job decompresses over its input */
    TEST_CHECK(edge_geom_decompress_indexes(stream, total + 2, triangles * 3, out));
@@ -666,11 +677,14 @@ static int mfc_wrch(spu_ref_t *spu, unsigned ch, uint32_t value)
       case 19: s_size = value; return 1;
       case 20: case 22: case 23: return 1;
       case 21:
-         if (s_ea >= MEM_SIZE - 128 || s_size > 128)
+         if (s_ea >= MEM_SIZE - 0x4000 || s_size > 0x4000)
             return 0;
          switch (value)
          {
-            case 0x40: /* GET */
+            case 0x20: case 0x22: /* PUT, PUTF */
+               memcpy(s_mem + s_ea, spu->ls + (s_lsa & 0x3ffff), s_size);
+               return 1;
+            case 0x40: case 0x42: /* GET, GETF */
                if (s_ea == s_label_at)
                   set_mem32(s_mem + s_ea, label_after(s_decrementer_reads / s_build->wait_reads));
                memcpy(spu->ls + (s_lsa & 0x3ffff), s_mem + s_ea, s_size);
@@ -751,30 +765,40 @@ static void host_wait(void *user, uint32_t ea, uint32_t last)
    s_host_waits++;
 }
 
+static uint32_t s_put_at[2], s_put_size[2];
+static unsigned s_puts;
+
+static void host_put(void *user, uint32_t ea, const void *data, uint32_t size)
+{
+   (void)user;
+   memcpy(s_host_mem + ea, data, size);
+   if (s_puts < 2)
+   {
+      s_put_at[s_puts]   = ea;
+      s_put_size[s_puts] = size;
+   }
+   s_puts++;
+}
+
 static uint32_t some_word(void)
 {
    return ((uint32_t)next_byte() << 24) | ((uint32_t)next_byte() << 16) | ((uint32_t)next_byte() << 8) | next_byte();
 }
 
-/* One output allocation: the shared buffer and six SPUs' rings of the
+/* Memory for an allocation: the shared buffer and six SPUs' rings of the
  * test's making (some SPUs with no ring, rings near full and wrapping,
  * consumers last seen and as they move), or space given directly */
-static void allocate(void)
+static void allocate_setup(unsigned spu)
 {
-   static const edge_geom_memory_t host = { NULL, host_get_line, host_put_line_reserved, host_put_line, host_get_word, host_wait };
-   const unsigned spu = next_byte() % 6;
-   const uint32_t bytes = (1 + next_byte() % 40) * (next_byte() & 1 ? 128u : 100u);
    const uint32_t shared_at = 0x40000 + (next_byte() % 64) * 128u;
    const uint32_t shared_size = (next_byte() % 64) * 128u;
-   uint8_t record[32];
    unsigned i, k;
-   int got;
 
    memset(s_mem, 0, MEM_SIZE);
    s_control = next_byte() % 8 ? CONTROL_AT : 0x30000u | 2u | (next_byte() & 1u);
 
    set_mem32(s_mem + CONTROL_AT + 0,  shared_at);
-   set_mem32(s_mem + CONTROL_AT + 4,  0xc0000000u + shared_at);
+   set_mem32(s_mem + CONTROL_AT + 4,  0xc0000000u + shared_at + (next_byte() % 8) * 16u);
    set_mem32(s_mem + CONTROL_AT + 8,  shared_at + shared_size);
    set_mem32(s_mem + CONTROL_AT + 12, shared_at + (shared_size ? (next_byte() % (shared_size / 128 + 1)) * 128u : 0));
    set_mem32(s_mem + CONTROL_AT + 16, next_byte() & 1);
@@ -785,7 +809,7 @@ static void allocate(void)
       const uint32_t begin = 0x80000 + k * 0x10000u;
       const uint32_t size  = next_byte() % 4 ? (1 + next_byte() % 100) * 128u : 0;
       set_mem32(slot + 0,  begin);
-      set_mem32(slot + 4,  0xd0000000u + begin);
+      set_mem32(slot + 4,  0xd0000000u + begin + (next_byte() % 8) * 16u);
       set_mem32(slot + 8,  begin + size);
       set_mem32(slot + 12, begin + (size ? (next_byte() % (size / 128)) * 128u : 0));
       set_mem32(slot + 16, 1);
@@ -808,6 +832,22 @@ static void allocate(void)
          s_labels[0] = s_labels[7];
    }
    s_interfere_at = next_byte() % 4;
+
+}
+
+/* One output allocation: the shared buffer and six SPUs' rings of the
+ * test's making (some SPUs with no ring, rings near full and wrapping,
+ * consumers last seen and as they move), or space given directly */
+static void allocate(void)
+{
+   static const edge_geom_memory_t host = { NULL, host_get_line, host_put_line_reserved, host_put_line, host_get_word, host_wait, host_put };
+   const unsigned spu = next_byte() % 6;
+   const uint32_t bytes = (1 + next_byte() % 40) * (next_byte() & 1 ? 128u : 100u);
+   uint8_t record[32];
+   unsigned i;
+   int got;
+
+   allocate_setup(spu);
    memcpy(s_host_mem, s_mem, MEM_SIZE);
 
    for (i = 0; i < 32; i++)
@@ -833,6 +873,238 @@ static void allocate(void)
    TEST_CHECK(!memcmp(record, s_spu->ls + RECORD_AT, 32));
    TEST_CHECK(!memcmp(s_host_mem, s_mem, MEM_SIZE));
    TEST_CHECK(s_host_waits == s_decrementer_reads / s_build->wait_reads);
+}
+
+/* Whole jobs: main on the reference SPU with the MFC model, the
+ * inputs where the job manager puts them; edge_geom_run on a copy of the
+ * inputs and of memory. Every byte of memory must come out the same but
+ * the indexes' padding and the arguments of the hole's last command */
+#define JOB_CTX_AT  0x02f00
+#define JOB_DESC_AT 0x02e00
+#define IO_AT       0x20000
+#define SCRATCH_AT  0x30000
+#define HOLE_AREA   0xf0000
+
+static edge_geom_scratch_t s_scratch;
+
+static void put_f(uint8_t *p, float f)
+{
+   uint32_t u;
+   memcpy(&u, &f, 4);
+   set_mem32(p, u);
+}
+
+static void whole_job(void)
+{
+   static const edge_geom_memory_t host = { NULL, host_get_line, host_put_line_reserved, host_put_line, host_get_word, host_wait, host_put };
+   static uint8_t copy[8][0x2000];
+   static uint16_t decoded[0x1000];
+   const unsigned skin = next_byte() % 7;
+   const unsigned format = skin ? next_byte() % 2 : 0;
+   const unsigned index_flavour = next_byte() % 3 == 0 ? 0 : 2 + (next_byte() & 1);
+   const unsigned tables = skin == 0 ? 1 : skin <= 3 ? 3 : 2;
+   const unsigned matrices = 1 + next_byte() % 12;
+   const unsigned hole_quads = next_byte() % 3 ? 4 + next_byte() % 12 : next_byte() % 4;
+   const unsigned spu = next_byte() % 6;
+   unsigned triangles = 1 + next_byte() % 120, num_vertexes = 0, i, k, stride;
+   uint32_t size[8], at, hole, total_in;
+   uint8_t *in[8], *config;
+   edge_geom_job_t job;
+   int got;
+
+   memset(size, 0, sizeof(size));
+
+   /* Indexes first: they say how many vertexes there are */
+   memset(copy[0], 0, sizeof(copy[0]));
+   if (index_flavour)
+   {
+      do
+      {
+         size[0] = (uint32_t)index_stream(copy[0], triangles, next_byte() % 4, 0) + 2;
+         TEST_CHECK(edge_geom_decompress_indexes(copy[0], size[0], triangles * 3, decoded));
+         for (num_vertexes = 0, i = 0; i < triangles * 3; i++)
+            num_vertexes = decoded[i] + 1u > num_vertexes ? decoded[i] + 1u : num_vertexes;
+      } while (num_vertexes > 280 && (triangles = 1 + triangles / 2) != 0);
+   }
+   else
+   {
+      num_vertexes = 3 + next_byte() % 200;
+      for (i = 0; i < triangles * 3; i++)
+      {
+         const unsigned v = (((unsigned)next_byte() << 8) | next_byte()) % num_vertexes;
+         copy[0][i * 2] = (uint8_t)(v >> 8);
+         copy[0][i * 2 + 1] = (uint8_t)v;
+      }
+      size[0] = triangles * 6;
+   }
+
+   /* Matrices: near the identity, so the model stays in view */
+   size[2] = matrices * (format ? 64u : 48u);
+   for (k = 0; k < matrices; k++)
+   {
+      for (i = 0; i < (format ? 16u : 12u); i++)
+         put_f(copy[2] + k * (format ? 64 : 48) + i * 4, (i % 5 ? 0.0f : 1.0f) + some_float(-0.1f, 0.1f) + (i == 3 ? some_float(-0.3f, 0.3f) : 0.0f));
+   }
+
+   /* Vertexes: on a screen-sized spread in front of the eye, a few behind */
+   stride = skin == 0 ? 12 : skin <= 3 ? 24 : 16;
+   size[3] = ((num_vertexes + 3) & ~3u) * stride;
+   for (i = 0; i < (num_vertexes + 3) / 4 * 4; i++)
+   {
+      uint8_t *v = copy[3] + i * stride;
+      const float z = some_float(0.3f, 3.0f);
+      put_f(v + 0, some_float(-1.2f, 1.2f) * z);
+      put_f(v + 4, some_float(-1.2f, 1.2f) * z);
+      put_f(v + 8, next_byte() % 24 ? z : -z);
+      if (skin)
+      {
+         for (k = 0; k < 4; k++)
+            v[12 + k] = (uint8_t)(next_byte() % matrices);
+      }
+      if (skin && skin <= 3)
+      {
+         for (k = 0; k < 4; k++)
+         {
+            const unsigned weight = k ? next_byte() * 16u : 0x7fffu - next_byte() * 32u;
+            v[16 + k * 2]     = (uint8_t)(weight >> 8);
+            v[16 + k * 2 + 1] = (uint8_t)weight;
+         }
+      }
+   }
+
+   /* The view (to the context's +0xD0): scissor, depth range, w = z,
+    * viewport, how the screen is sampled */
+   size[6] = 0x80;
+   memset(copy[6], 0, 0x80);
+   copy[6][4] = 0x05;
+   copy[6][6] = 0x02;
+   copy[6][7] = 0xd0;
+   put_f(copy[6] + 0x08, 0.0f);
+   put_f(copy[6] + 0x0c, 1.0f);
+   for (k = 0; k < 16; k++)
+      put_f(copy[6] + 0x10 + k * 4, k == 0 || k == 5 || k == 10 || k == 14 ? 1.0f : 0.0f);
+   put_f(copy[6] + 0x50, 640.0f);
+   put_f(copy[6] + 0x54, -360.0f);
+   put_f(copy[6] + 0x58, 0.5f);
+   put_f(copy[6] + 0x60, 640.0f);
+   put_f(copy[6] + 0x64, 360.0f);
+   put_f(copy[6] + 0x68, 0.5f);
+   copy[6][0x70] = (uint8_t)(next_byte() % 7);
+
+   /* The configuration */
+   size[7] = 16;
+   config = copy[7];
+   memset(config, 0, 16);
+   config[0] = (uint8_t)(0x80 | tables);
+   config[1] = (uint8_t)hole_quads;
+   config[6] = (uint8_t)((index_flavour << 4) | skin);
+   config[7] = (uint8_t)format;
+   config[8] = (uint8_t)(num_vertexes >> 8);
+   config[9] = (uint8_t)num_vertexes;
+   config[10] = (uint8_t)((triangles * 3) >> 8);
+   config[11] = (uint8_t)(triangles * 3);
+
+   /* Memory and the output buffers: as for the allocation test */
+   allocate_setup(spu);
+   hole = HOLE_AREA + (next_byte() % 16) * 16;
+   for (i = 0; i < 0x2000; i++)
+      s_mem[HOLE_AREA + i] = next_byte();
+   memcpy(s_host_mem, s_mem, MEM_SIZE);
+
+   /* The job's: inputs one after another from the I/O buffer */
+   memset(s_spu->ls + IO_AT, 0, 0x10000);
+   memset(s_spu->ls + JOB_DESC_AT, 0, 0x100);
+   memset(s_spu->ls + JOB_CTX_AT, 0, 0x100);
+   at = IO_AT;
+   for (i = 0; i < 8; i++)
+   {
+      in[i] = s_spu->ls + at;
+      memcpy(in[i], copy[i], size[i]);
+      spu_ref_set_ls32(s_spu, JOB_DESC_AT + 0x30 + i * 8, size[i]);
+      spu_ref_set_ls32(s_spu, JOB_DESC_AT + 0x34 + i * 8, 0x80000000u + i * 0x10000u);
+      at += (size[i] + 15) & ~15u;
+   }
+   total_in = at - IO_AT;
+   s_spu->ls[JOB_DESC_AT + 0x0b] = 64;
+   spu_ref_set_ls32(s_spu, JOB_DESC_AT + 0x14, total_in);
+   s_spu->ls[JOB_DESC_AT + 0x1e] = 0x08;   /* 0x800 quadwords of scratch */
+   spu_ref_set_ls32(s_spu, JOB_DESC_AT + 0x70, s_control);
+   spu_ref_set_ls32(s_spu, JOB_DESC_AT + 0x74, hole);
+   spu_ref_set_ls32(s_spu, JOB_DESC_AT + 0x78, next_byte() % 4);
+   spu_ref_set_ls32(s_spu, JOB_DESC_AT + 0x7c, ((uint32_t)next_byte() << 24) | (next_byte() % 4 ? 0 : next_byte()));
+   for (k = 0; k < 12; k++)
+      put_f(s_spu->ls + JOB_DESC_AT + 0x80 + k * 4, k % 5 ? 0.0f : 1.0f);
+   spu_ref_set_ls32(s_spu, JOB_CTX_AT + 0x00, IO_AT);
+   spu_ref_set_ls32(s_spu, JOB_CTX_AT + 0x20, SCRATCH_AT);
+   spu_ref_set_ls32(s_spu, JOB_CTX_AT + 0x24, 5);
+   s_spu->ls[0x1c8] = 0; s_spu->ls[0x1c9] = 0; s_spu->ls[0x1ca] = 0; s_spu->ls[0x1cb] = (uint8_t)spu;
+
+   /* The host's: the same inputs, its own copy */
+   memset(&job, 0, sizeof(job));
+   for (i = 0; i < 8; i++)
+   {
+      job.input[i]      = size[i] ? copy[i] : NULL;
+      job.input_size[i] = size[i];
+   }
+   job.control = s_control;
+   job.hole    = hole;
+   job.cull    = spu_ref_ls32(s_spu, JOB_DESC_AT + 0x78);
+   job.offset  = spu_ref_ls32(s_spu, JOB_DESC_AT + 0x7c);
+   job.model   = s_spu->ls + JOB_DESC_AT + 0x80;
+   job.spu     = spu;
+
+   /* The job with the game patch "Geometry Jobs Cull Back Faces": the host
+    * culls as a PS3 does (see the triangle culling test) */
+   {
+      static const uint8_t fixed_word[4] = { 0x41, 0x1f, 0xc0, 0x46 };
+      memcpy(s_spu->ls + JOB_AT + s_build->cull_join_constant, fixed_word, 4);
+   }
+   s_decrementer_reads = s_putllc = 0;
+   s_reservation = 0;
+   s_spu->rdch = mfc_rdch;
+   s_spu->wrch = mfc_wrch;
+   s_spu->pc = JOB_AT + s_build->entry_main;
+   s_spu->gpr[0].w[0] = RETURN_AT;
+   s_spu->gpr[1].w[0] = 0x3f000;
+   s_spu->gpr[3].w[0] = JOB_CTX_AT;
+   s_spu->gpr[4].w[0] = JOB_DESC_AT;
+   TEST_CHECK(spu_ref_run(s_spu, RETURN_AT, 100000000) == SPU_REF_RETURNED);
+   s_spu->rdch = no_rdch;
+   s_spu->wrch = no_wrch;
+   memcpy(s_spu->ls + JOB_AT + s_build->cull_join_constant, s_job + s_build->cull_join_constant, 4);
+
+   s_host_waits = s_host_putllc = s_host_reads = 0;
+   s_reservation = 0;
+   s_puts = 0;
+   got = edge_geom_run(&job, &host, &s_scratch);
+   TEST_CHECK(got);
+   if (!got)
+      return;
+
+   /* What is left unspecified: the indexes' padding to 16 bytes and the
+    * arguments of the hole's last command */
+   if (s_puts == 2)
+   {
+      const uint32_t end = s_put_at[0] + s_put_size[0];
+      memcpy(s_host_mem + end, s_mem + end, ((s_put_size[0] + 15) & ~15u) - s_put_size[0]);
+   }
+   if (s_puts)
+   {
+      const uint32_t end = s_put_at[s_puts - 1] + s_put_size[s_puts - 1];
+      const uint32_t hole_end = hole + (hole_quads ? hole_quads * 16 : 4);
+      TEST_CHECK(end <= hole_end);
+      if (end < hole_end)
+         memcpy(s_host_mem + end, s_mem + end, hole_end - end);
+   }
+   TEST_CHECK(s_puts == 1 || s_puts == 2);
+   TEST_CHECK(!memcmp(s_host_mem, s_mem, MEM_SIZE));
+   if (memcmp(s_host_mem, s_mem, MEM_SIZE))
+   {
+      for (i = 0; i < MEM_SIZE && s_host_mem[i] == s_mem[i]; i++)
+         ;
+      printf("  first difference at %x (hole %x, %u quads; puts %u; skin %u index flavour %u cull %u)\n",
+            i, hole, hole_quads, s_puts, skin, index_flavour, job.cull);
+   }
 }
 
 int main(void)
@@ -953,6 +1225,10 @@ int main(void)
    /* The output allocation */
    for (c = 0; c < 1500; c++)
       allocate();
+
+   /* Whole jobs */
+   for (c = 0; c < 400; c++)
+      whole_job();
 
    free(s_spu);
    free(file);
