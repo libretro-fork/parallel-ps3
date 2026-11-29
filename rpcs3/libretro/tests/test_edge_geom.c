@@ -601,6 +601,240 @@ static void offset_indexes(unsigned count)
    TEST_CHECK(s_spu->gpr[3].w[0] == edge_geom_index_output_size(count));
 }
 
+/* A model of the SPU's MFC and of PS3 memory, for the output allocation:
+ * GET, GETLLAR, PUTLLC and PUTLLUC on one megabyte of memory; the
+ * decrementer counted. Another SPU is made to take space from the shared
+ * buffer just before one of the job's PUTLLC (or the host's), so a
+ * reservation is lost; the graphics chip's consumer moves on each time
+ * the job has paused */
+#define MEM_SIZE   0x100000
+#define CONTROL_AT 0x10000
+#define LABELS_AT  0x20000
+#define RECORD_AT  0x3800
+
+static uint8_t s_mem[MEM_SIZE], s_host_mem[MEM_SIZE];
+static uint32_t s_lsa, s_ea, s_size, s_atomic, s_reserved_at, s_control, s_label_at;
+static uint8_t s_reserved[128];
+static int s_reservation;
+static unsigned s_decrementer_reads, s_putllc, s_interfere_at, s_host_waits, s_host_putllc, s_host_reads;
+static uint32_t s_labels[8];
+
+static uint32_t mem32(const uint8_t *p)
+{
+   return ((uint32_t)p[0] << 24) | ((uint32_t)p[1] << 16) | ((uint32_t)p[2] << 8) | p[3];
+}
+
+static void set_mem32(uint8_t *p, uint32_t v)
+{
+   p[0] = (uint8_t)(v >> 24);
+   p[1] = (uint8_t)(v >> 16);
+   p[2] = (uint8_t)(v >> 8);
+   p[3] = (uint8_t)v;
+}
+
+static uint32_t label_after(unsigned waits)
+{
+   return s_labels[waits < 7 ? waits : 7];
+}
+
+static void other_spu_takes(uint8_t *mem)
+{
+   set_mem32(mem + s_control + 12, mem32(mem + s_control + 12) + 128);
+}
+
+static int mfc_rdch(spu_ref_t *spu, unsigned ch, uint32_t *value)
+{
+   (void)spu;
+   switch (ch)
+   {
+      case 8:  s_decrementer_reads++; *value = 0x7fffffffu - s_decrementer_reads; return 1;
+      case 13: *value = 1; return 1;          /* interrupts were on */
+      case 24: *value = 0xffffffffu; return 1;
+      case 27: *value = s_atomic; return 1;
+   }
+   return 0;
+}
+
+static int mfc_wrch(spu_ref_t *spu, unsigned ch, uint32_t value)
+{
+   const uint32_t line = s_ea & ~127u;
+   switch (ch)
+   {
+      case 16: s_lsa = value; return 1;
+      case 17: return 1;
+      case 18: s_ea = value; return 1;
+      case 19: s_size = value; return 1;
+      case 20: case 22: case 23: return 1;
+      case 21:
+         if (s_ea >= MEM_SIZE - 128 || s_size > 128)
+            return 0;
+         switch (value)
+         {
+            case 0x40: /* GET */
+               if (s_ea == s_label_at)
+                  set_mem32(s_mem + s_ea, label_after(s_decrementer_reads / s_build->wait_reads));
+               memcpy(spu->ls + (s_lsa & 0x3ffff), s_mem + s_ea, s_size);
+               return 1;
+            case 0xd0: /* GETLLAR */
+               memcpy(spu->ls + (s_lsa & 0x3ff80), s_mem + line, 128);
+               memcpy(s_reserved, s_mem + line, 128);
+               s_reserved_at = line;
+               s_reservation = 1;
+               s_atomic = 4;
+               return 1;
+            case 0xb4: /* PUTLLC */
+               if (s_putllc++ == s_interfere_at)
+                  other_spu_takes(s_mem);
+               s_atomic = 1;
+               if (s_reservation && s_reserved_at == line && !memcmp(s_reserved, s_mem + line, 128))
+               {
+                  memcpy(s_mem + line, spu->ls + (s_lsa & 0x3ff80), 128);
+                  s_atomic = 0;
+               }
+               s_reservation = 0;
+               return 1;
+            case 0xb0: /* PUTLLUC */
+               memcpy(s_mem + line, spu->ls + (s_lsa & 0x3ff80), 128);
+               s_reservation = 0;
+               s_atomic = 2;
+               return 1;
+         }
+         return 0;
+   }
+   return 0;
+}
+
+static void host_get_line(void *user, uint32_t ea, uint8_t *line)
+{
+   (void)user;
+   memcpy(line, s_host_mem + ea, 128);
+   memcpy(s_reserved, s_host_mem + ea, 128);
+   s_reserved_at = ea;
+   s_reservation = 1;
+}
+
+static int host_put_line_reserved(void *user, uint32_t ea, const uint8_t *line)
+{
+   int stored = 0;
+   (void)user;
+   if (s_host_putllc++ == s_interfere_at)
+      other_spu_takes(s_host_mem);
+   if (s_reservation && s_reserved_at == ea && !memcmp(s_reserved, s_host_mem + ea, 128))
+   {
+      memcpy(s_host_mem + ea, line, 128);
+      stored = 1;
+   }
+   s_reservation = 0;
+   return stored;
+}
+
+static void host_put_line(void *user, uint32_t ea, const uint8_t *line)
+{
+   (void)user;
+   memcpy(s_host_mem + ea, line, 128);
+   s_reservation = 0;
+}
+
+static uint32_t host_get_word(void *user, uint32_t ea)
+{
+   (void)user;
+   /* (A host that reads without pausing gets room after a while, so a
+    * wrong host fails the test rather than going round for ever) */
+   if (ea == s_label_at)
+      set_mem32(s_host_mem + ea, label_after(++s_host_reads > 64 ? 7 : s_host_waits));
+   return mem32(s_host_mem + ea);
+}
+
+static void host_wait(void *user, uint32_t ea, uint32_t last)
+{
+   (void)user; (void)ea; (void)last;
+   s_host_waits++;
+}
+
+static uint32_t some_word(void)
+{
+   return ((uint32_t)next_byte() << 24) | ((uint32_t)next_byte() << 16) | ((uint32_t)next_byte() << 8) | next_byte();
+}
+
+/* One output allocation: the shared buffer and six SPUs' rings of the
+ * test's making (some SPUs with no ring, rings near full and wrapping,
+ * consumers last seen and as they move), or space given directly */
+static void allocate(void)
+{
+   static const edge_geom_memory_t host = { NULL, host_get_line, host_put_line_reserved, host_put_line, host_get_word, host_wait };
+   const unsigned spu = next_byte() % 6;
+   const uint32_t bytes = (1 + next_byte() % 40) * (next_byte() & 1 ? 128u : 100u);
+   const uint32_t shared_at = 0x40000 + (next_byte() % 64) * 128u;
+   const uint32_t shared_size = (next_byte() % 64) * 128u;
+   uint8_t record[32];
+   unsigned i, k;
+   int got;
+
+   memset(s_mem, 0, MEM_SIZE);
+   s_control = next_byte() % 8 ? CONTROL_AT : 0x30000u | 2u | (next_byte() & 1u);
+
+   set_mem32(s_mem + CONTROL_AT + 0,  shared_at);
+   set_mem32(s_mem + CONTROL_AT + 4,  0xc0000000u + shared_at);
+   set_mem32(s_mem + CONTROL_AT + 8,  shared_at + shared_size);
+   set_mem32(s_mem + CONTROL_AT + 12, shared_at + (shared_size ? (next_byte() % (shared_size / 128 + 1)) * 128u : 0));
+   set_mem32(s_mem + CONTROL_AT + 16, next_byte() & 1);
+   set_mem32(s_mem + CONTROL_AT + 20, (next_byte() % 4) * 128u);
+   for (k = 0; k < 6; k++)
+   {
+      uint8_t *slot = s_mem + CONTROL_AT + 128 + k * 128;
+      const uint32_t begin = 0x80000 + k * 0x10000u;
+      const uint32_t size  = next_byte() % 4 ? (1 + next_byte() % 100) * 128u : 0;
+      set_mem32(slot + 0,  begin);
+      set_mem32(slot + 4,  0xd0000000u + begin);
+      set_mem32(slot + 8,  begin + size);
+      set_mem32(slot + 12, begin + (size ? (next_byte() % (size / 128)) * 128u : 0));
+      set_mem32(slot + 16, 1);
+      set_mem32(slot + 20, LABELS_AT + k * 16);
+      set_mem32(slot + 24, next_byte() % 3 ? begin + (next_byte() % (size / 128 + 1)) * 128u : 0);
+      for (i = 28; i < 128; i++)
+         slot[i] = next_byte();
+   }
+
+   /* Where the consumer is after each pause; in the end where the
+    * producer is, which always leaves room */
+   {
+      const uint8_t *slot = s_mem + CONTROL_AT + 128 + spu * 128;
+      const uint32_t begin = mem32(slot), end = mem32(slot + 8);
+      s_label_at = LABELS_AT + spu * 16;
+      for (i = 0; i < 7; i++)
+         s_labels[i] = end > begin ? begin + (next_byte() % ((end - begin) / 128 + 1)) * 128u : 0;
+      s_labels[7] = mem32(slot + 12);
+      if (next_byte() % 3 == 0)
+         s_labels[0] = s_labels[7];
+   }
+   s_interfere_at = next_byte() % 4;
+   memcpy(s_host_mem, s_mem, MEM_SIZE);
+
+   for (i = 0; i < 32; i++)
+      s_spu->ls[RECORD_AT + i] = record[i] = (uint8_t)(0xa0 + i);
+   memset(s_spu->ls + CTX_AT, 0, 0x200);
+   s_spu->ls[CTX_AT + 0x157] = 5;   /* the tag the job reads the consumer with */
+   s_decrementer_reads = s_putllc = 0;
+   s_reservation = 0;
+   s_spu->rdch = mfc_rdch;
+   s_spu->wrch = mfc_wrch;
+   s_spu->gpr[5].w[0] = bytes;
+   s_spu->gpr[6].w[0] = RECORD_AT;
+   s_spu->gpr[7].w[0] = spu;
+   TEST_CHECK(call_stage(s_build->entry_allocate, s_control));
+   s_spu->rdch = no_rdch;
+   s_spu->wrch = no_wrch;
+
+   s_host_waits = s_host_putllc = s_host_reads = 0;
+   s_reservation = 0;
+   got = edge_geom_allocate(&host, s_control, bytes, spu, record);
+
+   TEST_CHECK((uint32_t)got == s_spu->gpr[3].w[0]);
+   TEST_CHECK(!memcmp(record, s_spu->ls + RECORD_AT, 32));
+   TEST_CHECK(!memcmp(s_host_mem, s_mem, MEM_SIZE));
+   TEST_CHECK(s_host_waits == s_decrementer_reads / s_build->wait_reads);
+}
+
 int main(void)
 {
    const char *path = getenv("EDGE_GEOM_EBOOT");
@@ -715,6 +949,10 @@ int main(void)
       offset_indexes(c);
    for (c = 0; c < 20; c++)
       offset_indexes(3 * (1 + next_byte() % 0xff) * 3);
+
+   /* The output allocation */
+   for (c = 0; c < 1500; c++)
+      allocate();
 
    free(s_spu);
    free(file);

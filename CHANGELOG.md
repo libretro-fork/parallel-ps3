@@ -4,6 +4,10 @@ What changed in the libretro core of this fork, newest first. Changes that come 
 
 ## Unreleased
 
+- **The native EDGE geometry job: output allocation.** Not in the core's build yet.
+  - **What it is** (`edge_geom_allocate`): how a batch gets space for its output - from its SPU's own ring, which the graphics chip frees as it reads, or from a buffer all SPUs share - as Dark Souls' build of the job does it, reaching the PS3's memory through callbacks the core will give (read a line and reserve it, write it if still reserved, write it, read a word, pause). When neither has room the job pauses and reads the graphics chip's position again; the callback for that pause is where the core can wait for the position to change instead of spinning.
+  - **Tests:** `test_edge_geom` runs 1500 allocations against the game's routine on the reference SPU, which now has a small model of the SPU's DMA unit and of PS3 memory: rings near full and wrapping round, SPUs with no ring, the graphics chip's position moving between pauses, and another SPU taking space just as the job writes so its reservation is lost. The memory, the record and the number of pauses must come out the same. Mutants fail it (14 of them: each rule of room, the wrap mark, the cached position, the order of the tries, the retry on a lost reservation, and more).
+
 - **Dark Souls, "Geometry Jobs Cull Back Faces": tried once.** At Blighttown with the patch on, nothing was seen missing from the picture (80.9 frames a second there; the earlier figures were taken at other spots, so whether it is faster is not known). The patch's notes say so now.
 
 - **The native EDGE geometry job: the index offset and the indexes' output size.** Not in the core's build yet.

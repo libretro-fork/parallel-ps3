@@ -49,7 +49,9 @@ typedef struct edge_geom_build
    uint32_t entry_cull;           /* triangle culling (context, mode, 0) */
    uint32_t cull_join_constant;   /* the instruction "Geometry Jobs Cull Back Faces" replaces */
    uint32_t entry_offset_indexes; /* (context, offset, count) */
-   uint32_t entry_index_size;     /* (context, count) */      /* (the context, the index input) */
+   uint32_t entry_index_size;     /* (context, count) */
+   uint32_t entry_allocate;       /* (context, control, bytes, record, SPU) */
+   unsigned wait_reads;           /* decrementer reads in the allocation's pause */      /* (the context, the index input) */
 } edge_geom_build_t;
 
 extern const edge_geom_build_t edge_geom_build_dark_souls;
@@ -203,5 +205,50 @@ void edge_geom_offset_indexes(uint16_t *indexes, unsigned count, unsigned offset
 /* The bytes the indexes take in the output (job 0x7FF8): the count
  * rounded up to eight, two bytes each, rounded up to 128. */
 unsigned edge_geom_index_output_size(unsigned count);
+
+/* Memory of the PS3 the output allocation works on, by effective
+ * address. The lines are 128 bytes on 128. */
+typedef struct edge_geom_memory
+{
+   void *user;
+   /* The line at @ea, reserved (GETLLAR) */
+   void (*get_line)(void *user, uint32_t ea, uint8_t *line);
+   /* Written only if the line has not changed since get_line (PUTLLC):
+    * 1 written, 0 not */
+   int (*put_line_reserved)(void *user, uint32_t ea, const uint8_t *line);
+   /* Written whatever (PUTLLUC) */
+   void (*put_line)(void *user, uint32_t ea, const uint8_t *line);
+   /* The big-endian word at @ea (a GET of 4 bytes) */
+   uint32_t (*get_word)(void *user, uint32_t ea);
+   /* The ring is full and the job pauses (2400 reads of its decrementer)
+    * before it reads the consumer's word at @ea again; @last is what it
+    * read */
+   void (*wait)(void *user, uint32_t ea, uint32_t last);
+} edge_geom_memory_t;
+
+/* Output space for a batch (job 0x1F28): @bytes (the batch's size, the
+ * job descriptor's word at +0x70 is @control) for the SPU numbered @spu.
+ * @record is the job's 32-byte result: +0 where the space is, +4 the same
+ * as the graphics chip addresses it, +8 its location (main or local
+ * memory), +12 its end, +16 the ring consumer's address (0 when not from
+ * the ring), byte +20 1 when the ring wrapped round, +21 0; bytes not
+ * listed are left as they were. 1 when there is space.
+ *
+ * @control with bit 1 set is the space itself (the job writes there with
+ * no ring): bit 0 its location. Otherwise it is the address of a line of
+ * the buffer all SPUs share - +0 its start, +4 the same for the graphics
+ * chip, +8 its end, +12 how far it is taken, +16 its location, +20 how
+ * much did not fit - and after it, a line for each SPU's ring: +0 start,
+ * +4 for the graphics chip, +8 end, +12 how far it is written (the
+ * producer), +16 location, +20 the address of the word the graphics chip
+ * moves on as it reads (the consumer), +24 the consumer as last read.
+ *
+ * As the job: an SPU whose ring starts where it ends takes only from the
+ * shared buffer. Otherwise the ring is tried first, with the consumer as
+ * last read and then as read again; then the shared buffer; and when
+ * neither has room, the ring again, waiting for the consumer to move. A
+ * batch bigger than half the ring never comes from the ring. */
+int edge_geom_allocate(const edge_geom_memory_t *m, uint32_t control, uint32_t bytes,
+      unsigned spu, uint8_t *record);
 
 #endif

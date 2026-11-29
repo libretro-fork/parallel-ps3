@@ -225,6 +225,38 @@ matrix (0x30 bytes when the configuration's matrix format, byte 7, is 0, else 0x
   works: 0x1350, 0x1650 with 1, and then main writes the RSX commands itself into the hole (index array
   address and type, the draw-index-array command, 256 indexes a command word, with a jump for long ones).
 
+### Output allocation (0x1F28, with 0x0428 for the ring)
+
+- Called with the context, the job descriptor's word at +0x70 (the control word), the output size, a 32-byte
+  record on main's stack, and the SPU's number. Returns 1 with space, 0 without.
+- Bytes 20 and 21 of the record are cleared first. Control with bit 1 set is the space itself: record +0 the
+  address (control & ~3), +4 0xFFFFFFFF, +8 control & 1, +12 address + size, +16 0.
+- Otherwise control is the address of the shared buffer's line (+0 start, +4 the same for the graphics chip,
+  +8 end, +12 taken to, +16 location, +20 bytes that did not fit), followed by one line per SPU for its ring
+  (+0 start, +4 for the graphics chip, +8 end, +12 producer, +16 location, +20 the consumer's address - an RSX
+  label - and +24 the consumer as last read, kept by the job). The size is rounded up to 128.
+- Interrupts off (bid) for the whole of it, back on if they were (machine status bit 0).
+- The SPU's ring line is read with GETLLAR. A ring that starts where it ends: the shared buffer only. Otherwise
+  0x0428 without waiting: no room if twice the size is more than the ring; then with the consumer as last
+  read (or read now, with a GET of 4 bytes, if that is 0), and if that leaves no room, read again; no room
+  either way: give up. Room means the consumer is not in (producer, producer + size] and, when that passes the
+  end (the ring wraps: start again at its start, record byte 20 = 1), the consumer is past start + size. Got:
+  the ring line is written back with PUTLLUC.
+- Ring failed: the shared buffer, GETLLAR / PUTLLC until it is written: room - taken to moves on, the record's
+  +8 is set to the location there and then, before the PUTLLC; no room - the "did not fit" count goes up by the
+  size and the start is 0. Record +0 start, +4 the graphics chip's address for it.
+- Neither: 0x0428 again, waiting: each time a fresh read leaves no room, 2400 reads of the decrementer and
+  read again. Then PUTLLUC of the ring line whatever came of it.
+- Got: record +12 start + size, +16 the consumer's address from the ring (0 from the shared buffer).
+- This is the same protocol as the White Knight Chronicles 2 project's notes have for that game's build of the
+  library, with these differences in Dark Souls' build: byte 21 cleared too, the direct case's +12, the
+  consumer kept at +24 of the ring line and tried before a fresh read, and 2400 decrementer reads to the pause
+  (25 there).
+- Done for the host (`edge_geom_allocate`, with the memory reached through callbacks) and compared, with a model
+  of the MFC and memory in the test: lost reservations, wrapping rings, waits.
+- **With 7 SPUs** the seventh SPU's ring line is all zero: start equals end, so it takes from the shared
+  buffer only. That is not where the 7-SPU hang was seen; to be looked at again with this in hand.
+
 ### The tests' reference SPU and floats
 
 The reference SPU does single-precision arithmetic as the core's compiled SPU code does at its usual setting

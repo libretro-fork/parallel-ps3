@@ -20,7 +20,9 @@ const edge_geom_build_t edge_geom_build_dark_souls =
    0x49c0,
    0x4c7c,
    0x5c08,
-   0x7ff8
+   0x7ff8,
+   0x1f28,
+   2400
 };
 
 static uint32_t be32(const uint8_t *p)
@@ -798,4 +800,152 @@ void edge_geom_offset_indexes(uint16_t *indexes, unsigned count, unsigned offset
 unsigned edge_geom_index_output_size(unsigned count)
 {
    return ((((count + 7) & ~7u) * 2) + 127) & ~127u;
+}
+
+static void put_be32(uint8_t *p, uint32_t v)
+{
+   p[0] = (uint8_t)(v >> 24);
+   p[1] = (uint8_t)(v >> 16);
+   p[2] = (uint8_t)(v >> 8);
+   p[3] = (uint8_t)v;
+}
+
+/* Space in this SPU's ring (job 0x0428). @slot is the ring's line, read
+ * and kept by the caller; it is changed here (the producer, the consumer
+ * last seen) and written back by the caller. 1 when the space was taken,
+ * with the record filled in. */
+static int ring_allocate(const edge_geom_memory_t *m, uint8_t *slot, uint32_t bytes, int blocking, uint8_t *record)
+{
+   const uint32_t begin    = be32(slot + 0);
+   const uint32_t end      = be32(slot + 8);
+   const uint32_t consumer = be32(slot + 20);
+   const uint32_t wrapped_end = begin + bytes;
+   uint32_t producer = be32(slot + 12);
+   uint32_t cursor   = be32(slot + 24);
+   int fresh = !cursor;
+
+   if (bytes + bytes > end - begin)
+      return 0;
+
+   for (;;)
+   {
+      uint32_t start, new_end;
+
+      if (fresh)
+      {
+         cursor = m->get_word(m->user, consumer);
+         put_be32(slot + 24, cursor);
+      }
+
+      new_end = producer + bytes;
+      if (!(cursor > producer && cursor <= new_end) && (new_end <= end || cursor > wrapped_end))
+      {
+         start = producer;
+         if (new_end > end)
+         {
+            start      = begin;
+            new_end    = wrapped_end;
+            record[20] = 1;
+         }
+         put_be32(slot + 12, new_end);
+         put_be32(record + 0, start);
+         put_be32(record + 4, be32(slot + 4) + (start - begin));
+         put_be32(record + 8, be32(slot + 16));
+         return 1;
+      }
+
+      /* The consumer last seen did not leave room: read it again. Read
+       * already: give up, or (@blocking) pause and read it again */
+      if (fresh)
+      {
+         if (!blocking)
+            return 0;
+         m->wait(m->user, consumer, cursor);
+      }
+      fresh = 1;
+   }
+}
+
+/* Space in the buffer all SPUs share (the line at @control). 1 when the
+ * line was written; @start is 0 when there was no room (the line's
+ * count of what did not fit then goes up by @bytes) */
+static void shared_allocate(const edge_geom_memory_t *m, uint32_t control, uint32_t bytes,
+      uint8_t *record, uint32_t *start)
+{
+   uint8_t line[128];
+
+   do
+   {
+      const uint32_t current = (m->get_line(m->user, control, line), be32(line + 12));
+      if (current + bytes > be32(line + 8))
+      {
+         *start = 0;
+         put_be32(line + 20, be32(line + 20) + bytes);
+      }
+      else
+      {
+         *start = current;
+         put_be32(line + 12, current + bytes);
+         /* Into the record before the line is known to be written, as in
+          * the job: a later try that does not fit leaves it there */
+         put_be32(record + 8, be32(line + 16));
+      }
+   } while (!m->put_line_reserved(m->user, control, line));
+
+   put_be32(record + 0, *start);
+   put_be32(record + 4, be32(line + 4) + (*start - be32(line + 0)));
+}
+
+int edge_geom_allocate(const edge_geom_memory_t *m, uint32_t control, uint32_t bytes,
+      unsigned spu, uint8_t *record)
+{
+   const uint32_t rounded = (bytes + 127) & ~127u;
+   const uint32_t slot_at = control + 128 + (spu << 7);
+   uint8_t slot[128];
+   uint32_t start;
+   int ring = 0;
+
+   record[20] = 0;
+   record[21] = 0;
+
+   if (control & 2)
+   {
+      put_be32(record + 0,  control & ~3u);
+      put_be32(record + 4,  0xffffffffu);
+      put_be32(record + 8,  control & 1);
+      put_be32(record + 12, (control & ~3u) + bytes);
+      put_be32(record + 16, 0);
+      return 1;
+   }
+
+   m->get_line(m->user, slot_at, slot);
+   if (be32(slot + 0) == be32(slot + 8))
+   {
+      /* No ring for this SPU: the shared buffer or nothing */
+      shared_allocate(m, control, rounded, record, &start);
+      if (!start)
+         return 0;
+   }
+   else if (ring_allocate(m, slot, rounded, 0, record))
+   {
+      m->put_line(m->user, slot_at, slot);
+      ring = 1;
+   }
+   else
+   {
+      shared_allocate(m, control, rounded, record, &start);
+      if (!start)
+      {
+         /* Neither had room: wait for the ring */
+         const int got = ring_allocate(m, slot, rounded, 1, record);
+         m->put_line(m->user, slot_at, slot);
+         if (!got)
+            return 0;
+         ring = 1;
+      }
+   }
+
+   put_be32(record + 16, ring ? be32(slot + 20) : 0);
+   put_be32(record + 12, be32(record + 0) + rounded);
+   return 1;
 }
