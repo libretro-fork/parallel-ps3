@@ -105,6 +105,34 @@ All four layouts are done for the host (`edge_geom_ds_vertex_input`) and compare
 byte (`test_edge_geom`): the four bytes go to the four words in order, the weights are one multiply-add each with
 the job's two constants (0x38000080, 0x37800080), the step is four vertexes without skinning and two with.
 
+### Skinning (0x8060): read so far
+
+Called as (ctx, the matrices, how many): main works the count out as the size of input 2 over the size of a
+matrix (0x30 bytes when the configuration's matrix format, byte 7, is 0, else 0x40).
+
+- It returns at once when the configuration's flags (byte 0) have 0x10, when there are no matrices or when the
+  skinning flavour is 0; flags without 0x80 is the library's "skinning without an extra uniform table" error.
+- The matrices are first rewritten in place into the form the rest uses, three quadwords a matrix, 48 bytes:
+  `(m00, m11, m22, tx)`, `(m01, m12, m20, ty)`, `(m02, m10, m21, tz)` for a matrix whose rows are
+  `(m00, m01, m02, tx)` and so on. Formats 0 and 1 are rows of four floats (three rows in 48 bytes, or four in 64
+  with the last unused), converted at 0x8B20; format 2 is converted at 0x8218 (not read); 3 and up are taken as
+  already in that form.
+- A vertex is then `out = p.zxyw * (q2.xyz, 0) + (p.yzxw * (q1.xyz, 0) + (p.xyzw * (q0.xyz, 1) + (q0.w, q1.w,
+  q2.w, 0)))`, three multiply-adds from the inside out, each one rounding.
+- Flavours 4 to 6 (one bone, 0x84B8): two vertexes at a time; the matrix is the one numbered by the low byte of
+  the vertex's first bone word; no weights.
+- Flavours 1 to 3 (0x86A8): the matrices of a vertex's bones blended by its weights first. Not read yet.
+- **The tables at context +0x60, +0x64 and +0x68 are treated as direction vectors of the model (normals and the
+  like) and transformed by the same matrices without the translation - and +0x60 and +0x64 are where this game's
+  vertex input put the bone numbers and the weights.** So the stage reads a batch's bone numbers and weights,
+  and then overwrites them with themselves transformed as if they were normals. Seen on the reference SPU: after
+  skinning, a vertex bound to a matrix that doubles has its bone words and weights doubled. Whether anything
+  after this stage reads those two tables is to be checked; if nothing does, two thirds of this stage's
+  arithmetic is thrown away and the host need not do it.
+- How many tables are transformed (one to four) picks one of four loops: 0x8C40, 0x8D28, 0x8E7C and the one after
+  0x8684. Flavours 3 and 6 (scaling that is not the same on every axis) take a different way for the direction
+  tables (0x8D14), with 0x0B60 to bring them back to length.
+
 ### Not yet read
 
 The rest of the context, the formats of each input buffer, and every stage's inner work.
