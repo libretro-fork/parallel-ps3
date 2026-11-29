@@ -2503,3 +2503,35 @@ SPU-fdf139a656e165e07885d7be6910b8abaf7c8376:
       # eighth SPU were the address of a game global, 0xFFFFFFFF (which the read stopped at) and another global's
       # address - not blocks of figures: the word taken is 0
       - [ be32, 0x00021D34, 0x40800003 ] # il r3, 0 // Original rotqby r3, r3, r2
+SPU-a2c6623b7414a0b1e58c7bac8a34cb06e96fdbf5:
+  "Graphics Dispatcher Reads Its Queue Less":
+    Games:
+      "Dark Souls: Prepare to Die Edition":
+        BLES01765: [ All ]
+    Author: "LibretroAdmin"
+    Notes: >-
+      Everything the game draws goes through one SPU program, its graphics command dispatcher, which takes 16-byte
+      commands from a queue the game fills. Before each command it reads the queue's write position from the game's
+      memory with a reservation and writes the same bytes back to let the reservation go - two trips out of the
+      SPU program's compiled code for every command, and a write that unsettles the game's own updates of that
+      position - although the position it read last time already says more commands are waiting. With this patch
+      it reads the position again only when it has reached the one it knows. Takes effect when the game is started.
+    Patch Version: 1.0
+    Patch:
+      # The dispatcher's loop (0x54B0 of SpursTaskCommandDispatcher): 0x15B00 is where it is in the queue, 0x15B80 the
+      # 128 bytes with the write position, read with GETLLAR before every command and written back unchanged with
+      # PUTLLC (0x5538, its result not looked at). The 18 instructions up to 0x54F4 in a new order: the two positions
+      # are compared first, with the last read value, and when they differ the read is skipped (the PUTLLC that
+      # follows then has no reservation and does nothing). When they are equal it is as it was: read, compare, wait
+      # for the game to write (0x6088). The registers the rest of the loop takes from here (r5, r6, r7, r56) are set
+      # on both ways
+      - [ be32, 0x000054B0, 0x33A0DA05 ] # lqr r5, 0x15b80 // the write position as last read // Original il r56, 0x400
+      - [ be32, 0x000054B4, 0x33A0C9BD ] # lqr r61, 0x15b00 // where the dispatcher is // Original lqr r55, 0x15b80
+      - [ be32, 0x000054B8, 0x40806807 ] # il r7, 0xd0 // Original il r52, 0xd0
+      - [ be32, 0x000054BC, 0x780F42BB ] # ceq r59, r5, r61 // Original fsmbi r6, 0
+      - [ be32, 0x000054C0, 0x40820038 ] # il r56, 0x400 // Original nop
+      - [ be32, 0x000054C4, 0x200006BB ] # brz r59, 0x54f8 // commands are waiting: on to the next one // Original wrch ch1, r56
+      - [ be32, 0x000054C8, 0x21A000B8 ] # wrch ch1, r56 // Original ori r7, r52, 0
+      - [ be32, 0x000054D0, 0x3F8202B6 ] # rotqbyi r54, r5, 8 // Original rotqbyi r54, r55, 8
+      - [ be32, 0x000054DC, 0x21A00A87 ] # wrch ch21, r7 // GETLLAR // Original wrch ch21, r52
+      - [ be32, 0x000054F0, 0x32800006 ] # fsmbi r6, 0 // Original nop
