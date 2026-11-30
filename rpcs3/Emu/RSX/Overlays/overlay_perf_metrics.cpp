@@ -37,6 +37,7 @@ namespace
 		u32 waiting;
 		spu_look_slot slots[64];
 		spu_look_slot waiting_slots[16]; // where it waited: the channel read at the pc
+		usz atomics_before[4]; // its stat_putllc, _lost, stat_full_lock, stat_getllar_sleep as the looks began
 	};
 
 	spu_look_thread s_spu_look[8];
@@ -851,6 +852,17 @@ namespace rsx
 									}
 								}
 
+								// Its atomic commands since the looks began: conditional writes (failed, under the full lock),
+								// reservation reads that slept
+								{
+									const spu_thread& spu = *seen->ref;
+									fmt::append(m_spu_lines, "\n     %u putllc (%u lost, %u under the full lock), %u getllar sleeps",
+										static_cast<u32>(retro_atomic_load_relaxed_size(&spu.stat_putllc) - seen->atomics_before[0]),
+										static_cast<u32>(retro_atomic_load_relaxed_size(&spu.stat_putllc_lost) - seen->atomics_before[1]),
+										static_cast<u32>(retro_atomic_load_relaxed_size(&spu.stat_full_lock) - seen->atomics_before[2]),
+										static_cast<u32>(retro_atomic_load_relaxed_size(&spu.stat_getllar_sleep) - seen->atomics_before[3]));
+								}
+
 							}
 						}
 
@@ -925,6 +937,10 @@ namespace rsx
 									t.waiting = 0;
 									std::memset(t.slots, 0, sizeof(t.slots));
 									std::memset(t.waiting_slots, 0, sizeof(t.waiting_slots));
+									t.atomics_before[0] = retro_atomic_load_relaxed_size(&t.ref->stat_putllc);
+									t.atomics_before[1] = retro_atomic_load_relaxed_size(&t.ref->stat_putllc_lost);
+									t.atomics_before[2] = retro_atomic_load_relaxed_size(&t.ref->stat_full_lock);
+									t.atomics_before[3] = retro_atomic_load_relaxed_size(&t.ref->stat_getllar_sleep);
 								}
 							}
 

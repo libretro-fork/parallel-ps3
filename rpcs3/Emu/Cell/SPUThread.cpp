@@ -3477,6 +3477,7 @@ bool spu_thread::do_putllc(const spu_mfc_cmd& args)
 
 	// Store conditionally
 	const u32 addr = args.eal & -128;
+	stat_count(stat_putllc);
 
 	if ([&]()
 	{
@@ -3579,6 +3580,7 @@ bool spu_thread::do_putllc(const spu_mfc_cmd& args)
 
 			// Full lock (heavyweight)
 			// TODO: vm::check_addr
+			stat_count(stat_full_lock);
 			vm::writer_lock lock(addr, range_lock);
 
 			if (cmp_rdata(rdata, super_data))
@@ -3631,6 +3633,8 @@ bool spu_thread::do_putllc(const spu_mfc_cmd& args)
 	}
 	else
 	{
+		stat_count(stat_putllc_lost);
+
 		if (raddr)
 		{
 			// Last check for event before we clear the reservation
@@ -4393,6 +4397,7 @@ bool spu_thread::process_mfc_cmd()
 				else
 				{
 					state += cpu_flag::wait;
+					stat_count(stat_getllar_sleep);
 
 					if (auto [wait_var, flag_val] = vm::reservation_notifier_begin_wait(addr, time_now); wait_var)
 					{
@@ -4606,6 +4611,7 @@ bool spu_thread::process_mfc_cmd()
 
 						// Spinning, might as well yield cpu resources
 						state += cpu_flag::wait;
+						stat_count(stat_getllar_sleep);
 
 						usz cache_line_waiter_index = umax;
 

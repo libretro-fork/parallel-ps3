@@ -1152,6 +1152,19 @@ public:
 	std::array<getllar_poll_t, 4> getllar_polls{};
 	u32 getllar_poll_next = 0;
 
+	// For the performance overlay, written by this thread alone: conditional writes (PUTLLC), those that failed,
+	// those done under the full lock (every thread's range locks waited for), and reservation reads (GETLLAR)
+	// that slept until the line was written or 100 us passed
+	retro_atomic_size_t stat_putllc{0};
+	retro_atomic_size_t stat_putllc_lost{0};
+	retro_atomic_size_t stat_full_lock{0};
+	retro_atomic_size_t stat_getllar_sleep{0};
+
+	static void stat_count(retro_atomic_size_t& v)
+	{
+		retro_atomic_store_relaxed_size(&v, retro_atomic_load_relaxed_size(&v) + 1);
+	}
+
 	u32 last_getllar_addr = umax;
 	u32 last_getllar_lsa = umax;
 	u32 getllar_spin_count = 0;
