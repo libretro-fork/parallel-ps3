@@ -35,6 +35,8 @@ namespace
 		decltype(idm::get_unlocked<named_thread<spu_thread>>(0)) ref;
 		u32 looks;
 		u32 waiting;
+		u32 others_running_waiting; // the other threads seen running, added up over the looks it was waiting
+		u32 others_running_running; // and over the looks it was running
 		spu_look_slot slots[64];
 		spu_look_slot waiting_slots[16]; // where it waited: the channel read at the pc
 		usz atomics_before[4]; // its stat_putllc, _lost, stat_full_lock, stat_getllar_sleep as the looks began
@@ -58,6 +60,16 @@ void rsx_forget_spu_threads()
 
 void rsx_look_at_spu_threads()
 {
+	// Who waits at this look, taken once for all, so that each thread can be put beside the others
+	bool waits[std::size(s_spu_look)];
+	u32 running = 0;
+
+	for (u32 i = 0; i < s_spu_look_count; i++)
+	{
+		waits[i] = !!(s_spu_look[i].ref->state & cpu_flag::wait);
+		running += !waits[i];
+	}
+
 	for (u32 i = 0; i < s_spu_look_count; i++)
 	{
 		spu_look_thread& t = s_spu_look[i];
@@ -66,11 +78,16 @@ void rsx_look_at_spu_threads()
 		t.looks++;
 
 		const u32 pc = spu.pc & 0x3fff0 ? spu.pc & 0x3fffc : 0;
-		const bool waiting = !!(spu.state & cpu_flag::wait);
+		const bool waiting = waits[i];
 
 		if (waiting)
 		{
 			t.waiting++;
+			t.others_running_waiting += running;
+		}
+		else
+		{
+			t.others_running_running += running - 1;
 		}
 
 		if (!spu.ls || pc > SPU_LS_SIZE - sizeof(spu_look_slot::code))
@@ -861,6 +878,17 @@ namespace rsx
 										static_cast<u32>(retro_atomic_load_relaxed_size(&spu.stat_putllc_lost) - seen->atomics_before[1]),
 										static_cast<u32>(retro_atomic_load_relaxed_size(&spu.stat_full_lock) - seen->atomics_before[2]),
 										static_cast<u32>(retro_atomic_load_relaxed_size(&spu.stat_getllar_sleep) - seen->atomics_before[3]));
+
+									// How many of the other threads ran beside it: while it waited, while it ran
+									if (seen->waiting)
+									{
+										fmt::append(m_spu_lines, "; others ran %.1f as it waited", 1. * seen->others_running_waiting / seen->waiting);
+									}
+
+									if (seen->looks != seen->waiting)
+									{
+										fmt::append(m_spu_lines, "%s %.1f as it ran", seen->waiting ? "," : "; others ran", 1. * seen->others_running_running / (seen->looks - seen->waiting));
+									}
 								}
 
 							}
@@ -936,6 +964,8 @@ namespace rsx
 									t.ref = std::move(ref);
 									t.looks = 0;
 									t.waiting = 0;
+									t.others_running_waiting = 0;
+									t.others_running_running = 0;
 									std::memset(t.slots, 0, sizeof(t.slots));
 									std::memset(t.waiting_slots, 0, sizeof(t.waiting_slots));
 									t.atomics_before[0] = retro_atomic_load_relaxed_size(&t.ref->stat_putllc);
