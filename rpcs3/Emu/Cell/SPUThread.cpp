@@ -6070,7 +6070,9 @@ s64 spu_thread::get_ch_value(u32 ch)
 						}
 						else if (check_cache_line_waiter())
 						{
+							stat_count(stat_lr_sleeps);
 							vm::reservation_notifier_wait(wait_var, flag_val, 50);
+							stat_count(static_cast<u32>(vm::reservation_waiter_load(wait_var)) == flag_val ? stat_lr_timeouts : stat_lr_notified);
 						}
 
 						vm::reservation_notifier_end_wait(*wait_var);
@@ -6096,6 +6098,9 @@ s64 spu_thread::get_ch_value(u32 ch)
 							// Skip checks which have been done already
 							return true;
 						}
+
+						// A sleep ran out without a notice
+						stat_count(_this->stat_lr_timeouts);
 
 						bool set_lr = false;
 						const u32 raddr = _this->raddr;
@@ -6150,7 +6155,13 @@ s64 spu_thread::get_ch_value(u32 ch)
 						}
 						else if (check_cache_line_waiter())
 						{
+							stat_count(stat_lr_sleeps);
 							vm::reservation_notifier_wait(wait_var, flag_val, 100, wait_cb);
+
+							if (static_cast<u32>(vm::reservation_waiter_load(wait_var)) != flag_val)
+							{
+								stat_count(stat_lr_notified);
+							}
 						}
 
 						vm::reservation_notifier_end_wait(*wait_var);

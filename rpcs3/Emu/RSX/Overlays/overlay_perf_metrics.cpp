@@ -39,7 +39,7 @@ namespace
 		u32 others_running_running; // and over the looks it was running
 		spu_look_slot slots[64];
 		spu_look_slot waiting_slots[16]; // where it waited: the channel read at the pc
-		usz atomics_before[4]; // its stat_putllc, _lost, stat_full_lock, stat_getllar_sleep as the looks began
+		usz atomics_before[7]; // its stat_putllc, _lost, stat_full_lock, stat_getllar_sleep, stat_lr_sleeps, _timeouts, _notified as the looks began
 	};
 
 	spu_look_thread s_spu_look[8];
@@ -889,6 +889,15 @@ namespace rsx
 									{
 										fmt::append(m_spu_lines, "%s %.1f as it ran", seen->waiting ? "," : "; others ran", 1. * seen->others_running_running / (seen->looks - seen->waiting));
 									}
+
+									// Its waits for a lost reservation that slept: woken by the writer's notice, or by a sleep
+									// running out (100 us, the line then looked at again)
+									if (const usz sleeps = retro_atomic_load_relaxed_size(&spu.stat_lr_sleeps) - seen->atomics_before[4])
+									{
+										fmt::append(m_spu_lines, "\n     %u reservation waits slept: %u woken by a notice, %u sleeps ran out", static_cast<u32>(sleeps),
+											static_cast<u32>(retro_atomic_load_relaxed_size(&spu.stat_lr_notified) - seen->atomics_before[6]),
+											static_cast<u32>(retro_atomic_load_relaxed_size(&spu.stat_lr_timeouts) - seen->atomics_before[5]));
+									}
 								}
 
 							}
@@ -972,6 +981,9 @@ namespace rsx
 									t.atomics_before[1] = retro_atomic_load_relaxed_size(&t.ref->stat_putllc_lost);
 									t.atomics_before[2] = retro_atomic_load_relaxed_size(&t.ref->stat_full_lock);
 									t.atomics_before[3] = retro_atomic_load_relaxed_size(&t.ref->stat_getllar_sleep);
+									t.atomics_before[4] = retro_atomic_load_relaxed_size(&t.ref->stat_lr_sleeps);
+									t.atomics_before[5] = retro_atomic_load_relaxed_size(&t.ref->stat_lr_timeouts);
+									t.atomics_before[6] = retro_atomic_load_relaxed_size(&t.ref->stat_lr_notified);
 								}
 							}
 

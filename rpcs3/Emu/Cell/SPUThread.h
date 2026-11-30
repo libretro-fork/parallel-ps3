@@ -1159,6 +1159,11 @@ public:
 	retro_atomic_size_t stat_putllc_lost{0};
 	retro_atomic_size_t stat_full_lock{0};
 	retro_atomic_size_t stat_getllar_sleep{0};
+	// Waits for a lost reservation (channel 0 with event 0x400) that slept: how many, how many of their sleeps ran
+	// out without a notice from the writer (the line then looked at again), and how many ended on a notice
+	retro_atomic_size_t stat_lr_sleeps{0};
+	retro_atomic_size_t stat_lr_timeouts{0};
+	retro_atomic_size_t stat_lr_notified{0};
 
 	static void stat_count(retro_atomic_size_t& v)
 	{
