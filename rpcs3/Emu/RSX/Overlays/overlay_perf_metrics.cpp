@@ -896,9 +896,10 @@ namespace rsx
 
 						// The EDGE geometry jobs since the text was last made: done by the core, or left to the game and why
 						{
-							static usz s_geometry_before[16]{};
-							static const char* const s_geometry_why[] = {"done", "inputs", "tables", "vertexes", "indexes", "hole", "layout", "matrices", "skinning", "stream", "range", "descriptor", "room", "no FMA"};
-							usz now[16]{};
+							static usz s_geometry_before[32]{};
+							static const char* const s_geometry_why[] = {"done", "inputs", "tables", "vertexes", "indexes", "hole", "layout", "matrices", "skinning", "stream", "range", "descriptor", "room", "no FMA",
+								"went to the shared buffer", "waited for the RSX", "reads of the RSX while waiting"};
+							usz now[32]{};
 							const usz kinds = spu_edge_geom_counts(now, std::size(now));
 							usz total = 0;
 

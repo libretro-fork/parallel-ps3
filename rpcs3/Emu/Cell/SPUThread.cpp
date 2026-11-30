@@ -6690,11 +6690,16 @@ namespace
 	constexpr u32 edge_geom_stop_code = 0xED6;
 
 	// How the jobs went: [0] done here, then each EDGE_GEOM_DECLINED_* reason, then
-	// the core's own: a job descriptor not taken, no room in local storage, a host without FMA3
+	// the core's own: a job descriptor not taken, no room in local storage, a host without FMA3; then, of the
+	// jobs done here, those that went to the buffer all SPUs share, those that waited for the RSX to free
+	// room in their ring, and how many times they read the RSX's position again while waiting
 	constexpr u32 edge_geom_declined_descriptor = EDGE_GEOM_DECLINED_COUNT;
 	constexpr u32 edge_geom_declined_room = EDGE_GEOM_DECLINED_COUNT + 1;
 	constexpr u32 edge_geom_declined_no_fma = EDGE_GEOM_DECLINED_COUNT + 2;
-	retro_atomic_size_t g_edge_geom_counts[EDGE_GEOM_DECLINED_COUNT + 3]{};
+	constexpr u32 edge_geom_shared = EDGE_GEOM_DECLINED_COUNT + 3;
+	constexpr u32 edge_geom_waited = EDGE_GEOM_DECLINED_COUNT + 4;
+	constexpr u32 edge_geom_wait_reads = EDGE_GEOM_DECLINED_COUNT + 5;
+	retro_atomic_size_t g_edge_geom_counts[EDGE_GEOM_DECLINED_COUNT + 6]{};
 
 	bool edge_geom_count(u32 why)
 	{
@@ -6709,6 +6714,9 @@ namespace
 		u32 index_ls;  // where the job keeps its indexes (input 0)
 		u32 free_ls;   // where its free space starts: past the indexes put
 		u32 tag;
+		u32 control;   // the job's output control line: the buffer all SPUs share
+		u32 shared;    // reads of that line (the job's own ring had no room)
+		u32 waits;     // reads of the RSX's position again, waiting for room
 	};
 
 	void edge_geom_mfc(spu_thread& spu, MFC cmd, u32 lsa, u32 ea, u32 size, u32 tag)
@@ -6732,6 +6740,7 @@ namespace
 	void edge_geom_get_line(void* user, u32 ea, u8* line)
 	{
 		auto& e = *static_cast<edge_geom_spu*>(user);
+		e.shared += ea == e.control;
 		edge_geom_mfc(*e.spu, MFC_GETLLAR_CMD, e.line_ls, ea, 128, 0);
 		static_cast<void>(edge_geom_atomic_status(*e.spu));
 		std::memcpy(line, e.spu->_ptr<u8>(e.line_ls), 128);
@@ -6764,6 +6773,7 @@ namespace
 		// The job reads its decrementer 2400 times and reads the consumer again; here: the same, with the
 		// thread's stop and pause looked at in between, as the core does for a decrementer loop
 		auto& e = *static_cast<edge_geom_spu*>(user);
+		e.waits++;
 		e.spu->state += cpu_flag::wait;
 		return !e.spu->test_stopped();
 	}
@@ -6873,7 +6883,7 @@ namespace
 			scratch = std::make_unique<edge_geom_scratch_t>();
 		}
 
-		edge_geom_spu e{&spu, ((spu.gpr[1]._u32[3] & 0x3fff0) - 0x180) & ~127u, index_ls, index_ls, spu._ref<u32>(context + 0x24) & 31};
+		edge_geom_spu e{&spu, ((spu.gpr[1]._u32[3] & 0x3fff0) - 0x180) & ~127u, index_ls, index_ls, spu._ref<u32>(context + 0x24) & 31, job.control, 0, 0};
 		const edge_geom_memory_t memory{&e, edge_geom_get_line, edge_geom_put_line_reserved, edge_geom_put_line, edge_geom_get_word, edge_geom_wait, edge_geom_put};
 
 #if defined(ARCH_X64)
@@ -6882,6 +6892,18 @@ namespace
 		const bool done = edge_geom_run(&job, &memory, scratch.get()) != 0;
 #endif
 		retro_atomic_inc_size(&g_edge_geom_counts[done ? 0 : job.declined]);
+
+		if (done && e.shared)
+		{
+			retro_atomic_inc_size(&g_edge_geom_counts[edge_geom_shared]);
+		}
+
+		if (done && e.waits)
+		{
+			retro_atomic_inc_size(&g_edge_geom_counts[edge_geom_waited]);
+			static_cast<void>(retro_atomic_fetch_add_size(&g_edge_geom_counts[edge_geom_wait_reads], e.waits));
+		}
+
 		return done;
 	}
 }
