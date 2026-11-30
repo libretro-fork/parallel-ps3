@@ -2405,6 +2405,29 @@ PPU-d764d35ca136442f72228ab715a629f26994e641:
       # two instructions the patch replaced and goes on into main
       - [ be32, 0x016F1B90, 0x00000ED6 ] # stop 0xed6 // Original il r2, 0xfd50
       - [ be32, 0x016F1B94, 0x35000000 ] # bi $0 // Original stqd r81, -32(r1)
+  "Job Queue Hands Out One Job At A Time":
+    Games:
+      "Dark Souls: Prepare to Die Edition":
+        BLES01765: [ All ]
+    Author: "LibretroAdmin"
+    Notes: >-
+      The game's graphics dispatcher hands its geometry jobs to four SPUs through a job queue of Sony's SPURS
+      library (libspurs_jq). By default each SPU takes up to four jobs from the queue at a time and does them one
+      after another, and the queue counts them until they are done. With short jobs - as with "Native Geometry
+      Jobs" - one SPU can hold the jobs that are waiting while the others find none and go idle, and the dispatcher
+      finds the queue full: the overlay showed only 2.4 of the 4 job threads running while the dispatcher waited
+      for room. With this patch each SPU takes one job at a time, so a waiting job goes to the first SPU that is
+      free. Each take is then one more update of the queue's line in memory. Not yet run on a game. Takes effect
+      when the game is started.
+    Patch Version: 1.0
+    Patch:
+      # The game makes its job queue at 0xCD26A0: cellSpursJobQueueAttributeInitialize (maxGrab at attribute +4 set
+      # to 4), cellSpursJobQueueAttributeSetSubmitWithEntryLock, then _cellSpursCreateJobQueue, which reads the
+      # attribute. The check of SetSubmitWithEntryLock's result (it fails only for a null attribute, and the
+      # attribute is the game's own stack) makes way for writing 1 to maxGrab, as
+      # cellSpursJobQueueAttributeSetMaxGrab(attr, 1) does (r31 is the attribute; r0 is loaded again at 0xCD2D0C)
+      - [ be32, 0x00CD2D00, 0x38000001 ] # li r0, 1 // Original cmpwi cr7, r3, 0
+      - [ be32, 0x00CD2D04, 0x901F0004 ] # stw r0, 4(r31) // Original bne cr7, 0xcd2f10
   "Skip Intro Logos":
     Games:
       "Dark Souls: Prepare to Die Edition":
