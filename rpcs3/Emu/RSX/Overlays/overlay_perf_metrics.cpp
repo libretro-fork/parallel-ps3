@@ -746,9 +746,46 @@ namespace rsx
 									continue;
 								}
 
-								fmt::append(m_spu_lines, "\n  SPU %x: %3.0f %%, waiting in %.0f %% of %u looks", spu_each[i].id >> 24 & 0xf, 100. * spu_each[i].cycles / core, 100. * seen->waiting / seen->looks, seen->looks);
+								fmt::append(m_spu_lines, "\n  SPU %x: %3.0f %%, waiting %.0f %%", spu_each[i].id >> 24 & 0xf, 100. * spu_each[i].cycles / core, 100. * seen->waiting / seen->looks);
 
-								const spu_look_slot* top[3]{};
+								// Where it waited, the two places most, on the same line: the channel it read or wrote there
+								{
+									const spu_look_slot* waits[2]{};
+
+									for (const spu_look_slot& slot : seen->waiting_slots)
+									{
+										const spu_look_slot* in = slot.count ? &slot : nullptr;
+
+										for (const spu_look_slot*& place : waits)
+										{
+											if (in && (!place || in->count > place->count))
+											{
+												std::swap(in, place);
+											}
+										}
+									}
+
+									for (const spu_look_slot* slot : waits)
+									{
+										if (!slot)
+										{
+											break;
+										}
+
+										const u32 op = read_from_ptr<be_t<u32>>(slot->code);
+										const char* name = nullptr;
+										u32 offset = 0;
+										const u32 addr = ppu_find_spu_code(slot->code, sizeof(slot->code), &name, &offset);
+										const std::string where = name ? fmt::format("%s+0x%x", std::string_view(name).substr(0, std::min<usz>(std::string_view(name).find('_'), 16)), offset)
+											: addr ? fmt::format("exe 0x%x", addr) : fmt::format("0x%05x", slot->pc);
+
+										// rdch and wrch: 11-bit opcodes 0x00d and 0x10d, the channel in bits 7 to 13
+										fmt::append(m_spu_lines, "%s %.0f %% %s %s %u", slot == waits[0] ? ":" : ",", 100. * slot->count / seen->looks, where,
+											(op >> 21) == 0x00d ? "rdch" : (op >> 21) == 0x10d ? "wrch" : "op", (op >> 21) == 0x00d || (op >> 21) == 0x10d ? (op >> 7) & 0x7f : op);
+									}
+								}
+
+								const spu_look_slot* top[2]{};
 
 								for (const spu_look_slot& slot : seen->slots)
 								{
@@ -802,57 +839,18 @@ namespace rsx
 									if (found && found->name)
 									{
 										const std::string_view full = found->name;
-										fmt::append(m_spu_lines, "\n     %3.0f %% %s+0x%x", share, full.substr(0, std::min<usz>(full.find('_'), 26)), found->offset);
+										fmt::append(m_spu_lines, "%s%.0f %% %s+0x%x", slot == top[0] ? "\n     " : ", ", share, full.substr(0, std::min<usz>(full.find('_'), 20)), found->offset);
 									}
 									else if (found)
 									{
-										fmt::append(m_spu_lines, "\n     %3.0f %% exe 0x%x", share, found->addr);
+										fmt::append(m_spu_lines, "%s%.0f %% exe 0x%x", slot == top[0] ? "\n     " : ", ", share, found->addr);
 									}
 									else
 									{
-										fmt::append(m_spu_lines, "\n     %3.0f %% at 0x%05x", share, slot->pc);
+										fmt::append(m_spu_lines, "%s%.0f %% at 0x%05x", slot == top[0] ? "\n     " : ", ", share, slot->pc);
 									}
 								}
 
-								// The two places it waited at most, with the channel it read there
-								const spu_look_slot* waits[2]{};
-
-								for (const spu_look_slot& slot : seen->waiting_slots)
-								{
-									const spu_look_slot* in = slot.count ? &slot : nullptr;
-
-									for (const spu_look_slot*& place : waits)
-									{
-										if (in && (!place || in->count > place->count))
-										{
-											std::swap(in, place);
-										}
-									}
-								}
-
-								for (const spu_look_slot* slot : waits)
-								{
-									if (!slot)
-									{
-										break;
-									}
-
-									const u32 op = read_from_ptr<be_t<u32>>(slot->code);
-									const char* name = nullptr;
-									u32 offset = 0;
-									const u32 addr = ppu_find_spu_code(slot->code, sizeof(slot->code), &name, &offset);
-									std::string where = name ? fmt::format("%s+0x%x", std::string_view(name).substr(0, std::min<usz>(std::string_view(name).find('_'), 26)), offset)
-										: addr ? fmt::format("exe 0x%x", addr) : fmt::format("0x%05x", slot->pc);
-
-									if ((op >> 21) == 0x00d)
-									{
-										fmt::append(m_spu_lines, "\n     waiting %3.0f %% at %s, reading channel %u", 100. * slot->count / seen->looks, where, (op >> 7) & 0x7f);
-									}
-									else
-									{
-										fmt::append(m_spu_lines, "\n     waiting %3.0f %% at %s (%08x)", 100. * slot->count / seen->looks, where, op);
-									}
-								}
 							}
 						}
 
