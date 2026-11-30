@@ -36,6 +36,7 @@ namespace
 		u32 looks;
 		u32 waiting;
 		spu_look_slot slots[64];
+		spu_look_slot waiting_slots[16]; // where it waited: the channel read at the pc
 	};
 
 	spu_look_thread s_spu_look[8];
@@ -63,13 +64,13 @@ void rsx_look_at_spu_threads()
 
 		t.looks++;
 
-		if (spu.state & cpu_flag::wait)
+		const u32 pc = spu.pc & 0x3fff0 ? spu.pc & 0x3fffc : 0;
+		const bool waiting = !!(spu.state & cpu_flag::wait);
+
+		if (waiting)
 		{
 			t.waiting++;
-			continue;
 		}
-
-		const u32 pc = spu.pc & 0x3fff0 ? spu.pc & 0x3fffc : 0;
 
 		if (!spu.ls || pc > SPU_LS_SIZE - sizeof(spu_look_slot::code))
 		{
@@ -77,6 +78,30 @@ void rsx_look_at_spu_threads()
 		}
 
 		const u8* const code = spu.ls + pc;
+
+		if (waiting)
+		{
+			for (u32 at = (pc >> 2) * 0x9e3779b1u >> 28, tries = 0; tries < 4; tries++, at = (at + 1) % std::size(t.waiting_slots))
+			{
+				spu_look_slot& slot = t.waiting_slots[at];
+
+				if (!slot.count)
+				{
+					slot.pc = pc;
+					slot.count = 1;
+					std::memcpy(slot.code, code, sizeof(slot.code));
+					break;
+				}
+
+				if (slot.pc == pc && !std::memcmp(slot.code, code, 4))
+				{
+					slot.count++;
+					break;
+				}
+			}
+
+			continue;
+		}
 
 		// The same place with other code at it is another program's
 		for (u32 at = (pc >> 2) * 0x9e3779b1u >> 26, tries = 0; tries < 8; tries++, at = (at + 1) % std::size(t.slots))
@@ -788,6 +813,46 @@ namespace rsx
 										fmt::append(m_spu_lines, "\n     %3.0f %% at 0x%05x", share, slot->pc);
 									}
 								}
+
+								// The two places it waited at most, with the channel it read there
+								const spu_look_slot* waits[2]{};
+
+								for (const spu_look_slot& slot : seen->waiting_slots)
+								{
+									const spu_look_slot* in = slot.count ? &slot : nullptr;
+
+									for (const spu_look_slot*& place : waits)
+									{
+										if (in && (!place || in->count > place->count))
+										{
+											std::swap(in, place);
+										}
+									}
+								}
+
+								for (const spu_look_slot* slot : waits)
+								{
+									if (!slot)
+									{
+										break;
+									}
+
+									const u32 op = read_from_ptr<be_t<u32>>(slot->code);
+									const char* name = nullptr;
+									u32 offset = 0;
+									const u32 addr = ppu_find_spu_code(slot->code, sizeof(slot->code), &name, &offset);
+									std::string where = name ? fmt::format("%s+0x%x", std::string_view(name).substr(0, std::min<usz>(std::string_view(name).find('_'), 26)), offset)
+										: addr ? fmt::format("exe 0x%x", addr) : fmt::format("0x%05x", slot->pc);
+
+									if ((op >> 21) == 0x00d)
+									{
+										fmt::append(m_spu_lines, "\n     waiting %3.0f %% at %s, reading channel %u", 100. * slot->count / seen->looks, where, (op >> 7) & 0x7f);
+									}
+									else
+									{
+										fmt::append(m_spu_lines, "\n     waiting %3.0f %% at %s (%08x)", 100. * slot->count / seen->looks, where, op);
+									}
+								}
 							}
 						}
 
@@ -861,6 +926,7 @@ namespace rsx
 									t.looks = 0;
 									t.waiting = 0;
 									std::memset(t.slots, 0, sizeof(t.slots));
+									std::memset(t.waiting_slots, 0, sizeof(t.waiting_slots));
 								}
 							}
 
