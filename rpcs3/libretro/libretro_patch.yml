@@ -2584,3 +2584,68 @@ SPU-a2c6623b7414a0b1e58c7bac8a34cb06e96fdbf5:
       - [ be32, 0x000054D0, 0x3F8202B6 ] # rotqbyi r54, r5, 8 // Original rotqbyi r54, r55, 8
       - [ be32, 0x000054DC, 0x21A00A87 ] # wrch ch21, r7 // GETLLAR // Original wrch ch21, r52
       - [ be32, 0x000054F0, 0x32800006 ] # fsmbi r6, 0 // Original nop
+  "Graphics Dispatcher Waits For Room In The Job Queue":
+    Games:
+      "Dark Souls: Prepare to Die Edition":
+        BLES01765: [ All ]
+    Author: "LibretroAdmin"
+    Notes: >-
+      The graphics command dispatcher hands the game's geometry jobs to the other SPUs through a job queue in the
+      game's memory. When the queue is full it tries again at once, over and over: about 1.8 million conditional
+      writes to the queue's 128 bytes in each overlay interval, each one taking the line from the SPUs that are
+      emptying the queue and failing about one in seven of their own writes. With this patch, after a try that failed, it reads
+      the line again and, if nothing has changed since the try, waits for the line to be written - by an SPU that
+      takes a job from the queue - before it tries again. The wait is the SPU's own wait for a lost reservation, as
+      the dispatcher already does for the game's command queue: no timer and no sleep. Takes effect when the game is
+      started.
+    Patch Version: 1.0
+    Patch:
+      # The dispatcher's job push (0xA9C4 of SpursTaskCommandDispatcher) failing with CELL_SYNC_ERROR_AGAIN goes on to
+      # two loops that only end when the queue has room: loop A (0xA9E8) calls 0x122F0 with r4 = 0, a try that sets
+      # and clears a byte of the queue's line (two PUTLLCs) each time; loop B (0xAA10) calls the push (0x11F70) again.
+      # Both decide AGAIN from the line's first 32 bytes alone, which the try leaves in local storage at 0x80: the push
+      # as it read them (its reservation still held), the try as it last wrote them. Each loop's branch back now goes
+      # through a wait at 0x12B38, in an unused copy of a sync library routine (nothing calls 0x12B38 to 0x12BCC, by
+      # branch, address constant or data word): GETLLAR the line into 128 bytes of the stack below the frame; if the
+      # first 32 bytes differ from 0x80's, return and try at once; otherwise wait for the reservation to be lost (event
+      # 0x400, the mask put back afterwards). A line written between the try and the GETLLAR is seen by the compare,
+      # one written after it by the event, so no write is missed. The old lost-reservation event is let go first, as
+      # the dispatcher's own wait at 0x6088 never lets it go (it acknowledges 0)
+      - [ be32, 0x0000A9FC, 0x211037A6 ] # brnz r38, 0x12bb8 // loop A, after a try that failed // Original brnz r38, 0x0a9e8
+      - [ be32, 0x0000AA40, 0x21103029 ] # brnz r41, 0x12bc0 // loop B, after a push that failed // Original brnz r41, 0x0aa10
+      - [ be32, 0x00012B38, 0x340668A8 ] # lqd r40, 400(r81) // the queue's address, as the two loops take it // Original ori r7, r3, 0
+      - [ be32, 0x00012B3C, 0x3B945427 ] # rotqby r39, r40, r81 // Original hbr r10, r0, r0
+      - [ be32, 0x00012B40, 0x1CC000A6 ] # ai r38, r1, -256 // Original il r10, 0x0
+      - [ be32, 0x00012B44, 0x14E01326 ] # andi r38, r38, -128 // 128 bytes of free stack below the frame // Original shlqbyi r9, r7, 4
+      - [ be32, 0x00012B48, 0x4082001F ] # il r31, 0x400 // Original ceq r8, r7, r10
+      - [ be32, 0x00012B4C, 0x21A0011F ] # wrch ch2, r31 // let an old lost-reservation event go // Original ilhu r3, 0x8041
+      - [ be32, 0x00012B50, 0x32800025 ] # fsmbi r37, 0x0 // Original gb r6, r8, r0
+      - [ be32, 0x00012B54, 0x40806824 ] # il r36, 0xd0 // Original iohl r3, 0xa11
+      - [ be32, 0x00012B58, 0x40804023 ] # il r35, 0x80 // Original andi r8, r9, 127
+      - [ be32, 0x00012B5C, 0x21A00826 ] # wrch ch16, r38 // Original cgti r2, r6, 11
+      - [ be32, 0x00012B60, 0x21A008A5 ] # wrch ch17, r37 // Original ori r6, r5, 0
+      - [ be32, 0x00012B64, 0x21A00927 ] # wrch ch18, r39 // Original binz r2, [r0]
+      - [ be32, 0x00012B68, 0x21A009A3 ] # wrch ch19, r35 // Original ilhu r3, 0x8041
+      - [ be32, 0x00012B6C, 0x21A00A25 ] # wrch ch20, r37 // Original clgti r10, r4, 31
+      - [ be32, 0x00012B70, 0x21A00AA4 ] # wrch ch21, r36 // GETLLAR the queue's line // Original iohl r3, 0xa10
+      - [ be32, 0x00012B74, 0x01A00DA4 ] # rdch r36, ch27 // Original binz r8, [r0]
+      - [ be32, 0x00012B78, 0x34001322 ] # lqd r34, 0(r38) // Original ilhu r3, 0x8041
+      - [ be32, 0x00012B7C, 0x30801021 ] # lqa r33, 0x00080 // Original hbrr r19, 0xe7
+      - [ be32, 0x00012B80, 0x34005320 ] # lqd r32, 16(r38) // Original ori r8, r9, 0
+      - [ be32, 0x00012B84, 0x3080121E ] # lqa r30, 0x00090 // Original shlqbyi r2, r7, 0
+      - [ be32, 0x00012B88, 0x78085122 ] # ceq r34, r34, r33 // Original il r9, 0x80
+      - [ be32, 0x00012B8C, 0x78079020 ] # ceq r32, r32, r30 // Original shlqbyi r5, r4, 0
+      - [ be32, 0x00012B90, 0x18281122 ] # and r34, r34, r32 // Original iohl r3, 0xa02
+      - [ be32, 0x00012B94, 0x36001122 ] # gb r34, r34 // Original binz r10, [r0]
+      - [ be32, 0x00012B98, 0x7C03D122 ] # ceqi r34, r34, 15 // Original il r7, 0xd0
+      - [ be32, 0x00012B9C, 0x20000322 ] # brz r34, 0x12bb4 // the line is not what the failed try saw: try again now // Original wrch ch16, r9
+      - [ be32, 0x00012BA0, 0x01A0059D ] # rdch r29, ch11 // the event mask as it was // Original wrch ch17, r2
+      - [ be32, 0x00012BA4, 0x21A0009F ] # wrch ch1, r31 // Original wrch ch18, r8
+      - [ be32, 0x00012BA8, 0x01A0001C ] # rdch r28, ch0 // wait for another SPU or the PPU to write the line // Original wrch ch19, r9
+      - [ be32, 0x00012BAC, 0x21A0011F ] # wrch ch2, r31 // Original il r9, 0x0
+      - [ be32, 0x00012BB0, 0x21A0009D ] # wrch ch1, r29 // the mask back // Original wrch ch20, r9
+      - [ be32, 0x00012BB4, 0x35000000 ] # bi r0 // Original wrch ch21, r7
+      - [ be32, 0x00012BB8, 0x337FF000 ] # brsl r0, 0x12b38 // loop A: wait, then try again // Original rdch r2, ch27
+      - [ be32, 0x00012BBC, 0x326FC580 ] # br 0x0a9e8 // Original lqa r4, 0x000a0
+      - [ be32, 0x00012BC0, 0x337FEF00 ] # brsl r0, 0x12b38 // loop B: wait, then push again // Original rotqmbyi r3, r4, -4
+      - [ be32, 0x00012BC4, 0x326FC980 ] # br 0x0aa10 // Original rotqbyi r4, r4, 4
