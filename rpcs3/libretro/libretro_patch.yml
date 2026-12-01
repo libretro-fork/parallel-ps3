@@ -2612,7 +2612,7 @@ SPU-a2c6623b7414a0b1e58c7bac8a34cb06e96fdbf5:
       SPU program's compiled code for every command, and a write that unsettles the game's own updates of that
       position - although the position it read last time already says more commands are waiting. With this patch
       it reads the position again only when it has reached the one it knows. Takes effect when the game is started.
-    Patch Version: 1.0
+    Patch Version: 1.1
     Patch:
       # The dispatcher's loop (0x54B0 of SpursTaskCommandDispatcher): 0x15B00 is where it is in the queue, 0x15B80 the
       # 128 bytes with the write position, read with GETLLAR before every command and written back unchanged with
@@ -2626,11 +2626,33 @@ SPU-a2c6623b7414a0b1e58c7bac8a34cb06e96fdbf5:
       - [ be32, 0x000054B8, 0x40806807 ] # il r7, 0xd0 // Original il r52, 0xd0
       - [ be32, 0x000054BC, 0x780F42BB ] # ceq r59, r5, r61 // Original fsmbi r6, 0
       - [ be32, 0x000054C0, 0x40820038 ] # il r56, 0x400 // Original nop
-      - [ be32, 0x000054C4, 0x200006BB ] # brz r59, 0x54f8 // commands are waiting: on to the next one // Original wrch ch1, r56
+      - [ be32, 0x000054C4, 0x201A97BB ] # brz r59, 0x12980 // commands are waiting: on to the next one, past the write-back (0x12980) // Original wrch ch1, r56
       - [ be32, 0x000054C8, 0x21A000B8 ] # wrch ch1, r56 // Original ori r7, r52, 0
       - [ be32, 0x000054D0, 0x3F8202B6 ] # rotqbyi r54, r5, 8 // Original rotqbyi r54, r55, 8
       - [ be32, 0x000054DC, 0x21A00A87 ] # wrch ch21, r7 // GETLLAR // Original wrch ch21, r52
       - [ be32, 0x000054F0, 0x32800006 ] # fsmbi r6, 0 // Original nop
+      # 1.1: when commands are waiting, the dispatcher went on through 0x54F8 to the PUTLLC that wrote the position's
+      # line back (0x5538) - with no reservation, as the read was skipped, so it did nothing but leave its compiled
+      # code (in 9 % of the overlay's looks, 320,000 of them an interval). That way now goes through a copy of 0x54F8
+      # to 0x5534 at 0x12980 (in an unused library routine, 0x12820 to 0x12B34: nothing outside it refers to it or
+      # to the 16 bytes either side of it) and on at 0x5540; when the read was done, the write-back is as before
+      - [ be32, 0x00012980, 0x40805A08 ] # il r8, 0xb4 // 0x54F8 to 0x5534 as they are // Original il r16, 0xb4
+      - [ be32, 0x00012984, 0x3F82028B ] # rotqbyi r11, r5, 8 // Original wrch ch16, r5
+      - [ be32, 0x00012988, 0x04002B8E ] # ori r14, r87, 0 // Original wrch ch17, r8
+      - [ be32, 0x0001298C, 0x21A00854 ] # wrch ch16, r84 // Original wrch ch18, r10
+      - [ be32, 0x00012990, 0x4080400D ] # il r13, 0x80 // Original wrch ch19, r5
+      - [ be32, 0x00012994, 0x32800003 ] # fsmbi r3, 0x0 // Original wrch ch20, r15
+      - [ be32, 0x00012998, 0x408000D2 ] # il r82, 0x1 // Original wrch ch21, r17
+      - [ be32, 0x0001299C, 0x3EC000CE ] # cwd r78, r1, 0 // Original rdch r2, ch27
+      - [ be32, 0x000129A0, 0x40800149 ] # il r73, 0x2 // Original hbrr r20, 0x2d
+      - [ be32, 0x000129A4, 0x3FE10589 ] # shlqbyi r9, r11, 4 // Original cwd r7, r1, 0
+      - [ be32, 0x000129A8, 0x4081004A ] # il r74, 0x200 // Original lqa r48, 0x00090
+      - [ be32, 0x000129AC, 0x3FE02B53 ] # shlqbyi r83, r86, 0 // Original rotqbyi r47, r48, 3
+      - [ be32, 0x000129B0, 0x40800845 ] # il r69, 0x10 // Original ceqbi r46, r47, 0
+      - [ be32, 0x000129B4, 0x408004C4 ] # il r68, 0x9 // Original xsbh r45, r46, r0
+      - [ be32, 0x000129B8, 0x40801043 ] # il r67, 0x20 // Original brhz r45, 0x12b0c
+      - [ be32, 0x000129BC, 0x21A00909 ] # wrch ch18, r9 // Original lqa r50, 0x00090
+      - [ be32, 0x000129C0, 0x32657000 ] # br 0x05540 // past the PUTLLC (0x5538) and its status (0x553C): it has no reservation to write with // Original a r51, r50, r82
   "Graphics Dispatcher Waits For Room In The Job Queue":
     Games:
       "Dark Souls: Prepare to Die Edition":
