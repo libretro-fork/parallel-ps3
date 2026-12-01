@@ -5,6 +5,7 @@
 #include "Emu/Cell/ErrorCodes.h"
 #include "Emu/Cell/PPUThread.h"
 #include "Emu/Cell/timers.hpp"
+#include "Emu/Memory/vm_reservation.h"
 
 #include "util/asm.hpp"
 #include "Emu/System.h"
@@ -567,14 +568,38 @@ error_code sys_timer_usleep(ppu_thread& ppu, u64 sleep_time)
 			sleep_time = std::max<u64>(1, utils::sub_saturate<u64>(sleep_time, -add_time));
 		}
 
+		// A short sleep with a load-reserve still held (lwarx with no stwcx after it) is a polling loop's: a guest
+		// lock's try failed (libsre's cellSyncMutexTryLock leaves its lwarx so) and the thread sleeps before it tries
+		// again. Such a sleep also ends when that reservation's line is written - the lock let go - for in the core
+		// the guest's time stands still at the end of the frame retro_run granted, and a microsecond's sleep then
+		// lasted a millisecond of the host's or the rest of the frame. Taken before the sleep, which drops it
+		const u32 polled = sleep_time <= 1000 ? ppu.raddr : 0;
+		const u64 polled_time = ppu.rtime;
+
 		lv2_obj::sleep(ppu, g_cfg.core.sleep_timers_accuracy < sleep_timers_accuracy_level::_usleep ? sleep_time : 0);
 
-		// After a failed try of a guest lock (cellSyncMutexTryLock), the sleep also ends when the lock is let go: the
-		// loop that sleeps a microsecond between tries waits for that, not for time - which in the core stands
-		// still at the end of the guest's frame until retro_run grants the next, so the microsecond could last that
-		const u32 lock_addr = std::exchange(ppu.sync_try_addr, 0);
+		// Written already, the wait ends at once (a word that is not what it is waited with)
+		static const u32 s_written = 1;
+		const void* also = nullptr;
+		u32 also_value = 0;
+		vm::reservation_waiter_t* waiter = nullptr;
 
-		if (!lv2_obj::wait_timeout(sleep_time, &ppu, true, true, lock_addr ? vm::base(lock_addr) : nullptr, ppu.sync_try_seen))
+		if (polled)
+		{
+			const auto [w, flag] = vm::reservation_notifier_begin_wait(polled, polled_time);
+			waiter = w;
+			also = w ? vm::reservation_waiter_flag(w) : &s_written;
+			also_value = w ? flag : 0;
+		}
+
+		const bool timed_out = lv2_obj::wait_timeout(sleep_time, &ppu, true, true, also, also_value);
+
+		if (waiter)
+		{
+			vm::reservation_notifier_end_wait(*waiter);
+		}
+
+		if (!timed_out)
 		{
 			ppu.state += cpu_flag::again;
 		}

@@ -4,9 +4,6 @@
 #include "Emu/Cell/lv2/sys_process.h"
 #include "cellSync.h"
 
-#include <retro_atomic.h>
-#include <rthreads/retro_waitaddr.h>
-
 LOG_CHANNEL(cellSync);
 
 template<>
@@ -90,7 +87,7 @@ error_code cellSyncMutexLock(ppu_thread& ppu, vm::ptr<CellSyncMutex> mutex)
 	return CELL_OK;
 }
 
-error_code cellSyncMutexTryLock(ppu_thread& ppu, vm::ptr<CellSyncMutex> mutex)
+error_code cellSyncMutexTryLock(vm::ptr<CellSyncMutex> mutex)
 {
 	cellSync.trace("cellSyncMutexTryLock(mutex=*0x%x)", mutex);
 
@@ -106,9 +103,6 @@ error_code cellSyncMutexTryLock(ppu_thread& ppu, vm::ptr<CellSyncMutex> mutex)
 
 	if (!vm::guest_op(mutex->ctrl, [](CellSyncMutex::Counter& c) { return c.try_lock(); }))
 	{
-		// For the sleep the game is likely to take before it tries again (sys_timer_usleep)
-		ppu.sync_try_addr = mutex.addr();
-		ppu.sync_try_seen = static_cast<u32>(retro_atomic_load_acquire_int(static_cast<retro_atomic_int_t*>(static_cast<void*>(&mutex->ctrl))));
 		return not_an_error(CELL_SYNC_ERROR_BUSY);
 	}
 
@@ -130,9 +124,6 @@ error_code cellSyncMutexUnlock(vm::ptr<CellSyncMutex> mutex)
 	}
 
 	vm::guest_op(mutex->ctrl, [](CellSyncMutex::Counter& c) { return c.unlock(); });
-
-	// A thread sleeping until it can take the lock (sys_timer_usleep after a failed try) is woken now
-	retro_waitaddr_notify_all(&mutex->ctrl);
 
 	return CELL_OK;
 }
