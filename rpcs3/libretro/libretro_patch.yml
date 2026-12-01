@@ -2428,6 +2428,30 @@ PPU-d764d35ca136442f72228ab715a629f26994e641:
       # cellSpursJobQueueAttributeSetMaxGrab(attr, 1) does (r31 is the attribute; r0 is loaded again at 0xCD2D0C)
       - [ be32, 0x00CD2D00, 0x38000001 ] # li r0, 1 // Original cmpwi cr7, r3, 0
       - [ be32, 0x00CD2D04, 0x901F0004 ] # stw r0, 4(r31) // Original bne cr7, 0xcd2f10
+  "Job Queue Port Gets More Slots":
+    Games:
+      "Dark Souls: Prepare to Die Edition":
+        BLES01765: [ All ]
+    Author: "LibretroAdmin"
+    Notes: >-
+      The graphics dispatcher pushes its geometry jobs through a job queue port with a fixed number of slots for job
+      descriptions, and a slot can only be used again once every job pushed through the port is done. So each time
+      the slots run out the dispatcher waits for the queue to drain, and the job threads go idle as its last jobs
+      finish - about 40 times a frame by the overlay's counts, so the port has only around 12 slots. The game splits
+      one block of memory between the job queue's command queue and the port's slots, and gives the command queue
+      about half of it (one entry for every 16 bytes: some 600 entries, when no more than the port's slots can ever be
+      waiting in it). With this patch the command queue gets at most 128 entries and the port the rest: about 26 slots
+      where it had 11, for the same memory, so the queue drains about half as often. Not yet run on a game. Takes
+      effect when the game is started.
+    Patch Version: 1.0
+    Patch:
+      # Where the game makes its job queue (0xCD26A0), from a size it is given (r24): r29 = size - 0x1A00; the
+      # command queue's depth r28 = min(r29 / 16, 0x8000), its memory ((depth + 15) * 8 rounded down to 128) + 0x800,
+      # and the port's slots (r29 - that) / 256, of 256 bytes each (0xCD2DB4). The game's PPU code imports none of the job queue's push functions -
+      # its jobs go in through ports, so the command queue should not hold much more than the
+      # ports' slots and a few sync commands; _cellSpursCreateJobQueue takes any depth up to 0x8000
+      - [ be32, 0x00CD2C04, 0x60000080 ] # ori r0, r0, 0x80 // the cap on the depth // Original ori r0, r0, 0x8000
+      - [ be32, 0x00CD2C08, 0x2B890080 ] # cmplwi cr7, r9, 0x80 // Original cmplwi cr7, r9, 0x8000
   "Skip Intro Logos":
     Games:
       "Dark Souls: Prepare to Die Edition":
