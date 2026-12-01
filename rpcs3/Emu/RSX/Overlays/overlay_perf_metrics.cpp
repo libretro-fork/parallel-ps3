@@ -52,7 +52,7 @@ namespace
 		decltype(idm::get_unlocked<named_thread<ppu_thread>>(0)) ref;
 		u32 looks;
 		u32 in_function;
-		struct { const char* name; u32 count; } slots[16];
+		struct { const char* name; u32 cia; u32 count; } slots[16]; // the call, and where in the game it was made
 	};
 
 	ppu_look_thread s_ppu_look;
@@ -82,16 +82,17 @@ void rsx_look_at_spu_threads()
 		if (const char* name = t.ref->current_function)
 		{
 			t.in_function++;
+			const u32 cia = t.ref->cia;
 
-			for (u32 at = static_cast<u32>(reinterpret_cast<uptr>(name) >> 3) % std::size(t.slots), tries = 0; tries < 4; tries++, at = (at + 1) % std::size(t.slots))
+			for (u32 at = static_cast<u32>((reinterpret_cast<uptr>(name) >> 3) ^ (cia >> 2) * 0x9e3779b1u) % std::size(t.slots), tries = 0; tries < 6; tries++, at = (at + 1) % std::size(t.slots))
 			{
 				if (!t.slots[at].count)
 				{
-					t.slots[at] = {name, 1};
+					t.slots[at] = {name, cia, 1};
 					break;
 				}
 
-				if (t.slots[at].name == name)
+				if (t.slots[at].name == name && t.slots[at].cia == cia)
 				{
 					t.slots[at].count++;
 					break;
@@ -1003,7 +1004,7 @@ namespace rsx
 							{
 								if (slot)
 								{
-									fmt::append(m_spu_lines, "%s %.0f %% %s", slot == top[0] ? ":" : ",", 100. * slot->count / t.looks, slot->name);
+									fmt::append(m_spu_lines, "%s %.0f %% %s at 0x%x", slot == top[0] ? ":" : ",", 100. * slot->count / t.looks, slot->name, slot->cia);
 								}
 							}
 						}
