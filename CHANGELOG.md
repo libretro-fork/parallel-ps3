@@ -4,6 +4,8 @@ What changed in the libretro core of this fork, newest first. Changes that come 
 
 ## Unreleased
 
+- **Overlay: what the busiest PPU thread is calling.** The run with "Graphics Dispatcher Uses Two Job Queue Ports" 1.2: the game starts and runs with it; the dispatcher's wait for the job queue went from 33 % to 16 % of its time and its sleeps from about 12,800 to 4,170 an interval, and the RSX waits at unfilled holes 9 % (16 % before). The frame rate did not follow: the RSX now waits on NOPs - no new commands - 49 % of the time (33 % before), and the dispatcher waits for the game's own command queue 15 % (10 %). So the chain now ends at the PPU's main thread, which fills that queue. A new line under the SPU threads names the PPU thread that used the most time, how often the looks found it in a system call or library function, and the three it was in most.
+
 - **Overlay: five places each SPU thread ran most.** Under each SPU thread the overlay now gives the five places it was seen running most (two before), a place in the same program as the one before it by its offset alone, so that where the graphics dispatcher's own running time goes - the next thing to make faster once its waits are gone - shows in one run.
 
 - **"Graphics Dispatcher Uses Two Job Queue Ports" 1.2: the game starts with it.** Not yet run on a game.

@@ -44,6 +44,18 @@ namespace
 
 	spu_look_thread s_spu_look[8];
 	u32 s_spu_look_count = 0;
+
+	// The PPU thread that used the most time: in how many looks it was in a system call or library function, and in
+	// which (the names are the core's own static strings)
+	struct ppu_look_thread
+	{
+		decltype(idm::get_unlocked<named_thread<ppu_thread>>(0)) ref;
+		u32 looks;
+		u32 in_function;
+		struct { const char* name; u32 count; } slots[16];
+	};
+
+	ppu_look_thread s_ppu_look;
 }
 
 // The threads are let go: as the overlay goes, and as the RSX thread ends (the game's SPU threads are not to outlive
@@ -56,10 +68,38 @@ void rsx_forget_spu_threads()
 	{
 		s_spu_look[i].ref.reset();
 	}
+
+	s_ppu_look.ref.reset();
 }
 
 void rsx_look_at_spu_threads()
 {
+	if (s_ppu_look.ref)
+	{
+		ppu_look_thread& t = s_ppu_look;
+		t.looks++;
+
+		if (const char* name = t.ref->current_function)
+		{
+			t.in_function++;
+
+			for (u32 at = static_cast<u32>(reinterpret_cast<uptr>(name) >> 3) % std::size(t.slots), tries = 0; tries < 4; tries++, at = (at + 1) % std::size(t.slots))
+			{
+				if (!t.slots[at].count)
+				{
+					t.slots[at] = {name, 1};
+					break;
+				}
+
+				if (t.slots[at].name == name)
+				{
+					t.slots[at].count++;
+					break;
+				}
+			}
+		}
+	}
+
 	// Who waits at this look, taken once for all, so that each thread can be put beside the others
 	bool waits[std::size(s_spu_look)];
 	u32 running = 0;
@@ -674,6 +714,7 @@ namespace rsx
 						// the three shares were the average since the overlay came up, loading included, and said
 						// nothing of the scene on screen
 						u64 ppu_peak = 0, spu_peak = 0;
+						u32 ppu_peak_id = 0;
 
 						struct spu_look { u64 cycles; u32 pc; bool waiting; u32 id; u32 idm_id; };
 						spu_look spu_each[8]{};
@@ -682,7 +723,7 @@ namespace rsx
 						m_ppu_cycles = 0;
 						m_spu_cycles = 0;
 
-						m_ppus = idm::select<named_thread<ppu_thread>>([&](u32, named_thread<ppu_thread>& ppu)
+						m_ppus = idm::select<named_thread<ppu_thread>>([&](u32 idm_id, named_thread<ppu_thread>& ppu)
 						{
 							const u64 cycles = thread_ctrl::get_cycles(ppu);
 							m_ppu_cycles += cycles;
@@ -690,6 +731,7 @@ namespace rsx
 							if (cycles > ppu_peak)
 							{
 								ppu_peak = cycles;
+								ppu_peak_id = idm_id;
 								m_ppu_peak_name = ppu.get_name();
 							}
 						});
@@ -933,6 +975,47 @@ namespace rsx
 
 							std::memcpy(s_waited_before, waited, sizeof(waited));
 							s_waited_at = now_us;
+						}
+
+						// The busiest PPU thread since the text was last made: how often it was in a system call or library
+						// function, and the three it was in most (waits there are what the threads it feeds wait on)
+						if (s_ppu_look.ref && s_ppu_look.looks)
+						{
+							ppu_look_thread& t = s_ppu_look;
+							decltype(&t.slots[0]) top[3]{};
+
+							for (auto& slot : t.slots)
+							{
+								auto* in = slot.count ? &slot : nullptr;
+
+								for (auto*& place : top)
+								{
+									if (in && (!place || in->count > place->count))
+									{
+										std::swap(in, place);
+									}
+								}
+							}
+
+							fmt::append(m_spu_lines, "\n  %s: in calls %.0f %%", t.ref->get_name().substr(0, 24), 100. * t.in_function / t.looks);
+
+							for (auto* slot : top)
+							{
+								if (slot)
+								{
+									fmt::append(m_spu_lines, "%s %.0f %% %s", slot == top[0] ? ":" : ",", 100. * slot->count / t.looks, slot->name);
+								}
+							}
+						}
+
+						s_ppu_look.ref.reset();
+						s_ppu_look.looks = 0;
+						s_ppu_look.in_function = 0;
+						std::memset(s_ppu_look.slots, 0, sizeof(s_ppu_look.slots));
+
+						if (ppu_peak_id)
+						{
+							s_ppu_look.ref = idm::get_unlocked<named_thread<ppu_thread>>(ppu_peak_id);
 						}
 
 						// The EDGE geometry jobs since the text was last made: done by the core, or left to the game and why
