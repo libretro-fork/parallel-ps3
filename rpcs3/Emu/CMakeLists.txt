@@ -360,6 +360,7 @@ target_sources(rpcs3_emu PRIVATE
     Cell/Modules/cellVoice.cpp
     Cell/Modules/cellVpost.cpp
     Cell/Modules/cellAudio_mix.c
+    Cell/Modules/cellSync_line.c
     Cell/Modules/cellVpost_conv.c
     Cell/Modules/cellWebBrowser.cpp
     Cell/Modules/HLE_PATCHES.cpp

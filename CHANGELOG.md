@@ -4,6 +4,8 @@ What changed in the libretro core of this fork, newest first. Changes that come 
 
 ## Unreleased
 
+- **HLE cellSync's changes and waits are a C89 module, `cellSync_line.c`.** Not yet run on a game. The shared lock of a line's time, the compare-and-swap on the object's word that moves the time on only when it wrote, and the wait on three words were C++ templates in `cellSync.cpp`; they are now plain C (`cellSync_line.c`, `cellSync_line.h`), and `cellSync.cpp` keeps only the glue (the reservation's words, its notices, the PPU thread's state). Same behaviour. A new test (`tests/test_cell_sync_line.c`, also under ThreadSanitizer) runs four threads through a cellSyncMutex-like lock 50,000 times each: the counter under the lock is never seen half-stepped and ends right, the line's time moves on by exactly 128 per write (a failed try leaves it), and a waiter is woken by its flag's change.
+
 - **"HLE cellSync" is on by default.** Run on Dark Souls at the same spot with the option off and on: 79 fps off, 117 fps on. The main thread's two sleeps in its try-the-lock loop (7 % and 5 % of its time) are gone from its line, and the RSX's waits on NOPs fell from 42 % to 4 %. The main thread now waits mostly in sys_cond_wait (56 %, at 0xC8DA64: a condition variable of the game's own), the RSX on semaphores (35 %), and the graphics dispatcher's SPU is busy 81 % of the time.
 
 - **New core option "HLE cellSync" (CPU): the core's own cellSync in place of the firmware's.** Run on Dark Souls (see above).

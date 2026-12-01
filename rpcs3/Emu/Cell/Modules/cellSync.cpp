@@ -3,10 +3,10 @@
 #include "Emu/Cell/lv2/sys_event.h"
 #include "Emu/Cell/lv2/sys_process.h"
 #include "cellSync.h"
+#include "cellSync_line.h"
 #include "Emu/Cell/timers.hpp"
 #include "Emu/Memory/vm_reservation.h"
 
-#include <cstring>
 #include <retro_atomic.h>
 #include <rthreads/retro_waitaddr.h>
 
@@ -22,72 +22,56 @@ bool g_hle_cellsync = true;
 // waiting for an object (a lock held, a queue full or empty) waits on that notice, not by spinning
 
 // Changes @word as @op says (a function of the word, or a member; a bool one says whether it could), as an
-// atomic update of its line; what @op returned
+// atomic update of its line (cellSync_line.c); what @op returned
 template <typename T, typename F>
 static auto sync_op(T& word, F&& op)
 {
+	static_assert(sizeof(T) == 4 || sizeof(T) == 8);
+
+	using result_t = std::invoke_result_t<F&, T&>;
+	constexpr bool is_void = std::is_void_v<result_t>;
+
+	struct call_t
+	{
+		F& op;
+		std::conditional_t<is_void, bool, result_t> result{};
+
+		static int change(void* copy, void* ctx)
+		{
+			call_t& c = *static_cast<call_t*>(ctx);
+
+			if constexpr (is_void)
+			{
+				std::invoke(c.op, *static_cast<T*>(copy));
+				return 1;
+			}
+			else
+			{
+				c.result = std::invoke(c.op, *static_cast<T*>(copy));
+				return !!c.result;
+			}
+		}
+	} call{op};
+
 	const u32 addr = vm::get_addr(&word);
-	const auto sptr = vm::get_super_ptr<T>(addr);
 	vm::reservation_t* const res = vm::reservation_word(addr);
 
-	// The line's time locked as vm::light_op locks it
-	const auto [_old, _ok] = vm::reservation_fetch_op(res, [](u64& r)
-	{
-		if (r & vm::rsrv_unique_lock)
-		{
-			return false;
-		}
-
-		r += 1;
-		return true;
-	});
-
-	if (!_ok) [[unlikely]]
+	if (!cell_sync_line_lock(res, vm::rsrv_unique_lock)) [[unlikely]]
 	{
 		vm::reservation_shared_lock_internal(res);
 	}
 
-	// Whether the change that stuck wrote anything (a try that could not leaves the word, and the line's time)
-	bool written = false;
+	const bool stored = cell_sync_word_change(vm::get_super_ptr<T>(addr), sizeof(T), &call_t::change, &call) & CELL_SYNC_STORED;
+	const u64 old_time = cell_sync_line_unlock(res, stored);
 
-	auto call = [&](T& v)
+	if (stored)
 	{
-		const T before = v;
-
-		if constexpr (std::is_void_v<std::invoke_result_t<F&, T&>>)
-		{
-			std::invoke(op, v);
-			written = std::memcmp(&before, &v, sizeof(T)) != 0;
-		}
-		else
-		{
-			auto r = std::invoke(op, v);
-			written = std::memcmp(&before, &v, sizeof(T)) != 0;
-			return r;
-		}
-	};
-
-	if constexpr (std::is_void_v<std::invoke_result_t<F&, T&>>)
-	{
-		vm::guest_op(*sptr, call);
-		const u64 old_time = vm::reservation_add(res, written ? 127 : u64{umax});
-
-		if (written)
-		{
-			vm::reservation_notifier_notify(addr, old_time);
-		}
+		vm::reservation_notifier_notify(addr, old_time);
 	}
-	else
+
+	if constexpr (!is_void)
 	{
-		auto result = vm::guest_op(*sptr, call);
-		const u64 old_time = vm::reservation_add(res, written ? 127 : u64{umax});
-
-		if (written)
-		{
-			vm::reservation_notifier_notify(addr, old_time);
-		}
-
-		return result;
+		return call.result;
 	}
 }
 
@@ -101,7 +85,7 @@ static void sync_store(T& word, const std::type_identity_t<T>& value)
 template <typename T>
 static u64 sync_time(const T& word)
 {
-	return vm::reservation_time(vm::get_addr(&word)) & -128;
+	return cell_sync_line_time(vm::reservation_word(vm::get_addr(&word)));
 }
 
 // Waits until @word's line is written after @rtime (sync_op, a PPU's stwcx, an SPU's PUTLLC), the thread is told to
@@ -123,14 +107,8 @@ static bool sync_wait(ppu_thread& ppu, const T& word, u64 rtime)
 
 		if (!::is_stopped(old_state) && !(old_state & (cpu_flag::pause + cpu_flag::suspend + cpu_flag::dbg_global_pause + cpu_flag::dbg_pause)))
 		{
-			const retro_waitaddr_t list[3] =
-			{
-				{vm::reservation_waiter_flag(waiter), flag},
-				thread_ctrl::waitaddr(ppu.state, old_state),
-				{clock, clock_seen},
-			};
-
-			retro_waitaddr_wait(list, 3, -1);
+			const retro_waitaddr_t state = thread_ctrl::waitaddr(ppu.state, old_state);
+			cell_sync_wait(vm::reservation_waiter_flag(waiter), flag, state.addr, state.old, clock, clock_seen);
 		}
 
 		vm::reservation_notifier_end_wait(*waiter);
