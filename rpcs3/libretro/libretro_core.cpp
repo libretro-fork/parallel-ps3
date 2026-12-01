@@ -792,7 +792,7 @@ static void libretro_apply_core_options()
         g_cfg.core.sleep_timers_accuracy.from_default();
 
     // Read when a game's modules are set up
-    g_hle_cellsync = enabled("rpcs3_hle_cellsync", "disabled");
+    g_hle_cellsync = enabled("rpcs3_hle_cellsync", "enabled");
 
     g_cfg.video.disable_vertex_cache.set(enabled("rpcs3_disable_vertex_cache", "disabled"));
     g_cfg.video.force_cpu_blit_processing.set(enabled("rpcs3_cpu_blit", "disabled"));

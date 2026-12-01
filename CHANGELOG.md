@@ -4,7 +4,9 @@ What changed in the libretro core of this fork, newest first. Changes that come 
 
 ## Unreleased
 
-- **New core option "HLE cellSync" (CPU, off by default): the core's own cellSync in place of the firmware's.** Not yet run on a game.
+- **"HLE cellSync" is on by default.** Run on Dark Souls at the same spot with the option off and on: 79 fps off, 117 fps on. The main thread's two sleeps in its try-the-lock loop (7 % and 5 % of its time) are gone from its line, and the RSX's waits on NOPs fell from 42 % to 4 %. The main thread now waits mostly in sys_cond_wait (56 %, at 0xC8DA64: a condition variable of the game's own), the RSX on semaphores (35 %), and the graphics dispatcher's SPU is busy 81 % of the time.
+
+- **New core option "HLE cellSync" (CPU): the core's own cellSync in place of the firmware's.** Run on Dark Souls (see above).
   - **Why:** the core loads libsre.sprx and runs the firmware's code for cellSync; a game waiting for one of its locks spins in it or sleeps and tries again (Dark Souls' main thread: 12 % of its time in such sleeps). The first step of running libsre's functions in the core.
   - **What changed** (`cellSync.cpp`, `libretro_core.cpp`, `libretro_core_options.h`): with the option on, the mutex, barrier, reader-writer and queue functions (23 of them) run the core's code: libsre's exports branch to it, as RPCS3 does for the functions it marks "forced HLE". Every change to such an object is made as a PUTLLC makes it - its line's time moves on, so other threads' and SPUs' reservations there end, and those waiting on the line are told. A thread that has to wait (lock held, queue full or empty, readers still in) waits for that notice, for the thread to be told to stop, or for the next frame - no spinning, no timer. A failed cellSyncMutexTryLock leaves the thread holding a reservation on the lock's line as libsre's lwarx does, so the sleep the game takes next ends when the lock is let go (0774). The lock-free queue (LFQueue), whose waits go through lv2 event queues and SPURS, stays the firmware's. The core's versions spun before (a loop with no wait at all); that no longer happens either way.
 

@@ -173,7 +173,7 @@ struct retro_core_option_v2_definition option_defs_us[] = {
         "Runs the core's own cellSync mutex, barrier, reader-writer and queue functions in place of the firmware's (libsre.sprx). A thread waiting for one of them waits for the object to change instead of spinning or sleeping and trying again. The lock-free queue stays the firmware's. (Restart required)",
         NULL, "cpu",
         { {"disabled", NULL}, {"enabled", NULL}, {NULL, NULL} },
-        "disabled"
+        "enabled"
     },
     {
         "rpcs3_clocks_scale", "Clocks Scale", NULL,

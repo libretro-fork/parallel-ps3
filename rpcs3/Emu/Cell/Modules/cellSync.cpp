@@ -13,7 +13,7 @@
 LOG_CHANNEL(cellSync);
 
 // Set from the "HLE cellSync" core option (libretro_core.cpp), read when a game's modules are set up
-bool g_hle_cellsync = false;
+bool g_hle_cellsync = true;
 
 // Run in place of libsre.sprx's own code for its mutex, barrier, reader-writer and queue objects when the "HLE
 // cellSync" core option asks (the core loads libsre and runs it otherwise). Every change to an object's word is
