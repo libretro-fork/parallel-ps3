@@ -3,8 +3,141 @@
 #include "Emu/Cell/lv2/sys_event.h"
 #include "Emu/Cell/lv2/sys_process.h"
 #include "cellSync.h"
+#include "Emu/Cell/timers.hpp"
+#include "Emu/Memory/vm_reservation.h"
+
+#include <cstring>
+#include <retro_atomic.h>
+#include <rthreads/retro_waitaddr.h>
 
 LOG_CHANNEL(cellSync);
+
+// Set from the "HLE cellSync" core option (libretro_core.cpp), read when a game's modules are set up
+bool g_hle_cellsync = false;
+
+// Run in place of libsre.sprx's own code for its mutex, barrier, reader-writer and queue objects when the "HLE
+// cellSync" core option asks (the core loads libsre and runs it otherwise). Every change to an object's word is
+// made as a PUTLLC makes it: the time of its 128-byte line moves on, so other threads' reservations there end, and
+// the threads waiting on the line - here, an SPU's GETLLAR, a PPU sleeping after a failed try - are told. A thread
+// waiting for an object (a lock held, a queue full or empty) waits on that notice, not by spinning
+
+// Changes @word as @op says (a function of the word, or a member; a bool one says whether it could), as an
+// atomic update of its line; what @op returned
+template <typename T, typename F>
+static auto sync_op(T& word, F&& op)
+{
+	const u32 addr = vm::get_addr(&word);
+	const auto sptr = vm::get_super_ptr<T>(addr);
+	vm::reservation_t* const res = vm::reservation_word(addr);
+
+	// The line's time locked as vm::light_op locks it
+	const auto [_old, _ok] = vm::reservation_fetch_op(res, [](u64& r)
+	{
+		if (r & vm::rsrv_unique_lock)
+		{
+			return false;
+		}
+
+		r += 1;
+		return true;
+	});
+
+	if (!_ok) [[unlikely]]
+	{
+		vm::reservation_shared_lock_internal(res);
+	}
+
+	// Whether the change that stuck wrote anything (a try that could not leaves the word, and the line's time)
+	bool written = false;
+
+	auto call = [&](T& v)
+	{
+		const T before = v;
+
+		if constexpr (std::is_void_v<std::invoke_result_t<F&, T&>>)
+		{
+			std::invoke(op, v);
+			written = std::memcmp(&before, &v, sizeof(T)) != 0;
+		}
+		else
+		{
+			auto r = std::invoke(op, v);
+			written = std::memcmp(&before, &v, sizeof(T)) != 0;
+			return r;
+		}
+	};
+
+	if constexpr (std::is_void_v<std::invoke_result_t<F&, T&>>)
+	{
+		vm::guest_op(*sptr, call);
+		const u64 old_time = vm::reservation_add(res, written ? 127 : u64{umax});
+
+		if (written)
+		{
+			vm::reservation_notifier_notify(addr, old_time);
+		}
+	}
+	else
+	{
+		auto result = vm::guest_op(*sptr, call);
+		const u64 old_time = vm::reservation_add(res, written ? 127 : u64{umax});
+
+		if (written)
+		{
+			vm::reservation_notifier_notify(addr, old_time);
+		}
+
+		return result;
+	}
+}
+
+template <typename T>
+static void sync_store(T& word, const std::type_identity_t<T>& value)
+{
+	sync_op(word, [&](T& v) { v = value; });
+}
+
+// The time of @word's line, to wait from (sync_wait) after a look at it that found it not ready
+template <typename T>
+static u64 sync_time(const T& word)
+{
+	return vm::reservation_time(vm::get_addr(&word)) & -128;
+}
+
+// Waits until @word's line is written after @rtime (sync_op, a PPU's stwcx, an SPU's PUTLLC), the thread is told to
+// stop or pause, or the guest's next frame is granted (a write that tells no one is seen by then); false when the
+// thread is to stop
+template <typename T>
+static bool sync_wait(ppu_thread& ppu, const T& word, u64 rtime)
+{
+	const u32 addr = vm::get_addr(&word);
+
+	const void* const clock = libretro_guest_clock_word();
+	const u32 clock_seen = static_cast<u32>(retro_atomic_load_acquire_int(static_cast<retro_atomic_int_t*>(const_cast<void*>(clock))));
+
+	if (const auto [waiter, flag] = vm::reservation_notifier_begin_wait(addr, rtime); waiter)
+	{
+		// Out of guest memory while it waits (as lv2's sleeps leave it): a pause of all threads need not wait for it
+		vm::temporary_unlock(ppu);
+		const auto old_state = +ppu.state;
+
+		if (!::is_stopped(old_state) && !(old_state & (cpu_flag::pause + cpu_flag::suspend + cpu_flag::dbg_global_pause + cpu_flag::dbg_pause)))
+		{
+			const retro_waitaddr_t list[3] =
+			{
+				{vm::reservation_waiter_flag(waiter), flag},
+				thread_ctrl::waitaddr(ppu.state, old_state),
+				{clock, clock_seen},
+			};
+
+			retro_waitaddr_wait(list, 3, -1);
+		}
+
+		vm::reservation_notifier_end_wait(*waiter);
+	}
+
+	return !ppu.test_stopped();
+}
 
 template<>
 void fmt_class_string<CellSyncError>::format(std::string& out, u64 arg)
@@ -52,7 +185,7 @@ error_code cellSyncMutexInitialize(vm::ptr<CellSyncMutex> mutex)
 		return CELL_SYNC_ERROR_ALIGN;
 	}
 
-	vm::guest_exchange(mutex->ctrl, {0, 0});
+	sync_store(mutex->ctrl, {0, 0});
 
 	return CELL_OK;
 }
@@ -72,12 +205,19 @@ error_code cellSyncMutexLock(ppu_thread& ppu, vm::ptr<CellSyncMutex> mutex)
 	}
 
 	// Increase acq value and remember its old value
-	const auto order = vm::guest_op(mutex->ctrl, [](CellSyncMutex::Counter& c) { return c.lock_begin(); });
+	const auto order = sync_op(mutex->ctrl, [](CellSyncMutex::Counter& c) { return c.lock_begin(); });
 
 	// Wait until rel value is equal to old acq value
-	while (vm::guest_load(mutex->ctrl).rel != order)
+	while (true)
 	{
-		if (ppu.test_stopped())
+		const u64 rtime = sync_time(mutex->ctrl);
+
+		if (vm::guest_load(mutex->ctrl).rel == order)
+		{
+			break;
+		}
+
+		if (!sync_wait(ppu, mutex->ctrl, rtime))
 		{
 			return 0;
 		}
@@ -87,7 +227,7 @@ error_code cellSyncMutexLock(ppu_thread& ppu, vm::ptr<CellSyncMutex> mutex)
 	return CELL_OK;
 }
 
-error_code cellSyncMutexTryLock(vm::ptr<CellSyncMutex> mutex)
+error_code cellSyncMutexTryLock(ppu_thread& ppu, vm::ptr<CellSyncMutex> mutex)
 {
 	cellSync.trace("cellSyncMutexTryLock(mutex=*0x%x)", mutex);
 
@@ -101,8 +241,15 @@ error_code cellSyncMutexTryLock(vm::ptr<CellSyncMutex> mutex)
 		return CELL_SYNC_ERROR_ALIGN;
 	}
 
-	if (!vm::guest_op(mutex->ctrl, [](CellSyncMutex::Counter& c) { return c.try_lock(); }))
+	const u64 rtime = sync_time(mutex->ctrl);
+
+	if (!sync_op(mutex->ctrl, [](CellSyncMutex::Counter& c) { return c.try_lock(); }))
 	{
+		// As libsre's try leaves its lwarx: the thread holds a reservation on the lock's line from before the try, and
+		// the sleep games take before they try again ends when the line is written (sys_timer_usleep)
+		ppu.raddr = mutex.addr();
+		ppu.rtime = rtime;
+		ppu.use_full_rdata = false;
 		return not_an_error(CELL_SYNC_ERROR_BUSY);
 	}
 
@@ -123,7 +270,7 @@ error_code cellSyncMutexUnlock(vm::ptr<CellSyncMutex> mutex)
 		return CELL_SYNC_ERROR_ALIGN;
 	}
 
-	vm::guest_op(mutex->ctrl, [](CellSyncMutex::Counter& c) { return c.unlock(); });
+	sync_op(mutex->ctrl, [](CellSyncMutex::Counter& c) { c.unlock(); });
 
 	return CELL_OK;
 }
@@ -148,7 +295,7 @@ error_code cellSyncBarrierInitialize(vm::ptr<CellSyncBarrier> barrier, u16 total
 	}
 
 	// clear current value, write total_count and sync
-	vm::guest_exchange(barrier->ctrl, {0, total_count});
+	sync_store(barrier->ctrl, {0, total_count});
 
 	return CELL_OK;
 }
@@ -167,9 +314,16 @@ error_code cellSyncBarrierNotify(ppu_thread& ppu, vm::ptr<CellSyncBarrier> barri
 		return CELL_SYNC_ERROR_ALIGN;
 	}
 
-	while (!vm::guest_op(barrier->ctrl, &CellSyncBarrier::try_notify))
+	while (true)
 	{
-		if (ppu.test_stopped())
+		const u64 rtime = sync_time(barrier->ctrl);
+
+		if (sync_op(barrier->ctrl, &CellSyncBarrier::try_notify))
+		{
+			break;
+		}
+
+		if (!sync_wait(ppu, barrier->ctrl, rtime))
 		{
 			return 0;
 		}
@@ -194,7 +348,7 @@ error_code cellSyncBarrierTryNotify(vm::ptr<CellSyncBarrier> barrier)
 
 	retro_atomic_thread_fence_acq_rel();
 
-	if (!vm::guest_op(barrier->ctrl, &CellSyncBarrier::try_notify))
+	if (!sync_op(barrier->ctrl, &CellSyncBarrier::try_notify))
 	{
 		return not_an_error(CELL_SYNC_ERROR_BUSY);
 	}
@@ -218,9 +372,16 @@ error_code cellSyncBarrierWait(ppu_thread& ppu, vm::ptr<CellSyncBarrier> barrier
 
 	retro_atomic_thread_fence_acq_rel();
 
-	while (!vm::guest_op(barrier->ctrl, &CellSyncBarrier::try_wait))
+	while (true)
 	{
-		if (ppu.test_stopped())
+		const u64 rtime = sync_time(barrier->ctrl);
+
+		if (sync_op(barrier->ctrl, &CellSyncBarrier::try_wait))
+		{
+			break;
+		}
+
+		if (!sync_wait(ppu, barrier->ctrl, rtime))
 		{
 			return 0;
 		}
@@ -245,7 +406,7 @@ error_code cellSyncBarrierTryWait(vm::ptr<CellSyncBarrier> barrier)
 
 	retro_atomic_thread_fence_acq_rel();
 
-	if (!vm::guest_op(barrier->ctrl, &CellSyncBarrier::try_wait))
+	if (!sync_op(barrier->ctrl, &CellSyncBarrier::try_wait))
 	{
 		return not_an_error(CELL_SYNC_ERROR_BUSY);
 	}
@@ -273,7 +434,7 @@ error_code cellSyncRwmInitialize(vm::ptr<CellSyncRwm> rwm, vm::ptr<void> buffer,
 	}
 
 	// clear readers and writers, write buffer_size, buffer addr and sync
-	vm::guest_store(rwm->ctrl, { 0, 0 });
+	sync_store(rwm->ctrl, { 0, 0 });
 	rwm->size = buffer_size;
 	rwm->buffer = buffer;
 
@@ -297,9 +458,16 @@ error_code cellSyncRwmRead(ppu_thread& ppu, vm::ptr<CellSyncRwm> rwm, vm::ptr<vo
 	}
 
 	// wait until `writers` is zero, increase `readers`
-	while (!vm::guest_op(rwm->ctrl, &CellSyncRwm::try_read_begin))
+	while (true)
 	{
-		if (ppu.test_stopped())
+		const u64 rtime = sync_time(rwm->ctrl);
+
+		if (sync_op(rwm->ctrl, &CellSyncRwm::try_read_begin))
+		{
+			break;
+		}
+
+		if (!sync_wait(ppu, rwm->ctrl, rtime))
 		{
 			return 0;
 		}
@@ -309,7 +477,7 @@ error_code cellSyncRwmRead(ppu_thread& ppu, vm::ptr<CellSyncRwm> rwm, vm::ptr<vo
 	std::memcpy(buffer.get_ptr(), rwm->buffer.get_ptr(), rwm->size);
 
 	// decrease `readers`, return error if already zero
-	if (!vm::guest_op(rwm->ctrl, &CellSyncRwm::try_read_end))
+	if (!sync_op(rwm->ctrl, &CellSyncRwm::try_read_end))
 	{
 		return CELL_SYNC_ERROR_ABORT;
 	}
@@ -332,7 +500,7 @@ error_code cellSyncRwmTryRead(vm::ptr<CellSyncRwm> rwm, vm::ptr<void> buffer)
 	}
 
 	// increase `readers` if `writers` is zero
-	if (!vm::guest_op(rwm->ctrl, &CellSyncRwm::try_read_begin))
+	if (!sync_op(rwm->ctrl, &CellSyncRwm::try_read_begin))
 	{
 		return not_an_error(CELL_SYNC_ERROR_BUSY);
 	}
@@ -341,7 +509,7 @@ error_code cellSyncRwmTryRead(vm::ptr<CellSyncRwm> rwm, vm::ptr<void> buffer)
 	std::memcpy(buffer.get_ptr(), rwm->buffer.get_ptr(), rwm->size);
 
 	// decrease `readers`, return error if already zero
-	if (!vm::guest_op(rwm->ctrl, &CellSyncRwm::try_read_end))
+	if (!sync_op(rwm->ctrl, &CellSyncRwm::try_read_end))
 	{
 		return CELL_SYNC_ERROR_ABORT;
 	}
@@ -364,18 +532,32 @@ error_code cellSyncRwmWrite(ppu_thread& ppu, vm::ptr<CellSyncRwm> rwm, vm::cptr<
 	}
 
 	// wait until `writers` is zero, set to 1
-	while (!vm::guest_op(rwm->ctrl, &CellSyncRwm::try_write_begin))
+	while (true)
 	{
-		if (ppu.test_stopped())
+		const u64 rtime = sync_time(rwm->ctrl);
+
+		if (sync_op(rwm->ctrl, &CellSyncRwm::try_write_begin))
+		{
+			break;
+		}
+
+		if (!sync_wait(ppu, rwm->ctrl, rtime))
 		{
 			return 0;
 		}
 	}
 
 	// wait until `readers` is zero
-	while (vm::guest_load(rwm->ctrl).readers != 0)
+	while (true)
 	{
-		if (ppu.test_stopped())
+		const u64 rtime = sync_time(rwm->ctrl);
+
+		if (vm::guest_load(rwm->ctrl).readers == 0)
+		{
+			break;
+		}
+
+		if (!sync_wait(ppu, rwm->ctrl, rtime))
 		{
 			return 0;
 		}
@@ -385,7 +567,7 @@ error_code cellSyncRwmWrite(ppu_thread& ppu, vm::ptr<CellSyncRwm> rwm, vm::cptr<
 	std::memcpy(rwm->buffer.get_ptr(), buffer.get_ptr(), rwm->size);
 
 	// sync and clear `readers` and `writers`
-	vm::guest_exchange(rwm->ctrl, { 0, 0 });
+	sync_store(rwm->ctrl, { 0, 0 });
 
 	return CELL_OK;
 }
@@ -405,7 +587,7 @@ error_code cellSyncRwmTryWrite(vm::ptr<CellSyncRwm> rwm, vm::cptr<void> buffer)
 	}
 
 	// set `writers` to 1 if `readers` and `writers` are zero
-	if (!vm::guest_cas(rwm->ctrl, { 0, 0 }, { 0, 1 }))
+	if (!sync_op(rwm->ctrl, [](CellSyncRwm::ctrl_t& c) { if (c.readers || c.writers) return false; c.writers = 1; return true; }))
 	{
 		return not_an_error(CELL_SYNC_ERROR_BUSY);
 	}
@@ -414,7 +596,7 @@ error_code cellSyncRwmTryWrite(vm::ptr<CellSyncRwm> rwm, vm::cptr<void> buffer)
 	std::memcpy(rwm->buffer.get_ptr(), buffer.get_ptr(), rwm->size);
 
 	// sync and clear `readers` and `writers`
-	vm::guest_exchange(rwm->ctrl, { 0, 0 });
+	sync_store(rwm->ctrl, { 0, 0 });
 
 	return CELL_OK;
 }
@@ -444,7 +626,7 @@ error_code cellSyncQueueInitialize(vm::ptr<CellSyncQueue> queue, vm::ptr<u8> buf
 	}
 
 	// clear sync var, write size, depth, buffer addr and sync
-	vm::guest_store(queue->ctrl, {});
+	sync_store(queue->ctrl, {});
 	queue->size = size;
 	queue->depth = depth;
 	queue->buffer = buffer;
@@ -472,12 +654,16 @@ error_code cellSyncQueuePush(ppu_thread& ppu, vm::ptr<CellSyncQueue> queue, vm::
 
 	u32 position;
 
-	while (!vm::guest_op(queue->ctrl, [&](CellSyncQueue::ctrl_t& ctrl)
+	while (true)
 	{
-		return CellSyncQueue::try_push_begin(ctrl, depth, &position);
-	}))
-	{
-		if (ppu.test_stopped())
+		const u64 rtime = sync_time(queue->ctrl);
+
+		if (sync_op(queue->ctrl, [&](CellSyncQueue::ctrl_t& ctrl) { return CellSyncQueue::try_push_begin(ctrl, depth, &position); }))
+		{
+			break;
+		}
+
+		if (!sync_wait(ppu, queue->ctrl, rtime))
 		{
 			return 0;
 		}
@@ -486,7 +672,7 @@ error_code cellSyncQueuePush(ppu_thread& ppu, vm::ptr<CellSyncQueue> queue, vm::
 	// copy data from the buffer at the position
 	std::memcpy(&queue->buffer[position * queue->size], buffer.get_ptr(), queue->size);
 
-	vm::guest_op(queue->ctrl, &CellSyncQueue::push_end);
+	sync_op(queue->ctrl, &CellSyncQueue::push_end);
 
 	return CELL_OK;
 }
@@ -509,10 +695,7 @@ error_code cellSyncQueueTryPush(vm::ptr<CellSyncQueue> queue, vm::cptr<void> buf
 
 	u32 position;
 
-	while (!vm::guest_op(queue->ctrl, [&](CellSyncQueue::ctrl_t& ctrl)
-	{
-		return CellSyncQueue::try_push_begin(ctrl, depth, &position);
-	}))
+	if (!sync_op(queue->ctrl, [&](CellSyncQueue::ctrl_t& ctrl) { return CellSyncQueue::try_push_begin(ctrl, depth, &position); }))
 	{
 		return not_an_error(CELL_SYNC_ERROR_BUSY);
 	}
@@ -520,7 +703,7 @@ error_code cellSyncQueueTryPush(vm::ptr<CellSyncQueue> queue, vm::cptr<void> buf
 	// copy data from the buffer at the position
 	std::memcpy(&queue->buffer[position * queue->size], buffer.get_ptr(), queue->size);
 
-	vm::guest_op(queue->ctrl, &CellSyncQueue::push_end);
+	sync_op(queue->ctrl, &CellSyncQueue::push_end);
 
 	return CELL_OK;
 }
@@ -543,12 +726,16 @@ error_code cellSyncQueuePop(ppu_thread& ppu, vm::ptr<CellSyncQueue> queue, vm::p
 
 	u32 position;
 
-	while (!vm::guest_op(queue->ctrl, [&](CellSyncQueue::ctrl_t& ctrl)
+	while (true)
 	{
-		return CellSyncQueue::try_pop_begin(ctrl, depth, &position);
-	}))
-	{
-		if (ppu.test_stopped())
+		const u64 rtime = sync_time(queue->ctrl);
+
+		if (sync_op(queue->ctrl, [&](CellSyncQueue::ctrl_t& ctrl) { return CellSyncQueue::try_pop_begin(ctrl, depth, &position); }))
+		{
+			break;
+		}
+
+		if (!sync_wait(ppu, queue->ctrl, rtime))
 		{
 			return 0;
 		}
@@ -557,7 +744,7 @@ error_code cellSyncQueuePop(ppu_thread& ppu, vm::ptr<CellSyncQueue> queue, vm::p
 	// copy data at the position to the buffer
 	std::memcpy(buffer.get_ptr(), &queue->buffer[position % depth * queue->size], queue->size);
 
-	vm::guest_op(queue->ctrl, &CellSyncQueue::pop_end);
+	sync_op(queue->ctrl, &CellSyncQueue::pop_end);
 
 	return CELL_OK;
 }
@@ -580,10 +767,7 @@ error_code cellSyncQueueTryPop(vm::ptr<CellSyncQueue> queue, vm::ptr<void> buffe
 
 	u32 position;
 
-	while (!vm::guest_op(queue->ctrl, [&](CellSyncQueue::ctrl_t& ctrl)
-	{
-		return CellSyncQueue::try_pop_begin(ctrl, depth, &position);
-	}))
+	if (!sync_op(queue->ctrl, [&](CellSyncQueue::ctrl_t& ctrl) { return CellSyncQueue::try_pop_begin(ctrl, depth, &position); }))
 	{
 		return not_an_error(CELL_SYNC_ERROR_BUSY);
 	}
@@ -591,7 +775,7 @@ error_code cellSyncQueueTryPop(vm::ptr<CellSyncQueue> queue, vm::ptr<void> buffe
 	// copy data at the position to the buffer
 	std::memcpy(buffer.get_ptr(), &queue->buffer[position % depth * queue->size], queue->size);
 
-	vm::guest_op(queue->ctrl, &CellSyncQueue::pop_end);
+	sync_op(queue->ctrl, &CellSyncQueue::pop_end);
 
 	return CELL_OK;
 }
@@ -614,12 +798,16 @@ error_code cellSyncQueuePeek(ppu_thread& ppu, vm::ptr<CellSyncQueue> queue, vm::
 
 	u32 position;
 
-	while (!vm::guest_op(queue->ctrl, [&](CellSyncQueue::ctrl_t& ctrl)
+	while (true)
 	{
-		return CellSyncQueue::try_peek_begin(ctrl, depth, &position);
-	}))
-	{
-		if (ppu.test_stopped())
+		const u64 rtime = sync_time(queue->ctrl);
+
+		if (sync_op(queue->ctrl, [&](CellSyncQueue::ctrl_t& ctrl) { return CellSyncQueue::try_peek_begin(ctrl, depth, &position); }))
+		{
+			break;
+		}
+
+		if (!sync_wait(ppu, queue->ctrl, rtime))
 		{
 			return 0;
 		}
@@ -628,7 +816,7 @@ error_code cellSyncQueuePeek(ppu_thread& ppu, vm::ptr<CellSyncQueue> queue, vm::
 	// copy data at the position to the buffer
 	std::memcpy(buffer.get_ptr(), &queue->buffer[position % depth * queue->size], queue->size);
 
-	vm::guest_op(queue->ctrl, &CellSyncQueue::pop_end);
+	sync_op(queue->ctrl, &CellSyncQueue::pop_end);
 
 	return CELL_OK;
 }
@@ -651,10 +839,7 @@ error_code cellSyncQueueTryPeek(vm::ptr<CellSyncQueue> queue, vm::ptr<void> buff
 
 	u32 position;
 
-	while (!vm::guest_op(queue->ctrl, [&](CellSyncQueue::ctrl_t& ctrl)
-	{
-		return CellSyncQueue::try_peek_begin(ctrl, depth, &position);
-	}))
+	if (!sync_op(queue->ctrl, [&](CellSyncQueue::ctrl_t& ctrl) { return CellSyncQueue::try_peek_begin(ctrl, depth, &position); }))
 	{
 		return not_an_error(CELL_SYNC_ERROR_BUSY);
 	}
@@ -662,7 +847,7 @@ error_code cellSyncQueueTryPeek(vm::ptr<CellSyncQueue> queue, vm::ptr<void> buff
 	// copy data at the position to the buffer
 	std::memcpy(buffer.get_ptr(), &queue->buffer[position % depth * queue->size], queue->size);
 
-	vm::guest_op(queue->ctrl, &CellSyncQueue::pop_end);
+	sync_op(queue->ctrl, &CellSyncQueue::pop_end);
 
 	return CELL_OK;
 }
@@ -702,23 +887,37 @@ error_code cellSyncQueueClear(ppu_thread& ppu, vm::ptr<CellSyncQueue> queue)
 
 	queue->check_depth();
 
-	while (!vm::guest_op(queue->ctrl, &CellSyncQueue::try_clear_begin_1))
+	while (true)
 	{
-		if (ppu.test_stopped())
+		const u64 rtime = sync_time(queue->ctrl);
+
+		if (sync_op(queue->ctrl, &CellSyncQueue::try_clear_begin_1))
+		{
+			break;
+		}
+
+		if (!sync_wait(ppu, queue->ctrl, rtime))
 		{
 			return 0;
 		}
 	}
 
-	while (!vm::guest_op(queue->ctrl, &CellSyncQueue::try_clear_begin_2))
+	while (true)
 	{
-		if (ppu.test_stopped())
+		const u64 rtime = sync_time(queue->ctrl);
+
+		if (sync_op(queue->ctrl, &CellSyncQueue::try_clear_begin_2))
+		{
+			break;
+		}
+
+		if (!sync_wait(ppu, queue->ctrl, rtime))
 		{
 			return 0;
 		}
 	}
 
-	vm::guest_store(queue->ctrl, {});
+	sync_store(queue->ctrl, {});
 	return CELL_OK;
 }
 
@@ -1652,7 +1851,7 @@ error_code _cellSyncLFQueueDetachLv2EventQueue(vm::ptr<u32> spus, u32 num, vm::p
 	return CELL_OK;
 }
 
-DECLARE(ppu_module_manager::cellSync)("cellSync", []()
+DECLARE(ppu_module_manager::cellSync)("cellSync", [](ppu_static_module* _this)
 {
 	REG_FUNC(cellSync, cellSyncMutexInitialize);
 	REG_FUNC(cellSync, cellSyncMutexLock);
@@ -1700,4 +1899,35 @@ DECLARE(ppu_module_manager::cellSync)("cellSync", []()
 	REG_FUNC(cellSync, _cellSyncLFQueuePopBody);
 	REG_FUNC(cellSync, _cellSyncLFQueueGetPushPointer);
 	REG_FUNC(cellSync, _cellSyncLFQueueCompletePopPointer);
+
+	// With the "HLE cellSync" core option these run in place of libsre.sprx's own (its exports branch here); the
+	// lock-free queue (LFQueue), whose waits go through lv2 event queues and SPURS, stays the firmware's
+	_this->add_init_func([](ppu_static_module*)
+	{
+		const auto flags = g_hle_cellsync ? MFF_FORCED_HLE : ppu_static_module_flags{};
+
+		REINIT_FUNC(cellSyncMutexInitialize).flag(flags);
+		REINIT_FUNC(cellSyncMutexLock).flag(flags);
+		REINIT_FUNC(cellSyncMutexTryLock).flag(flags);
+		REINIT_FUNC(cellSyncMutexUnlock).flag(flags);
+		REINIT_FUNC(cellSyncBarrierInitialize).flag(flags);
+		REINIT_FUNC(cellSyncBarrierNotify).flag(flags);
+		REINIT_FUNC(cellSyncBarrierTryNotify).flag(flags);
+		REINIT_FUNC(cellSyncBarrierWait).flag(flags);
+		REINIT_FUNC(cellSyncBarrierTryWait).flag(flags);
+		REINIT_FUNC(cellSyncRwmInitialize).flag(flags);
+		REINIT_FUNC(cellSyncRwmRead).flag(flags);
+		REINIT_FUNC(cellSyncRwmTryRead).flag(flags);
+		REINIT_FUNC(cellSyncRwmWrite).flag(flags);
+		REINIT_FUNC(cellSyncRwmTryWrite).flag(flags);
+		REINIT_FUNC(cellSyncQueueInitialize).flag(flags);
+		REINIT_FUNC(cellSyncQueuePush).flag(flags);
+		REINIT_FUNC(cellSyncQueueTryPush).flag(flags);
+		REINIT_FUNC(cellSyncQueuePop).flag(flags);
+		REINIT_FUNC(cellSyncQueueTryPop).flag(flags);
+		REINIT_FUNC(cellSyncQueuePeek).flag(flags);
+		REINIT_FUNC(cellSyncQueueTryPeek).flag(flags);
+		REINIT_FUNC(cellSyncQueueSize).flag(flags);
+		REINIT_FUNC(cellSyncQueueClear).flag(flags);
+	});
 });

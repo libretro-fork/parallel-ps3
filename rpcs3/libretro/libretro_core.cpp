@@ -543,6 +543,9 @@ static void libretro_apply_vblank_option(bool at_load = false)
     g_cfg.video.vblank_rate.set(std::stoi(vblank));
 }
 
+// The "HLE cellSync" core option (cellSync.cpp)
+extern bool g_hle_cellsync;
+
 static void libretro_apply_core_options()
 {
     if (!environ_cb)
@@ -787,6 +790,9 @@ static void libretro_apply_core_options()
         g_cfg.core.sleep_timers_accuracy.set(sleep_timers_accuracy_level::_all_timers);
     else
         g_cfg.core.sleep_timers_accuracy.from_default();
+
+    // Read when a game's modules are set up
+    g_hle_cellsync = enabled("rpcs3_hle_cellsync", "disabled");
 
     g_cfg.video.disable_vertex_cache.set(enabled("rpcs3_disable_vertex_cache", "disabled"));
     g_cfg.video.force_cpu_blit_processing.set(enabled("rpcs3_cpu_blit", "disabled"));

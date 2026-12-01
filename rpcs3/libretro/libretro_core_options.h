@@ -169,6 +169,13 @@ struct retro_core_option_v2_definition option_defs_us[] = {
         "auto"
     },
     {
+        "rpcs3_hle_cellsync", "HLE cellSync", NULL,
+        "Runs the core's own cellSync mutex, barrier, reader-writer and queue functions in place of the firmware's (libsre.sprx). A thread waiting for one of them waits for the object to change instead of spinning or sleeping and trying again. The lock-free queue stays the firmware's. (Restart required)",
+        NULL, "cpu",
+        { {"disabled", NULL}, {"enabled", NULL}, {NULL, NULL} },
+        "disabled"
+    },
+    {
         "rpcs3_clocks_scale", "Clocks Scale", NULL,
         "Scale PS3 clock speed percentage.",
         NULL, "cpu",
