@@ -2452,6 +2452,83 @@ PPU-d764d35ca136442f72228ab715a629f26994e641:
       # ports' slots and a few sync commands; _cellSpursCreateJobQueue takes any depth up to 0x8000
       - [ be32, 0x00CD2C04, 0x60000080 ] # ori r0, r0, 0x80 // the cap on the depth // Original ori r0, r0, 0x8000
       - [ be32, 0x00CD2C08, 0x2B890080 ] # cmplwi cr7, r9, 0x80 // Original cmplwi cr7, r9, 0x8000
+  "Graphics Dispatcher Uses Two Job Queue Ports":
+    Games:
+      "Dark Souls: Prepare to Die Edition":
+        BLES01765: [ All ]
+    Author: "LibretroAdmin"
+    Notes: >-
+      The graphics dispatcher pushes its geometry jobs through a job queue port whose slots can only be used again
+      once every job pushed through it is done, so each time they run out it waits for the queue to drain while the
+      job threads go idle - and with more slots each wait is longer, not fewer in all. With this patch the game makes
+      two ports out of the same memory, each with half of the slots, and the dispatcher switches to the other port
+      when one is full: it waits only for what is left of the other's jobs, which have had all the time of a half
+      to finish, while the job threads work on the full one's. Run on the reference SPU with the dispatcher's own
+      push and drain code against simulated ports and job threads: the job threads' idle time went from about 2,800
+      ticks to 30 in 2,000 jobs, with no slot used again before its job was done and no wait without a write to end
+      it. The game's half (making and closing the second port) is not run anywhere yet. Not yet run on a game. The
+      game and the dispatcher are patched together; takes effect when the game is started.
+    Patch Version: 1.0
+    Patch:
+      # Where the game makes its job queue (0xCD26A0) it sets up its one port with all of a block of r31 bytes
+      # (cellSpursJobQueuePortInitializeWithDescriptorBuffer(port, queue, block, 0x100, r31 / 256, 0)). In its place:
+      # the block's first 128 bytes become a second port, the first port gets the first half of the slots that are
+      # left and the second port the rest. The game goes on with the first port's result; the dispatcher only uses
+      # the second port when its slots are where this put them. Where the game closes the port
+      # (cellSpursJobQueuePortFinalize, 0xCD2398) the second port is closed too, if it is there
+      - [ calloc, 0x00CD2E1E, 31 ] # Hook 0x00CD2E1C // Original bl 0x15d5438 (cellSpursJobQueuePortInitializeWithDescriptorBuffer); returns to 0x00CD2E20
+      - [ be32, 0x00000000, 0xF821FF61 ] # stdu r1, -0xa0(r1)
+      - [ be32, 0x00000000, 0xF8810070 ] # std r4, 0x70(r1)
+      - [ be32, 0x00000000, 0xF8A10078 ] # std r5, 0x78(r1)
+      - [ be32, 0x00000000, 0x393FFF80 ] # addi r9, r31, -0x80
+      - [ be32, 0x00000000, 0x5529C23E ] # srwi r9, r9, 8
+      - [ be32, 0x00000000, 0x552AF87E ] # srwi r10, r9, 1
+      - [ be32, 0x00000000, 0x7D2A4850 ] # subf r9, r10, r9
+      - [ be32, 0x00000000, 0xF9210080 ] # std r9, 0x80(r1)
+      - [ be32, 0x00000000, 0xF9410088 ] # std r10, 0x88(r1)
+      - [ be32, 0x00000000, 0x38A50080 ] # addi r5, r5, 0x80
+      - [ be32, 0x00000000, 0x7D274B78 ] # mr r7, r9
+      - [ be32, 0x00000000, 0x495D543B ] # bla 0x15d5438
+      - [ be32, 0x00000000, 0xE8410028 ] # ld r2, 0x28(r1)
+      - [ be32, 0x00000000, 0x2F830000 ] # cmpwi cr7, r3, 0
+      - [ be32, 0x00000000, 0x409E0040 ] # bne cr7, 0x78
+      - [ be32, 0x00000000, 0xE9410088 ] # ld r10, 0x88(r1)
+      - [ be32, 0x00000000, 0x2F8A0000 ] # cmpwi cr7, r10, 0
+      - [ be32, 0x00000000, 0x419E0034 ] # beq cr7, 0x78
+      - [ be32, 0x00000000, 0xE8610078 ] # ld r3, 0x78(r1)
+      - [ be32, 0x00000000, 0xE8810070 ] # ld r4, 0x70(r1)
+      - [ be32, 0x00000000, 0xE9210080 ] # ld r9, 0x80(r1)
+      - [ be32, 0x00000000, 0x5529402E ] # slwi r9, r9, 8
+      - [ be32, 0x00000000, 0x7CA34A14 ] # add r5, r3, r9
+      - [ be32, 0x00000000, 0x38A50080 ] # addi r5, r5, 0x80
+      - [ be32, 0x00000000, 0x38C00100 ] # li r6, 0x100
+      - [ be32, 0x00000000, 0x7D475378 ] # mr r7, r10
+      - [ be32, 0x00000000, 0x39000000 ] # li r8, 0
+      - [ be32, 0x00000000, 0x495D543B ] # bla 0x15d5438
+      - [ be32, 0x00000000, 0xE8410028 ] # ld r2, 0x28(r1)
+      - [ be32, 0x00000000, 0x38600000 ] # li r3, 0
+      - [ be32, 0x00000000, 0x382100A0 ] # addi r1, r1, 0xa0
+      - [ calloc, 0x00CD239A, 20 ] # Hook 0x00CD2398 // Original bl 0x15d5398 (cellSpursJobQueuePortFinalize); returns to 0x00CD239C
+      - [ be32, 0x00000000, 0xF821FF71 ] # stdu r1, -0x90(r1)
+      - [ be32, 0x00000000, 0x81230018 ] # lwz r9, 0x18(r3)
+      - [ be32, 0x00000000, 0xA143001C ] # lhz r10, 0x1c(r3)
+      - [ be32, 0x00000000, 0x554A402E ] # slwi r10, r10, 8
+      - [ be32, 0x00000000, 0x7D495214 ] # add r10, r9, r10
+      - [ be32, 0x00000000, 0x3969FF80 ] # addi r11, r9, -0x80
+      - [ be32, 0x00000000, 0x818B0018 ] # lwz r12, 0x18(r11)
+      - [ be32, 0x00000000, 0x7F8C5000 ] # cmpw cr7, r12, r10
+      - [ be32, 0x00000000, 0x38000000 ] # li r0, 0
+      - [ be32, 0x00000000, 0x409E0008 ] # bne cr7, 0x2c
+      - [ be32, 0x00000000, 0x7D605B78 ] # mr r0, r11
+      - [ be32, 0x00000000, 0xF8010078 ] # std r0, 0x78(r1)
+      - [ be32, 0x00000000, 0x495D539B ] # bla 0x15d5398
+      - [ be32, 0x00000000, 0xE8410028 ] # ld r2, 0x28(r1)
+      - [ be32, 0x00000000, 0xE8610078 ] # ld r3, 0x78(r1)
+      - [ be32, 0x00000000, 0x2F830000 ] # cmpwi cr7, r3, 0
+      - [ be32, 0x00000000, 0x419E000C ] # beq cr7, 0x4c
+      - [ be32, 0x00000000, 0x495D539B ] # bla 0x15d5398
+      - [ be32, 0x00000000, 0xE8410028 ] # ld r2, 0x28(r1)
+      - [ be32, 0x00000000, 0x38210090 ] # addi r1, r1, 0x90
   "Skip Intro Logos":
     Games:
       "Dark Souls: Prepare to Die Edition":
@@ -2730,3 +2807,78 @@ SPU-a2c6623b7414a0b1e58c7bac8a34cb06e96fdbf5:
       - [ be32, 0x00012C4C, 0x35000000 ] # bi r0 // Original il r10, 0x0
       - [ be32, 0x00012C50, 0x337FF000 ] # brsl r0, 0x12bd0 // Original wrch ch20, r10
       - [ be32, 0x00012C54, 0x326FB780 ] # br 0x0aa10 // Original wrch ch21, r8
+  "Graphics Dispatcher Uses Two Job Queue Ports":
+    Games:
+      "Dark Souls: Prepare to Die Edition":
+        BLES01765: [ All ]
+    Author: "LibretroAdmin"
+    Notes: >-
+      The graphics dispatcher pushes its geometry jobs through a job queue port whose slots can only be used again
+      once every job pushed through it is done, so each time they run out it waits for the queue to drain while the
+      job threads go idle - and with more slots each wait is longer, not fewer in all. With this patch the game makes
+      two ports out of the same memory, each with half of the slots, and the dispatcher switches to the other port
+      when one is full: it waits only for what is left of the other's jobs, which have had all the time of a half
+      to finish, while the job threads work on the full one's. Run on the reference SPU with the dispatcher's own
+      push and drain code against simulated ports and job threads: the job threads' idle time went from about 2,800
+      ticks to 30 in 2,000 jobs, with no slot used again before its job was done and no wait without a write to end
+      it. The game's half (making and closing the second port) is not run anywhere yet. Not yet run on a game. The
+      game and the dispatcher are patched together; takes effect when the game is started.
+    Patch Version: 1.0
+    Patch:
+      # The dispatcher's job push (0xA9C4) failing goes on to wait for the port to drain (loop A, 0xA9E8) and push
+      # again (loop B). In between, 0x3314 (an unused copy of a library routine: nothing calls 0x3314 to 0x33CC)
+      # puts the other port's address where the push and the waits take it (local storage r81 + 400), so loop A
+      # drains the other port and loop B pushes into it. The other port: the first time, the 128 bytes before the
+      # failed port's slots (its line, as the push read it, is at 0x80: +24 its slots, +28 how many), taken only if
+      # that line's own slots start right after the failed port's - else none, and the dispatcher goes on as the
+      # game does. The two are kept at 0x12BC0 (the unused end of a wait the room patch no longer has)
+      - [ be32, 0x0000A9D8, 0x33712780 ] # brsl r0, 0x03314 // the push failed: to the other port first // Original ori r4, r82, 0
+      - [ be32, 0x00003314, 0x3406688B ] # lqd r11, 400(r81) // the quad with the port's address the push and the waits take // Original hbrr r10, 0x19c1
+      - [ be32, 0x00003318, 0x1C64288A ] # ai r10, r81, 400 // Original il r5, 0xf0
+      - [ be32, 0x0000331C, 0x3B94458C ] # rotqby r12, r11, r81 // the port now in use // Original stqd r80, -16(r1)
+      - [ be32, 0x00003320, 0x30A5780D ] # lqa r13, 0x12bc0 // the record (zeros as loaded): first port, second port (0: none) // Original nop 0x7f
+      - [ be32, 0x00003324, 0x3F810692 ] # rotqbyi r18, r13, 4 // Original stqd r0, 16(r1)
+      - [ be32, 0x00003328, 0x78034611 ] # ceq r17, r12, r13 // Original ori r80, r3, 0
+      - [ be32, 0x0000332C, 0x78048613 ] # ceq r19, r12, r18 // Original stqd r1, -288(r1)
+      - [ be32, 0x00003330, 0x0824C894 ] # or r20, r17, r19 // Original ai r1, r1, -288
+      - [ be32, 0x00003334, 0x20000414 ] # brz r20, 0x03354 // a port the record does not have (or none yet): make it // Original lnop 0x0
+      - [ be32, 0x00003338, 0x82A48691 ] # selb r21, r13, r18, r17 // the other port // Original ai r3, r1, 32
+      - [ be32, 0x0000333C, 0x20000215 ] # brz r21, 0x0334c // none: the game's own way // Original brsl r0, 0x09a18
+      - [ be32, 0x00003340, 0x3EC00516 ] # cwd r22, r10, 0 // Original lqd r16, 32(r1)
+      - [ be32, 0x00003344, 0xB2E2CA96 ] # shufb r23, r21, r11, r22 // Original lqd r15, 48(r1)
+      - [ be32, 0x00003348, 0x24066897 ] # stqd r23, 400(r81) // the other port from now on // Original lqd r14, 64(r1)
+      - [ be32, 0x0000334C, 0x04002904 ] # ori r4, r82, 0 // the instruction the call took the place of // Original lqd r13, 80(r1)
+      - [ be32, 0x00003350, 0x35000000 ] # bi r0 // Original lqd r12, 96(r1)
+      - [ be32, 0x00003354, 0x30801218 ] # lqa r24, 0x00090 // the port's line as the failed push read it (local storage 0x80): bytes 16 to 31 // Original lqd r11, 256(r1)
+      - [ be32, 0x00003358, 0x3F820C19 ] # rotqbyi r25, r24, 8 // +24: its slots' address // Original lqd r10, 112(r1)
+      - [ be32, 0x0000335C, 0x3F830C1A ] # rotqbyi r26, r24, 12 // Original lqd r9, 128(r1)
+      - [ be32, 0x00003360, 0x0F3C0D1A ] # rotmi r26, r26, -16 // +28: how many // Original lqd r8, 144(r1)
+      - [ be32, 0x00003364, 0x0F620D1B ] # shli r27, r26, 8 // Original lqd r7, 160(r1)
+      - [ be32, 0x00003368, 0x1806CC9B ] # a r27, r25, r27 // where the second port's slots start // Original lqd r6, 176(r1)
+      - [ be32, 0x0000336C, 0x1CE00C9C ] # ai r28, r25, -128 // the second port: the 128 bytes before the first one's slots // Original lqd r5, 192(r1)
+      - [ be32, 0x00003370, 0x1CC0009D ] # ai r29, r1, -256 // Original lqd r4, 208(r1)
+      - [ be32, 0x00003374, 0x14E00E9D ] # andi r29, r29, -128 // Original lqd r3, 224(r1)
+      - [ be32, 0x00003378, 0x4080401E ] # il r30, 0x80 // Original lqd r2, 240(r1)
+      - [ be32, 0x0000337C, 0x3280001F ] # fsmbi r31, 0x0 // Original stqd r16, 0(r80)
+      - [ be32, 0x00003380, 0x40806820 ] # il r32, 0xd0 // Original hbr r0, r64
+      - [ be32, 0x00003384, 0x21A0081D ] # wrch ch16, r29 // Original stqd r15, 16(r80)
+      - [ be32, 0x00003388, 0x21A0089F ] # wrch ch17, r31 // Original stqd r14, 32(r80)
+      - [ be32, 0x0000338C, 0x21A0091C ] # wrch ch18, r28 // Original stqd r13, 48(r80)
+      - [ be32, 0x00003390, 0x21A0099E ] # wrch ch19, r30 // Original stqd r12, 64(r80)
+      - [ be32, 0x00003394, 0x21A00A1F ] # wrch ch20, r31 // Original stqd r11, 224(r80)
+      - [ be32, 0x00003398, 0x21A00AA0 ] # wrch ch21, r32 // GETLLAR its line // Original stqd r10, 80(r80)
+      - [ be32, 0x0000339C, 0x01A00DA0 ] # rdch r32, ch27 // Original stqd r9, 96(r80)
+      - [ be32, 0x000033A0, 0x34004EA1 ] # lqd r33, 16(r29) // Original stqd r8, 112(r80)
+      - [ be32, 0x000033A4, 0x3F8210A2 ] # rotqbyi r34, r33, 8 // Original stqd r7, 128(r80)
+      - [ be32, 0x000033A8, 0x7806D123 ] # ceq r35, r34, r27 // its slots where the game's patch put them: a second port // Original stqd r6, 144(r80)
+      - [ be32, 0x000033AC, 0x1828CE1C ] # and r28, r28, r35 // Original stqd r5, 160(r80)
+      - [ be32, 0x000033B0, 0x3EC00FA4 ] # cwd r36, r31, 0 // Original stqd r4, 176(r80)
+      - [ be32, 0x000033B4, 0xB4A7C624 ] # shufb r37, r12, r31, r36 // Original stqd r3, 192(r80)
+      - [ be32, 0x000033B8, 0x3EC10FA4 ] # cwd r36, r31, 4 // Original stqd r2, 208(r80)
+      - [ be32, 0x000033BC, 0xB1A94E24 ] # shufb r13, r28, r37, r36 // Original lqd r0, 304(r1)
+      - [ be32, 0x000033C0, 0x20A5780D ] # stqa r13, 0x12bc0 // Original ai r1, r1, 288
+      - [ be32, 0x000033C4, 0x327FEC00 ] # br 0x03324 // Original hbr r0, r64
+      - [ be32, 0x00012BC0, 0x00000000 ] # the record of the two ports, empty // Original rotqmbyi r3, r4, -4
+      - [ be32, 0x00012BC4, 0x00000000 ] # // Original rotqbyi r4, r4, 4
+      - [ be32, 0x00012BC8, 0x00000000 ] # // Original br 0x12f18
+      - [ be32, 0x00012BCC, 0x00000000 ] # // Original lnop 0x0
