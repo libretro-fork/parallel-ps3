@@ -392,6 +392,10 @@ public:
 	u64 syscall_args[8]{0}; // Last syscall arguments stored
 	const char* current_function{}; // Current function name for diagnosis, optimized for speed.
 	const char* last_function{}; // Sticky copy of current_function, is not cleared on function return
+	// The guest lock (cellSyncMutex) this thread last failed to take, and its word as seen then: a short sleep that
+	// follows (the try-sleep-try loop games wait for such a lock with) also ends when the lock is let go
+	u32 sync_try_addr{};
+	u32 sync_try_seen{};
 	const char* current_module{}; // Current module name, for savestates.
 
 	const bool is_interrupt_thread; // True for interrupts-handler threads

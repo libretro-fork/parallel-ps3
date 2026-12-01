@@ -471,7 +471,9 @@ public:
 		return [ptr = load<T>(key, make, pshared)](void* storage) { *static_cast<atomic_ptr<Storage>*>(storage) = ptr; };
 	}
 
-	static bool wait_timeout(u64 usec, ppu_thread* cpu = {}, bool scale = true, bool is_usleep = false);
+	// @also: a word that ends the wait too when it is no longer @also_value (a guest lock the thread is waiting to
+	// take: see sys_timer_usleep)
+	static bool wait_timeout(u64 usec, ppu_thread* cpu = {}, bool scale = true, bool is_usleep = false, const void* also = nullptr, u32 also_value = 0);
 
 	// The guest's microseconds left until its deadline @end_time (a timed
 	// wait's, in get_guest_system_time's clock); 0 once it has passed

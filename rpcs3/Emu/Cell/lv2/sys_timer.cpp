@@ -569,7 +569,12 @@ error_code sys_timer_usleep(ppu_thread& ppu, u64 sleep_time)
 
 		lv2_obj::sleep(ppu, g_cfg.core.sleep_timers_accuracy < sleep_timers_accuracy_level::_usleep ? sleep_time : 0);
 
-		if (!lv2_obj::wait_timeout(sleep_time, &ppu, true, true))
+		// After a failed try of a guest lock (cellSyncMutexTryLock), the sleep also ends when the lock is let go: the
+		// loop that sleeps a microsecond between tries waits for that, not for time - which in the core stands
+		// still at the end of the guest's frame until retro_run grants the next, so the microsecond could last that
+		const u32 lock_addr = std::exchange(ppu.sync_try_addr, 0);
+
+		if (!lv2_obj::wait_timeout(sleep_time, &ppu, true, true, lock_addr ? vm::base(lock_addr) : nullptr, ppu.sync_try_seen))
 		{
 			ppu.state += cpu_flag::again;
 		}

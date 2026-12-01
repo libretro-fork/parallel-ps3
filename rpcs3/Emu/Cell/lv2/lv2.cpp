@@ -2193,7 +2193,7 @@ u64 lv2_obj::deadline_left(u64 end_time)
 	return end_time > now ? end_time - now : 0;
 }
 
-bool lv2_obj::wait_timeout(u64 usec, ppu_thread* cpu, bool scale, [[maybe_unused]] bool is_usleep)
+bool lv2_obj::wait_timeout(u64 usec, ppu_thread* cpu, bool scale, [[maybe_unused]] bool is_usleep, const void* also, u32 also_value)
 {
 	static_assert(u64{umax} / max_timeout >= 100, "max timeout is not valid for scaling");
 
@@ -2236,10 +2236,12 @@ bool lv2_obj::wait_timeout(u64 usec, ppu_thread* cpu, bool scale, [[maybe_unused
 
 	auto wait_for = [&](u64 timeout)
 	{
-		thread_ctrl::wait_on_custom<2>([&](retro_waitaddr_t* list)
+		thread_ctrl::wait_on_custom<3>([&](retro_waitaddr_t* list)
 		{
 			list[0] = thread_ctrl::waitaddr(state, old_state);
 			list[1] = thread_ctrl::waitaddr(clock_word, clock_seen);
+			// The extra word, or the clock's again when there is none
+			list[2] = also ? retro_waitaddr_t{also, also_value} : list[1];
 		}, timeout);
 	};
 
@@ -2263,6 +2265,12 @@ bool lv2_obj::wait_timeout(u64 usec, ppu_thread* cpu, bool scale, [[maybe_unused
 
 		if (passed >= usec)
 		{
+			break;
+		}
+
+		if (also && retro_atomic_load_acquire_int(static_cast<retro_atomic_int_t*>(const_cast<void*>(also))) != static_cast<int>(also_value))
+		{
+			// What the thread waits for has come: the rest of the sleep is not needed
 			break;
 		}
 
