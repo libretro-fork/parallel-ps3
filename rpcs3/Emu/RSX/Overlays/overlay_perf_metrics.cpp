@@ -803,7 +803,9 @@ namespace rsx
 									}
 								}
 
-								const spu_look_slot* top[2]{};
+								// The five places it ran most; a place in the same program as the one before it by its offset alone
+								const spu_look_slot* top[5]{};
+								std::string_view last_name;
 
 								for (const spu_look_slot& slot : seen->slots)
 								{
@@ -857,7 +859,9 @@ namespace rsx
 									if (found && found->name)
 									{
 										const std::string_view full = found->name;
-										fmt::append(m_spu_lines, "%s%.0f %% %s+0x%x", slot == top[0] ? "\n     " : ", ", share, full.substr(0, std::min<usz>(full.find('_'), 20)), found->offset);
+										const std::string_view name = full.substr(0, std::min<usz>(full.find('_'), 20));
+										fmt::append(m_spu_lines, "%s%.0f %% %s+0x%x", slot == top[0] ? "\n     " : ", ", share, name == last_name ? std::string_view{} : name, found->offset);
+										last_name = name;
 									}
 									else if (found)
 									{

@@ -4,6 +4,8 @@ What changed in the libretro core of this fork, newest first. Changes that come 
 
 ## Unreleased
 
+- **Overlay: five places each SPU thread ran most.** Under each SPU thread the overlay now gives the five places it was seen running most (two before), a place in the same program as the one before it by its offset alone, so that where the graphics dispatcher's own running time goes - the next thing to make faster once its waits are gone - shows in one run.
+
 - **"Graphics Dispatcher Uses Two Job Queue Ports" 1.2: the game starts with it.** Not yet run on a game.
   - **What went wrong in 1.0 and 1.1:** NNshi's log of the stuck start: the dispatcher's SPU thread wrote to address 0 at 5.6 seconds, on its first command, and the game waited on it from then on behind "Building SPU Cache". The patch's code was at 0x3314, taken for an unused routine because nothing referred to 0x3314 - but the dispatcher's start-up code calls 0x3310, a no-op just before it, and runs into it. That routine fills in the dispatcher's settings; with the patch's code in its place they stayed zero.
   - **Now:** the code is in a whole library routine nothing calls (0x12820 to 0x12B34), and the check that nothing refers to it covers 16 bytes either side as well. The two waits of "Graphics Dispatcher Waits For Room In The Job Queue" were checked the same way. The same tests as for 1.1 pass with the code there, and the program compiles with the core's SPU compiler.
