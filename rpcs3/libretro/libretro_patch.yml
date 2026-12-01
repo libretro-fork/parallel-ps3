@@ -2659,7 +2659,7 @@ SPU-a2c6623b7414a0b1e58c7bac8a34cb06e96fdbf5:
       # GETLLAR is seen by the compare, one written after it by the event, so no write is missed. The old
       # lost-reservation event is let go first, as the dispatcher's own wait at 0x6088 never lets it go (it
       # acknowledges 0). One wait for both loops again (1.1 had a copy for each, to tell them apart: the time was in
-      # loop A), so that 0x12BD0 to 0x12C6C are free for "Graphics Dispatcher Uses Two Job Queue Ports"
+      # loop A)
       - [ be32, 0x0000A9FC, 0x211037A6 ] # brnz r38, 0x12bb8 // loop A, after a try that failed // Original brnz r38, 0x0a9e8
       - [ be32, 0x0000AA40, 0x21103029 ] # brnz r41, 0x12bc0 // loop B, after a push that failed // Original brnz r41, 0x0aa10
       - [ be32, 0x00012B38, 0x340668A8 ] # lqd r40, 400(r81) // the queue's address, as the two loops take it // Original ori r7, r3, 0
@@ -2713,105 +2713,104 @@ SPU-a2c6623b7414a0b1e58c7bac8a34cb06e96fdbf5:
       than nine slots is left as it is. Run on the reference SPU with the dispatcher's own push and drain code
       against a simulated port and job threads: with 16 slots the job threads' idle time went from about 2,800
       ticks to 50 in 2,000 jobs (11 slots: 4,150 to 320), with no slot used again before its job was done and no
-      wait without a write to end it; and compiled with the core's own SPU compiler. Version 1.0 also changed the
-      game's PPU code to make the second port, and the game did not start with it; this one changes the
-      dispatcher alone. Not yet run on a game. Takes effect when the game is started.
-    Patch Version: 1.1
+      wait without a write to end it; and compiled with the core's own SPU compiler. Versions 1.0 and 1.1 put their
+      code where the dispatcher's start-up code calls (0x3310), and the game stopped at "Building SPU Cache" with
+      them. Not yet run on a game. Takes effect when the game is started.
+    Patch Version: 1.2
     Patch:
-      # 0xAA00, as loop A (0xA9E8) has drained the port: the first time, 0x3354 splits it. Its line (GETLLAR) at +24
+      # 0xAA00, as loop A (0xA9E8) has drained the port: the first time, 0x12870 splits it. Its line (GETLLAR) at +24
       # has its slots' address, at +28 how many and +30 their size; the second port's line goes in the last slot
       # (128-aligned, and no job is in it), a copy of the first's with the second half of the slots and nothing done
       # (+0, low 29 bits), and the first port keeps the first half (both written with PUTLLUC). A job's completion
       # counts on the port it was pushed through (the push passes the port's address to the job queue), so the two
-      # count apart. The two addresses are kept at 0x12BD0. 0xA9D8, when a push fails: 0x3314 puts the other port's
+      # count apart. The two addresses are kept at 0x12820. 0xA9D8, when a push fails: 0x12830 puts the other port's
       # address where the push and the waits take it (local storage r81 + 400), so loop A drains the other port and
-      # loop B pushes into it. 0x3314 to 0x33C8 and 0x12BE0 to 0x12C6C are unused copies of library routines
-      # (nothing calls them, by branch, address constant or data word)
-      - [ be32, 0x0000A9D8, 0x33712780 ] # brsl r0, 0x03314 // a push failed: to the other port first, once split // Original ori r4, r82, 0
-      - [ be32, 0x0000AA00, 0x33712A80 ] # brsl r0, 0x03354 // loop A drained the port: split it, the first time // Original ilhu r80, 0x8041
-      - [ be32, 0x00003314, 0x3406688B ] # lqd r11, 400(r81) // the quad with the port's address the push and the waits take // Original hbrr r10, 0x19c1
-      - [ be32, 0x00003318, 0x1C64288A ] # ai r10, r81, 400 // Original il r5, 0xf0
-      - [ be32, 0x0000331C, 0x3B94458C ] # rotqby r12, r11, r81 // the port now in use // Original stqd r80, -16(r1)
-      - [ be32, 0x00003320, 0x30A57A0D ] # lqa r13, 0x12bd0 // the two ports, once split (zeros as loaded) // Original nop 0x7f
-      - [ be32, 0x00003324, 0x3F810692 ] # rotqbyi r18, r13, 4 // Original stqd r0, 16(r1)
-      - [ be32, 0x00003328, 0x20000492 ] # brz r18, 0x0334c // not split: the game's own way // Original ori r80, r3, 0
-      - [ be32, 0x0000332C, 0x78034611 ] # ceq r17, r12, r13 // Original stqd r1, -288(r1)
-      - [ be32, 0x00003330, 0x78048613 ] # ceq r19, r12, r18 // Original ai r1, r1, -288
-      - [ be32, 0x00003334, 0x0824C894 ] # or r20, r17, r19 // Original lnop 0x0
-      - [ be32, 0x00003338, 0x20000294 ] # brz r20, 0x0334c // neither of them (not the port the split was made of) // Original ai r3, r1, 32
-      - [ be32, 0x0000333C, 0x82A48691 ] # selb r21, r13, r18, r17 // the other port // Original brsl r0, 0x09a18
-      - [ be32, 0x00003340, 0x3EC00516 ] # cwd r22, r10, 0 // Original lqd r16, 32(r1)
-      - [ be32, 0x00003344, 0xB2E2CA96 ] # shufb r23, r21, r11, r22 // Original lqd r15, 48(r1)
-      - [ be32, 0x00003348, 0x24066897 ] # stqd r23, 400(r81) // the other port from now on: loop A drains it, loop B pushes into it // Original lqd r14, 64(r1)
-      - [ be32, 0x0000334C, 0x04002904 ] # ori r4, r82, 0 // the instruction the call took the place of // Original lqd r13, 80(r1)
-      - [ be32, 0x00003350, 0x35000000 ] # bi r0 // Original lqd r12, 96(r1)
-      - [ be32, 0x00003354, 0x30A57A0D ] # lqa r13, 0x12bd0 // Original lqd r11, 256(r1)
-      - [ be32, 0x00003358, 0x211F220D ] # brnz r13, 0x12c68 // split already, or found too small: as the game does // Original lqd r10, 112(r1)
-      - [ be32, 0x0000335C, 0x3406688B ] # lqd r11, 400(r81) // Original lqd r9, 128(r1)
-      - [ be32, 0x00003360, 0x3B94458C ] # rotqby r12, r11, r81 // the port loop A has just drained: no job of it left, nothing pushed // Original lqd r8, 144(r1)
-      - [ be32, 0x00003364, 0x1CC0009D ] # ai r29, r1, -256 // Original lqd r7, 160(r1)
-      - [ be32, 0x00003368, 0x14E00E9D ] # andi r29, r29, -128 // 128 bytes of free stack below the frame // Original lqd r6, 176(r1)
-      - [ be32, 0x0000336C, 0x3280001F ] # fsmbi r31, 0x0 // Original lqd r5, 192(r1)
-      - [ be32, 0x00003370, 0x4080401E ] # il r30, 0x80 // Original lqd r4, 208(r1)
-      - [ be32, 0x00003374, 0x40806820 ] # il r32, 0xd0 // Original lqd r3, 224(r1)
-      - [ be32, 0x00003378, 0x21A0081D ] # wrch ch16, r29 // Original lqd r2, 240(r1)
-      - [ be32, 0x0000337C, 0x21A0089F ] # wrch ch17, r31 // Original stqd r16, 0(r80)
-      - [ be32, 0x00003380, 0x21A0090C ] # wrch ch18, r12 // Original hbr r0, r64
-      - [ be32, 0x00003384, 0x21A0099E ] # wrch ch19, r30 // Original stqd r15, 16(r80)
-      - [ be32, 0x00003388, 0x21A00A1F ] # wrch ch20, r31 // Original stqd r14, 32(r80)
-      - [ be32, 0x0000338C, 0x21A00AA0 ] # wrch ch21, r32 // GETLLAR its line // Original stqd r13, 48(r80)
-      - [ be32, 0x00003390, 0x01A00DA0 ] # rdch r32, ch27 // Original stqd r12, 64(r80)
-      - [ be32, 0x00003394, 0x34004E98 ] # lqd r24, 16(r29) // Original stqd r11, 224(r80)
-      - [ be32, 0x00003398, 0x3F820C19 ] # rotqbyi r25, r24, 8 // +24: its slots // Original stqd r10, 80(r80)
-      - [ be32, 0x0000339C, 0x3F830C1A ] # rotqbyi r26, r24, 12 // +28: how many, +30: their size // Original stqd r9, 96(r80)
-      - [ be32, 0x000033A0, 0x0F3C0D1B ] # rotmi r27, r26, -16 // Original stqd r8, 112(r80)
-      - [ be32, 0x000033A4, 0x1CFFCD9B ] # ai r27, r27, -1 // all but the last // Original stqd r7, 128(r80)
-      - [ be32, 0x000033A8, 0x0F3FCD9C ] # rotmi r28, r27, -1 // the first port's // Original stqd r6, 144(r80)
-      - [ be32, 0x000033AC, 0x0806CE21 ] # sf r33, r28, r27 // the second port's // Original stqd r5, 160(r80)
-      - [ be32, 0x000033B0, 0x0F620DA3 ] # shli r35, r27, 8 // Original stqd r4, 176(r80)
-      - [ be32, 0x000033B4, 0x1808CCA3 ] # a r35, r25, r35 // the second port: in the last slot // Original stqd r3, 192(r80)
-      - [ be32, 0x000033B8, 0x4C00CE22 ] # cgti r34, r28, 3 // Original stqd r2, 208(r80)
-      - [ be32, 0x000033BC, 0x182891A3 ] # and r35, r35, r34 // fewer than four slots a half: no second port (two half ports would wait more) // Original lqd r0, 304(r1)
-      - [ be32, 0x000033C0, 0x3EC00FA4 ] # cwd r36, r31, 0 // Original ai r1, r1, 288
-      - [ be32, 0x000033C4, 0xB4A7C624 ] # shufb r37, r12, r31, r36 // Original hbr r0, r64
-      - [ be32, 0x000033C8, 0x321F0300 ] # br 0x12be0 // Original lqd r80, -16(r1)
-      - [ be32, 0x00012BE0, 0x3EC10FA4 ] # cwd r36, r31, 4 // Original ceq r9, r8, r11
-      - [ be32, 0x00012BE4, 0xB4A951A4 ] # shufb r37, r35, r37, r36 // Original shlqbyi r11, r5, 0
-      - [ be32, 0x00012BE8, 0x20A57A25 ] # stqa r37, 0x12bd0 // the record: first port, second port (0: none) // Original ilhu r3, 0x8041
-      - [ be32, 0x00012BEC, 0x20000FA3 ] # brz r35, 0x12c68 // Original gb r7, r9, r0
-      - [ be32, 0x00012BF0, 0x427FFFA8 ] # ila r40, 0xffff // Original iohl r3, 0xa11
-      - [ be32, 0x00012BF4, 0x182A0D29 ] # and r41, r26, r40 // the slots' size // Original andi r9, r10, 127
-      - [ be32, 0x00012BF8, 0x0F620E24 ] # shli r36, r28, 8 // Original cgti r2, r7, 11
-      - [ be32, 0x00012BFC, 0x18090CA4 ] # a r36, r25, r36 // the second port's slots: after the first one's // Original shlqbyi r7, r6, 0
-      - [ be32, 0x00012C00, 0x0F6410A7 ] # shli r39, r33, 16 // Original binz r2, r0
-      - [ be32, 0x00012C04, 0x082A53A7 ] # or r39, r39, r41 // Original ilhu r3, 0x8041
-      - [ be32, 0x00012C08, 0x3EC20FAA ] # cwd r42, r31, 8 // Original clgti r12, r5, 31
-      - [ be32, 0x00012C0C, 0xB566122A ] # shufb r43, r36, r24, r42 // Original iohl r3, 0xa10
-      - [ be32, 0x00012C10, 0x3EC30FAA ] # cwd r42, r31, 12 // Original binz r9, r0
-      - [ be32, 0x00012C14, 0xB56AD3AA ] # shufb r43, r39, r43, r42 // Original hbrr r21, 0xf9
-      - [ be32, 0x00012C18, 0x24004EAB ] # stqd r43, 16(r29) // the second port's +24 and +28 // Original ilhu r3, 0x8041
-      - [ be32, 0x00012C1C, 0x34000EAC ] # lqd r44, 0(r29) // Original shlqbyi r9, r10, 0
-      - [ be32, 0x00012C20, 0x3287FFAF ] # fsmbi r47, 0xfff // Original ori r2, r8, 0
-      - [ be32, 0x00012C24, 0x4170002D ] # ilhu r45, 0xe000 // Original shlqbyi r5, r4, 0
-      - [ be32, 0x00012C28, 0x082BD6AD ] # or r45, r45, r47 // Original il r10, 0x80
-      - [ be32, 0x00012C2C, 0x182B562E ] # and r46, r44, r45 // Original shlqbyi r6, r11, 0
-      - [ be32, 0x00012C30, 0x24000EAE ] # stqd r46, 0(r29) // no job of it done yet (+0, the low 29 bits) // Original iohl r3, 0xa02
-      - [ be32, 0x00012C34, 0x40805820 ] # il r32, 0xb0 // Original binz r12, r0
-      - [ be32, 0x00012C38, 0x21A00923 ] # wrch ch18, r35 // (local storage, size and tag as for the GETLLAR) // Original il r8, 0xd0
-      - [ be32, 0x00012C3C, 0x21A00AA0 ] # wrch ch21, r32 // PUTLLUC: the second port's line, a copy of the first one's // Original wrch ch16, r10
-      - [ be32, 0x00012C40, 0x01A00DB0 ] # rdch r48, ch27 // Original wrch ch17, r2
-      - [ be32, 0x00012C44, 0x0F640E27 ] # shli r39, r28, 16 // Original wrch ch18, r9
-      - [ be32, 0x00012C48, 0x082A53A7 ] # or r39, r39, r41 // Original wrch ch19, r10
-      - [ be32, 0x00012C4C, 0x3EC30FAA ] # cwd r42, r31, 12 // Original il r10, 0x0
-      - [ be32, 0x00012C50, 0xB56613AA ] # shufb r43, r39, r24, r42 // Original wrch ch20, r10
-      - [ be32, 0x00012C54, 0x24004EAB ] # stqd r43, 16(r29) // Original wrch ch21, r8
-      - [ be32, 0x00012C58, 0x24000EAC ] # stqd r44, 0(r29) // Original rdch r2, ch27
-      - [ be32, 0x00012C5C, 0x21A0090C ] # wrch ch18, r12 // Original lqa r4, 0x000a0
-      - [ be32, 0x00012C60, 0x21A00AA0 ] # wrch ch21, r32 // PUTLLUC: the first port keeps the first half // Original rotqmbyi r3, r4, -4
-      - [ be32, 0x00012C64, 0x01A00DB0 ] # rdch r48, ch27 // Original rotqbyi r4, r4, 4
-      - [ be32, 0x00012C68, 0x414020D0 ] # ilhu r80, 0x8041 // the instruction the call took the place of // Original br 0x12ff8
-      - [ be32, 0x00012C6C, 0x35000000 ] # bi r0 // Original lnop 0x0
-      - [ be32, 0x00012BD0, 0x00000000 ] # the record of the two ports: none yet // Original ori r8, r3, 0
-      - [ be32, 0x00012BD4, 0x00000000 ] # // Original hbr r11, r0, r0
-      - [ be32, 0x00012BD8, 0x00000000 ] # // Original il r11, 0x0
-      - [ be32, 0x00012BDC, 0x00000000 ] # // Original shlqbyi r10, r8, 4
+      # loop B pushes into it. 0x12820 to 0x12B34 is an unused library routine, whole: nothing outside it refers to it
+      # or to the 16 bytes either side of it, by branch, address constant or data word
+      - [ be32, 0x0000A9D8, 0x330FCB00 ] # brsl r0, 0x12830 // a push failed: to the other port first, once split // Original ori r4, r82, 0
+      - [ be32, 0x0000AA00, 0x330FCE00 ] # brsl r0, 0x12870 // loop A drained the port: split it, the first time // Original ilhu r80, 0x8041
+      - [ be32, 0x00012820, 0x00000000 ] # the record of the two ports: none yet // Original ori r13, r3, 0
+      - [ be32, 0x00012824, 0x00000000 ] # // Original hbrr r26, 0xbc
+      - [ be32, 0x00012828, 0x00000000 ] # // Original ori r12, r4, 0
+      - [ be32, 0x0001282C, 0x00000000 ] # // Original fsmbi r18, 0x0
+      - [ be32, 0x00012830, 0x3406688B ] # lqd r11, 400(r81) // the quad with the port's address the push and the waits take // Original ilhu r10, 0x8041
+      - [ be32, 0x00012834, 0x1C64288A ] # ai r10, r81, 400 // Original stqd r0, 16(r1)
+      - [ be32, 0x00012838, 0x3B94458C ] # rotqby r12, r11, r81 // the port now in use // Original stqd r80, -16(r1)
+      - [ be32, 0x0001283C, 0x30A5040D ] # lqa r13, 0x12820 // the two ports, once split (zeros as loaded) // Original stqd r81, -32(r1)
+      - [ be32, 0x00012840, 0x3F810692 ] # rotqbyi r18, r13, 4 // Original ceq r20, r12, r18
+      - [ be32, 0x00012844, 0x20000492 ] # brz r18, 0x12868 // not split: the game's own way // Original stqd r82, -48(r1)
+      - [ be32, 0x00012848, 0x78034611 ] # ceq r17, r12, r13 // Original ceq r17, r13, r18
+      - [ be32, 0x0001284C, 0x78048613 ] # ceq r19, r12, r18 // Original stqd r126, -64(r1)
+      - [ be32, 0x00012850, 0x0824C894 ] # or r20, r17, r19 // Original iohl r10, 0xa11
+      - [ be32, 0x00012854, 0x20000294 ] # brz r20, 0x12868 // neither of them (not the port the split was made of) // Original gb r19, r20, r0
+      - [ be32, 0x00012858, 0x82A48691 ] # selb r21, r13, r18, r17 // the other port // Original gb r16, r17, r0
+      - [ be32, 0x0001285C, 0x3EC00516 ] # cwd r22, r10, 0 // Original stqd r1, -112(r1)
+      - [ be32, 0x00012860, 0xB2E2CA96 ] # shufb r23, r21, r11, r22 // Original ai r1, r1, -112
+      - [ be32, 0x00012864, 0x24066897 ] # stqd r23, 400(r81) // the other port from now on: loop A drains it, loop B pushes into it // Original cgti r15, r19, 11
+      - [ be32, 0x00012868, 0x04002904 ] # ori r4, r82, 0 // the instruction the call took the place of // Original cgti r14, r16, 11
+      - [ be32, 0x0001286C, 0x35000000 ] # bi r0 // Original sfi r11, r15, 0
+      - [ be32, 0x00012870, 0x30A5040D ] # lqa r13, 0x12820 // Original sfi r9, r14, 0
+      - [ be32, 0x00012874, 0x21001F0D ] # brnz r13, 0x1296c // split already, or found too small: as the game does // Original shlqbyi r14, r5, 0
+      - [ be32, 0x00012878, 0x3406688B ] # lqd r11, 400(r81) // Original or r4, r9, r11
+      - [ be32, 0x0001287C, 0x3B94458C ] # rotqby r12, r11, r81 // the port loop A has just drained: no job of it left, nothing pushed // Original shlqbyi r11, r6, 0
+      - [ be32, 0x00012880, 0x1CC0009D ] # ai r29, r1, -256 // Original ori r9, r8, 0
+      - [ be32, 0x00012884, 0x14E00E9D ] # andi r29, r29, -128 // 128 bytes of free stack below the frame // Original ceqbi r3, r4, 0
+      - [ be32, 0x00012888, 0x3280001F ] # fsmbi r31, 0x0 // Original xsbh r2, r3, r0
+      - [ be32, 0x0001288C, 0x4080401E ] # il r30, 0x80 // Original brhz r2, 0x12b14
+      - [ be32, 0x00012890, 0x40806820 ] # il r32, 0xd0 // Original ilhu r10, 0x8041
+      - [ be32, 0x00012894, 0x21A0081D ] # wrch ch16, r29 // Original hbrr r11, 0xa0
+      - [ be32, 0x00012898, 0x21A0089F ] # wrch ch17, r31 // Original shlqbyi r80, r13, 4
+      - [ be32, 0x0001289C, 0x21A0090C ] # wrch ch18, r12 // Original shlqbyi r5, r12, 4
+      - [ be32, 0x000128A0, 0x21A0099E ] # wrch ch19, r30 // Original iohl r10, 0xa10
+      - [ be32, 0x000128A4, 0x21A00A1F ] # wrch ch20, r31 // Original andi r25, r80, 127
+      - [ be32, 0x000128A8, 0x21A00AA0 ] # wrch ch21, r32 // GETLLAR its line // Original andi r24, r5, 15
+      - [ be32, 0x000128AC, 0x01A00DA0 ] # rdch r32, ch27 // Original ceqi r23, r25, 0
+      - [ be32, 0x000128B0, 0x34004E98 ] # lqd r24, 16(r29) // Original ceqi r22, r24, 0
+      - [ be32, 0x000128B4, 0x3F820C19 ] # rotqbyi r25, r24, 8 // +24: its slots // Original nor r21, r23, r23
+      - [ be32, 0x000128B8, 0x3F830C1A ] # rotqbyi r26, r24, 12 // +28: how many, +30: their size // Original nor r8, r22, r22
+      - [ be32, 0x000128BC, 0x0F3C0D1B ] # rotmi r27, r26, -16 // Original or r6, r21, r8
+      - [ be32, 0x000128C0, 0x1CFFCD9B ] # ai r27, r27, -1 // all but the last // Original brnz r6, 0x12b14
+      - [ be32, 0x000128C4, 0x0F3FCD9C ] # rotmi r28, r27, -1 // the first port's // Original clgti r31, r14, 15
+      - [ be32, 0x000128C8, 0x0806CE21 ] # sf r33, r28, r27 // the second port's // Original clgti r30, r11, 31
+      - [ be32, 0x000128CC, 0x0F620DA3 ] # shli r35, r27, 8 // Original sfi r28, r31, 0
+      - [ be32, 0x000128D0, 0x1808CCA3 ] # a r35, r25, r35 // the second port: in the last slot // Original sfi r29, r30, 0
+      - [ be32, 0x000128D4, 0x4C00CE22 ] # cgti r34, r28, 3 // Original or r27, r28, r29
+      - [ be32, 0x000128D8, 0x182891A3 ] # and r35, r35, r34 // fewer than four slots a half: no second port (two half ports would wait more) // Original ceqbi r26, r27, 0
+      - [ be32, 0x000128DC, 0x3EC00FA4 ] # cwd r36, r31, 0 // Original xsbh r10, r26, r0
+      - [ be32, 0x000128E0, 0xB4A7C624 ] # shufb r37, r12, r31, r36 // Original brhz r10, 0x12b00
+      - [ be32, 0x000128E4, 0x3EC10FA4 ] # cwd r36, r31, 4 // Original ai r41, r1, 32
+      - [ be32, 0x000128E8, 0xB4A951A4 ] # shufb r37, r35, r37, r36 // Original ori r40, r12, 0
+      - [ be32, 0x000128EC, 0x20A50425 ] # stqa r37, 0x12820 // the record: first port, second port (0: none) // Original shlqbyi r39, r5, 0
+      - [ be32, 0x000128F0, 0x20000FA3 ] # brz r35, 0x1296c // Original il r36, 0x1
+      - [ be32, 0x000128F4, 0x427FFFA8 ] # ila r40, 0xffff // Original wrch ch16, r41
+      - [ be32, 0x000128F8, 0x182A0D29 ] # and r41, r26, r40 // the slots' size // Original il r38, 0x10
+      - [ be32, 0x000128FC, 0x0F620E24 ] # shli r36, r28, 8 // Original wrch ch17, r40
+      - [ be32, 0x00012900, 0x18090CA4 ] # a r36, r25, r36 // the second port's slots: after the first one's // Original ori r37, r11, 0
+      - [ be32, 0x00012904, 0x0F6410A7 ] # shli r39, r33, 16 // Original hbrr r14, 0x14
+      - [ be32, 0x00012908, 0x082A53A7 ] # or r39, r39, r41 // Original shl r34, r36, r11
+      - [ be32, 0x0001290C, 0x3EC20FAA ] # cwd r42, r31, 8 // Original wrch ch18, r39
+      - [ be32, 0x00012910, 0xB566122A ] # shufb r43, r36, r24, r42 // Original il r35, 0x40
+      - [ be32, 0x00012914, 0x3EC30FAA ] # cwd r42, r31, 12 // Original wrch ch19, r38
+      - [ be32, 0x00012918, 0xB56AD3AA ] # shufb r43, r39, r43, r42 // Original il r33, 0x2
+      - [ be32, 0x0001291C, 0x24004EAB ] # stqd r43, 16(r29) // the second port's +24 and +28 // Original wrch ch20, r37
+      - [ be32, 0x00012920, 0x34000EAC ] # lqd r44, 0(r29) // Original wrch ch21, r35
+      - [ be32, 0x00012924, 0x3287FFAF ] # fsmbi r47, 0xfff // Original wrch ch22, r34
+      - [ be32, 0x00012928, 0x4170002D ] # ilhu r45, 0xe000 // Original wrch ch23, r33
+      - [ be32, 0x0001292C, 0x082BD6AD ] # or r45, r45, r47 // Original rdch r2, ch24
+      - [ be32, 0x00012930, 0x182B562E ] # and r46, r44, r45 // Original lqd r32, 32(r1)
+      - [ be32, 0x00012934, 0x24000EAE ] # stqd r46, 0(r29) // no job of it done yet (+0, the low 29 bits) // Original rotqbyi r3, r32, 4
+      - [ be32, 0x00012938, 0x40805820 ] # il r32, 0xb0 // Original ceqi r5, r3, 64
+      - [ be32, 0x0001293C, 0x21A00923 ] # wrch ch18, r35 // (local storage, size and tag as for the GETLLAR) // Original brnz r5, 0x12954
+      - [ be32, 0x00012940, 0x21A00AA0 ] # wrch ch21, r32 // PUTLLUC: the second port's line, a copy of the first one's // Original andi r42, r3, 127
+      - [ be32, 0x00012944, 0x01A00DB0 ] # rdch r48, ch27 // Original brnz r42, 0x12b00
+      - [ be32, 0x00012948, 0x0F640E27 ] # shli r39, r28, 16 // Original il r44, 0x3ff
+      - [ be32, 0x0001294C, 0x082A53A7 ] # or r39, r39, r41 // Original clgt r43, r3, r44
+      - [ be32, 0x00012950, 0x3EC30FAA ] # cwd r42, r31, 12 // Original brnz r43, 0x12b00
+      - [ be32, 0x00012954, 0xB56613AA ] # shufb r43, r39, r24, r42 // Original lqd r82, 32(r1)
+      - [ be32, 0x00012958, 0x24004EAB ] # stqd r43, 16(r29) // Original rotqmbyi r2, r13, -4
+      - [ be32, 0x0001295C, 0x24000EAC ] # stqd r44, 0(r29) // Original brz r7, 0x129f8
+      - [ be32, 0x00012960, 0x21A0090C ] # wrch ch18, r12 // Original ilhu r6, 0xfff
+      - [ be32, 0x00012964, 0x21A00AA0 ] # wrch ch21, r32 // PUTLLUC: the first port keeps the first half // Original shlqbyi r81, r2, 4
+      - [ be32, 0x00012968, 0x01A00DB0 ] # rdch r48, ch27 // Original ori r10, r80, 0
+      - [ be32, 0x0001296C, 0x414020D0 ] # ilhu r80, 0x8041 // the instruction the call took the place of // Original fsmbi r15, 0x0
+      - [ be32, 0x00012970, 0x35000000 ] # bi r0 // Original il r5, 0x80
