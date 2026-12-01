@@ -3620,7 +3620,27 @@ bool spu_thread::do_putllc(const spu_mfc_cmd& args)
 
 				const bool switched_from_running_to_idle = (static_cast<u8>(rdata[SPU_IDLE]) & thread_bit_mask) == 0 && (_ref<u8>(0x100 + SPU_IDLE) & thread_bit_mask) != 0;
 
-				if (switched_from_running_to_idle)
+				// The kernel's own writes wake the SPUs sleeping on the line only when there is something new for
+				// them: a workload that asks for more SPUs (ready counts, 0x00 to 0x1F), one that uses fewer
+				// (current contention, 0x20 to 0x2F, a count in each half-byte on SPURS2), or a new signal (0x70).
+				// Without it a sleeping SPU found the work only when its sleep ran out
+				const u8* const before = reinterpret_cast<const u8*>(&rdata);
+				const u8* const after = _ptr<u8>(0x100);
+				bool more_for_others = false;
+
+				for (u32 i = 0; i < 0x20 && !more_for_others; i++)
+				{
+					more_for_others = after[i] > before[i];
+				}
+
+				for (u32 i = 0x20; i < 0x30 && !more_for_others; i++)
+				{
+					more_for_others = (after[i] >> 4) < (before[i] >> 4) || (after[i] & 15) < (before[i] & 15);
+				}
+
+				more_for_others = more_for_others || ((after[0x70] & ~before[0x70]) | (after[0x71] & ~before[0x71])) != 0;
+
+				if (switched_from_running_to_idle || more_for_others)
 				{
 					vm::reservation_notifier_notify(addr, rtime);
 				}
