@@ -421,8 +421,7 @@ PPU-83681f6110d33442329073b72b8dc88a2f677172:
     Author: "LibretroAdmin"
     Notes: >-
       The blur the game puts on near and distant scenery is gone: its depth-of-field pass mixes the sharp image back
-      in whole. Done by the renderer as it uploads the pass's settings: the game and its shaders are not changed, and
-      it applies at once.
+      in whole. Done by the renderer as it uploads the pass's settings: the game and its shaders are not changed.
     Patch Version: 1.0
     Patch:
       - [ rsx_fp, 0x0, 0x519eee241165b9e1 ] # Fil_Dof
@@ -434,7 +433,7 @@ PPU-83681f6110d33442329073b72b8dc88a2f677172:
     Author: "LibretroAdmin"
     Notes: >-
       The blur the game adds while the camera turns is gone: its camera-blur pass gets a strength of 0. Done by the
-      renderer as it uploads the pass's settings: the game and its shaders are not changed, and it applies at once.
+      renderer as it uploads the pass's settings: the game and its shaders are not changed.
     Patch Version: 1.0
     Patch:
       - [ rsx_fp, 0x0, 0xc7e722d320499103 ] # Fil_CameraBlur
@@ -447,7 +446,7 @@ PPU-83681f6110d33442329073b72b8dc88a2f677172:
     Notes: >-
       The colour tint each area puts on the image is skipped, leaving the colours as they were lit: the tone-mapping
       pass gets an identity colour matrix. Done by the renderer as it uploads the pass's settings: the game and its
-      shaders are not changed, and it applies at once.
+      shaders are not changed.
     Patch Version: 1.0
     Patch:
       - [ rsx_fp, 0x0, 0x7e56324b4a2a3cfe ] # Fil_HDR_ColAdj
@@ -466,7 +465,7 @@ PPU-83681f6110d33442329073b72b8dc88a2f677172:
     Notes: >-
       How strongly bright light glows, against what the game sets: the tone-mapping pass's bloom weights are
       multiplied by it. Done by the renderer as it uploads the pass's settings: the game and its shaders are not
-      changed, and it applies at once.
+      changed.
     Configurable Values:
       "Strength":
         Type: double_enum
@@ -496,7 +495,7 @@ PPU-83681f6110d33442329073b72b8dc88a2f677172:
       game's: the step the eye-adaptation pass takes each frame is multiplied by it. Slower makes changes of light
       gentler; with Unlock FPS the game takes the same step more often, so it adapts faster than at 30 FPS, which a
       slower setting evens out (25% at 120 FPS, 50% at 60, if the step is a frame's and not the time's). Done by the
-      renderer as it uploads the pass's settings: the game and its shaders are not changed, and it applies at once.
+      renderer as it uploads the pass's settings: the game and its shaders are not changed.
     Configurable Values:
       "Speed":
         Type: double_enum
@@ -523,7 +522,7 @@ PPU-83681f6110d33442329073b72b8dc88a2f677172:
     Notes: >-
       How bright the picture is, against the exposure the game's eye adaptation aims at in each scene: the brightness
       it aims for is multiplied by it. Dark places get darker or brighter, bright places too. Done by the renderer as
-      it uploads the pass's settings: the game and its shaders are not changed, and it applies at once.
+      it uploads the pass's settings: the game and its shaders are not changed.
     Configurable Values:
       "Brightness":
         Type: double_enum
@@ -552,7 +551,7 @@ PPU-83681f6110d33442329073b72b8dc88a2f677172:
       The one sample the game's shaders take of the shadow map becomes 4 or 9, a texel of the map apart and each
       filtered by the hardware as the game's are, so shadow edges are smooth instead of stair-stepped. Changes the
       code of every shader of the game that samples the shadow map: those are made again when it is switched (a
-      moment's stutter), and they cost the GPU more. Applies at once.
+      moment's stutter), and they cost the GPU more.
     Configurable Values:
       "Samples":
         Type: long_enum
@@ -2652,8 +2651,7 @@ PPU-d764d35ca136442f72228ab715a629f26994e641:
     Author: "LibretroAdmin"
     Notes: >-
       The blur the game puts on near and distant scenery is gone: its depth-of-field pass mixes the sharp image back
-      in whole. Done by the renderer as it uploads the pass's settings: the game and its shaders are not changed, and
-      it applies at once.
+      in whole. Done by the renderer as it uploads the pass's settings: the game and its shaders are not changed.
     Patch Version: 1.0
     Patch:
       - [ rsx_fp, 0x0, 0x000f27c17cd1a8b8 ] # Fil_Dof
@@ -2666,7 +2664,7 @@ PPU-d764d35ca136442f72228ab715a629f26994e641:
     Author: "LibretroAdmin"
     Notes: >-
       The blur the game adds while the camera turns is gone: its camera-blur pass gets a strength of 0. Done by the
-      renderer as it uploads the pass's settings: the game and its shaders are not changed, and it applies at once.
+      renderer as it uploads the pass's settings: the game and its shaders are not changed.
     Patch Version: 1.0
     Patch:
       - [ rsx_fp, 0x0, 0x023dc810fe4493a2 ] # Fil_CameraBlur
@@ -2678,8 +2676,7 @@ PPU-d764d35ca136442f72228ab715a629f26994e641:
     Author: "LibretroAdmin"
     Notes: >-
       The darkening at the edges of the screen is gone: the tone-mapping pass gets a vignette strength of 0. Done by
-      the renderer as it uploads the pass's settings: the game and its shaders are not changed, and it applies at
-      once.
+      the renderer as it uploads the pass's settings: the game and its shaders are not changed.
     Patch Version: 1.0
     Patch:
       - [ rsx_fp, 0x0, 0x8934c3dfd6812df6 ] # Fil_HDR
@@ -2694,7 +2691,7 @@ PPU-d764d35ca136442f72228ab715a629f26994e641:
     Notes: >-
       The colour tint each area puts on the image is skipped, leaving the colours as they were lit: the tone-mapping
       pass gets an identity colour matrix. Done by the renderer as it uploads the pass's settings: the game and its
-      shaders are not changed, and it applies at once.
+      shaders are not changed.
     Patch Version: 1.0
     Patch:
       - [ rsx_fp, 0x0, 0x23d187307f54ac13 ] # Fil_HDR_ColAdj
@@ -2713,7 +2710,7 @@ PPU-d764d35ca136442f72228ab715a629f26994e641:
     Notes: >-
       How strongly bright light glows, against what the game sets: the tone-mapping pass's bloom weights are
       multiplied by it. Done by the renderer as it uploads the pass's settings: the game and its shaders are not
-      changed, and it applies at once.
+      changed.
     Configurable Values:
       "Strength":
         Type: double_enum
@@ -2746,7 +2743,7 @@ PPU-d764d35ca136442f72228ab715a629f26994e641:
       game's: the step the eye-adaptation pass takes each frame is multiplied by it. Slower makes changes of light
       gentler; with Unlock FPS the game takes the same step more often, so it adapts faster than at 30 FPS, which a
       slower setting evens out (25% at 120 FPS, 50% at 60, if the step is a frame's and not the time's). Done by the
-      renderer as it uploads the pass's settings: the game and its shaders are not changed, and it applies at once.
+      renderer as it uploads the pass's settings: the game and its shaders are not changed.
     Configurable Values:
       "Speed":
         Type: double_enum
@@ -2773,7 +2770,7 @@ PPU-d764d35ca136442f72228ab715a629f26994e641:
     Notes: >-
       How bright the picture is, against the exposure the game's eye adaptation aims at in each scene: the brightness
       it aims for is multiplied by it. Dark places get darker or brighter, bright places too. Done by the renderer as
-      it uploads the pass's settings: the game and its shaders are not changed, and it applies at once.
+      it uploads the pass's settings: the game and its shaders are not changed.
     Configurable Values:
       "Brightness":
         Type: double_enum
@@ -2802,7 +2799,7 @@ PPU-d764d35ca136442f72228ab715a629f26994e641:
       Each of the four samples the game's shaders take of the shadow map becomes 4 or 9, a texel of the map apart and
       each filtered by the hardware as the game's are, so shadow edges are smooth instead of stair-stepped. Changes
       the code of every shader of the game that samples the shadow map: those are made again when it is switched (a
-      moment's stutter), and they cost the GPU more. Applies at once.
+      moment's stutter), and they cost the GPU more.
     Configurable Values:
       "Samples":
         Type: long_enum
@@ -2821,7 +2818,7 @@ PPU-d764d35ca136442f72228ab715a629f26994e641:
     Notes: >-
       The game's anti-aliasing pass leaves the image as it is: its search for edges gets no room. For resolution
       scales where the image is sharp enough without it. Done by the renderer as it uploads the pass's settings: the
-      game and its shaders are not changed, and it applies at once.
+      game and its shaders are not changed.
     Group: "FXAA"
     Patch Version: 1.0
     Patch:
@@ -2837,7 +2834,7 @@ PPU-d764d35ca136442f72228ab715a629f26994e641:
       The game's anti-aliasing pass steps by the pixels of the image as it is rendered, not by those of the game's
       own 1024x720: above 100% resolution scale it blurs the image less and finds edges where they are. Its steps
       follow the Resolution Scale core option. Done by the renderer as it uploads the pass's settings: the game and
-      its shaders are not changed, and it applies at once.
+      its shaders are not changed.
     Group: "FXAA"
     Patch Version: 1.0
     Patch:
@@ -2856,8 +2853,7 @@ PPU-d764d35ca136442f72228ab715a629f26994e641:
       rendered at the Resolution Scale too, so above 100% the samples are further apart than a texel and edges are
       softer and blockier. This puts them one texel of the scaled map apart: sharper shadow edges. In every shader of
       the game's that samples the shadow map (the samples' steps, plus or minus 1/2048, are not used for anything
-      else). Done by the renderer as it uploads the pass's settings: the game and its shaders are not changed, and it
-      applies at once.
+      else). Done by the renderer as it uploads the pass's settings: the game and its shaders are not changed.
     Patch Version: 1.0
     Patch:
       - [ rsx_fmatch, 0x0, 0.00048828125 ] # 1/2048, in any program

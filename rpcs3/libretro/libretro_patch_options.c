@@ -78,6 +78,17 @@ static const struct
      "BCAS20113 BCES00850 BCES01086 BCES01663 BCES01693 BCES01694 BCES02068 BCUS98245 BCUS98362 BCUS98372 NPEA00324 NPEA00437 NPEA00515 NPUA80662 NPUA81116" },
 };
 
+/* Patches of patch.yml the core's own do better for a game: not listed for
+ * those serials (and so never on). */
+static const struct
+{
+   const char *description;
+   const char *serials; /* separated by spaces */
+} s_superseded[] = {
+   /* Demon's Souls: Disable Camera Motion Blur (libretro_patch.yml) */
+   { "Disable Motion Blur", "BLUS30443" },
+};
+
 /* The core's own patches beside RPCS3's: lines of a settings text built
  * into a game's executable, found by its bytes and rewritten in place as
  * the executable loads (game_text_patch.c), so every version of the game
@@ -371,6 +382,16 @@ static int for_serial(const patch_info_t *info, patch_str_t serial)
    return 0;
 }
 
+static int superseded(const patch_info_t *info, patch_str_t serial)
+{
+   size_t i;
+   for (i = 0; i < sizeof(s_superseded) / sizeof(s_superseded[0]); i++)
+      if (str_eq(info->description, cstr(s_superseded[i].description))
+            && serial_listed(s_superseded[i].serials, serial))
+         return 1;
+   return 0;
+}
+
 /* An "All titles" patch whose notes name this game */
 static int all_titles_for_serial(const patch_info_t *info, patch_str_t serial)
 {
@@ -475,10 +496,12 @@ static const char *kept_copy(patch_str_t p)
    return done(&t);
 }
 
-/* Whether every patch with the option's description is only the
- * renderer's entries (rsx_fp_patch.h): those apply at once */
+/* Whether every patch with the option's description for this game is only
+ * the renderer's entries (rsx_fp_patch.h): those apply at once. Another
+ * game's patch of the same name does not count. */
 static int renderer_only(const patch_option_t *o)
 {
+   const patch_str_t ser = cstr(s.serial);
    size_t c, p, d;
    int any = 0;
    for (c = 0; c < s.db->num_containers; c++)
@@ -486,7 +509,8 @@ static int renderer_only(const patch_option_t *o)
       for (p = s.db->containers[c].first; p != NONE; p = s.db->patches[p].next)
       {
          const patch_info_t *info = &s.db->patches[p];
-         if (!str_eq(info->description, o->description))
+         if (!str_eq(info->description, o->description)
+               || (!for_serial(info, ser) && !(o->all_titles && all_titles_for_serial(info, ser))))
             continue;
          for (d = info->first_data; d < info->first_data + info->num_data; d++)
          {
@@ -627,7 +651,7 @@ void patch_options_collect(const patch_db_t *db, const char *serial)
             const int on = for_serial(info, ser);
             const int all_titles = !on && all_titles_for_serial(info, ser);
             patch_option_t *o = NULL;
-            if (!on && !all_titles)
+            if ((!on && !all_titles) || superseded(info, ser))
                continue;
             for (i = 0; i < s.num_options && !o; i++)
                if (str_eq(s.options[i].description, info->description))

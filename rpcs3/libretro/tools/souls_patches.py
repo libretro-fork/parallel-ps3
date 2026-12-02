@@ -3,9 +3,10 @@
 rpcs3/libretro/libretro_patch.yml from the games' shader archives: the Filter
 shaders each patch changes, known by the hash of their instructions
 (rsx_fp_patch.c), and the constants each changes. Prints the patches of each
-game, to go in that game's block of the file.
+game; with --write, puts them in that game's block of the file in place of
+the ones made before.
 
-  souls_patches.py --ds <frpg_filter.shaderbnd.dcx> --des <ds_filter.shaderbnd>
+  souls_patches.py --ds <frpg_filter.shaderbnd.dcx> --des <ds_filter.shaderbnd> [--write libretro_patch.yml]
 
 Dark Souls keeps frpg_filter.shaderbnd.dcx in dvdbnd.bdt; Demon's Souls ships
 ds_filter.shaderbnd (or its .dcx) loose. Either form is read."""
@@ -180,8 +181,7 @@ GAMES = {
     'ds': ('Dark Souls: Prepare to Die Edition', [('BLES01765', 'All')]),
     'des': ("Demon's Souls", [('BLUS30443', '01.00')]),
 }
-RENDERER = (" Done by the renderer as it uploads the pass's settings: the game and its shaders are not changed, "
-            "and it applies at once.")
+RENDERER = " Done by the renderer as it uploads the pass's settings: the game and its shaders are not changed."
 
 def fxaa(h):
     """Dark Souls' FXAA (Fil_FxAA2): its search span clamp to 0 turns it off; its
@@ -201,8 +201,11 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument('--ds', required=True)
     ap.add_argument('--des', required=True)
+    ap.add_argument('--write')
     args = ap.parse_args()
-    w = sys.stdout.write
+    import io
+    buf = io.StringIO()
+    w = buf.write
     for game, path, prefix in (('des', args.des, 'DS_'), ('ds', args.ds, 'FRPG_')):
         rows, fx = [], None
         for fname, blob in bnd3(undcx(open(path, 'rb').read())):
@@ -238,7 +241,7 @@ def main():
             "%s of the shadow map becomes 4 or 9, a texel of the map "
             "apart and each filtered by the hardware as the game's are, so shadow edges are smooth instead of "
             "stair-stepped. Changes the code of every shader of the game that samples the shadow map: those are made "
-            "again when it is switched (a moment's stutter), and they cost the GPU more. Applies at once." % taps,
+            "again when it is switched (a moment's stutter), and they cost the GPU more." % taps,
             ['      - [ rsx_fpcf, 0x0, "Samples" ] # every shadow map sample, over Samples by Samples'],
             ['    Configurable Values:', '      "Samples":', '        Type: long_enum', '        Value: 2',
              '        Allowed Values:', '          "4 (2x2)": 2', '          "9 (3x3)": 3'])) + '\n')
@@ -261,5 +264,46 @@ def main():
                 "samples' steps, plus or minus 1/2048, are not used for anything else)." + RENDERER,
                 ['      - [ rsx_fmatch, 0x0, 0.00048828125 ] # 1/2048, in any program',
                  '      - [ rsx_fres, 0x000fffff, 1.0 ] # the components of a constant that are plus or minus it'])) + '\n')
+
+    if not args.write:
+        sys.stdout.write(buf.getvalue())
+        return
+    splice(args.write, buf.getvalue())
+
+HASHES = {"Demon's Souls": 'PPU-83681f6110d33442329073b72b8dc88a2f677172',
+          'Dark Souls: Prepare to Die Edition': 'PPU-d764d35ca136442f72228ab715a629f26994e641'}
+
+def splice(path, text):
+    """Each game's patches made here, removed from its executable's block and
+    put at the block's end"""
+    games = {}
+    for part in text.split('# ---- ')[1:]:
+        title, body = part.split(' ----\n', 1)
+        games[HASHES[title]] = body.rstrip('\n').split('\n')
+    made = set()
+    for lines in games.values():
+        made |= {l[3:-2] for l in lines if l.startswith('  "') and l.endswith('":')}
+    old = open(path).read().split('\n')
+    out, block, skip = [], None, False
+    def close():
+        if block in games:
+            # before the blank and comment lines that end the block
+            k = len(out)
+            while k and (not out[k - 1] or out[k - 1].startswith('#')):
+                k -= 1
+            out[k:k] = games.pop(block)
+    for l in old:
+        if l and not l.startswith(' ') and not l.startswith('#'):
+            close()
+            block, skip = l.rstrip(':'), False
+        elif l.startswith('  "') and l.endswith('":'):
+            skip = block in games and l[3:-2] in made
+        elif not l or not l.startswith(' '):
+            skip = False  # a blank or comment line: the patches made here have none
+        if not skip:
+            out.append(l)
+    close()
+    assert not games, 'no block for %s' % list(games)
+    open(path, 'w').write('\n'.join(out))
 
 main()
