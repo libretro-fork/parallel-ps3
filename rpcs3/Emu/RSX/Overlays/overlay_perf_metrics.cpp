@@ -54,10 +54,14 @@ namespace
 		u32 in_function;
 		struct { const char* name; u32 cia; u32 lr; u32 count; u32 woken_by; } slots[16]; // the call, where in the game it was made, the
 		// code it returns to (who called the game's function that made it), and the thread that last woke this one (lv2.cpp)
+		struct { u32 at; u32 count; } code[64]; // where it ran when in no call: 256-byte pieces of code, named as the text is made
 	};
 
 	ppu_look_thread s_ppu_look;
 }
+
+// Names pieces of code by the firmware export each is in or after, empty for none (PPUModule.cpp)
+void ppu_name_code_addresses(const u32* addrs, usz count, std::string* out);
 
 // The thread that last woke each PPU thread, by its ID's low byte (lv2.cpp)
 extern retro_atomic_int_t g_lv2_woken_by[256];
@@ -82,6 +86,26 @@ void rsx_look_at_spu_threads()
 	{
 		ppu_look_thread& t = s_ppu_look;
 		t.looks++;
+
+		if (!t.ref->current_function)
+		{
+			const u32 at = t.ref->cia & ~0xffu;
+
+			for (u32 i = ((at >> 8) * 0x9e3779b1u) % std::size(t.code), tries = 0; tries < 8; tries++, i = (i + 1) % std::size(t.code))
+			{
+				if (!t.code[i].count)
+				{
+					t.code[i] = {at, 1};
+					break;
+				}
+
+				if (t.code[i].at == at)
+				{
+					t.code[i].count++;
+					break;
+				}
+			}
+		}
 
 		if (const char* name = t.ref->current_function)
 		{
@@ -1043,12 +1067,66 @@ namespace rsx
 									fmt::append(m_spu_lines, "%s 0x%x (woken by %s)", slot == top[0] ? ":" : ",", slot->lr - 4, waker);
 								}
 							}
+
+							// Where it ran outside calls: the firmware's functions (the libraries the core loads and runs, which
+							// could be the core's own instead) by the export each piece of code is in or after, the rest the game's
+							{
+								u32 ats[std::size(t.code)];
+								u32 counts[std::size(t.code)];
+								std::string names[std::size(t.code)];
+								usz n = 0;
+
+								for (const auto& c : t.code)
+								{
+									if (c.count)
+									{
+										ats[n] = c.at;
+										counts[n++] = c.count;
+									}
+								}
+
+								ppu_name_code_addresses(ats, n, names);
+
+								std::vector<std::pair<std::string, u32>> by_name;
+								u32 game = 0;
+
+								for (usz i = 0; i < n; i++)
+								{
+									if (names[i].empty())
+									{
+										game += counts[i];
+										continue;
+									}
+
+									// The function, less where in it
+									const std::string fn = names[i].substr(0, names[i].rfind('+'));
+									auto found = std::find_if(by_name.begin(), by_name.end(), [&](const auto& e) { return e.first == fn; });
+
+									if (found == by_name.end())
+									{
+										by_name.emplace_back(fn, counts[i]);
+									}
+									else
+									{
+										found->second += counts[i];
+									}
+								}
+
+								std::sort(by_name.begin(), by_name.end(), [](const auto& a, const auto& b) { return a.second > b.second; });
+								fmt::append(m_spu_lines, "\n  ran: %.0f %% game code", 100. * game / t.looks);
+
+								for (usz i = 0; i < by_name.size() && i < 4; i++)
+								{
+									fmt::append(m_spu_lines, ", %.0f %% %s", 100. * by_name[i].second / t.looks, by_name[i].first);
+								}
+							}
 						}
 
 						s_ppu_look.ref.reset();
 						s_ppu_look.looks = 0;
 						s_ppu_look.in_function = 0;
 						std::memset(s_ppu_look.slots, 0, sizeof(s_ppu_look.slots));
+						std::memset(s_ppu_look.code, 0, sizeof(s_ppu_look.code));
 
 						if (ppu_peak_id)
 						{

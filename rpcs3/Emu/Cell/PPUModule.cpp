@@ -235,6 +235,61 @@ struct ppu_linkage_info
 	}
 };
 
+// The code of each function a loaded module exports, for the performance overlay to name where a PPU thread runs
+// (ppu_name_code_addresses). Written on the HLE thread alone, an entry before the count that shows it; read with
+// no lock
+namespace
+{
+	struct ppu_export_seen_t
+	{
+		u32 addr;
+		u32 fnid;
+		char module[28];
+	};
+
+	ppu_export_seen_t s_exports_seen[8192];
+	retro_atomic_int_t s_exports_seen_count{0};
+}
+
+static void ppu_export_seen_add(u32 addr, u32 fnid, std::string_view module_name)
+{
+	const int n = retro_atomic_load_acquire_int(&s_exports_seen_count);
+
+	if (n < static_cast<int>(std::size(s_exports_seen)))
+	{
+		ppu_export_seen_t& e = s_exports_seen[n];
+		e.addr = addr;
+		e.fnid = fnid;
+		const usz len = std::min(module_name.size(), sizeof(e.module) - 1);
+		std::memcpy(e.module, module_name.data(), len);
+		e.module[len] = '\0';
+		retro_atomic_store_release_int(&s_exports_seen_count, n + 1);
+	}
+}
+
+void ppu_name_code_addresses(const u32* addrs, usz count, std::string* out)
+{
+	const usz n = static_cast<usz>(retro_atomic_load_acquire_int(&s_exports_seen_count));
+
+	for (usz i = 0; i < count; i++)
+	{
+		const ppu_export_seen_t* best = nullptr;
+
+		for (usz k = 0; k < n; k++)
+		{
+			const ppu_export_seen_t& e = s_exports_seen[k];
+
+			// Within 32 KB after an export's start: in it, or in a function of the module's own after it
+			if (e.addr <= addrs[i] && addrs[i] - e.addr < 0x8000 && (!best || e.addr > best->addr))
+			{
+				best = &e;
+			}
+		}
+
+		out[i] = best ? fmt::format("%s %s+0x%x", best->module, ppu_get_function_name(best->module, best->fnid), addrs[i] - best->addr) : std::string();
+	}
+}
+
 // Initialize static modules.
 static void ppu_initialize_modules(ppu_linkage_info* link, utils::serial* ar = nullptr)
 {
@@ -242,6 +297,9 @@ static void ppu_initialize_modules(ppu_linkage_info* link, utils::serial* ar = n
 	{
 		return;
 	}
+
+	// A new boot's modules: the last boot's exports are gone
+	retro_atomic_store_release_int(&s_exports_seen_count, 0);
 
 	ppu_module_manager::initialize_modules();
 
@@ -893,6 +951,11 @@ static std::unordered_map<u32, u32> ppu_load_exports_owned(const ppu_module<lv2_
 			if (ppu_func_opd_t* fptr = _module.get_ptr<ppu_func_opd_t>(faddr), fdata = fptr ? *fptr : ppu_func_opd_t{};
 				fdata.addr % 4 == 0u && _module.get_ptr<u32>(fdata.addr))
 			{
+				if (link == g_fxo->try_get<ppu_linkage_info>())
+				{
+					ppu_export_seen_add(fdata.addr, fnid, module_name);
+				}
+
 				if (previous_rtoc == fdata.rtoc)
 				{
 					// Shortened printing, replacement string is 10 characters as 0x%08x
