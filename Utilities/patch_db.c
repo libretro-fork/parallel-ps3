@@ -19,7 +19,8 @@
 static const char *const s_type_names[PATCH_TYPE_COUNT] = {
    "invalid", "load", "alloc", "calloc", "jump", "jumpl", "jumpf", "byte",
    "le16", "le32", "le64", "lef32", "lef64", "be16", "be32", "bd32", "be64",
-   "bd64", "bef32", "bef64", "bpex", "utf8", "cutf8", "move_file", "hide_file"
+   "bd64", "bef32", "bef64", "bpex", "utf8", "cutf8", "move_file", "hide_file",
+   "rsx_fp", "rsx_fmatch", "rsx_fset", "rsx_fmul", "rsx_fres"
 };
 
 static const char *const s_config_type_names[4] = {
@@ -1153,6 +1154,15 @@ static int rd_data(reader_t *r, patch_info_t *info, int node, uint32_t modifier,
             else
                node_f64(y, vn, &d.value.d, &err);
             break;
+         case PATCH_RSX_FMATCH:
+         case PATCH_RSX_FSET:
+         case PATCH_RSX_FMUL:
+         case PATCH_RSX_FRES:
+            if (d.config != NONE)
+               d.value.d = cfg;
+            else if (node_f64(y, vn, &d.value.d, &err))
+               d.value.d = (double)(float)d.value.d;
+            break;
          case PATCH_BYTE:
             bits = 8;
             break;
@@ -1172,6 +1182,7 @@ static int rd_data(reader_t *r, patch_info_t *info, int node, uint32_t modifier,
          case PATCH_LE64:
          case PATCH_BE64:
          case PATCH_BD64:
+         case PATCH_RSX_FP:
             bits = 64;
             break;
          default:
@@ -1614,7 +1625,8 @@ static uint64_t f64_bits(double d)
 
 static int is_float_type(int type)
 {
-   return type == PATCH_BEF32 || type == PATCH_LEF32 || type == PATCH_BEF64 || type == PATCH_LEF64;
+   return type == PATCH_BEF32 || type == PATCH_LEF32 || type == PATCH_BEF64 || type == PATCH_LEF64
+      || type == PATCH_RSX_FMATCH || type == PATCH_RSX_FSET || type == PATCH_RSX_FMUL || type == PATCH_RSX_FRES;
 }
 
 /* A configurable value set from patch_config.yml, where it is allowed */
@@ -1737,6 +1749,19 @@ static size_t apply_one(patch_db_t *db, patch_u32s_t *applied, size_t pi, size_t
             d = v;
          else
             u = f64_to_bits(v, 64);
+      }
+
+      /* The renderer's: no memory, and once only (a container is applied
+       * segment by segment, and the core keeps the first of the same) */
+      if (p->type >= PATCH_RSX_FP && p->type <= PATCH_RSX_FRES)
+      {
+         /* A float type's value goes as the double's bits */
+         uint64_t value = u;
+         if (is_float_type(p->type))
+            memcpy(&value, &d, sizeof(value));
+         if (ops->special && ops->special(ops->user, p, value, p->offset, 0, &cave, &resval))
+            patch_u32s_push(applied, 0xffffffffu);
+         continue;
       }
 
       /* A code cave's entries go on while it has NOPs to fill */

@@ -1,4 +1,6 @@
 #pragma once
+
+#include "libretro/rsx_fp_patch.h"
 #include "../Program/FragmentProgramDecompiler.h"
 #include "../Program/GLSLTypes.h"
 #include "glutils/program.h"
@@ -60,9 +62,9 @@ public:
 	gl::glsl::shader shader;
 	std::vector<u32> constant_offsets;
 
-	// One of Dark Souls' or Demon's Souls' full-screen passes, whose constants the core's enhancements change as they are
-	// uploaded (libretro/souls_shaders.c), or none
-	const struct souls_shader* souls = nullptr;
+	// What the game patches do to its constants as they are uploaded
+	// (libretro/rsx_fp_patch.h); none for most
+	rsx_fp_actions patch_actions{};
 
 	/**
 	 * Decompile a fragment shader located in the PS3's Memory.  This function operates synchronously.

@@ -62,6 +62,18 @@ enum patch_db_type
    PATCH_C_UTF8,     /* text, terminated */
    PATCH_MOVE_FILE,
    PATCH_HIDE_FILE,
+   /* The core's own, past RPCS3's: values the renderer puts in a fragment
+    * program's constants as they are uploaded (libretro/rsx_fp_patch.h).
+    * rsx_fp picks the program (its hash, 0 for any) for the entries after
+    * it, rsx_fmatch the value constants are matched by (for an offset of
+    * 0xFFFF); rsx_fset, rsx_fmul and rsx_fres set, multiply, or multiply by
+    * the value over the resolution scale, the components (bits 16-19 of the
+    * offset) of the constant at the byte offset (bits 0-15) */
+   PATCH_RSX_FP,
+   PATCH_RSX_FMATCH,
+   PATCH_RSX_FSET,
+   PATCH_RSX_FMUL,
+   PATCH_RSX_FRES,
    PATCH_TYPE_COUNT
 };
 
@@ -273,8 +285,9 @@ struct patch_apply_ops
    uint32_t (*alloc)(void *user, const patch_data_t *p);
    /* Gives back what alloc or code_alloc allocated */
    void (*dealloc)(void *user, uint32_t addr);
-   /* code_alloc, jump, jump_link, jump_func, bp_exec, move_file and
-    * hide_file: 1 with *resval set (UINT32_MAX for no code), or 0 to skip
+   /* code_alloc, jump, jump_link, jump_func, bp_exec, move_file,
+    * hide_file and the rsx_ types (no memory: @offset as written, a float
+    * type's @value the bits of its double): 1 with *resval set (UINT32_MAX for no code), or 0 to skip
     * the entry. @value is the entry's (or its configurable value's);
     * @offset is where it is (in a code cave when @in_cave); code_alloc sets
     * p->alloc_addr and *cave, where the next entries go */

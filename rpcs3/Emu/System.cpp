@@ -60,6 +60,7 @@
 #endif
 
 #include "Emu/RSX/GSRender.h"
+#include "libretro/rsx_fp_patch.h"
 
 #ifdef LLVM_AVAILABLE
 #include "llvm/Config/llvm-config.h"
@@ -1039,6 +1040,9 @@ game_boot_result Emulator::Load(const std::string& title_id, bool is_disc_patch,
 	{
 		return game_boot_result::still_running;
 	}
+
+	// The renderer's game patches are the next executable's (stopped: no renderer reads them)
+	rsx_fp_patch_reset();
 
 	struct cleanup_t
 	{

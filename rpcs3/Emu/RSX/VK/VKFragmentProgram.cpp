@@ -1,5 +1,4 @@
 #include "stdafx.h"
-#include "libretro/souls_shaders.h"
 #include "VKFragmentProgram.h"
 #include "VKCommonDecompiler.h"
 #include "VKHelpers.h"
@@ -613,7 +612,7 @@ VKFragmentProgram::~VKFragmentProgram()
 
 void VKFragmentProgram::Decompile(const RSXFragmentProgram& prog)
 {
-	souls = souls_shader_find(prog.get_data(), prog.ucode_length);
+	rsx_fp_patch_actions(prog.get_data(), prog.ucode_length, &patch_actions);
 
 	u32 size;
 	std::string source;

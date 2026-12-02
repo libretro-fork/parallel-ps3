@@ -93,7 +93,6 @@
 #include "libretro_pad_handler.h"
 #include "libretro_mouse_handler.h"
 #include "libretro_vfs.h"
-#include "souls_shaders.h"
 #include "Loader/ISO.h"
 
 #include <clocale>
@@ -762,11 +761,6 @@ static void libretro_apply_core_options()
     g_cfg.video.disable_hardware_blending.set(enabled("rpcs3_disable_hw_blending", "disabled"));
     g_cfg.video.disable_hardware_texel_remapping.set(enabled("rpcs3_disable_hw_colorspace", "disabled"));
     g_cfg.video.use_gpu_texture_scaling.set(enabled("rpcs3_gpu_texture_scaling", "disabled"));
-    souls_shaders_set((enabled("rpcs3_souls_dof", "enabled") ? 0u : SOULS_DOF_OFF)
-        | (enabled("rpcs3_souls_camera_blur", "enabled") ? 0u : SOULS_CAMERA_BLUR_OFF)
-        | (enabled("rpcs3_souls_vignette", "enabled") ? 0u : SOULS_VIGNETTE_OFF)
-        | (enabled("rpcs3_souls_color_grade", "enabled") ? 0u : SOULS_GRADE_OFF),
-        static_cast<unsigned>(std::clamp(std::atoi(get_option_value("rpcs3_souls_bloom", "100").c_str()), 0, 400)));
     g_cfg.core.spu_reservation_busy_waiting_enabled.set(enabled("rpcs3_spu_events_busy_loop", "disabled"));
     g_cfg.core.set_daz_and_ftz.set(enabled("rpcs3_set_daz_ftz", "disabled"));
     g_cfg.core.ppu_128_reservations_loop_max_length.set(std::clamp(std::atoi(get_option_value("rpcs3_accurate_ppu_128", "0").c_str()), -1, 14));

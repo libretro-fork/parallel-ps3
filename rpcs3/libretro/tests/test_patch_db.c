@@ -629,10 +629,124 @@ static void test_versions(void)
    TEST_CHECK(patch_db_type_from_name("calloc", 6) == PATCH_CODE_ALLOC);
    TEST_CHECK(patch_db_type_from_name("7", 1) == PATCH_BYTE);
    TEST_CHECK(patch_db_type_from_name("0x18", 4) == PATCH_HIDE_FILE);
-   TEST_CHECK(patch_db_type_from_name("25", 2) == PATCH_INVALID);
+   TEST_CHECK(patch_db_type_from_name("25", 2) == PATCH_RSX_FP);
+   TEST_CHECK(patch_db_type_from_name("rsx_fres", 8) == PATCH_RSX_FRES);
+   TEST_CHECK(patch_db_type_from_name("30", 2) == PATCH_INVALID);
    TEST_CHECK(patch_db_type_from_name("0x", 2) == PATCH_INVALID);
    TEST_CHECK(patch_db_type_from_name("", 0) == PATCH_INVALID);
    TEST_CHECK(patch_db_type_from_name("be3", 3) == PATCH_INVALID);
+}
+
+/* The renderer's entries: no memory, handed to the caller with their
+ * values (a float type's as the double's bits) */
+static struct
+{
+   int type;
+   uint32_t offset;
+   uint64_t u;
+   double d;
+} s_rsx[64];
+static unsigned s_num_rsx;
+
+static int rsx_special(void *user, patch_data_t *p, uint64_t value, uint32_t offset,
+      int in_cave, uint32_t *cave, uint32_t *resval)
+{
+   (void)user;
+   (void)in_cave;
+   (void)cave;
+   (void)resval;
+   if (s_num_rsx < sizeof(s_rsx) / sizeof(s_rsx[0]))
+   {
+      s_rsx[s_num_rsx].type = p->type;
+      s_rsx[s_num_rsx].offset = offset;
+      s_rsx[s_num_rsx].u = value;
+      memcpy(&s_rsx[s_num_rsx].d, &value, sizeof(double));
+      s_num_rsx++;
+   }
+   return 1;
+}
+
+static const patch_apply_ops_t s_rsx_ops = {
+   NULL, translate, guest, alloc_fn, dealloc_fn, rsx_special
+};
+
+static void test_rsx(void)
+{
+   static const char file[] =
+      "Version: 1.2\n"
+      "PPU-rsx:\n"
+      "  \"Bloom\":\n"
+      "    Games:\n"
+      "      \"Game A\":\n"
+      "        BLUS00001: [ All ]\n"
+      "    Configurable Values:\n"
+      "      \"Strength\":\n"
+      "        Type: double_enum\n"
+      "        Value: 0.5\n"
+      "        Allowed Values:\n"
+      "          \"Off\": 0.0\n"
+      "          \"Half\": 0.5\n"
+      "    Patch Version: 1.0\n"
+      "    Patch:\n"
+      "      - [ rsx_fp, 0x0, 0x8934c3dfd6812df6 ]\n"
+      "      - [ rsx_fset, 0x00010150, 0.0 ]\n"
+      "      - [ rsx_fmul, 0x00010030, \"Strength\" ]\n"
+      "      - [ rsx_fmatch, 0x0, 0.00048828125 ]\n"
+      "      - [ rsx_fres, 0x000fffff, 1.0 ]\n"
+      "      - [ be32, 0x10, 0x11111111 ]\n";
+   static const char config[] =
+      "PPU-rsx:\n"
+      "  Bloom:\n"
+      "    Game A:\n"
+      "      BLUS00001:\n"
+      "        All:\n"
+      "          Enabled: true\n"
+      "          Configurable Values:\n"
+      "            Strength: 0\n";
+   patch_db_t db;
+   patch_u32s_t applied;
+
+   patch_db_init(&db, log_fn, NULL);
+   s_errors = 0;
+   TEST_CHECK(load(&db, file, config));
+   TEST_CHECK(s_errors == 0);
+
+   memset(s_mem, 0, sizeof(s_mem));
+   memset(&applied, 0, sizeof(applied));
+   s_num_rsx = 0;
+   /* A segment far from the entries' offsets: they come all the same, the
+    * memory entry does not */
+   patch_db_apply(&db, &applied, "PPU-rsx", 7, "BLUS00001", "01.00", &s_rsx_ops, 0x100, 0x10000);
+   TEST_CHECK(s_num_rsx == 5);
+   TEST_CHECK(applied.n == 5);
+   TEST_CHECK(s_rsx[0].type == PATCH_RSX_FP && s_rsx[0].u == ((uint64_t)0x8934c3dfu << 32 | 0xd6812df6u));
+   TEST_CHECK(s_rsx[1].type == PATCH_RSX_FSET && s_rsx[1].offset == 0x10150 && s_rsx[1].d == 0.0);
+   TEST_CHECK(s_rsx[2].type == PATCH_RSX_FMUL && s_rsx[2].offset == 0x10030 && s_rsx[2].d == 0.0);
+   TEST_CHECK(s_rsx[3].type == PATCH_RSX_FMATCH && s_rsx[3].d == 0.00048828125);
+   TEST_CHECK(s_rsx[4].type == PATCH_RSX_FRES && s_rsx[4].offset == 0xfffff && s_rsx[4].d == 1.0);
+   free(applied.v);
+   patch_db_free(&db);
+}
+
+/* The core's own patch file reads with no error */
+static void test_core_file(void)
+{
+   size_t len = 0;
+   uint8_t *text = test_read_file("../libretro_patch.yml", &len);
+   patch_db_t db;
+
+   TEST_CHECK(text != NULL);
+   if (!text)
+      return;
+   patch_db_init(&db, log_fn, NULL);
+   s_errors = 0;
+   TEST_CHECK(patch_db_load(&db, "libretro_patch.yml", (char*)text, len, NULL, 0));
+   TEST_CHECK(s_errors == 0);
+   if (s_errors)
+      fprintf(stderr, "last message: %s\n", s_last);
+   TEST_CHECK(find_patch(&db, "PPU-d764d35ca136442f72228ab715a629f26994e641", "Disable FXAA") != NULL);
+   TEST_CHECK(find_patch(&db, "PPU-83681f6110d33442329073b72b8dc88a2f677172", "Bloom Strength") != NULL);
+   patch_db_free(&db);
 }
 
 /* patch_config.yml written for a choice, then read with the patches */
@@ -708,6 +822,8 @@ int main(void)
    test_errors();
    test_versions();
    test_write_config();
+   test_rsx();
+   test_core_file();
    if (test_failures)
    {
       fprintf(stderr, "test_patch_db: %d failures\n", test_failures);

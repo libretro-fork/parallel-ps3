@@ -6,6 +6,11 @@ Version: 1.2
 # (append_global_patches) and listed in the Patch Manager. Each was applied to
 # its executable with this core's patch parser, with the patches it names
 # (Unlock FPS), and its code read back.
+#
+# The rsx_ entries are the core's own type, for the renderer: values put in a
+# fragment program's constants as they are uploaded (Utilities/patch_db.h,
+# libretro/rsx_fp_patch.h). The Souls games' ones are made from their shader
+# archives by tools/souls_patches.py.
 
 # Demon's Souls (US, disc 1.00): debug title and in-game menus, fixed exposure
 # and fixed frame pacing
@@ -409,6 +414,79 @@ PPU-83681f6110d33442329073b72b8dc88a2f677172:
       - [ be32, 0x00BD61D0, 0x48000034 ] # b 0xbd6204 // Original bl cellSpursShutdownTaskset (then join, detach)
       - [ be32, 0x00BD6488, 0x48000034 ] # b 0xbd64bc // Original bl cellSpursShutdownTaskset (then join, detach)
       - [ be32, 0x00BD65E8, 0x48000034 ] # b 0xbd661c // Original bl cellSpursShutdownTaskset (then join, detach)
+  "Disable Depth of Field":
+    Games:
+      "Demon's Souls":
+        BLUS30443: [ 01.00 ]
+    Author: "LibretroAdmin"
+    Notes: >-
+      The blur the game puts on near and distant scenery is gone: its depth-of-field pass mixes the sharp image back
+      in whole. Done by the renderer as it uploads the pass's settings: the game and its shaders are not changed, and
+      it applies when the game starts.
+    Patch Version: 1.0
+    Patch:
+      - [ rsx_fp, 0x0, 0x519eee241165b9e1 ] # Fil_Dof
+      - [ rsx_fset, 0x00010020, 0.0 ]
+  "Disable Camera Motion Blur":
+    Games:
+      "Demon's Souls":
+        BLUS30443: [ 01.00 ]
+    Author: "LibretroAdmin"
+    Notes: >-
+      The blur the game adds while the camera turns is gone: its camera-blur pass gets a strength of 0. Done by the
+      renderer as it uploads the pass's settings: the game and its shaders are not changed, and it applies when the
+      game starts.
+    Patch Version: 1.0
+    Patch:
+      - [ rsx_fp, 0x0, 0xc7e722d320499103 ] # Fil_CameraBlur
+      - [ rsx_fset, 0x000100f0, 0.0 ]
+  "Disable Colour Grading":
+    Games:
+      "Demon's Souls":
+        BLUS30443: [ 01.00 ]
+    Author: "LibretroAdmin"
+    Notes: >-
+      The colour tint each area puts on the image is skipped, leaving the colours as they were lit: the tone-mapping
+      pass gets an identity colour matrix. Done by the renderer as it uploads the pass's settings: the game and its
+      shaders are not changed, and it applies when the game starts.
+    Patch Version: 1.0
+    Patch:
+      - [ rsx_fp, 0x0, 0x7e56324b4a2a3cfe ] # Fil_HDR_ColAdj
+      - [ rsx_fset, 0x00020070, 1.0 ]
+      - [ rsx_fset, 0x00050070, 0.0 ]
+      - [ rsx_fset, 0x00010090, 1.0 ]
+      - [ rsx_fset, 0x00060090, 0.0 ]
+      - [ rsx_fset, 0x000300b0, 0.0 ]
+      - [ rsx_fset, 0x000400b0, 1.0 ]
+      - [ rsx_fset, 0x000700d0, 0.0 ]
+  "Bloom Strength":
+    Games:
+      "Demon's Souls":
+        BLUS30443: [ 01.00 ]
+    Author: "LibretroAdmin"
+    Notes: >-
+      How strongly bright light glows, against what the game sets: the tone-mapping pass's bloom weights are
+      multiplied by it. Done by the renderer as it uploads the pass's settings: the game and its shaders are not
+      changed, and it applies when the game starts.
+    Configurable Values:
+      "Strength":
+        Type: double_enum
+        Value: 0.5
+        Allowed Values:
+          "0%": 0.0
+          "25%": 0.25
+          "50%": 0.5
+          "75%": 0.75
+          "150%": 1.5
+          "200%": 2.0
+    Patch Version: 1.0
+    Patch:
+      - [ rsx_fp, 0x0, 0xf672003cb29432cf ] # Fil_HDR
+      - [ rsx_fmul, 0x00010030, "Strength" ]
+      - [ rsx_fmul, 0x00010060, "Strength" ]
+      - [ rsx_fp, 0x0, 0x7e56324b4a2a3cfe ] # Fil_HDR_ColAdj
+      - [ rsx_fmul, 0x00010020, "Strength" ]
+      - [ rsx_fmul, 0x00010050, "Strength" ]
 
 # Dark Souls: Prepare to Die Edition (EU disc, BLES01765): Unlock FPS for the executable RPCS3's patch.yml has
 # no patch for (its own is for another build of the game, PPU-03679186..., and does nothing on this one)
@@ -2491,6 +2569,147 @@ PPU-d764d35ca136442f72228ab715a629f26994e641:
     Patch:
       # FMOD's PS3 output, as it starts: how far past the block being played it mixes (0x2c0 of its object, read by its mixing thread at 0x000B3B8C)
       - [ be32, 0x000B3550, "Blocks Ahead" ] # subfic r0, r0, N // Original subfic r0, r0, 7: the number less a value from the game's FMOD setup (taken to be 0; not checked on a running game)
+  "Disable Depth of Field":
+    Games:
+      "Dark Souls: Prepare to Die Edition":
+        BLES01765: [ All ]
+    Author: "LibretroAdmin"
+    Notes: >-
+      The blur the game puts on near and distant scenery is gone: its depth-of-field pass mixes the sharp image back
+      in whole. Done by the renderer as it uploads the pass's settings: the game and its shaders are not changed, and
+      it applies when the game starts.
+    Patch Version: 1.0
+    Patch:
+      - [ rsx_fp, 0x0, 0x000f27c17cd1a8b8 ] # Fil_Dof
+      - [ rsx_fset, 0x000f0020, 1.0 ]
+      - [ rsx_fset, 0x000f0060, 0.0 ]
+  "Disable Camera Motion Blur":
+    Games:
+      "Dark Souls: Prepare to Die Edition":
+        BLES01765: [ All ]
+    Author: "LibretroAdmin"
+    Notes: >-
+      The blur the game adds while the camera turns is gone: its camera-blur pass gets a strength of 0. Done by the
+      renderer as it uploads the pass's settings: the game and its shaders are not changed, and it applies when the
+      game starts.
+    Patch Version: 1.0
+    Patch:
+      - [ rsx_fp, 0x0, 0x023dc810fe4493a2 ] # Fil_CameraBlur
+      - [ rsx_fset, 0x00010130, 0.0 ]
+  "Disable Vignette":
+    Games:
+      "Dark Souls: Prepare to Die Edition":
+        BLES01765: [ All ]
+    Author: "LibretroAdmin"
+    Notes: >-
+      The darkening at the edges of the screen is gone: the tone-mapping pass gets a vignette strength of 0. Done by
+      the renderer as it uploads the pass's settings: the game and its shaders are not changed, and it applies when
+      the game starts.
+    Patch Version: 1.0
+    Patch:
+      - [ rsx_fp, 0x0, 0x8934c3dfd6812df6 ] # Fil_HDR
+      - [ rsx_fset, 0x00010150, 0.0 ]
+      - [ rsx_fp, 0x0, 0x23d187307f54ac13 ] # Fil_HDR_ColAdj
+      - [ rsx_fset, 0x00010240, 0.0 ]
+  "Disable Colour Grading":
+    Games:
+      "Dark Souls: Prepare to Die Edition":
+        BLES01765: [ All ]
+    Author: "LibretroAdmin"
+    Notes: >-
+      The colour tint each area puts on the image is skipped, leaving the colours as they were lit: the tone-mapping
+      pass gets an identity colour matrix. Done by the renderer as it uploads the pass's settings: the game and its
+      shaders are not changed, and it applies when the game starts.
+    Patch Version: 1.0
+    Patch:
+      - [ rsx_fp, 0x0, 0x23d187307f54ac13 ] # Fil_HDR_ColAdj
+      - [ rsx_fset, 0x000200f0, 1.0 ]
+      - [ rsx_fset, 0x000500f0, 0.0 ]
+      - [ rsx_fset, 0x00010110, 1.0 ]
+      - [ rsx_fset, 0x00060110, 0.0 ]
+      - [ rsx_fset, 0x00030130, 0.0 ]
+      - [ rsx_fset, 0x00040130, 1.0 ]
+      - [ rsx_fset, 0x00070150, 0.0 ]
+  "Bloom Strength":
+    Games:
+      "Dark Souls: Prepare to Die Edition":
+        BLES01765: [ All ]
+    Author: "LibretroAdmin"
+    Notes: >-
+      How strongly bright light glows, against what the game sets: the tone-mapping pass's bloom weights are
+      multiplied by it. Done by the renderer as it uploads the pass's settings: the game and its shaders are not
+      changed, and it applies when the game starts.
+    Configurable Values:
+      "Strength":
+        Type: double_enum
+        Value: 0.5
+        Allowed Values:
+          "0%": 0.0
+          "25%": 0.25
+          "50%": 0.5
+          "75%": 0.75
+          "150%": 1.5
+          "200%": 2.0
+    Patch Version: 1.0
+    Patch:
+      - [ rsx_fp, 0x0, 0x8934c3dfd6812df6 ] # Fil_HDR
+      - [ rsx_fmul, 0x00010030, "Strength" ]
+      - [ rsx_fmul, 0x00010060, "Strength" ]
+      - [ rsx_fp, 0x0, 0x23d187307f54ac13 ] # Fil_HDR_ColAdj
+      - [ rsx_fmul, 0x00010020, "Strength" ]
+      - [ rsx_fmul, 0x00010040, "Strength" ]
+      - [ rsx_fmul, 0x00020070, "Strength" ]
+      - [ rsx_fmul, 0x00010090, "Strength" ]
+      - [ rsx_fmul, 0x000100d0, "Strength" ]
+  "Disable FXAA":
+    Games:
+      "Dark Souls: Prepare to Die Edition":
+        BLES01765: [ All ]
+    Author: "LibretroAdmin"
+    Notes: >-
+      The game's anti-aliasing pass leaves the image as it is: its search for edges gets no room. For resolution
+      scales where the image is sharp enough without it. Done by the renderer as it uploads the pass's settings: the
+      game and its shaders are not changed, and it applies when the game starts.
+    Group: "FXAA"
+    Patch Version: 1.0
+    Patch:
+      - [ rsx_fp, 0x0, 0xcd8bde3d79323708 ] # Fil_FxAA2
+      - [ rsx_fset, 0x000102a0, 0.0 ] # the span's lower clamp, -8
+      - [ rsx_fset, 0x000102d0, 0.0 ] # its upper clamp, 8: no span, the pixel as it is
+  "FXAA at Rendering Resolution":
+    Games:
+      "Dark Souls: Prepare to Die Edition":
+        BLES01765: [ All ]
+    Author: "LibretroAdmin"
+    Notes: >-
+      The game's anti-aliasing pass steps by the pixels of the image as it is rendered, not by those of the game's
+      own 1024x720: above 100% resolution scale it blurs the image less and finds edges where they are. Its steps
+      follow the Resolution Scale core option. Done by the renderer as it uploads the pass's settings: the game and
+      its shaders are not changed, and it applies when the game starts.
+    Group: "FXAA"
+    Patch Version: 1.0
+    Patch:
+      - [ rsx_fp, 0x0, 0xcd8bde3d79323708 ] # Fil_FxAA2
+      - [ rsx_fres, 0x00020060, 1.0 ] # 1/720
+      - [ rsx_fres, 0x000300c0, 1.0 ] # 1/1024, 1/720
+      - [ rsx_fres, 0x00010130, 1.0 ] # 1/1024
+      - [ rsx_fres, 0x000302f0, 1.0 ] # 1/1024, 1/720: the span's step
+  "Shadow Filter at Rendering Resolution":
+    Games:
+      "Dark Souls: Prepare to Die Edition":
+        BLES01765: [ All ]
+    Author: "LibretroAdmin"
+    Notes: >-
+      Shadows are filtered with four samples of the shadow map one texel of the game's 2048 apart; the shadow map is
+      rendered at the Resolution Scale too, so above 100% the samples are further apart than a texel and edges are
+      softer and blockier. This puts them one texel of the scaled map apart: sharper shadow edges. In every shader of
+      the game's that samples the shadow map (the samples' steps, plus or minus 1/2048, are not used for anything
+      else). Done by the renderer as it uploads the pass's settings: the game and its shaders are not changed, and it
+      applies when the game starts.
+    Patch Version: 1.0
+    Patch:
+      - [ rsx_fmatch, 0x0, 0.00048828125 ] # 1/2048, in any program
+      - [ rsx_fres, 0x000fffff, 1.0 ] # the components of a constant that are plus or minus it
 SPU-230e8bdb865f7fc2ede8637e0f5d84970b7415c2:
   "SPUs for the Job System":
     Games:

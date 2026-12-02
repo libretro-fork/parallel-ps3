@@ -11,6 +11,7 @@
 #include "util/asm.hpp"
 #include "util/logs.hpp"
 #include "Utilities/StrFmt.h"
+#include "libretro/rsx_fp_patch.h"
 
 #include <cstdlib>
 
@@ -170,6 +171,7 @@ namespace
 	{
 		u8* (*translate)(void*, u32, u32);
 		void* user;
+		const patch_data_t* last_rsx = nullptr; // the last renderer entry
 	};
 
 	u8* translate(void* ctx, u32 offset, u32 size)
@@ -454,6 +456,32 @@ namespace
 		return 1;
 	}
 
+	// The renderer's rules (libretro/rsx_fp_patch.h). A patch's entries lie
+	// one after the other: one that does not follow the last is another
+	// patch's, whose rules apply to any program until it says otherwise
+	int rsx_entry(apply_context* c, const patch_data_t* p, u64 value, u32 offset)
+	{
+		if (!c->last_rsx || p != c->last_rsx + 1)
+		{
+			rsx_fp_patch_program(0);
+			rsx_fp_patch_match(0.0f);
+		}
+
+		c->last_rsx = p;
+
+		f64 d;
+		std::memcpy(&d, &value, sizeof(d));
+
+		switch (p->type)
+		{
+		case PATCH_RSX_FP: rsx_fp_patch_program(value); return 1;
+		case PATCH_RSX_FMATCH: rsx_fp_patch_match(static_cast<f32>(d)); return 1;
+		case PATCH_RSX_FSET: return rsx_fp_patch_add(RSX_FP_SET, offset & 0xffff, (offset >> 16) & 0xf, static_cast<f32>(d));
+		case PATCH_RSX_FMUL: return rsx_fp_patch_add(RSX_FP_MUL, offset & 0xffff, (offset >> 16) & 0xf, static_cast<f32>(d));
+		default: return rsx_fp_patch_add(RSX_FP_RES, offset & 0xffff, (offset >> 16) & 0xf, static_cast<f32>(d));
+		}
+	}
+
 	int special(void* ctx, patch_data_t* p, u64 value, u32 offset, int in_cave, u32* cave, u32* resval)
 	{
 		const auto c = static_cast<apply_context*>(ctx);
@@ -495,6 +523,14 @@ namespace
 		case PATCH_HIDE_FILE:
 		{
 			return patch_file(p);
+		}
+		case PATCH_RSX_FP:
+		case PATCH_RSX_FMATCH:
+		case PATCH_RSX_FSET:
+		case PATCH_RSX_FMUL:
+		case PATCH_RSX_FRES:
+		{
+			return rsx_entry(c, p, value, offset);
 		}
 		default: return 0;
 		}
