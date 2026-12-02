@@ -1,4 +1,5 @@
 #include "stdafx.h"
+#include "libretro/souls_shaders.h"
 #include "GLFragmentProgram.h"
 
 #include "Emu/system_config.h"
@@ -389,6 +390,8 @@ GLFragmentProgram::~GLFragmentProgram()
 
 void GLFragmentProgram::Decompile(const RSXFragmentProgram& prog)
 {
+	souls = souls_shader_find(prog.get_data(), prog.ucode_length);
+
 	u32 size;
 	std::string source;
 	GLFragmentDecompilerThread decompiler(source, parr, prog, size);

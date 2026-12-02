@@ -386,6 +386,41 @@ struct retro_core_option_v2_definition option_defs_us[] = {
         { {"enabled", NULL}, {"disabled", NULL}, {NULL, NULL} },
         "enabled"
     },
+    {
+        "rpcs3_souls_dof", "Souls: Depth of Field", NULL,
+        "Dark Souls and Demon's Souls only. Off turns off the blur these games put on distant and near scenery. Other games are not affected.",
+        NULL, "gpu",
+        { {"enabled", NULL}, {"disabled", NULL}, {NULL, NULL} },
+        "enabled"
+    },
+    {
+        "rpcs3_souls_camera_blur", "Souls: Camera Motion Blur", NULL,
+        "Dark Souls and Demon's Souls only. Off turns off the blur these games add while the camera turns.",
+        NULL, "gpu",
+        { {"enabled", NULL}, {"disabled", NULL}, {NULL, NULL} },
+        "enabled"
+    },
+    {
+        "rpcs3_souls_vignette", "Souls: Vignette", NULL,
+        "Dark Souls and Demon's Souls only. Off removes the darkening at the edges of the screen.",
+        NULL, "gpu",
+        { {"enabled", NULL}, {"disabled", NULL}, {NULL, NULL} },
+        "enabled"
+    },
+    {
+        "rpcs3_souls_color_grade", "Souls: Colour Grading", NULL,
+        "Dark Souls and Demon's Souls only. Off skips the colour tint each area applies, leaving the colours as rendered. Dark Souls' yellow-green tint is part of this.",
+        NULL, "gpu",
+        { {"enabled", NULL}, {"disabled", NULL}, {NULL, NULL} },
+        "enabled"
+    },
+    {
+        "rpcs3_souls_bloom", "Souls: Bloom Strength", NULL,
+        "Dark Souls and Demon's Souls only. How strongly bright light glows, as a percentage of what the game sets.",
+        NULL, "gpu",
+        { {"0", "0% (Off)"}, {"25", "25%"}, {"50", "50%"}, {"75", "75%"}, {"100", "100% (Game)"}, {"125", "125%"}, {"150", "150%"}, {"200", "200%"}, {NULL, NULL} },
+        "100"
+    },
     // ==================== SCHEDULING ====================
     {
         "rpcs3_thread_scheduler", "Thread Scheduler", NULL,

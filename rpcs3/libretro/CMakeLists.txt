@@ -26,6 +26,7 @@ add_library(rpcs3_libretro SHARED
     libretro_core.cpp
     config_database.c
     vblank_list.c
+    souls_shaders.c
     vk_fixed_spirv.c
     vk_known_spirv.c
     vk_known_spirv_data.c

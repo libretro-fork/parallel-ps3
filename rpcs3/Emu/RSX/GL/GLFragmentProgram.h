@@ -60,6 +60,10 @@ public:
 	gl::glsl::shader shader;
 	std::vector<u32> constant_offsets;
 
+	// One of Dark Souls' or Demon's Souls' full-screen passes, whose constants the core's enhancements change as they are
+	// uploaded (libretro/souls_shaders.c), or none
+	const struct souls_shader* souls = nullptr;
+
 	/**
 	 * Decompile a fragment shader located in the PS3's Memory.  This function operates synchronously.
 	 * @param prog RSXShaderProgram specifying the location and size of the shader in memory

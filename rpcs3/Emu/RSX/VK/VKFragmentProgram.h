@@ -64,6 +64,10 @@ public:
 	vk::glsl::shader shader;
 	std::vector<u32> constant_offsets;
 
+	// One of Dark Souls' or Demon's Souls' full-screen passes, whose constants the core's enhancements change as they are
+	// uploaded (libretro/souls_shaders.c), or none
+	const struct souls_shader* souls = nullptr;
+
 	std::array<u32, 4> output_color_masks{ {} };
 	std::vector<vk::glsl::program_input> uniforms;
 

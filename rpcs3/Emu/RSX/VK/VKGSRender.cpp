@@ -1,5 +1,6 @@
 #include "Emu/RSX/VK/vkutils/descriptors.h"
 #include "stdafx.h"
+#include "libretro/souls_shaders.h"
 #include "../Overlays/overlay_compile_notification.h"
 #include "../Overlays/Shaders/shader_loading_dialog_native.h"
 
@@ -2156,6 +2157,11 @@ void VKGSRender::load_program_env()
 
 			m_prog_buffer->fill_fragment_constants_buffer({ reinterpret_cast<float*>(buf), fragment_constants_size },
 				*ensure(m_fragment_prog), current_fragment_program, true);
+
+			if (m_fragment_prog->souls)
+			{
+				souls_shader_apply(m_fragment_prog->souls, m_fragment_prog->constant_offsets.data(), m_fragment_prog->constant_offsets.size(), reinterpret_cast<float*>(buf));
+			}
 
 			m_fragment_constants_ring_info.unmap();
 
