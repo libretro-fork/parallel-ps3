@@ -3,7 +3,9 @@
  * arguments (arrays included) intact; a submit of one comes after all of
  * them; calls into another command buffer, or from another thread, go to
  * the driver straight away (the latter after the ring is done); stopping
- * puts the driver's functions back. The "driver" here is a log. */
+ * puts the driver's functions back. The producer's descriptor-set updates
+ * go through the ring, their infos copied, and are made before a call it
+ * makes straight to the driver. The "driver" here is a log. */
 
 #include "test_common.h"
 
@@ -29,6 +31,7 @@ DEFINE_PTR(vkCmdSetBlendConstants) DEFINE_PTR(vkCmdSetDepthBias) DEFINE_PTR(vkCm
 DEFINE_PTR(vkCmdSetEvent) DEFINE_PTR(vkCmdSetLineWidth) DEFINE_PTR(vkCmdSetScissor)
 DEFINE_PTR(vkCmdSetStencilCompareMask) DEFINE_PTR(vkCmdSetStencilReference) DEFINE_PTR(vkCmdSetStencilWriteMask)
 DEFINE_PTR(vkCmdSetViewport) DEFINE_PTR(vkCmdUpdateBuffer) DEFINE_PTR(vkCmdWaitEvents)
+DEFINE_PTR(vkUpdateDescriptorSets) DEFINE_PTR(vkResetDescriptorPool) DEFINE_PTR(vkDestroyDescriptorPool)
 
 #define CB_MAIN ((VkCommandBuffer)(uintptr_t)0x100)
 #define CB_OTHER ((VkCommandBuffer)(uintptr_t)0x200)
@@ -98,6 +101,29 @@ static VKAPI_ATTR VkResult VKAPI_CALL f_submit(VkQueue q, uint32_t n, const VkSu
    return VK_SUCCESS;
 }
 
+static uintptr_t s_update_thread;
+
+static VKAPI_ATTR void VKAPI_CALL f_update(VkDevice d, uint32_t nw, const VkWriteDescriptorSet *w, uint32_t nc, const VkCopyDescriptorSet *c)
+{
+   uint32_t i, k, sum = nw * 1000 + nc * 100;
+   for (i = 0; i < nw; i++)
+   {
+      sum += w[i].dstBinding;
+      for (k = 0; k < w[i].descriptorCount; k++)
+      {
+         if (w[i].descriptorType == VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER)
+            sum += (uint32_t)w[i].pBufferInfo[k].offset;
+         else
+            sum += (uint32_t)(uintptr_t)w[i].pImageInfo[k].imageView;
+      }
+   }
+   for (i = 0; i < nc; i++)
+      sum += c[i].srcBinding;
+   s_update_thread = sthread_get_current_thread_id();
+   log_value(0x90000000u | sum);
+   (void)d;
+}
+
 static void other_thread(void *user)
 {
    (void)user;
@@ -125,6 +151,7 @@ int main(void)
    vkCmdPipelineBarrier = f_barrier;
    vkEndCommandBuffer = f_end;
    vkQueueSubmit = f_submit;
+   vkUpdateDescriptorSets = f_update;
    s_main_thread = sthread_get_current_thread_id();
 
    /* A small ring: it wraps, and the producer waits for room */
@@ -225,7 +252,58 @@ int main(void)
    vk_defer_drain();
    TEST_CHECK(s_last_thread != s_main_thread);
 
+   /* Descriptor-set updates: through the ring, made by the recorder before
+    * a draw into another command buffer that may use the sets */
+   {
+      VkDescriptorImageInfo images[2];
+      VkDescriptorBufferInfo buffers[1];
+      VkWriteDescriptorSet writes[2];
+      VkCopyDescriptorSet copy;
+      memset(images, 0, sizeof(images));
+      memset(buffers, 0, sizeof(buffers));
+      memset(writes, 0, sizeof(writes));
+      memset(&copy, 0, sizeof(copy));
+      images[0].imageView = (VkImageView)(uintptr_t)20;
+      images[1].imageView = (VkImageView)(uintptr_t)30;
+      buffers[0].offset = 400;
+      writes[0].dstBinding = 1;
+      writes[0].descriptorCount = 2;
+      writes[0].descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
+      writes[0].pImageInfo = images;
+      writes[1].dstBinding = 2;
+      writes[1].descriptorCount = 1;
+      writes[1].descriptorType = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER;
+      writes[1].pBufferInfo = buffers;
+      copy.srcBinding = 5;
+      vk_defer_drain();
+      n = retro_atomic_load_acquire_int(&s_n);
+      vkUpdateDescriptorSets(VK_NULL_HANDLE, 2, writes, 1, &copy);
+      /* Changed after the call: the ring has its own copies */
+      images[1].imageView = (VkImageView)(uintptr_t)31;
+      buffers[0].offset = 401;
+      vkCmdDraw(CB_OTHER, 3, 1, 0, 0);
+      TEST_CHECK(retro_atomic_load_acquire_int(&s_n) == n + 2);
+      TEST_CHECK(s_log[n] == (0x90000000u | (2000u + 100u + 1u + 20u + 30u + 2u + 400u + 5u)));
+      TEST_CHECK(s_log[n + 1] == 0x20000003u);
+      TEST_CHECK(s_update_thread != s_main_thread);
+
+      /* One with a chained structure: after the ring, by this thread */
+      writes[1].pNext = &copy;
+      vkUpdateDescriptorSets(VK_NULL_HANDLE, 2, writes, 0, NULL);
+      TEST_CHECK(s_update_thread == s_main_thread);
+      writes[1].pNext = NULL;
+
+      /* One before a submit of another command buffer: before it */
+      vkUpdateDescriptorSets(VK_NULL_HANDLE, 1, writes, 0, NULL);
+      cbs[0] = CB_OTHER;
+      n = retro_atomic_load_acquire_int(&s_n);
+      vkQueueSubmit(VK_NULL_HANDLE, 1, &submit, VK_NULL_HANDLE);
+      TEST_CHECK(retro_atomic_load_acquire_int(&s_n) == n + 2 && s_log[n + 1] == 0x80000000u);
+      TEST_CHECK((s_log[n] >> 28) == 9u && s_update_thread != s_main_thread);
+   }
+
    vk_defer_stop();
+   TEST_CHECK(vkUpdateDescriptorSets == f_update);
    TEST_CHECK(vkCmdDraw == f_draw && vkQueueSubmit == f_submit);
    TEST_CHECK(!vk_defer_running());
 

@@ -32,7 +32,8 @@ enum
    OP_SET_EVENT, OP_SET_LINE_WIDTH, OP_SET_SCISSOR, OP_SET_STENCIL_COMPARE_MASK,
    OP_SET_STENCIL_REFERENCE, OP_SET_STENCIL_WRITE_MASK, OP_SET_VIEWPORT, OP_UPDATE_BUFFER,
    OP_WAIT_EVENTS, OP_BEGIN_CONDITIONAL, OP_END_CONDITIONAL, OP_DEBUG_LABEL, OP_SET_EVENT2,
-   OP_WAIT_EVENTS2, OP_PIPELINE_BARRIER2, OP_DRAW_MULTI, OP_DRAW_MULTI_INDEXED
+   OP_WAIT_EVENTS2, OP_PIPELINE_BARRIER2, OP_DRAW_MULTI, OP_DRAW_MULTI_INDEXED,
+   OP_UPDATE_DESCRIPTOR_SETS
 };
 
 typedef struct pk_header
@@ -62,6 +63,10 @@ static retro_eventcount_t s_progress; /* the producer waits on it */
 static sthread_t *s_thread;
 static uintptr_t s_producer;
 static unsigned s_unkicked;
+/* The producer has descriptor-set updates in the ring not yet made: a
+ * call it makes straight to the driver (a command buffer of another, a
+ * submit, a pool reset) waits for them first, as one may use those sets */
+static retro_atomic_int_t s_updates;
 
 static VkCommandBuffer s_cbs[CB_SET];
 static VkCommandBuffer s_gone; /* a removed one's mark: never a handle */
@@ -85,7 +90,7 @@ static unsigned cb_slot(VkCommandBuffer cb)
    X(vkCmdResetQueryPool) X(vkCmdSetBlendConstants) X(vkCmdSetDepthBias) X(vkCmdSetDepthBounds) \
    X(vkCmdSetEvent) X(vkCmdSetLineWidth) X(vkCmdSetScissor) X(vkCmdSetStencilCompareMask) \
    X(vkCmdSetStencilReference) X(vkCmdSetStencilWriteMask) X(vkCmdSetViewport) X(vkCmdUpdateBuffer) \
-   X(vkCmdWaitEvents)
+   X(vkCmdWaitEvents) X(vkUpdateDescriptorSets) X(vkResetDescriptorPool) X(vkDestroyDescriptorPool)
 
 #define DECLARE_REAL(name) static PFN_##name real_##name;
 DEFER_CORE(DECLARE_REAL)
@@ -240,10 +245,25 @@ static int registered(VkCommandBuffer cb)
 }
 
 /* Whether a call into @cb goes through the ring */
+static void drain_updates(void)
+{
+   if (retro_atomic_load_relaxed_int(&s_updates) && sthread_get_current_thread_id() == s_producer)
+   {
+      vk_defer_drain();
+      retro_atomic_store_relaxed_int(&s_updates, 0);
+   }
+}
+
 static int deferred(VkCommandBuffer cb)
 {
-   if (!retro_atomic_load_acquire_int(&s_running) || !registered(cb))
+   if (!retro_atomic_load_acquire_int(&s_running))
       return 0;
+
+   if (!registered(cb))
+   {
+      drain_updates();
+      return 0;
+   }
 
    if (sthread_get_current_thread_id() != s_producer)
    {
@@ -270,6 +290,7 @@ typedef struct { VkPipelineBindPoint point; VkPipelineLayout layout; uint32_t fi
 typedef struct { VkBuffer buffer; VkDeviceSize offset; VkIndexType type; } a_index_t;
 typedef struct { VkPipelineBindPoint point; VkPipeline pipeline; } a_pipeline_t;
 typedef struct { uint32_t first, count; } a_first_count_t;
+typedef struct { VkDevice device; uint32_t write_count, copy_count; } a_update_sets_t;
 typedef struct { VkImage src; VkImageLayout src_layout; VkImage dst; VkImageLayout dst_layout; uint32_t count; VkFilter filter; } a_blit_t;
 typedef struct { uint32_t att_count, rect_count; } a_clear_att_t;
 typedef struct { VkImage image; VkImageLayout layout; VkClearColorValue color; uint32_t count; } a_clear_color_t;
@@ -416,8 +437,118 @@ static VKAPI_ATTR VkResult VKAPI_CALL d_queue_submit(VkQueue queue, uint32_t cou
             }
          }
       }
+      drain_updates();
    }
    return real_vkQueueSubmit(queue, count, infos, fence);
+}
+
+/* The descriptor info a write's type points to: its size, 0 for a type
+ * the ring does not carry (made straight away then) */
+static size_t write_info_bytes(const VkWriteDescriptorSet *w)
+{
+   if (w->pNext)
+      return 0;
+   switch (w->descriptorType)
+   {
+      case VK_DESCRIPTOR_TYPE_SAMPLER:
+      case VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER:
+      case VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE:
+      case VK_DESCRIPTOR_TYPE_STORAGE_IMAGE:
+      case VK_DESCRIPTOR_TYPE_INPUT_ATTACHMENT:
+         return w->pImageInfo ? w->descriptorCount * sizeof(VkDescriptorImageInfo) : 0;
+      case VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER:
+      case VK_DESCRIPTOR_TYPE_STORAGE_BUFFER:
+      case VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER_DYNAMIC:
+      case VK_DESCRIPTOR_TYPE_STORAGE_BUFFER_DYNAMIC:
+         return w->pBufferInfo ? w->descriptorCount * sizeof(VkDescriptorBufferInfo) : 0;
+      case VK_DESCRIPTOR_TYPE_UNIFORM_TEXEL_BUFFER:
+      case VK_DESCRIPTOR_TYPE_STORAGE_TEXEL_BUFFER:
+         return w->pTexelBufferView ? w->descriptorCount * sizeof(VkBufferView) : 0;
+      default:
+         break;
+   }
+   return 0;
+}
+
+static const void *write_info(const VkWriteDescriptorSet *w)
+{
+   switch (w->descriptorType)
+   {
+      case VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER:
+      case VK_DESCRIPTOR_TYPE_STORAGE_BUFFER:
+      case VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER_DYNAMIC:
+      case VK_DESCRIPTOR_TYPE_STORAGE_BUFFER_DYNAMIC:
+         return w->pBufferInfo;
+      case VK_DESCRIPTOR_TYPE_UNIFORM_TEXEL_BUFFER:
+      case VK_DESCRIPTOR_TYPE_STORAGE_TEXEL_BUFFER:
+         return w->pTexelBufferView;
+      default:
+         break;
+   }
+   return w->pImageInfo;
+}
+
+/* The producer's descriptor-set updates go through the ring too: the
+ * driver's share of them (writing each descriptor) is made by the
+ * recorder, in order with the binds and draws that use the sets, and
+ * before any submit of the producer's */
+static VKAPI_ATTR void VKAPI_CALL d_update_sets(VkDevice device, uint32_t write_count, const VkWriteDescriptorSet *writes,
+      uint32_t copy_count, const VkCopyDescriptorSet *copies)
+{
+   writer_t w;
+   a_update_sets_t *a;
+   size_t total;
+   uint32_t i;
+
+   if (!retro_atomic_load_acquire_int(&s_running) || sthread_get_current_thread_id() != s_producer)
+   {
+      real_vkUpdateDescriptorSets(device, write_count, writes, copy_count, copies);
+      return;
+   }
+
+   total = PK_ALIGN(sizeof(pk_header_t)) + PK_ALIGN(sizeof(a_update_sets_t))
+      + PK_ALIGN(write_count * sizeof(VkWriteDescriptorSet)) + PK_ALIGN(copy_count * sizeof(VkCopyDescriptorSet));
+   for (i = 0; i < write_count; i++)
+   {
+      const size_t bytes = write_info_bytes(&writes[i]);
+      if (!bytes)
+         break;
+      total += PK_ALIGN(bytes);
+   }
+
+   if (i < write_count || total > s_size / 4)
+   {
+      /* A kind the ring does not carry: after the ring, straight away */
+      vk_defer_drain();
+      real_vkUpdateDescriptorSets(device, write_count, writes, copy_count, copies);
+      return;
+   }
+
+   w_begin(&w, OP_UPDATE_DESCRIPTOR_SETS, NULL, total);
+   a = (a_update_sets_t*)w_args(&w, sizeof(*a));
+   a->device = device;
+   a->write_count = write_count;
+   a->copy_count = copy_count;
+   w_put(&w, writes, write_count * sizeof(VkWriteDescriptorSet));
+   w_put(&w, copies, copy_count * sizeof(VkCopyDescriptorSet));
+   for (i = 0; i < write_count; i++)
+      w_put(&w, write_info(&writes[i]), write_info_bytes(&writes[i]));
+   w_end(&w, 0);
+   retro_atomic_store_relaxed_int(&s_updates, 1);
+}
+
+static VKAPI_ATTR VkResult VKAPI_CALL d_reset_pool(VkDevice device, VkDescriptorPool pool, VkDescriptorPoolResetFlags flags)
+{
+   if (retro_atomic_load_acquire_int(&s_running))
+      vk_defer_drain();
+   return real_vkResetDescriptorPool(device, pool, flags);
+}
+
+static VKAPI_ATTR void VKAPI_CALL d_destroy_pool(VkDevice device, VkDescriptorPool pool, const VkAllocationCallbacks *allocator)
+{
+   if (retro_atomic_load_acquire_int(&s_running))
+      vk_defer_drain();
+   real_vkDestroyDescriptorPool(device, pool, allocator);
 }
 
 static VKAPI_ATTR void VKAPI_CALL d_begin_query(VkCommandBuffer cb, VkQueryPool pool, uint32_t query, VkQueryControlFlags flags)
@@ -1371,6 +1502,37 @@ static void play(const pk_header_t *h)
                a->instance_count, a->first_instance, a->stride, a->has_offset ? &a->offset : NULL);
          break;
       }
+      case OP_UPDATE_DESCRIPTOR_SETS:
+      {
+         const a_update_sets_t *a = (const a_update_sets_t*)r_get(&r, sizeof(*a));
+         VkWriteDescriptorSet *writes = (VkWriteDescriptorSet*)r_get(&r, a->write_count * sizeof(VkWriteDescriptorSet));
+         const VkCopyDescriptorSet *copies = (const VkCopyDescriptorSet*)r_get(&r, a->copy_count * sizeof(VkCopyDescriptorSet));
+         uint32_t i;
+         /* Each write's info, where the producer put it */
+         for (i = 0; i < a->write_count; i++)
+         {
+            const void *info = r_get(&r, write_info_bytes(&writes[i]));
+            switch (writes[i].descriptorType)
+            {
+               case VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER:
+               case VK_DESCRIPTOR_TYPE_STORAGE_BUFFER:
+               case VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER_DYNAMIC:
+               case VK_DESCRIPTOR_TYPE_STORAGE_BUFFER_DYNAMIC:
+                  writes[i].pBufferInfo = (const VkDescriptorBufferInfo*)info;
+                  break;
+               case VK_DESCRIPTOR_TYPE_UNIFORM_TEXEL_BUFFER:
+               case VK_DESCRIPTOR_TYPE_STORAGE_TEXEL_BUFFER:
+                  writes[i].pTexelBufferView = (const VkBufferView*)info;
+                  break;
+               default:
+                  writes[i].pImageInfo = (const VkDescriptorImageInfo*)info;
+                  break;
+            }
+         }
+         real_vkUpdateDescriptorSets(a->device, a->write_count, a->write_count ? writes : NULL,
+               a->copy_count, a->copy_count ? copies : NULL);
+         break;
+      }
       default:
          break;
    }
@@ -1443,6 +1605,7 @@ int vk_defer_start(const vk_defer_ext_t *ext, size_t ring_bytes)
    retro_atomic_store_release_size(&s_write, 0);
    retro_atomic_store_release_size(&s_read, 0);
    retro_atomic_store_release_int(&s_quit, 0);
+   retro_atomic_store_relaxed_int(&s_updates, 0);
    memset(s_cbs, 0, sizeof(s_cbs));
    s_gone = (VkCommandBuffer)(uintptr_t)&s_gone;
    s_producer = 0;
@@ -1463,6 +1626,9 @@ int vk_defer_start(const vk_defer_ext_t *ext, size_t ring_bytes)
    vkResetCommandBuffer = d_reset_cb;
    vkFreeCommandBuffers = d_free_cbs;
    vkQueueSubmit = d_queue_submit;
+   vkUpdateDescriptorSets = d_update_sets;
+   vkResetDescriptorPool = d_reset_pool;
+   vkDestroyDescriptorPool = d_destroy_pool;
    vkCmdBeginQuery = d_begin_query;
    vkCmdBeginRenderPass = d_begin_render_pass;
    vkCmdBeginTransformFeedbackEXT = d_begin_xfb;

@@ -1,5 +1,6 @@
 #include "Emu/IdManager.h"
 #include "descriptors.h"
+#include "../vk_defer.h"
 #include "garbage_collector.h"
 #include "util/logs.hpp"
 
@@ -509,9 +510,12 @@ namespace vk
 		}
 
 		// We have queued writes
+		// With the recording thread, now: the update goes to it with the
+		// draw, rather than all of them on this thread at the submit
 		if ((m_push_type_mask & ~m_update_after_bind_mask) ||
 			(m_pending_writes.size() >= max_cache_size) ||
-			storage_cache_pressure())
+			storage_cache_pressure() ||
+			vk_defer_running())
 		{
 			flush();
 			return;

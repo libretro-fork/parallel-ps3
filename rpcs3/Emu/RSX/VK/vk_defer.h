@@ -7,7 +7,10 @@
  * are made (their arguments copied), and a second thread makes them on
  * the driver, in the same order, while the RSX thread goes on to the next
  * draw. Calls into any other command buffer, from any thread, go to the
- * driver as before.
+ * driver as before. The RSX thread's descriptor-set updates go through
+ * the ring too, in order with the binds that use them; a call it makes
+ * straight to the driver while some are in the ring (a submit, a command
+ * buffer of another, a pool reset) waits for them first.
  *
  * The ring is a single-producer, single-consumer one: the producer is the
  * RSX thread (vk_defer_set_producer). A command buffer is begun, ended and
