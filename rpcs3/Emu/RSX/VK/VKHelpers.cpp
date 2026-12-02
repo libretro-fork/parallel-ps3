@@ -21,6 +21,11 @@ namespace vk
 
 	rsx::atomic_bitmask_t<runtime_state, u64> g_runtime_state;
 
+	// The renderer marks the stretches where a fault must not flush the queue (a program lookup, a texture
+	// upload) for every draw: a word of its own, a store to enter and one to leave, where the bit in
+	// g_runtime_state cost two locked read-modify-writes a draw. The fault handler only reads it
+	static retro_atomic_int_t g_uninterruptible;
+
 	// Driver compatibility workarounds
 	VkFlags g_heap_compatible_buffer_types = 0;
 	driver_vendor g_driver_vendor = driver_vendor::unknown;
@@ -84,6 +89,7 @@ namespace vk
 	{
 		g_render_device = &device;
 		g_runtime_state.clear();
+		retro_atomic_store_release_int(&g_uninterruptible, 0);
 		g_drv_no_primitive_restart = false;
 		g_drv_sanitize_fp_values = false;
 		g_drv_disable_fence_reset = false;
@@ -269,17 +275,17 @@ namespace vk
 
 	void enter_uninterruptible()
 	{
-		raise_status_interrupt(runtime_state::uninterruptible);
+		retro_atomic_store_release_int(&g_uninterruptible, 1);
 	}
 
 	void leave_uninterruptible()
 	{
-		clear_status_interrupt(runtime_state::uninterruptible);
+		retro_atomic_store_release_int(&g_uninterruptible, 0);
 	}
 
 	bool is_uninterruptible()
 	{
-		return test_status_interrupt(runtime_state::uninterruptible);
+		return retro_atomic_load_acquire_int(&g_uninterruptible) != 0;
 	}
 
 	void advance_completed_frame_counter()

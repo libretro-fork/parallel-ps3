@@ -987,8 +987,18 @@ namespace rsx
 		method_registers.current_draw_clause.post_execute_cleanup(m_ctx);
 
 		m_graphics_state |= rsx::pipeline_state::framebuffer_reads_dirty;
-		m_eng_interrupt_mask |= rsx::backend_interrupt;
-		ROP_sync_timestamp = rsx::get_shared_tag();
+
+		// A locked read-modify-write a draw only when the bit is not set yet: only this thread clears it
+		// (do_local_task), so a plain look first is exact, and between two local tasks come many draws
+		if (!(m_eng_interrupt_mask & rsx::backend_interrupt))
+		{
+			m_eng_interrupt_mask |= rsx::backend_interrupt;
+		}
+
+		// After every tag taken so far: a section synchronised before this draw has a tag below it, one
+		// synchronised after it a tag at or above it - as with a tag of its own (the texture cache asks
+		// ROP > sync) - without a locked add, a draw, to the counter all threads share
+		ROP_sync_timestamp = static_cast<u64>(retro_atomic_load_acquire_64(&g_rsx_shared_tag));
 
 		m_draw_processor.clear_push_buffers();
 

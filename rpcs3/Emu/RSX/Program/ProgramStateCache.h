@@ -287,6 +287,7 @@ class program_state_cache
 		u32 vertex_program_id;
 		u32 fragment_program_id;
 		pipeline_properties properties;
+		usz properties_hash; // rpcs3::hash_struct of properties, worked out by the one who makes the key
 	};
 
 	struct pipeline_key_hash
@@ -296,7 +297,7 @@ class program_state_cache
 			usz hashValue = 0;
 			hashValue ^= rpcs3::hash_base<unsigned>(key.vertex_program_id);
 			hashValue ^= rpcs3::hash_base<unsigned>(key.fragment_program_id);
-			hashValue ^= rpcs3::hash_struct<pipeline_properties>(key.properties);
+			hashValue ^= key.properties_hash;
 			return hashValue;
 		}
 	};
@@ -460,7 +461,25 @@ public:
 		const bool already_existing_vertex_program = std::get<1>(vp_search);
 		const vertex_program_type& vertex_program = std::get<0>(vp_search);
 		const fragment_program_type& fragment_program = std::get<0>(fp_search);
-		const pipeline_key key = { vertex_program.id, fragment_program.id, pipeline_properties };
+		// The properties' hash (FNV over the whole state, a few hundred bytes, one multiply after
+		// another) once for as long as they stay the same: a draw changes programs far more often than
+		// its fixed-function state. The same bytes give the same hash, so a look at the bytes is exact;
+		// per thread, as the shader cache's loaders look up pipelines too
+		static thread_local struct
+		{
+			std::remove_reference_t<decltype(pipeline_properties)> properties;
+			usz hash;
+			bool valid;
+		} t_last{};
+
+		if (!t_last.valid || std::memcmp(&t_last.properties, &pipeline_properties, sizeof(pipeline_properties)) != 0)
+		{
+			std::memcpy(&t_last.properties, &pipeline_properties, sizeof(pipeline_properties));
+			t_last.hash = rpcs3::hash_struct(pipeline_properties);
+			t_last.valid = true;
+		}
+
+		const pipeline_key key = { vertex_program.id, fragment_program.id, pipeline_properties, t_last.hash };
 
 		m_cache_miss_flag = true;
 

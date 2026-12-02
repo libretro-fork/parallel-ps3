@@ -4,6 +4,10 @@ What changed in the libretro core of this fork, newest first. Changes that come 
 
 ## Unreleased
 
+- **RSX thread: less work for every draw.** Not yet run on a game. Found by profiling the RSX thread here with a test program drawing thousands of times a frame (Vulkan on lavapipe, so the driver's own costs are not his GPU's).
+  - **Four locked read-modify-writes fewer a draw.** The end of every draw set the "back-end work pending" bit with a locked OR, though it is nearly always set already (only the RSX thread clears it, between batches of commands): it now looks first. It took a fresh tag from the counter every thread shares, with a locked add, only to know later whether a texture was synchronised before or after the last draw: the counter's current value answers that the same way (`RSXThread.cpp`). And every program lookup marked itself "uninterruptible" with a locked OR and a locked AND on a word shared with other states: it now has a word of its own, set and cleared with plain stores (`VKHelpers.cpp`). A locked instruction also waits for all earlier stores (the draw's vertex and constant copies) to complete, which is where the profile showed these.
+  - **The pipeline lookup hashes the fixed-function state only when it changes.** Every lookup of a draw's pipeline hashed all of its state, a few hundred bytes one multiply after another, though programs change far more often than that state: the hash is now kept with a copy of the state it was made from, per thread, and made again when the bytes differ (`ProgramStateCache.h`).
+
 - **"Multithreaded RSX": its description no longer quotes one game's frame rates;** it says the option can make games much slower.
 
 - **"Multithreaded RSX" says it can be much slower.** Run on Dark Souls in Blighttown with 0789: 68.5 fps with the option off, 41.8 with it on (the RSX thread's copies handed to the second thread cost more than they save there). 0789 itself took the same spot from 64 to 68.5 fps. The option stays off by default; its description now says so.
