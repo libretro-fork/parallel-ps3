@@ -697,6 +697,7 @@ if(TARGET 3rdparty_vulkan)
         RSX/VK/VKTextureCache.cpp
         RSX/VK/VulkanAPI.cpp
         RSX/VK/vk_loader.c
+        RSX/VK/vk_defer.c
     )
     if(APPLE)
         target_sources(rpcs3_emu PRIVATE

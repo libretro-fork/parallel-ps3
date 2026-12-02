@@ -8,6 +8,10 @@
 #include "VKCommonPipelineLayout.h"
 #include "VKCompute.h"
 #include "VKGSRender.h"
+#include "vk_defer.h"
+
+// The core option "Vulkan Recording Thread" (libretro_core.cpp)
+extern bool g_libretro_vk_record_thread;
 #include "VKLibretro.h"
 #include "VKHelpers.h"
 #include "VKRenderPass.h"
@@ -1316,10 +1320,29 @@ void VKGSRender::on_init_thread()
 	{
 		vk::resize_pipe_compiler(g_cfg.video.shader_compiler_threads_count);
 	}
+
+	// The draws' command recording on a thread of its own (vk_defer.h): this thread's command buffers
+	if (g_libretro_vk_record_thread)
+	{
+		const vk_defer_ext_t ext =
+		{
+			&_vkCmdBeginConditionalRenderingEXT, &_vkCmdEndConditionalRenderingEXT, &_vkCmdInsertDebugUtilsLabelEXT,
+			&_vkCmdSetEvent2KHR, &_vkCmdWaitEvents2KHR, &_vkCmdPipelineBarrier2KHR, &_vkCmdDrawMultiEXT, &_vkCmdDrawMultiIndexedEXT
+		};
+
+		if (vk_defer_start(&ext, 64u << 20))
+		{
+			vk_defer_set_producer();
+			m_primary_cb_list.for_each([](vk::command_buffer_chunk& cb) { vk_defer_register(static_cast<VkCommandBuffer>(cb)); });
+		}
+	}
 }
 
 void VKGSRender::on_exit()
 {
+	// Everything recorded, and the driver's functions back
+	vk_defer_stop();
+
 	GSRender::on_exit();
 	vk::destroy_pipe_compiler(); // Ensure no pending shaders being compiled
 	zcull_ctrl.release();
@@ -1846,7 +1869,7 @@ void VKGSRender::do_local_task(rsx::FIFO::state state)
 		const auto should_ignore = in_begin_end && state != rsx::FIFO::state::empty;
 		if ((async_flip_requested & flip_request::native_ui) && !should_ignore && !is_stopped())
 		{
-			flush_command_queue(true);
+			flush_command_queue(false);
 			rsx::display_flip_info_t info{};
 			info.buffer = current_display_buffer;
 			flip(info);

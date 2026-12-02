@@ -294,6 +294,15 @@ namespace vk
 			}
 		}
 
+		template <typename F>
+		void for_each(F&& f)
+		{
+			for (auto& cb : m_cb_list)
+			{
+				f(cb);
+			}
+		}
+
 		void poke_all()
 		{
 			for (auto& cb : m_cb_list)
