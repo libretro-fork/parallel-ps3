@@ -13,7 +13,8 @@ namespace rsx
 	{
 		// What start() does, in one byte so that it is one test where neither is wanted: timing (the debug overlay's
 		// figures), and looking at the SPU threads (the performance overlay's "where SPU time goes": the renderer
-		// starts this timer several times a draw, so the looks are spread over the frame's drawing)
+		// starts this timer several times a draw, so the looks are spread over the frame's drawing; one start in
+		// 32 looks)
 		enum : u8
 		{
 			timing = 1,
@@ -21,6 +22,10 @@ namespace rsx
 		};
 
 		u8 mode = 0;
+		// Starts left before the next look at the SPU threads: one start in 32 looks. The renderer starts
+		// this timer several times a draw, and a look reads every SPU thread's state, program counter and
+		// code, lines other cores own: at every start the looks were much of the RSX thread's time per draw
+		u8 look_countdown = 0;
 		u64 last;
 
 		profiling_timer() = default;
@@ -34,8 +39,9 @@ namespace rsx
 					last = get_system_time();
 				}
 
-				if (mode & looking)
+				if ((mode & looking) && !look_countdown--)
 				{
+					look_countdown = 31;
 					rsx_look_at_spu_threads();
 				}
 			}

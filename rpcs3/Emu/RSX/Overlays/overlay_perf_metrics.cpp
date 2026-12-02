@@ -1005,37 +1005,6 @@ namespace rsx
 									(waited[3] - s_waited_before[3]) / span, (waited[4] - s_waited_before[4]) / span);
 							}
 
-							// Where its busy time went (the renderer's own timing, on at "High"): the rest is reading
-							// the commands and the work between draws
-							{
-								static s64 s_time_before[6]{};
-								const s64 times[6] =
-								{
-									retro_atomic_load_acquire_64(&rsx_thread.performance_counters.time_setup),
-									retro_atomic_load_acquire_64(&rsx_thread.performance_counters.time_vertex),
-									retro_atomic_load_acquire_64(&rsx_thread.performance_counters.time_textures),
-									retro_atomic_load_acquire_64(&rsx_thread.performance_counters.time_draw),
-									retro_atomic_load_acquire_64(&rsx_thread.performance_counters.time_flip),
-									retro_atomic_load_acquire_64(&rsx_thread.performance_counters.draw_calls),
-								};
-
-								if (s_waited_at && now_us > s_waited_at && times[5] > s_time_before[5])
-								{
-									const f64 span = static_cast<f64>(now_us - s_waited_at) / 100.;
-									const f64 secs = static_cast<f64>(now_us - s_waited_at) / 1000000.;
-									const s64 draws = times[5] - s_time_before[5];
-									s64 timed = 0;
-									for (int i = 0; i < 5; i++)
-										timed += times[i] - s_time_before[i];
-									fmt::append(m_spu_lines, "\n  RSX time: %.0f %% set-up, %.0f %% vertices, %.0f %% textures, %.0f %% draws, %.0f %% present; %.0f draws a second, %.2f us a draw",
-										(times[0] - s_time_before[0]) / span, (times[1] - s_time_before[1]) / span, (times[2] - s_time_before[2]) / span,
-										(times[3] - s_time_before[3]) / span, (times[4] - s_time_before[4]) / span,
-										static_cast<f64>(draws) / secs, static_cast<f64>(timed) / static_cast<f64>(draws));
-								}
-
-								std::memcpy(s_time_before, times, sizeof(times));
-							}
-
 							std::memcpy(s_waited_before, waited, sizeof(waited));
 							s_waited_at = now_us;
 						}
