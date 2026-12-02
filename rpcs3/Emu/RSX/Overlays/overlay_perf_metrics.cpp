@@ -1030,6 +1030,10 @@ namespace rsx
 										{
 											waker = ppu->get_name().substr(0, 24);
 										}
+										else if (const auto spu = idm::get_unlocked<named_thread<spu_thread>>(id))
+										{
+											waker = spu->get_name().substr(0, 24);
+										}
 										else
 										{
 											waker = fmt::format("0x%x", id);
