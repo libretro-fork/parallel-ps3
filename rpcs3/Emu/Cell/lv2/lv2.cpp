@@ -1951,6 +1951,9 @@ bool lv2_obj::sleep_unlocked(cpu_thread& thread, u64 timeout, u64 current_time)
 
 // The wake, the threads past the run slots told to stop, and the waking -
 // one change
+// The thread that last woke each PPU thread (its ID's low byte), for the performance overlay: whom a wait waited for
+retro_atomic_int_t g_lv2_woken_by[256];
+
 bool lv2_obj::awake_unlocked(cpu_thread* cpu, s32 prio)
 {
 	// Check thread type
@@ -1962,6 +1965,11 @@ bool lv2_obj::awake_unlocked(cpu_thread* cpu, s32 prio)
 	const auto current = cpu_thread::get_current();
 	const auto current_ppu = current ? current->try_get<ppu_thread>() : nullptr;
 	ppu_thread* const target = cpu ? static_cast<ppu_thread*>(cpu) : nullptr;
+
+	if (target && current && current != cpu)
+	{
+		retro_atomic_store_release_int(&g_lv2_woken_by[target->id % std::size(g_lv2_woken_by)], static_cast<int>(current->id));
+	}
 
 	lv2_sched_op_t op;
 	lv2_sched_op_init(&op, current_ppu ? sched_slot_of(current_ppu) : -1, retro_atomic_load_acquire_int(&g_scheduler_ready));

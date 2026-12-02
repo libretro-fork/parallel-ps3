@@ -52,11 +52,15 @@ namespace
 		decltype(idm::get_unlocked<named_thread<ppu_thread>>(0)) ref;
 		u32 looks;
 		u32 in_function;
-		struct { const char* name; u32 cia; u32 count; } slots[16]; // the call, and where in the game it was made
+		struct { const char* name; u32 cia; u32 lr; u32 count; u32 woken_by; } slots[16]; // the call, where in the game it was made, the
+		// code it returns to (who called the game's function that made it), and the thread that last woke this one (lv2.cpp)
 	};
 
 	ppu_look_thread s_ppu_look;
 }
+
+// The thread that last woke each PPU thread, by its ID's low byte (lv2.cpp)
+extern retro_atomic_int_t g_lv2_woken_by[256];
 
 // The threads are let go: as the overlay goes, and as the RSX thread ends (the game's SPU threads are not to outlive
 // its memory)
@@ -83,18 +87,21 @@ void rsx_look_at_spu_threads()
 		{
 			t.in_function++;
 			const u32 cia = t.ref->cia;
+			const u32 lr = static_cast<u32>(t.ref->lr);
+			const u32 woken_by = static_cast<u32>(retro_atomic_load_acquire_int(&g_lv2_woken_by[t.ref->id % std::size(g_lv2_woken_by)]));
 
-			for (u32 at = static_cast<u32>((reinterpret_cast<uptr>(name) >> 3) ^ (cia >> 2) * 0x9e3779b1u) % std::size(t.slots), tries = 0; tries < 6; tries++, at = (at + 1) % std::size(t.slots))
+			for (u32 at = static_cast<u32>((reinterpret_cast<uptr>(name) >> 3) ^ ((cia ^ lr) >> 2) * 0x9e3779b1u) % std::size(t.slots), tries = 0; tries < 6; tries++, at = (at + 1) % std::size(t.slots))
 			{
 				if (!t.slots[at].count)
 				{
-					t.slots[at] = {name, cia, 1};
+					t.slots[at] = {name, cia, lr, 1, woken_by};
 					break;
 				}
 
-				if (t.slots[at].name == name && t.slots[at].cia == cia)
+				if (t.slots[at].name == name && t.slots[at].cia == cia && t.slots[at].lr == lr)
 				{
 					t.slots[at].count++;
+					t.slots[at].woken_by = woken_by;
 					break;
 				}
 			}
@@ -1005,6 +1012,31 @@ namespace rsx
 								if (slot)
 								{
 									fmt::append(m_spu_lines, "%s %.0f %% %s at 0x%x", slot == top[0] ? ":" : ",", 100. * slot->count / t.looks, slot->name, slot->cia);
+								}
+							}
+
+							// Where the game called from (the return address, less the call), and who woke it there last
+							fmt::append(m_spu_lines, "\n  called from");
+
+							for (auto* slot : top)
+							{
+								if (slot)
+								{
+									std::string waker = "-";
+
+									if (const u32 id = slot->woken_by)
+									{
+										if (const auto ppu = idm::get_unlocked<named_thread<ppu_thread>>(id))
+										{
+											waker = ppu->get_name().substr(0, 24);
+										}
+										else
+										{
+											waker = fmt::format("0x%x", id);
+										}
+									}
+
+									fmt::append(m_spu_lines, "%s 0x%x (woken by %s)", slot == top[0] ? ":" : ",", slot->lr - 4, waker);
 								}
 							}
 						}
