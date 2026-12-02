@@ -969,6 +969,9 @@ static void libretro_apply_core_options()
     // Avoid additional CPU-throttling heuristics
     g_cfg.core.max_cpu_preempt_count_per_frame.set(0);
 
+    // The Patch Manager's renderer patches take effect at once, unlike the
+    // others (the game's code is patched as it boots)
+    libretro_patches::apply_renderer(patch_option_value, nullptr);
 }
 
 
@@ -3042,6 +3045,7 @@ bool retro_load_game(const struct retro_game_info* game)
     // boots: before any boot (the null and software renderers boot just
     // below, the others as their context comes)
     libretro_patches::write_config(patch_option_value, nullptr);
+    libretro_patches::apply_renderer(patch_option_value, nullptr);
 
     // VBlank Frequency "Auto" follows those patches: applied again now that
     // they are known, and saved for BootGame to read

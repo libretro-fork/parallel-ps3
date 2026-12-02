@@ -43,6 +43,11 @@ void patch_options_update_display(retro_environment_t cb, patch_options_get_t ge
  * call */
 const patch_config_choice_t *patch_options_choices(patch_options_get_t get, void *user, size_t *count);
 
+/* The renderer's rules (rsx_fp_patch.h) from the patches that are on, with
+ * their values: made again each call, and used by the renderer from its
+ * next upload. On the frontend's thread. */
+void patch_options_renderer(patch_options_get_t get, void *user);
+
 /* The frame rate the patches that are on ask for, for VBlank Frequency
  * "Auto": of their values named for it ("FPS", "Frame Rate"), the highest
  * number a picked label starts its digits with ("120 FPS"), or the value

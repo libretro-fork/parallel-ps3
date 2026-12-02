@@ -67,8 +67,9 @@ public:
 	std::vector<u32> constant_offsets;
 
 	// What the game patches do to its constants as they are uploaded
-	// (libretro/rsx_fp_patch.h); none for most
-	rsx_fp_actions patch_actions{};
+	// (libretro/rsx_fp_patch.h); none for most. Worked out again by the
+	// renderer at an upload when the patches changed
+	mutable rsx_fp_actions patch_actions{};
 
 	std::array<u32, 4> output_color_masks{ {} };
 	std::vector<vk::glsl::program_input> uniforms;

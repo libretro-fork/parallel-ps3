@@ -26,6 +26,10 @@ namespace libretro_patches
 	// Shows the value choices of a patch only while the patch is on
 	void update_display(retro_environment_t cb, patch_options_get_t get, void* user);
 
+	// The renderer's rules from the patches that are on (rsx_fp_patch.h): at
+	// once, a game running or not
+	void apply_renderer(patch_options_get_t get, void* user);
+
 	// Writes patch_config.yml for what the options turn on. RPCS3 reads it when
 	// the game boots, so a change applies at the next start.
 	void write_config(patch_options_get_t get, void* user);

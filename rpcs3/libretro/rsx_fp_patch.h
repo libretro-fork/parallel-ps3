@@ -4,9 +4,11 @@
 /* Game patches for the renderer: values put in a fragment program's
  * constants as they are uploaded, so a game's shader pass can be turned
  * off, weakened or retuned while the game's shaders and data stay as they
- * are. The rules come from the patch files (the rsx_ entry types of
- * Utilities/patch_db.h), added while a game's executable is patched and
- * read by the renderer from then on; lock-free.
+ * are. The rules come from the patches turned on in the Patch Manager (the
+ * rsx_ entry types of Utilities/patch_db.h): the set is made again whenever
+ * those change, and a program's rules are worked out again at its next
+ * upload, so a change shows at once. One thread makes the sets (the
+ * frontend's); the renderer's threads read them; lock-free.
  *
  * A rule names a program by a 64-bit hash of its instructions (the values
  * in its constants left out), or any program; a constant by its byte
@@ -28,8 +30,10 @@ extern "C" {
 /* The offset of rules matching constants by value */
 #define RSX_FP_BY_VALUE 0xffffu
 
-/* Drops the rules: when a game is about to be patched */
-void rsx_fp_patch_reset(void);
+/* A new set of rules: the rules added until the commit, which makes it the
+ * one the renderer uses (an empty one drops them all) */
+void rsx_fp_patch_begin(void);
+void rsx_fp_patch_commit(void);
 
 /* Where the next rules apply: a program's hash, 0 for any; their match
  * value for constants matched by value (a component matches when it is
@@ -58,11 +62,16 @@ struct rsx_fp_action
 
 struct rsx_fp_actions
 {
+   int generation; /* of the set they were worked out from */
    unsigned count;
    struct rsx_fp_action a[RSX_FP_PATCH_MAX_ACTIONS];
 };
 
 void rsx_fp_patch_actions(const void *ucode, size_t length, struct rsx_fp_actions *out);
+
+/* The same again when the set changed since: at an upload, with the
+ * program's ucode */
+void rsx_fp_patch_refresh(const void *ucode, size_t length, struct rsx_fp_actions *actions);
 
 /* Applies them to the constants as uploaded: @count of them, constant c at
  * offset @offsets[c] and at @constants[c * 4] */

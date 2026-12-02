@@ -422,7 +422,7 @@ PPU-83681f6110d33442329073b72b8dc88a2f677172:
     Notes: >-
       The blur the game puts on near and distant scenery is gone: its depth-of-field pass mixes the sharp image back
       in whole. Done by the renderer as it uploads the pass's settings: the game and its shaders are not changed, and
-      it applies when the game starts.
+      it applies at once.
     Patch Version: 1.0
     Patch:
       - [ rsx_fp, 0x0, 0x519eee241165b9e1 ] # Fil_Dof
@@ -434,8 +434,7 @@ PPU-83681f6110d33442329073b72b8dc88a2f677172:
     Author: "LibretroAdmin"
     Notes: >-
       The blur the game adds while the camera turns is gone: its camera-blur pass gets a strength of 0. Done by the
-      renderer as it uploads the pass's settings: the game and its shaders are not changed, and it applies when the
-      game starts.
+      renderer as it uploads the pass's settings: the game and its shaders are not changed, and it applies at once.
     Patch Version: 1.0
     Patch:
       - [ rsx_fp, 0x0, 0xc7e722d320499103 ] # Fil_CameraBlur
@@ -448,7 +447,7 @@ PPU-83681f6110d33442329073b72b8dc88a2f677172:
     Notes: >-
       The colour tint each area puts on the image is skipped, leaving the colours as they were lit: the tone-mapping
       pass gets an identity colour matrix. Done by the renderer as it uploads the pass's settings: the game and its
-      shaders are not changed, and it applies when the game starts.
+      shaders are not changed, and it applies at once.
     Patch Version: 1.0
     Patch:
       - [ rsx_fp, 0x0, 0x7e56324b4a2a3cfe ] # Fil_HDR_ColAdj
@@ -467,7 +466,7 @@ PPU-83681f6110d33442329073b72b8dc88a2f677172:
     Notes: >-
       How strongly bright light glows, against what the game sets: the tone-mapping pass's bloom weights are
       multiplied by it. Done by the renderer as it uploads the pass's settings: the game and its shaders are not
-      changed, and it applies when the game starts.
+      changed, and it applies at once.
     Configurable Values:
       "Strength":
         Type: double_enum
@@ -2577,7 +2576,7 @@ PPU-d764d35ca136442f72228ab715a629f26994e641:
     Notes: >-
       The blur the game puts on near and distant scenery is gone: its depth-of-field pass mixes the sharp image back
       in whole. Done by the renderer as it uploads the pass's settings: the game and its shaders are not changed, and
-      it applies when the game starts.
+      it applies at once.
     Patch Version: 1.0
     Patch:
       - [ rsx_fp, 0x0, 0x000f27c17cd1a8b8 ] # Fil_Dof
@@ -2590,8 +2589,7 @@ PPU-d764d35ca136442f72228ab715a629f26994e641:
     Author: "LibretroAdmin"
     Notes: >-
       The blur the game adds while the camera turns is gone: its camera-blur pass gets a strength of 0. Done by the
-      renderer as it uploads the pass's settings: the game and its shaders are not changed, and it applies when the
-      game starts.
+      renderer as it uploads the pass's settings: the game and its shaders are not changed, and it applies at once.
     Patch Version: 1.0
     Patch:
       - [ rsx_fp, 0x0, 0x023dc810fe4493a2 ] # Fil_CameraBlur
@@ -2603,8 +2601,8 @@ PPU-d764d35ca136442f72228ab715a629f26994e641:
     Author: "LibretroAdmin"
     Notes: >-
       The darkening at the edges of the screen is gone: the tone-mapping pass gets a vignette strength of 0. Done by
-      the renderer as it uploads the pass's settings: the game and its shaders are not changed, and it applies when
-      the game starts.
+      the renderer as it uploads the pass's settings: the game and its shaders are not changed, and it applies at
+      once.
     Patch Version: 1.0
     Patch:
       - [ rsx_fp, 0x0, 0x8934c3dfd6812df6 ] # Fil_HDR
@@ -2619,7 +2617,7 @@ PPU-d764d35ca136442f72228ab715a629f26994e641:
     Notes: >-
       The colour tint each area puts on the image is skipped, leaving the colours as they were lit: the tone-mapping
       pass gets an identity colour matrix. Done by the renderer as it uploads the pass's settings: the game and its
-      shaders are not changed, and it applies when the game starts.
+      shaders are not changed, and it applies at once.
     Patch Version: 1.0
     Patch:
       - [ rsx_fp, 0x0, 0x23d187307f54ac13 ] # Fil_HDR_ColAdj
@@ -2638,7 +2636,7 @@ PPU-d764d35ca136442f72228ab715a629f26994e641:
     Notes: >-
       How strongly bright light glows, against what the game sets: the tone-mapping pass's bloom weights are
       multiplied by it. Done by the renderer as it uploads the pass's settings: the game and its shaders are not
-      changed, and it applies when the game starts.
+      changed, and it applies at once.
     Configurable Values:
       "Strength":
         Type: double_enum
@@ -2669,7 +2667,7 @@ PPU-d764d35ca136442f72228ab715a629f26994e641:
     Notes: >-
       The game's anti-aliasing pass leaves the image as it is: its search for edges gets no room. For resolution
       scales where the image is sharp enough without it. Done by the renderer as it uploads the pass's settings: the
-      game and its shaders are not changed, and it applies when the game starts.
+      game and its shaders are not changed, and it applies at once.
     Group: "FXAA"
     Patch Version: 1.0
     Patch:
@@ -2685,7 +2683,7 @@ PPU-d764d35ca136442f72228ab715a629f26994e641:
       The game's anti-aliasing pass steps by the pixels of the image as it is rendered, not by those of the game's
       own 1024x720: above 100% resolution scale it blurs the image less and finds edges where they are. Its steps
       follow the Resolution Scale core option. Done by the renderer as it uploads the pass's settings: the game and
-      its shaders are not changed, and it applies when the game starts.
+      its shaders are not changed, and it applies at once.
     Group: "FXAA"
     Patch Version: 1.0
     Patch:
@@ -2705,7 +2703,7 @@ PPU-d764d35ca136442f72228ab715a629f26994e641:
       softer and blockier. This puts them one texel of the scaled map apart: sharper shadow edges. In every shader of
       the game's that samples the shadow map (the samples' steps, plus or minus 1/2048, are not used for anything
       else). Done by the renderer as it uploads the pass's settings: the game and its shaders are not changed, and it
-      applies when the game starts.
+      applies at once.
     Patch Version: 1.0
     Patch:
       - [ rsx_fmatch, 0x0, 0.00048828125 ] # 1/2048, in any program

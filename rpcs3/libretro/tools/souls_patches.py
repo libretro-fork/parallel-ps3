@@ -161,7 +161,7 @@ GAMES = {
     'des': ("Demon's Souls", [('BLUS30443', '01.00')]),
 }
 RENDERER = (" Done by the renderer as it uploads the pass's settings: the game and its shaders are not changed, "
-            "and it applies when the game starts.")
+            "and it applies at once.")
 
 def fxaa(h):
     """Dark Souls' FXAA (Fil_FxAA2): its search span clamp to 0 turns it off; its

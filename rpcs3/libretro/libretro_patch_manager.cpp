@@ -75,6 +75,11 @@ namespace libretro_patches
 		patch_options_update_display(cb, get, user);
 	}
 
+	void apply_renderer(patch_options_get_t get, void* user)
+	{
+		patch_options_renderer(get, user);
+	}
+
 	void write_config(patch_options_get_t get, void* user)
 	{
 		std::size_t count = 0;

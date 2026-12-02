@@ -1,6 +1,7 @@
-/* Game patches for the renderer (rsx_fp_patch.h). The rules are written by
- * the thread patching the executable, before the renderer makes the game's
- * programs, and published by their count. */
+/* Game patches for the renderer (rsx_fp_patch.h). The sets of rules lie one
+ * after the other in a ring; a committed set is never written again until
+ * the ring comes round to it, many sets later, and is published by one
+ * word (its start and count) and a generation. */
 
 #include "rsx_fp_patch.h"
 
@@ -8,7 +9,8 @@
 
 #include <retro_atomic.h>
 
-#define RSX_FP_PATCH_MAX_RULES 256
+#define RSX_FP_PATCH_RING 4096
+#define RSX_FP_PATCH_MAX_SET 512
 
 struct rsx_fp_rule
 {
@@ -21,18 +23,32 @@ struct rsx_fp_rule
    uint8_t mask;
 };
 
-static struct rsx_fp_rule s_rules[RSX_FP_PATCH_MAX_RULES];
-static retro_atomic_int_t s_count;
+static struct rsx_fp_rule s_rules[RSX_FP_PATCH_RING];
+static retro_atomic_int_t s_set;        /* start << 16 | count */
+static retro_atomic_int_t s_generation; /* moved on by every commit */
 
-/* The patching thread's: where the next rules go */
+/* The writer's: the set being made, and where the next rules go */
+static int s_start;
+static int s_count;
 static uint64_t s_program;
 static float s_match;
 
-void rsx_fp_patch_reset(void)
+void rsx_fp_patch_begin(void)
 {
-   retro_atomic_store_release_int(&s_count, 0);
+   const int set = retro_atomic_load_acquire_int(&s_set);
+   s_start = (set >> 16) + (set & 0xffff);
+   if (s_start + RSX_FP_PATCH_MAX_SET > RSX_FP_PATCH_RING)
+      s_start = 0;
+   s_count = 0;
    s_program = 0;
    s_match = 0.0f;
+}
+
+void rsx_fp_patch_commit(void)
+{
+   retro_atomic_store_release_int(&s_set, (s_start << 16) | s_count);
+   retro_atomic_store_release_int(&s_generation,
+         retro_atomic_load_acquire_int(&s_generation) + 1);
 }
 
 void rsx_fp_patch_program(uint64_t hash)
@@ -47,7 +63,8 @@ void rsx_fp_patch_match(float value)
 
 int rsx_fp_patch_add(unsigned op, unsigned offset, unsigned mask, float value)
 {
-   const int n = retro_atomic_load_acquire_int(&s_count);
+   struct rsx_fp_rule *rules = &s_rules[s_start];
+   const int n = s_count;
    struct rsx_fp_rule r;
    int i;
 
@@ -62,14 +79,14 @@ int rsx_fp_patch_add(unsigned op, unsigned offset, unsigned mask, float value)
 
    for (i = 0; i < n; i++)
    {
-      if (!memcmp(&s_rules[i], &r, sizeof(r)))
+      if (!memcmp(&rules[i], &r, sizeof(r)))
          return 1;
    }
-   if (n >= RSX_FP_PATCH_MAX_RULES)
+   if (n >= RSX_FP_PATCH_MAX_SET)
       return 0;
 
-   s_rules[n] = r;
-   retro_atomic_store_release_int(&s_count, n + 1);
+   rules[n] = r;
+   s_count = n + 1;
    return 1;
 }
 
@@ -121,10 +138,15 @@ static float rsx_fp_float(const unsigned char *p)
 void rsx_fp_patch_actions(const void *ucode, size_t length, struct rsx_fp_actions *out)
 {
    const unsigned char *p = (const unsigned char*)ucode;
-   const int n = retro_atomic_load_acquire_int(&s_count);
+   /* The generation first: a set published with it is this one or newer */
+   const int generation = retro_atomic_load_acquire_int(&s_generation);
+   const int set = retro_atomic_load_acquire_int(&s_set);
+   const struct rsx_fp_rule *rules = &s_rules[set >> 16];
+   const int n = set & 0xffff;
    uint64_t h;
    size_t i = 0;
 
+   out->generation = generation;
    out->count = 0;
    if (!n)
       return;
@@ -144,7 +166,7 @@ void rsx_fp_patch_actions(const void *ucode, size_t length, struct rsx_fp_action
 
       for (r = 0; r < n; r++)
       {
-         const struct rsx_fp_rule *rule = &s_rules[r];
+         const struct rsx_fp_rule *rule = &rules[r];
          unsigned mask = rule->mask;
 
          if ((rule->hash_hi || rule->hash_lo)
@@ -176,6 +198,12 @@ void rsx_fp_patch_actions(const void *ucode, size_t length, struct rsx_fp_action
 
       i += 16;
    }
+}
+
+void rsx_fp_patch_refresh(const void *ucode, size_t length, struct rsx_fp_actions *actions)
+{
+   if (actions->generation != retro_atomic_load_acquire_int(&s_generation))
+      rsx_fp_patch_actions(ucode, length, actions);
 }
 
 void rsx_fp_patch_apply(const struct rsx_fp_actions *actions, const uint32_t *offsets,

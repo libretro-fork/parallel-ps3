@@ -29,6 +29,7 @@
 #include <string.h>
 
 #include "../Emu/Cell/lv2/game_text_patch.h"
+#include "rsx_fp_patch.h"
 
 #define NONE PATCH_DB_NONE
 
@@ -474,6 +475,31 @@ static const char *kept_copy(patch_str_t p)
    return done(&t);
 }
 
+/* Whether every patch with the option's description is only the
+ * renderer's entries (rsx_fp_patch.h): those apply at once */
+static int renderer_only(const patch_option_t *o)
+{
+   size_t c, p, d;
+   int any = 0;
+   for (c = 0; c < s.db->num_containers; c++)
+   {
+      for (p = s.db->containers[c].first; p != NONE; p = s.db->patches[p].next)
+      {
+         const patch_info_t *info = &s.db->patches[p];
+         if (!str_eq(info->description, o->description))
+            continue;
+         for (d = info->first_data; d < info->first_data + info->num_data; d++)
+         {
+            const int type = s.db->data[d].type;
+            if (type < PATCH_RSX_FP || type > PATCH_RSX_FRES)
+               return 0;
+            any = 1;
+         }
+      }
+   }
+   return any;
+}
+
 static void make_definitions(void)
 {
    size_t n = s.num_text + s.num_options + s.num_values, i, d = 0;
@@ -528,7 +554,7 @@ static void make_definitions(void)
          puts_(&t, "For several games: on, it is on for all of them.");
       }
       put_sep(&t);
-      puts_(&t, "Applies at the next start of the game.");
+      puts_(&t, renderer_only(o) ? "Applies at once." : "Applies at the next start of the game.");
       def->info = done(&t);
       def->desc = kept_copy(o->description);
       def->values[0].value = "disabled";
@@ -780,9 +806,11 @@ unsigned patch_options_usable_spus(patch_options_get_t get, void *user)
    return named_number(get, user, words, 1, 7);
 }
 
+static void make_choices(patch_options_get_t get, void *user);
+
 const patch_config_choice_t *patch_options_choices(patch_options_get_t get, void *user, size_t *count)
 {
-   size_t i, j, k, v;
+   size_t i, j;
 
    /* The core's text patches turned on, for the PPU loader */
    game_text_patch_clear();
@@ -802,6 +830,16 @@ const patch_config_choice_t *patch_options_choices(patch_options_get_t get, void
          }
       }
    }
+
+   make_choices(get, user);
+   *count = s.num_choices;
+   return s.choices;
+}
+
+/* The patches that are on and their values picked: s.choices */
+static void make_choices(patch_options_get_t get, void *user)
+{
+   size_t i, j, k, v;
 
    /* The whole file from the options: what standalone or an earlier game
     * left in it would otherwise stay on */
@@ -866,7 +904,86 @@ const patch_config_choice_t *patch_options_choices(patch_options_get_t get, void
       s.choices[i].picks = s.picks ? s.picks + first : NULL;
       s.choices[i].num_picks = end - first;
    }
+}
 
-   *count = s.num_choices;
-   return s.choices;
+/* An entry's value: its configurable value's pick, else that value's
+ * default, else its own */
+static double rsx_value(const patch_data_t *p, const patch_config_choice_t *choice)
+{
+   size_t k;
+   if (p->config == NONE)
+      return p->type == PATCH_RSX_FP ? 0.0 : p->value.d;
+   for (k = 0; k < choice->num_picks; k++)
+   {
+      const patch_str_t name = s.db->configs[p->config].name;
+      if (choice->picks[k].name_len == name.len && !memcmp(choice->picks[k].name, name.s, name.len))
+         return choice->picks[k].value;
+   }
+   return s.db->configs[p->config].value;
+}
+
+void patch_options_renderer(patch_options_get_t get, void *user)
+{
+   size_t i, c, p, d;
+   patch_str_t ser;
+
+   rsx_fp_patch_begin();
+   if (s.db && s.serial)
+   {
+      ser = cstr(s.serial);
+      make_choices(get, user);
+      for (i = 0; i < s.num_choices; i++)
+      {
+         const patch_config_choice_t *choice = &s.choices[i];
+         patch_str_t desc;
+         desc.s = choice->description;
+         desc.len = choice->description_len;
+         /* Every patch with the description for this game, whichever
+          * executable's: the renderer's entries name their programs */
+         for (c = 0; c < s.db->num_containers; c++)
+         {
+            for (p = s.db->containers[c].first; p != NONE; p = s.db->patches[p].next)
+            {
+               const patch_info_t *info = &s.db->patches[p];
+               int first = 1;
+               if (!str_eq(info->description, desc) || !for_serial(info, ser))
+                  continue;
+               for (d = info->first_data; d < info->first_data + info->num_data; d++)
+               {
+                  const patch_data_t *e = &s.db->data[d];
+                  const unsigned off = (unsigned)(e->offset & 0xffffu);
+                  const unsigned mask = (unsigned)((e->offset >> 16) & 0xfu);
+                  if (e->type < PATCH_RSX_FP || e->type > PATCH_RSX_FRES)
+                     continue;
+                  if (first)
+                  {
+                     /* A patch's rules are for any program until it names one */
+                     rsx_fp_patch_program(0);
+                     rsx_fp_patch_match(0.0f);
+                     first = 0;
+                  }
+                  switch (e->type)
+                  {
+                     case PATCH_RSX_FP:
+                        rsx_fp_patch_program(e->value.u);
+                        break;
+                     case PATCH_RSX_FMATCH:
+                        rsx_fp_patch_match((float)rsx_value(e, choice));
+                        break;
+                     case PATCH_RSX_FSET:
+                        rsx_fp_patch_add(RSX_FP_SET, off, mask, (float)rsx_value(e, choice));
+                        break;
+                     case PATCH_RSX_FMUL:
+                        rsx_fp_patch_add(RSX_FP_MUL, off, mask, (float)rsx_value(e, choice));
+                        break;
+                     default:
+                        rsx_fp_patch_add(RSX_FP_RES, off, mask, (float)rsx_value(e, choice));
+                        break;
+                  }
+               }
+            }
+         }
+      }
+   }
+   rsx_fp_patch_commit();
 }

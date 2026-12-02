@@ -10,6 +10,7 @@
 
 #include "../libretro_patch_options.h"
 #include "../../Emu/Cell/lv2/game_text_patch.h"
+#include "../rsx_fp_patch.h"
 
 #include <formats/ryaml_writer.h>
 
@@ -44,6 +45,27 @@ static const char s_file[] =
    "      Game B:\n"
    "        BLES00001: [ 01.00 ]\n"
    "    Patch:\n"
+   "      - [ byte, 0x0, 1 ]\n"
+   "  Sharp:\n"
+   "    Games:\n"
+   "      Game D:\n"
+   "        BLUS99999: [ All ]\n"
+   "    Configurable Values:\n"
+   "      Width:\n"
+   "        Type: double_enum\n"
+   "        Value: 1.0\n"
+   "        Allowed Values:\n"
+   "          Same: 1.0\n"
+   "          Half: 0.5\n"
+   "    Patch:\n"
+   "      - [ rsx_fmatch, 0x0, 2.0 ]\n"
+   "      - [ rsx_fmul, 0x000fffff, Width ]\n"
+   "  Slow:\n"
+   "    Games:\n"
+   "      Game D:\n"
+   "        BLUS99999: [ All ]\n"
+   "    Patch:\n"
+   "      - [ rsx_fset, 0x00010010, 3.0 ]\n"
    "      - [ byte, 0x0, 1 ]\n"
    "SPU-x:\n"
    "  Disable SPU MLAA - ICO:\n"
@@ -338,6 +360,55 @@ int main(void)
       TEST_CHECK(patch_options_frame_rate(get, NULL) == 0);
       set(defs[spus].key, "6");
       TEST_CHECK(patch_options_usable_spus(get, NULL) == 6);
+   }
+
+   /* The renderer's patches: those with nothing else apply at once, and
+    * the rules follow the switches and values as they are now */
+   patch_options_collect(&db, "BLUS99999");
+   defs = patch_options_definitions(&count);
+   TEST_CHECK(count == 3);
+   if (count == 3)
+   {
+      unsigned char u[32];
+      struct rsx_fp_actions acts;
+      uint32_t off = 0x10;
+      float c[4];
+      /* MOV R0, c[0] (end), its constant (2, 0, -2, 1) */
+      static const unsigned char prog[32] = {
+         0x00, 0x01, 0x01, 0x00,  0x00, 0x02, 0x00, 0x00,  0, 0, 0, 0,  0, 0, 0, 0,
+         0x00, 0x00, 0x40, 0x00,  0, 0, 0, 0,  0x00, 0x00, 0xc0, 0x00,  0x00, 0x00, 0x3f, 0x80 };
+      memcpy(u, prog, sizeof(u));
+      TEST_CHECK(strcmp(defs[0].desc, "Sharp") == 0 && strcmp(defs[2].desc, "Slow") == 0);
+      TEST_CHECK(strcmp(defs[0].info, "Applies at once.") == 0);
+      TEST_CHECK(strcmp(defs[2].info, "Applies at the next start of the game.") == 0);
+      memset(&acts, 0, sizeof(acts));
+
+      set(defs[0].key, "disabled");
+      set(defs[2].key, "disabled");
+      patch_options_renderer(get, NULL);
+      rsx_fp_patch_refresh(u, sizeof(u), &acts);
+      TEST_CHECK(acts.count == 0);
+
+      set(defs[0].key, "enabled");
+      set(defs[1].key, "Half");
+      patch_options_renderer(get, NULL);
+      rsx_fp_patch_refresh(u, sizeof(u), &acts);
+      TEST_CHECK(acts.count == 1);
+      c[0] = 2.0f; c[1] = 0.0f; c[2] = -2.0f; c[3] = 1.0f;
+      rsx_fp_patch_apply(&acts, &off, 1, c, 100);
+      TEST_CHECK(c[0] == 1.0f && c[1] == 0.0f && c[2] == -1.0f && c[3] == 1.0f);
+
+      /* The other's renderer entries count too, though it has memory ones */
+      set(defs[2].key, "enabled");
+      patch_options_renderer(get, NULL);
+      rsx_fp_patch_refresh(u, sizeof(u), &acts);
+      TEST_CHECK(acts.count == 2);
+
+      set(defs[0].key, "disabled");
+      set(defs[2].key, "disabled");
+      patch_options_renderer(get, NULL);
+      rsx_fp_patch_refresh(u, sizeof(u), &acts);
+      TEST_CHECK(acts.count == 0);
    }
 
    patch_options_collect(&db, "XXXX00000");

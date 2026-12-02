@@ -658,7 +658,7 @@ test_patch_db: $(PATCH_DB_DEPS) $(call lrc_objs,$(test_patch_db_LRC))
 # The Patch Manager's options: listed, grouped, shown, and the choices for
 # patch_config.yml; the module and the test as C89, on the patch engine
 PATCH_OPTIONS_DEPS := test_patch_options.c test_common.h ../libretro_patch_options.c ../libretro_patch_options.h \
-	../../Emu/Cell/lv2/game_text_patch.c ../../Emu/Cell/lv2/game_text_patch.h $(PATCH_DB_DEPS)
+	../../Emu/Cell/lv2/game_text_patch.c ../../Emu/Cell/lv2/game_text_patch.h ../rsx_fp_patch.c ../rsx_fp_patch.h $(PATCH_DB_DEPS)
 
 test_patch_options: $(PATCH_OPTIONS_DEPS) $(call lrc_objs,$(test_patch_db_LRC))
 	@mkdir -p obj
@@ -667,7 +667,8 @@ test_patch_options: $(PATCH_OPTIONS_DEPS) $(call lrc_objs,$(test_patch_db_LRC))
 	$(CC) $(CFLAGS) $(TEST_STD) -pedantic $(SANITIZE) -c -o obj/po_patch_db.o ../../../Utilities/patch_db.c
 	$(CC) $(CFLAGS) $(TEST_STD) -pedantic $(SANITIZE) -c -o obj/po_yaml_value.o ../../util/yaml_value.c
 	$(CC) $(CFLAGS) $(TEST_STD) $(SANITIZE) -c -o obj/po_game_text_patch.o ../../Emu/Cell/lv2/game_text_patch.c
-	$(CC) $(CFLAGS) -std=gnu99 $(SANITIZE) -o $@ obj/test_patch_options.o obj/libretro_patch_options.o obj/po_patch_db.o obj/po_yaml_value.o obj/po_game_text_patch.o $(call lrc_objs,$(test_patch_db_LRC)) $(LDFLAGS) $(LDLIBS) -lm
+	$(CC) $(CFLAGS) $(TEST_STD) -pedantic $(SANITIZE) -c -o obj/po_rsx_fp_patch.o ../rsx_fp_patch.c
+	$(CC) $(CFLAGS) -std=gnu99 $(SANITIZE) -o $@ obj/test_patch_options.o obj/libretro_patch_options.o obj/po_patch_db.o obj/po_yaml_value.o obj/po_game_text_patch.o obj/po_rsx_fp_patch.o $(call lrc_objs,$(test_patch_db_LRC)) $(LDFLAGS) $(LDLIBS) -lm
 
 # Guest words changed atomically from the host: big-endian whatever the
 # host; the header and the test as C89, and under ThreadSanitizer
