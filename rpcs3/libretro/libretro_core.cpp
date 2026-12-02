@@ -2070,6 +2070,15 @@ static void stop_emulation()
 // go of the disc image it mounted.
 static void stop_failed_boot()
 {
+    // A throw out of the boot (a renderer that cannot start, say) passes through
+    // rpcs3's code, built without exceptions, so nothing there let go of the
+    // launch retainer the boot holds while it makes the emulator's objects: it
+    // stayed held, the stop's join thread waited at its first line for it, and
+    // the stop below waited for the join thread - the frontend hung loading the
+    // content. No boot runs now, so let it go
+    retro_atomic_store_release_int(&stx::g_launch_retainer, 0);
+    retro_waitaddr_notify_all(&stx::g_launch_retainer);
+
     if (!Emu.IsStopped(true))
     {
         stop_emulation();

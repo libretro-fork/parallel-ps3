@@ -238,10 +238,12 @@ void init_fxo_for_exec(utils::serial* ar, bool full = false)
 
 	Emu.ConfigurePPUCache();
 
-	// Threads made in here wait for the retainer before they run. It is let go
-	// however this ends: a throw from the renderer's start left it held, and
-	// every thread made after it - Emulator::Kill's join thread too - waited
-	// at its first line for good, while the boot's caller waited for the stop
+	// Threads made in here wait for the retainer before they run. A throw from
+	// the renderer's start left it held, and every thread made after it -
+	// Emulator::Kill's join thread too - waited at its first line for good,
+	// while the boot's caller waited for the stop. This code is built without
+	// exceptions, so the hold's end does not run on such a throw: the libretro
+	// core lets the retainer go when a boot fails (stop_failed_boot)
 	struct launch_retainer_hold
 	{
 		launch_retainer_hold() { retro_atomic_store_release_int(&stx::g_launch_retainer, 1); }
