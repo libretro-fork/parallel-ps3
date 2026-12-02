@@ -72,6 +72,15 @@ void vk_defer_unregister(VkCommandBuffer cb);
 /* Until the recorder has made every call written so far */
 void vk_defer_drain(void);
 
+/* A call the recorder makes in its turn, after every call written so far,
+ * with a copy of the @size bytes at @data: from the producer only (0
+ * otherwise, or when not running; the caller makes it itself then). The
+ * renderer's submits go this way, so the producer need not wait for the
+ * ring at each; whoever waits for a submit's fence waits for the submit
+ * to be made first (vk::fence::wait_flush). */
+typedef void (*vk_defer_fn_t)(void *data);
+int vk_defer_call(vk_defer_fn_t fn, const void *data, size_t size);
+
 #ifdef __cplusplus
 }
 #endif

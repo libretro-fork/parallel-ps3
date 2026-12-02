@@ -33,7 +33,7 @@ enum
    OP_SET_STENCIL_REFERENCE, OP_SET_STENCIL_WRITE_MASK, OP_SET_VIEWPORT, OP_UPDATE_BUFFER,
    OP_WAIT_EVENTS, OP_BEGIN_CONDITIONAL, OP_END_CONDITIONAL, OP_DEBUG_LABEL, OP_SET_EVENT2,
    OP_WAIT_EVENTS2, OP_PIPELINE_BARRIER2, OP_DRAW_MULTI, OP_DRAW_MULTI_INDEXED,
-   OP_UPDATE_DESCRIPTOR_SETS
+   OP_UPDATE_DESCRIPTOR_SETS, OP_CALL
 };
 
 typedef struct pk_header
@@ -62,6 +62,12 @@ static retro_eventcount_t s_work;     /* the recorder waits on it */
 static retro_eventcount_t s_progress; /* the producer waits on it */
 static sthread_t *s_thread;
 static uintptr_t s_producer;
+static retro_atomic_size_t s_recorder; /* the recording thread's id, set as it starts */
+
+static int on_recorder(void)
+{
+   return (size_t)sthread_get_current_thread_id() == retro_atomic_load_acquire_size(&s_recorder);
+}
 static unsigned s_unkicked;
 /* The producer has descriptor-set updates in the ring not yet made: a
  * call it makes straight to the driver (a command buffer of another, a
@@ -90,7 +96,8 @@ static unsigned cb_slot(VkCommandBuffer cb)
    X(vkCmdResetQueryPool) X(vkCmdSetBlendConstants) X(vkCmdSetDepthBias) X(vkCmdSetDepthBounds) \
    X(vkCmdSetEvent) X(vkCmdSetLineWidth) X(vkCmdSetScissor) X(vkCmdSetStencilCompareMask) \
    X(vkCmdSetStencilReference) X(vkCmdSetStencilWriteMask) X(vkCmdSetViewport) X(vkCmdUpdateBuffer) \
-   X(vkCmdWaitEvents) X(vkUpdateDescriptorSets) X(vkResetDescriptorPool) X(vkDestroyDescriptorPool)
+   X(vkCmdWaitEvents) X(vkUpdateDescriptorSets) X(vkResetDescriptorPool) X(vkDestroyDescriptorPool) \
+   X(vkDeviceWaitIdle) X(vkQueueWaitIdle) X(vkGetQueryPoolResults)
 
 #define DECLARE_REAL(name) static PFN_##name real_##name;
 DEFER_CORE(DECLARE_REAL)
@@ -291,6 +298,7 @@ typedef struct { VkBuffer buffer; VkDeviceSize offset; VkIndexType type; } a_ind
 typedef struct { VkPipelineBindPoint point; VkPipeline pipeline; } a_pipeline_t;
 typedef struct { uint32_t first, count; } a_first_count_t;
 typedef struct { VkDevice device; uint32_t write_count, copy_count; } a_update_sets_t;
+typedef struct { vk_defer_fn_t fn; size_t size; } a_call_t;
 typedef struct { VkImage src; VkImageLayout src_layout; VkImage dst; VkImageLayout dst_layout; uint32_t count; VkFilter filter; } a_blit_t;
 typedef struct { uint32_t att_count, rect_count; } a_clear_att_t;
 typedef struct { VkImage image; VkImageLayout layout; VkClearColorValue color; uint32_t count; } a_clear_color_t;
@@ -422,7 +430,7 @@ static VKAPI_ATTR void VKAPI_CALL d_free_cbs(VkDevice device, VkCommandPool pool
 static VKAPI_ATTR VkResult VKAPI_CALL d_queue_submit(VkQueue queue, uint32_t count, const VkSubmitInfo *infos, VkFence fence)
 {
    uint32_t i, j;
-   if (retro_atomic_load_acquire_int(&s_running))
+   if (retro_atomic_load_acquire_int(&s_running) && !on_recorder())
    {
       for (i = 0; i < count; i++)
       {
@@ -535,6 +543,31 @@ static VKAPI_ATTR void VKAPI_CALL d_update_sets(VkDevice device, uint32_t write_
       w_put(&w, write_info(&writes[i]), write_info_bytes(&writes[i]));
    w_end(&w, 0);
    retro_atomic_store_relaxed_int(&s_updates, 1);
+}
+
+/* Waits that must see the producer's submits made: after the ring */
+static VKAPI_ATTR VkResult VKAPI_CALL d_device_wait_idle(VkDevice device)
+{
+   if (retro_atomic_load_acquire_int(&s_running) && !on_recorder())
+      vk_defer_drain();
+   return real_vkDeviceWaitIdle(device);
+}
+
+static VKAPI_ATTR VkResult VKAPI_CALL d_queue_wait_idle(VkQueue queue)
+{
+   if (retro_atomic_load_acquire_int(&s_running) && !on_recorder())
+      vk_defer_drain();
+   return real_vkQueueWaitIdle(queue);
+}
+
+static VKAPI_ATTR VkResult VKAPI_CALL d_get_query_results(VkDevice device, VkQueryPool pool, uint32_t first, uint32_t count,
+      size_t size, void *data, VkDeviceSize stride, VkQueryResultFlags flags)
+{
+   /* Waited for: the queries' submit must have been made */
+   if ((flags & VK_QUERY_RESULT_WAIT_BIT) && retro_atomic_load_acquire_int(&s_running)
+         && !on_recorder())
+      vk_defer_drain();
+   return real_vkGetQueryPoolResults(device, pool, first, count, size, data, stride, flags);
 }
 
 static VKAPI_ATTR VkResult VKAPI_CALL d_reset_pool(VkDevice device, VkDescriptorPool pool, VkDescriptorPoolResetFlags flags)
@@ -1533,6 +1566,12 @@ static void play(const pk_header_t *h)
                a->copy_count, a->copy_count ? copies : NULL);
          break;
       }
+      case OP_CALL:
+      {
+         const a_call_t *a = (const a_call_t*)r_get(&r, sizeof(*a));
+         a->fn((void*)r_get(&r, a->size));
+         break;
+      }
       default:
          break;
    }
@@ -1542,6 +1581,7 @@ static void recorder(void *user)
 {
    size_t rpos = 0;
    (void)user;
+   retro_atomic_store_release_size(&s_recorder, (size_t)sthread_get_current_thread_id());
 
    for (;;)
    {
@@ -1606,6 +1646,7 @@ int vk_defer_start(const vk_defer_ext_t *ext, size_t ring_bytes)
    retro_atomic_store_release_size(&s_read, 0);
    retro_atomic_store_release_int(&s_quit, 0);
    retro_atomic_store_relaxed_int(&s_updates, 0);
+   retro_atomic_store_release_size(&s_recorder, 0);
    memset(s_cbs, 0, sizeof(s_cbs));
    s_gone = (VkCommandBuffer)(uintptr_t)&s_gone;
    s_producer = 0;
@@ -1627,6 +1668,9 @@ int vk_defer_start(const vk_defer_ext_t *ext, size_t ring_bytes)
    vkFreeCommandBuffers = d_free_cbs;
    vkQueueSubmit = d_queue_submit;
    vkUpdateDescriptorSets = d_update_sets;
+   vkDeviceWaitIdle = d_device_wait_idle;
+   vkQueueWaitIdle = d_queue_wait_idle;
+   vkGetQueryPoolResults = d_get_query_results;
    vkResetDescriptorPool = d_reset_pool;
    vkDestroyDescriptorPool = d_destroy_pool;
    vkCmdBeginQuery = d_begin_query;
@@ -1765,8 +1809,35 @@ void vk_defer_unregister(VkCommandBuffer cb)
 void vk_defer_drain(void)
 {
    const size_t pos = retro_atomic_load_acquire_size(&s_write);
+   /* The recorder, in a call it is making: all before it is made */
+   if (on_recorder())
+      return;
    if (retro_atomic_load_acquire_size(&s_read) >= pos)
       return;
    retro_eventcount_notify(&s_work);
    wait_read(pos);
+}
+
+int vk_defer_call(vk_defer_fn_t fn, const void *data, size_t size)
+{
+   writer_t w;
+   a_call_t *a;
+   size_t total;
+
+   if (!retro_atomic_load_acquire_int(&s_running) || sthread_get_current_thread_id() != s_producer)
+      return 0;
+
+   total = PK_ALIGN(sizeof(pk_header_t)) + PK_ALIGN(sizeof(a_call_t)) + PK_ALIGN(size);
+   if (total > s_size / 4)
+      return 0;
+
+   w_begin(&w, OP_CALL, NULL, total);
+   a = (a_call_t*)w_args(&w, sizeof(*a));
+   a->fn = fn;
+   a->size = size;
+   w_put(&w, data, size);
+   w_end(&w, 0);
+   /* Made as soon as the recorder gets to it: the caller may wait on it */
+   kick();
+   return 1;
 }

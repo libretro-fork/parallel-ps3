@@ -154,7 +154,8 @@ namespace vk
 			return VK_SUCCESS;
 		}
 
-		// Not yet handed to the driver (asynchronous submit): the driver waits for that too
+		// Not yet handed to the driver (an asynchronous submit): until it is
+		m_submit_fence->wait_flush();
 		return vkWaitForFences(pool->get_owner(), 1, &m_submit_fence->handle, VK_FALSE, timeout_us * 1000ull);
 	}
 

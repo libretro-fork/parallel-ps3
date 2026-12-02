@@ -1,5 +1,6 @@
 #include "stdafx.h"
 #include "VKCommandStream.h"
+#include "vk_defer.h"
 #include "VKResourceManager.h"
 #include "vkutils/descriptors.h"
 #include "vkutils/sync.h"
@@ -74,6 +75,19 @@ namespace vk
 		// Access to this method must be externally synchronized.
 		// Offloader is guaranteed to never call this for async flushes.
 		vk::descriptors::flush();
+
+		// With the recording thread, the submit is made by it, after the
+		// commands it is still recording: this thread goes on to the next
+		// draws instead of waiting for the ring to empty. Whoever waits on
+		// the fence waits for the submit first (wait_flush). One with
+		// semaphores is made here, after the ring (others may wait on them).
+		if (!g_cfg.video.multithreaded_rsx &&
+			!submit_info.wait_semaphores_count && !submit_info.signal_semaphores_count &&
+			vk_defer_call([](void* data) { queue_submit_impl(*static_cast<const queue_submit_t*>(data)); },
+				&submit_info, sizeof(submit_info)))
+		{
+			return;
+		}
 
 		if (!flush && g_cfg.video.multithreaded_rsx)
 		{

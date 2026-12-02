@@ -32,6 +32,7 @@ DEFINE_PTR(vkCmdSetEvent) DEFINE_PTR(vkCmdSetLineWidth) DEFINE_PTR(vkCmdSetSciss
 DEFINE_PTR(vkCmdSetStencilCompareMask) DEFINE_PTR(vkCmdSetStencilReference) DEFINE_PTR(vkCmdSetStencilWriteMask)
 DEFINE_PTR(vkCmdSetViewport) DEFINE_PTR(vkCmdUpdateBuffer) DEFINE_PTR(vkCmdWaitEvents)
 DEFINE_PTR(vkUpdateDescriptorSets) DEFINE_PTR(vkResetDescriptorPool) DEFINE_PTR(vkDestroyDescriptorPool)
+DEFINE_PTR(vkDeviceWaitIdle) DEFINE_PTR(vkQueueWaitIdle) DEFINE_PTR(vkGetQueryPoolResults)
 
 #define CB_MAIN ((VkCommandBuffer)(uintptr_t)0x100)
 #define CB_OTHER ((VkCommandBuffer)(uintptr_t)0x200)
@@ -122,6 +123,27 @@ static VKAPI_ATTR void VKAPI_CALL f_update(VkDevice d, uint32_t nw, const VkWrit
    s_update_thread = sthread_get_current_thread_id();
    log_value(0x90000000u | sum);
    (void)d;
+}
+
+/* A deferred call: a submit, as the renderer's are made */
+static uintptr_t s_call_thread;
+static void deferred_submit(void *data)
+{
+   VkSubmitInfo submit;
+   VkCommandBuffer cb = *(const VkCommandBuffer*)data;
+   memset(&submit, 0, sizeof(submit));
+   submit.commandBufferCount = 1;
+   submit.pCommandBuffers = &cb;
+   s_call_thread = sthread_get_current_thread_id();
+   vkQueueSubmit(VK_NULL_HANDLE, 1, &submit, VK_NULL_HANDLE);
+}
+
+static int s_other_call = -1;
+static void other_call_thread(void *user)
+{
+   VkCommandBuffer cb = CB_OTHER;
+   (void)user;
+   s_other_call = vk_defer_call(deferred_submit, &cb, sizeof(cb));
 }
 
 static void other_thread(void *user)
@@ -302,7 +324,28 @@ int main(void)
       TEST_CHECK((s_log[n] >> 28) == 9u && s_update_thread != s_main_thread);
    }
 
+   /* A submit made by the recorder after the draws before it, the
+    * producer not waiting for the ring */
+   {
+      VkCommandBuffer cb = CB_MAIN;
+      vk_defer_drain();
+      n = retro_atomic_load_acquire_int(&s_n);
+      vkCmdDraw(CB_MAIN, 77, 1, 0, 0);
+      vkEndCommandBuffer(CB_MAIN);
+      TEST_CHECK(vk_defer_call(deferred_submit, &cb, sizeof(cb)));
+      cb = CB_OTHER; /* the ring has its own copy */
+      vk_defer_drain();
+      TEST_CHECK(retro_atomic_load_acquire_int(&s_n) == n + 3);
+      TEST_CHECK(s_log[n] == (0x10000000u | 77u) && s_log[n + 1] == 0x70000000u && s_log[n + 2] == 0x80000000u);
+      TEST_CHECK(s_call_thread != s_main_thread && s_call_thread != 0);
+   }
+   /* Not from another thread: that one makes it itself */
+   t = sthread_create(other_call_thread, NULL);
+   sthread_join(t);
+   TEST_CHECK(s_other_call == 0);
+
    vk_defer_stop();
+   TEST_CHECK(!vk_defer_call(deferred_submit, &s_other_call, sizeof(s_other_call)));
    TEST_CHECK(vkUpdateDescriptorSets == f_update);
    TEST_CHECK(vkCmdDraw == f_draw && vkQueueSubmit == f_submit);
    TEST_CHECK(!vk_defer_running());
