@@ -52,6 +52,7 @@ typedef struct pk_header
 static unsigned char *s_ring;
 static size_t s_size;
 static size_t s_wpos;                 /* the producer's */
+static size_t s_read_seen;            /* the producer's: s_read when it last looked */
 static retro_atomic_size_t s_write;   /* published by the producer */
 static retro_atomic_size_t s_read;    /* published by the recorder */
 static retro_atomic_int_t s_quit;
@@ -124,6 +125,21 @@ static void wait_read(size_t pos)
    }
 }
 
+/* Until the ring has room up to @end: by the read position last seen
+ * where it suffices (the recorder's word lives on a line the recorder
+ * keeps writing, so a look at it every call was a cache miss every call) */
+static void room_to(size_t end)
+{
+   if (end - s_read_seen <= s_size)
+      return;
+   s_read_seen = retro_atomic_load_acquire_size(&s_read);
+   if (end - s_read_seen <= s_size)
+      return;
+   kick();
+   wait_read(end - s_size);
+   s_read_seen = retro_atomic_load_acquire_size(&s_read);
+}
+
 /* Room for a packet of @bytes (header included), contiguous: its start */
 static unsigned char *reserve(size_t bytes)
 {
@@ -133,23 +149,14 @@ static unsigned char *reserve(size_t bytes)
    {
       /* A pad to the end, then from the start */
       const size_t pad = s_size - at;
-      if (s_wpos + pad + bytes - retro_atomic_load_acquire_size(&s_read) > s_size)
-      {
-         kick();
-         wait_read(s_wpos + pad + bytes - s_size);
-      }
+      room_to(s_wpos + pad + bytes);
       ((pk_header_t*)(s_ring + at))->op = OP_PAD;
       ((pk_header_t*)(s_ring + at))->size = (unsigned)pad;
       s_wpos += pad;
       at = 0;
    }
 
-   if (s_wpos + bytes - retro_atomic_load_acquire_size(&s_read) > s_size)
-   {
-      kick();
-      wait_read(s_wpos + bytes - s_size);
-   }
-
+   room_to(s_wpos + bytes);
    return s_ring + at;
 }
 
@@ -1365,6 +1372,7 @@ int vk_defer_start(const vk_defer_ext_t *ext, size_t ring_bytes)
    }
 
    s_wpos = 0;
+   s_read_seen = 0;
    s_unkicked = 0;
    retro_atomic_store_release_size(&s_write, 0);
    retro_atomic_store_release_size(&s_read, 0);

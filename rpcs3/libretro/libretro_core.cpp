@@ -874,7 +874,7 @@ static void libretro_apply_core_options()
     if (!game_loaded)
     {
         g_cfg.video.multithreaded_rsx.set(get_option_value("rpcs3_multithreaded_rsx", "disabled") == "enabled");
-        g_libretro_vk_record_thread = enabled("rpcs3_vk_record_thread", "disabled");
+        g_libretro_vk_record_thread = enabled("rpcs3_vk_record_thread", "enabled");
     }
 
     libretro_apply_vblank_option();

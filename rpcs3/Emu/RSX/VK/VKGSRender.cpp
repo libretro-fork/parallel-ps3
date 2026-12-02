@@ -1330,7 +1330,7 @@ void VKGSRender::on_init_thread()
 			&_vkCmdSetEvent2KHR, &_vkCmdWaitEvents2KHR, &_vkCmdPipelineBarrier2KHR, &_vkCmdDrawMultiEXT, &_vkCmdDrawMultiIndexedEXT
 		};
 
-		if (vk_defer_start(&ext, 64u << 20))
+		if (vk_defer_start(&ext, 4u << 20))
 		{
 			vk_defer_set_producer();
 			m_primary_cb_list.for_each([](vk::command_buffer_chunk& cb) { vk_defer_register(static_cast<VkCommandBuffer>(cb)); });

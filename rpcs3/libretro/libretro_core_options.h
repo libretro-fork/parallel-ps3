@@ -285,8 +285,8 @@ struct retro_core_option_v2_definition option_defs_us[] = {
         "rpcs3_vk_record_thread", "Vulkan Recording Thread", NULL,
         "Vulkan only. The RSX thread hands the recording of its draws to the graphics driver to a second thread and goes on to the next draw meanwhile, so the two run on two cores. Helps where the RSX thread is the limit. A change takes effect the next time content is started.",
         NULL, "gpu",
-        { {"disabled", NULL}, {"enabled", NULL}, {NULL, NULL} },
-        "disabled"
+        { {"enabled", NULL}, {"disabled", NULL}, {NULL, NULL} },
+        "enabled"
     },
     {
         "rpcs3_async_texture_streaming", "Asynchronous Texture Streaming", NULL,
