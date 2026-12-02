@@ -80,7 +80,11 @@ def shash(u):
 
 # feature, op, mask, value: SOULS_SET values, SOULS_SCALE (bloom) has none
 DOF, BLUR, VIGNETTE, GRADE, BLOOM = 'SOULS_DOF_OFF', 'SOULS_CAMERA_BLUR_OFF', 'SOULS_VIGNETTE_OFF', 'SOULS_GRADE_OFF', '0'
+EYE, KEY = 'EYE', 'KEY'
 BY_SLOT = {
+    # Eye adaptation: adapted += (key / (scene + 0.001) - adapted) * (1 - 2^(-0.874 * P36.x)), the scene's
+    # luminance clamped to P36.y..z: x is the step (time) of adaptation, w the key (the exposure aimed at)
+    'Fil_CalcAdaptedLum': {0x36: [(EYE, 'SCALE', 0x1, (0, 0, 0, 0)), (KEY, 'SCALE', 0x8, (0, 0, 0, 0))]},
     'Fil_Dof':        {0x42: (DOF, 'SET', 0xf, (0, 0, 0, 0)), 0x43: (DOF, 'SET', 0xf, (1, 1, 1, 1))},
     'Fil_CameraBlur': {0x39: (BLUR, 'SET', 0x1, (0, 0, 0, 0))},
     'Fil_HDR':        {0x44: (VIGNETTE, 'SET', 0x1, (0, 0, 0, 0)), 0x38: (BLOOM, 'SCALE', 0x1, (0, 0, 0, 0))},
@@ -95,7 +99,9 @@ def overrides(game, name, u, slots):
     out = []
     for off, slot in sorted(slots.items()):
         if slot in BY_SLOT.get(name, {}):
-            out.append((off,) + BY_SLOT[name][slot])
+            o = BY_SLOT[name][slot]
+            for one in (o if isinstance(o, list) else [o]):
+                out.append((off,) + one)
     if game == 'des' and name == 'Fil_Dof':
         # Demon's Souls' depth of field mixes by the blurred image's alpha times a fixed 2: that 2 goes to 0
         for off, v in sorted(constants(u).items()):
@@ -118,7 +124,21 @@ PATCHES = [
     ('Bloom Strength', BLOOM, 'Strength',
      "How strongly bright light glows, against what the game sets: the tone-mapping pass's bloom weights are "
      "multiplied by it."),
+    ('Eye Adaptation Speed', EYE, 'Speed',
+     "How fast the exposure follows a change of light (walking out of a dark place into daylight), against the "
+     "game's: the step the eye-adaptation pass takes each frame is multiplied by it. Slower makes changes of light "
+     "gentler; with Unlock FPS the game takes the same step more often, so it adapts faster than at 30 FPS, which "
+     "a slower setting evens out (25% at 120 FPS, 50% at 60, if the step is a frame's and not the time's)."),
+    ('Exposure', KEY, 'Brightness',
+     "How bright the picture is, against the exposure the game's eye adaptation aims at in each scene: the "
+     "brightness it aims for is multiplied by it. Dark places get darker or brighter, bright places too."),
 ]
+
+VALUES = {
+    'Strength': ((0.0, 0.25, 0.5, 0.75, 1.5, 2.0), 0.5),
+    'Speed': ((0.125, 0.25, 0.5, 0.75, 1.5, 2.0), 0.25),
+    'Brightness': ((0.7, 0.8, 0.9, 1.1, 1.2, 1.35, 1.5), 1.2),
+}
 
 def entries(game, name, h, ov, feature, config):
     out = ['      - [ rsx_fp, 0x0, 0x%016x ] # %s' % (h, name)]
@@ -208,9 +228,10 @@ def main():
                 continue  # the game has no such constant (Demon's Souls: no vignette)
             cfg = None
             if config:
+                vals, default = VALUES[config]
                 cfg = ['    Configurable Values:', '      "%s":' % config, '        Type: double_enum',
-                       '        Value: 0.5', '        Allowed Values:']
-                cfg += ['          "%d%%": %s' % (v * 100, repr(v)) for v in (0.0, 0.25, 0.5, 0.75, 1.5, 2.0)]
+                       '        Value: %s' % repr(default), '        Allowed Values:']
+                cfg += ['          "%s%%": %s' % (('%.1f' % (v * 100)).rstrip('0').rstrip('.'), repr(v)) for v in vals]
             w('\n'.join(patch(title, serials, pname, notes + RENDERER, body, cfg)) + '\n')
         taps = "Each of the four samples the game's shaders take" if game == 'ds' else "The one sample the game's shaders take"
         w('\n'.join(patch(title, serials, 'Softer Shadow Edges',

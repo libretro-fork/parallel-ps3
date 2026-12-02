@@ -486,6 +486,63 @@ PPU-83681f6110d33442329073b72b8dc88a2f677172:
       - [ rsx_fp, 0x0, 0x7e56324b4a2a3cfe ] # Fil_HDR_ColAdj
       - [ rsx_fmul, 0x00010020, "Strength" ]
       - [ rsx_fmul, 0x00010050, "Strength" ]
+  "Eye Adaptation Speed":
+    Games:
+      "Demon's Souls":
+        BLUS30443: [ 01.00 ]
+    Author: "LibretroAdmin"
+    Notes: >-
+      How fast the exposure follows a change of light (walking out of a dark place into daylight), against the
+      game's: the step the eye-adaptation pass takes each frame is multiplied by it. Slower makes changes of light
+      gentler; with Unlock FPS the game takes the same step more often, so it adapts faster than at 30 FPS, which a
+      slower setting evens out (25% at 120 FPS, 50% at 60, if the step is a frame's and not the time's). Done by the
+      renderer as it uploads the pass's settings: the game and its shaders are not changed, and it applies at once.
+    Configurable Values:
+      "Speed":
+        Type: double_enum
+        Value: 0.25
+        Allowed Values:
+          "12.5%": 0.125
+          "25%": 0.25
+          "50%": 0.5
+          "75%": 0.75
+          "150%": 1.5
+          "200%": 2.0
+    Patch Version: 1.0
+    Patch:
+      - [ rsx_fp, 0x0, 0x7a85b849fc11e2e7 ] # Fil_CalcAdaptedLum
+      - [ rsx_fmul, 0x00010030, "Speed" ]
+      - [ rsx_fmul, 0x00010050, "Speed" ]
+      - [ rsx_fmul, 0x00010090, "Speed" ]
+      - [ rsx_fmul, 0x00010100, "Speed" ]
+  "Exposure":
+    Games:
+      "Demon's Souls":
+        BLUS30443: [ 01.00 ]
+    Author: "LibretroAdmin"
+    Notes: >-
+      How bright the picture is, against the exposure the game's eye adaptation aims at in each scene: the brightness
+      it aims for is multiplied by it. Dark places get darker or brighter, bright places too. Done by the renderer as
+      it uploads the pass's settings: the game and its shaders are not changed, and it applies at once.
+    Configurable Values:
+      "Brightness":
+        Type: double_enum
+        Value: 1.2
+        Allowed Values:
+          "70%": 0.7
+          "80%": 0.8
+          "90%": 0.9
+          "110%": 1.1
+          "120%": 1.2
+          "135%": 1.35
+          "150%": 1.5
+    Patch Version: 1.0
+    Patch:
+      - [ rsx_fp, 0x0, 0x7a85b849fc11e2e7 ] # Fil_CalcAdaptedLum
+      - [ rsx_fmul, 0x00080030, "Brightness" ]
+      - [ rsx_fmul, 0x00080050, "Brightness" ]
+      - [ rsx_fmul, 0x00080090, "Brightness" ]
+      - [ rsx_fmul, 0x00080100, "Brightness" ]
   "Softer Shadow Edges":
     Games:
       "Demon's Souls":
@@ -2679,6 +2736,63 @@ PPU-d764d35ca136442f72228ab715a629f26994e641:
       - [ rsx_fmul, 0x00020070, "Strength" ]
       - [ rsx_fmul, 0x00010090, "Strength" ]
       - [ rsx_fmul, 0x000100d0, "Strength" ]
+  "Eye Adaptation Speed":
+    Games:
+      "Dark Souls: Prepare to Die Edition":
+        BLES01765: [ All ]
+    Author: "LibretroAdmin"
+    Notes: >-
+      How fast the exposure follows a change of light (walking out of a dark place into daylight), against the
+      game's: the step the eye-adaptation pass takes each frame is multiplied by it. Slower makes changes of light
+      gentler; with Unlock FPS the game takes the same step more often, so it adapts faster than at 30 FPS, which a
+      slower setting evens out (25% at 120 FPS, 50% at 60, if the step is a frame's and not the time's). Done by the
+      renderer as it uploads the pass's settings: the game and its shaders are not changed, and it applies at once.
+    Configurable Values:
+      "Speed":
+        Type: double_enum
+        Value: 0.25
+        Allowed Values:
+          "12.5%": 0.125
+          "25%": 0.25
+          "50%": 0.5
+          "75%": 0.75
+          "150%": 1.5
+          "200%": 2.0
+    Patch Version: 1.0
+    Patch:
+      - [ rsx_fp, 0x0, 0x7a85b849fc11e2e7 ] # Fil_CalcAdaptedLum
+      - [ rsx_fmul, 0x00010030, "Speed" ]
+      - [ rsx_fmul, 0x00010050, "Speed" ]
+      - [ rsx_fmul, 0x00010090, "Speed" ]
+      - [ rsx_fmul, 0x00010100, "Speed" ]
+  "Exposure":
+    Games:
+      "Dark Souls: Prepare to Die Edition":
+        BLES01765: [ All ]
+    Author: "LibretroAdmin"
+    Notes: >-
+      How bright the picture is, against the exposure the game's eye adaptation aims at in each scene: the brightness
+      it aims for is multiplied by it. Dark places get darker or brighter, bright places too. Done by the renderer as
+      it uploads the pass's settings: the game and its shaders are not changed, and it applies at once.
+    Configurable Values:
+      "Brightness":
+        Type: double_enum
+        Value: 1.2
+        Allowed Values:
+          "70%": 0.7
+          "80%": 0.8
+          "90%": 0.9
+          "110%": 1.1
+          "120%": 1.2
+          "135%": 1.35
+          "150%": 1.5
+    Patch Version: 1.0
+    Patch:
+      - [ rsx_fp, 0x0, 0x7a85b849fc11e2e7 ] # Fil_CalcAdaptedLum
+      - [ rsx_fmul, 0x00080030, "Brightness" ]
+      - [ rsx_fmul, 0x00080050, "Brightness" ]
+      - [ rsx_fmul, 0x00080090, "Brightness" ]
+      - [ rsx_fmul, 0x00080100, "Brightness" ]
   "Softer Shadow Edges":
     Games:
       "Dark Souls: Prepare to Die Edition":
