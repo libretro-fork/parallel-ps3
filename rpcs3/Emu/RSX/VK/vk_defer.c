@@ -43,7 +43,11 @@ typedef struct pk_header
 } pk_header_t;
 
 #define PK_ALIGN(n) (((n) + 7) & ~(size_t)7)
-#define MAX_CBS 64
+
+/* The registered command buffers: an open-addressed set of handles, a
+ * power of two four times the renderer's ring of them (512), so a look-up
+ * is a probe or two on every call */
+#define CB_SET 2048
 
 static unsigned char *s_ring;
 static size_t s_size;
@@ -58,8 +62,14 @@ static sthread_t *s_thread;
 static uintptr_t s_producer;
 static unsigned s_unkicked;
 
-static VkCommandBuffer s_cbs[MAX_CBS];
-static retro_atomic_int_t s_ncbs;
+static VkCommandBuffer s_cbs[CB_SET];
+static VkCommandBuffer s_gone; /* a removed one's mark: never a handle */
+
+static unsigned cb_slot(VkCommandBuffer cb)
+{
+   const uint32_t k = (uint32_t)((uintptr_t)cb >> 3) ^ (uint32_t)((uintptr_t)cb >> 17);
+   return (unsigned)((k * 0x9E3779B1u) >> 21) & (CB_SET - 1);
+}
 
 /* The driver's */
 #define DEFER_CORE(X) \
@@ -180,8 +190,11 @@ static void w_end(writer_t *w, int draw)
 {
    s_wpos += ((pk_header_t*)w->base)->size;
    retro_atomic_store_release_size(&s_write, s_wpos);
-   /* The recorder is woken at each draw and every 64 calls between */
-   if (draw || ++s_unkicked >= 64)
+   /* The recorder is woken every 64 draws or 1024 calls - it keeps up and
+    * parks, so waking it each draw cost a wake-up (a system call) each
+    * draw - and whenever the producer waits for it */
+   s_unkicked += draw ? 16 : 1;
+   if (s_unkicked >= 1024)
       kick();
 }
 
@@ -197,21 +210,24 @@ static const void *r_get(reader_t *r, size_t bytes)
    return at;
 }
 
+static int registered(VkCommandBuffer cb)
+{
+   unsigned i = cb_slot(cb);
+   for (;;)
+   {
+      const VkCommandBuffer at = s_cbs[i];
+      if (at == cb)
+         return 1;
+      if (!at)
+         return 0;
+      i = (i + 1) & (CB_SET - 1);
+   }
+}
+
 /* Whether a call into @cb goes through the ring */
 static int deferred(VkCommandBuffer cb)
 {
-   int i, n;
-
-   if (!retro_atomic_load_acquire_int(&s_running))
-      return 0;
-
-   n = retro_atomic_load_acquire_int(&s_ncbs);
-   for (i = 0; i < n; i++)
-   {
-      if (s_cbs[i] == cb)
-         break;
-   }
-   if (i == n)
+   if (!retro_atomic_load_acquire_int(&s_running) || !registered(cb))
       return 0;
 
    if (sthread_get_current_thread_id() != s_producer)
@@ -225,17 +241,6 @@ static int deferred(VkCommandBuffer cb)
    return 1;
 }
 
-static int registered(VkCommandBuffer cb)
-{
-   int i;
-   const int n = retro_atomic_load_acquire_int(&s_ncbs);
-   for (i = 0; i < n; i++)
-   {
-      if (s_cbs[i] == cb)
-         return 1;
-   }
-   return 0;
-}
 
 /* ------------------------------------------------------------------ */
 /* the calls' arguments                                               */
@@ -1364,7 +1369,8 @@ int vk_defer_start(const vk_defer_ext_t *ext, size_t ring_bytes)
    retro_atomic_store_release_size(&s_write, 0);
    retro_atomic_store_release_size(&s_read, 0);
    retro_atomic_store_release_int(&s_quit, 0);
-   retro_atomic_store_release_int(&s_ncbs, 0);
+   memset(s_cbs, 0, sizeof(s_cbs));
+   s_gone = (VkCommandBuffer)(uintptr_t)&s_gone;
    s_producer = 0;
 
    s_thread = sthread_create(recorder, NULL);
@@ -1485,25 +1491,34 @@ void vk_defer_set_producer(void)
 
 void vk_defer_register(VkCommandBuffer cb)
 {
-   const int n = retro_atomic_load_acquire_int(&s_ncbs);
-   if (n >= MAX_CBS || registered(cb))
+   unsigned i, tries;
+   if (!cb || registered(cb))
       return;
-   s_cbs[n] = cb;
-   retro_atomic_store_release_int(&s_ncbs, n + 1);
+   /* At most half full, so a look-up ends at an empty slot */
+   for (i = cb_slot(cb), tries = 0; tries < CB_SET / 2; i = (i + 1) & (CB_SET - 1), tries++)
+   {
+      if (!s_cbs[i] || s_cbs[i] == s_gone)
+      {
+         s_cbs[i] = cb;
+         retro_atomic_thread_fence_seq_cst();
+         return;
+      }
+   }
 }
 
 void vk_defer_unregister(VkCommandBuffer cb)
 {
-   int i;
-   const int n = retro_atomic_load_acquire_int(&s_ncbs);
-   for (i = 0; i < n; i++)
+   unsigned i = cb_slot(cb);
+   for (;;)
    {
       if (s_cbs[i] == cb)
       {
-         s_cbs[i] = s_cbs[n - 1];
-         retro_atomic_store_release_int(&s_ncbs, n - 1);
+         s_cbs[i] = s_gone;
          return;
       }
+      if (!s_cbs[i])
+         return;
+      i = (i + 1) & (CB_SET - 1);
    }
 }
 

@@ -208,6 +208,23 @@ int main(void)
    n = retro_atomic_load_acquire_int(&s_n);
    TEST_CHECK(s_log[n - 2] == (0x10000000u | 5000u) && s_log[n - 1] == (0x10000000u | 999u));
 
+   /* The renderer has 512 primary command buffers: every one of them goes
+    * through the ring (the recorder makes the call, not this thread) */
+   for (i = 0; i < 600; i++)
+      vk_defer_register((VkCommandBuffer)(uintptr_t)(0x10000 + i * 0x40));
+   for (i = 0; i < 600; i += 37)
+   {
+      vkCmdDraw((VkCommandBuffer)(uintptr_t)(0x10000 + i * 0x40), 7, 1, 0, 0);
+      vk_defer_drain();
+      TEST_CHECK(s_last_thread != s_main_thread);
+   }
+   vk_defer_unregister((VkCommandBuffer)(uintptr_t)(0x10000 + 37 * 0x40));
+   vkCmdDraw((VkCommandBuffer)(uintptr_t)(0x10000 + 37 * 0x40), 7, 1, 0, 0);
+   TEST_CHECK(s_last_thread == s_main_thread);
+   vkCmdDraw((VkCommandBuffer)(uintptr_t)(0x10000 + 74 * 0x40), 7, 1, 0, 0);
+   vk_defer_drain();
+   TEST_CHECK(s_last_thread != s_main_thread);
+
    vk_defer_stop();
    TEST_CHECK(vkCmdDraw == f_draw && vkQueueSubmit == f_submit);
    TEST_CHECK(!vk_defer_running());

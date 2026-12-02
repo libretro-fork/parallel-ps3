@@ -62,7 +62,7 @@ int vk_defer_running(void);
 void vk_defer_set_producer(void);
 
 /* A command buffer of the producer's: its calls go through the ring from
- * now on (up to 64 of them) */
+ * now on (up to 1024 of them) */
 void vk_defer_register(VkCommandBuffer cb);
 void vk_defer_unregister(VkCommandBuffer cb);
 
