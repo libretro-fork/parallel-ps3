@@ -46,6 +46,15 @@ void rsx_fp_patch_match(float value);
  * added again. Returns 0 when the table is full. */
 int rsx_fp_patch_add(unsigned op, unsigned offset, unsigned mask, float value);
 
+/* Every shadow map sample, in every program, filtered over @n by @n
+ * hardware-filtered samples a texel of the map apart (2 or 3; 0 or 1 for
+ * the game's own): for the set being made. Changes the programs' code, so
+ * the renderer makes them again (a program's key holds it). */
+void rsx_fp_patch_shadow_filter(unsigned n);
+
+/* The committed set's: 0, 2 or 3 */
+unsigned rsx_fp_patch_shadow_filter_now(void);
+
 /* The hash of a fragment program, its constants' values left out */
 uint64_t rsx_fp_patch_hash(const void *ucode, size_t length);
 

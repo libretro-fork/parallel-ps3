@@ -26,12 +26,14 @@ struct rsx_fp_rule
 static struct rsx_fp_rule s_rules[RSX_FP_PATCH_RING];
 static retro_atomic_int_t s_set;        /* start << 16 | count */
 static retro_atomic_int_t s_generation; /* moved on by every commit */
+static retro_atomic_int_t s_shadow_filter;
 
 /* The writer's: the set being made, and where the next rules go */
 static int s_start;
 static int s_count;
 static uint64_t s_program;
 static float s_match;
+static int s_next_shadow_filter;
 
 void rsx_fp_patch_begin(void)
 {
@@ -42,11 +44,13 @@ void rsx_fp_patch_begin(void)
    s_count = 0;
    s_program = 0;
    s_match = 0.0f;
+   s_next_shadow_filter = 0;
 }
 
 void rsx_fp_patch_commit(void)
 {
    retro_atomic_store_release_int(&s_set, (s_start << 16) | s_count);
+   retro_atomic_store_release_int(&s_shadow_filter, s_next_shadow_filter);
    retro_atomic_store_release_int(&s_generation,
          retro_atomic_load_acquire_int(&s_generation) + 1);
 }
@@ -59,6 +63,16 @@ void rsx_fp_patch_program(uint64_t hash)
 void rsx_fp_patch_match(float value)
 {
    s_match = value;
+}
+
+void rsx_fp_patch_shadow_filter(unsigned n)
+{
+   s_next_shadow_filter = n >= 2 ? (n > 3 ? 3 : (int)n) : 0;
+}
+
+unsigned rsx_fp_patch_shadow_filter_now(void)
+{
+   return (unsigned)retro_atomic_load_acquire_int(&s_shadow_filter);
 }
 
 int rsx_fp_patch_add(unsigned op, unsigned offset, unsigned mask, float value)

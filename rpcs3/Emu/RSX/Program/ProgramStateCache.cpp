@@ -730,7 +730,8 @@ usz fragment_program_storage_hash::operator()(const RSXFragmentProgram& program)
 		program.texture_state.redirected_textures,
 		program.texture_state.multisampled_textures,
 		program.texcoord_control_mask,
-		program.mrt_buffers_count
+		program.mrt_buffers_count,
+		program.shadow_filter_key()
 	};
 	const usz metadata_hash = rpcs3::hash_array(state_params);
 	return rpcs3::hash64(ucode_hash, metadata_hash);
@@ -770,7 +771,8 @@ bool fragment_program_compare::compare_properties(const RSXFragmentProgram& bina
 		binary1.texture_state == binary2.texture_state &&
 		binary1.texcoord_control_mask == binary2.texcoord_control_mask &&
 		binary1.two_sided_lighting == binary2.two_sided_lighting &&
-		binary1.mrt_buffers_count == binary2.mrt_buffers_count;
+		binary1.mrt_buffers_count == binary2.mrt_buffers_count &&
+		binary1.shadow_filter_key() == binary2.shadow_filter_key();
 }
 
 namespace rsx

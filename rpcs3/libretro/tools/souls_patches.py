@@ -212,6 +212,15 @@ def main():
                        '        Value: 0.5', '        Allowed Values:']
                 cfg += ['          "%d%%": %s' % (v * 100, repr(v)) for v in (0.0, 0.25, 0.5, 0.75, 1.5, 2.0)]
             w('\n'.join(patch(title, serials, pname, notes + RENDERER, body, cfg)) + '\n')
+        taps = "Each of the four samples the game's shaders take" if game == 'ds' else "The one sample the game's shaders take"
+        w('\n'.join(patch(title, serials, 'Softer Shadow Edges',
+            "%s of the shadow map becomes 4 or 9, a texel of the map "
+            "apart and each filtered by the hardware as the game's are, so shadow edges are smooth instead of "
+            "stair-stepped. Changes the code of every shader of the game that samples the shadow map: those are made "
+            "again when it is switched (a moment's stutter), and they cost the GPU more. Applies at once." % taps,
+            ['      - [ rsx_fpcf, 0x0, "Samples" ] # every shadow map sample, over Samples by Samples'],
+            ['    Configurable Values:', '      "Samples":', '        Type: long_enum', '        Value: 2',
+             '        Allowed Values:', '          "4 (2x2)": 2', '          "9 (3x3)": 3'])) + '\n')
         if game == 'ds' and fx:
             off, res = fxaa(fx)
             w('\n'.join(patch(title, serials, 'Disable FXAA',

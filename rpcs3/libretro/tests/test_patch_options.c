@@ -60,6 +60,7 @@ static const char s_file[] =
    "    Patch:\n"
    "      - [ rsx_fmatch, 0x0, 2.0 ]\n"
    "      - [ rsx_fmul, 0x000fffff, Width ]\n"
+   "      - [ rsx_fpcf, 0x0, 3 ]\n"
    "  Slow:\n"
    "    Games:\n"
    "      Game D:\n"
@@ -394,6 +395,7 @@ int main(void)
       patch_options_renderer(get, NULL);
       rsx_fp_patch_refresh(u, sizeof(u), &acts);
       TEST_CHECK(acts.count == 1);
+      TEST_CHECK(rsx_fp_patch_shadow_filter_now() == 3);
       c[0] = 2.0f; c[1] = 0.0f; c[2] = -2.0f; c[3] = 1.0f;
       rsx_fp_patch_apply(&acts, &off, 1, c, 100);
       TEST_CHECK(c[0] == 1.0f && c[1] == 0.0f && c[2] == -1.0f && c[3] == 1.0f);
@@ -409,6 +411,7 @@ int main(void)
       patch_options_renderer(get, NULL);
       rsx_fp_patch_refresh(u, sizeof(u), &acts);
       TEST_CHECK(acts.count == 0);
+      TEST_CHECK(rsx_fp_patch_shadow_filter_now() == 0);
    }
 
    patch_options_collect(&db, "XXXX00000");

@@ -268,6 +268,16 @@ struct RSXFragmentProgram
 
 	bool two_sided_lighting = false;
 
+	// The game patches' shadow filter (libretro/rsx_fp_patch.h): 0, or
+	// every shadow sample taken over 2x2 or 3x3. Part of the program's key
+	// where it has a shadow texture
+	u8 shadow_filter = 0;
+
+	u8 shadow_filter_key() const
+	{
+		return texture_state.shadow_textures ? shadow_filter : 0;
+	}
+
 	rsx::fragment_program_texture_state texture_state;
 	rsx::fragment_program_texture_config texture_params;
 

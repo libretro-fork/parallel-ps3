@@ -501,6 +501,7 @@ namespace
 		case PATCH_RSX_FSET:
 		case PATCH_RSX_FMUL:
 		case PATCH_RSX_FRES:
+		case PATCH_RSX_FPCF:
 		{
 			// The renderer's (libretro/rsx_fp_patch.h): the core takes them from
 			// the Patch Manager's options as they change, not here

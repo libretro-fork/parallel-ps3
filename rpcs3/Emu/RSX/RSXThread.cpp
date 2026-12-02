@@ -2,6 +2,7 @@
 
 #include <rthreads/retro_waitaddr.h>
 #include "RSXThread.h"
+#include "libretro/rsx_fp_patch.h"
 #include "Common/guest_faults.h"
 
 #include "Common/surface_store.h"
@@ -2164,6 +2165,7 @@ namespace rsx
 		current_fragment_program.ucode_length = current_fp_metadata.program_ucode_length;
 		current_fragment_program.total_length = current_fp_metadata.program_ucode_length + current_fp_metadata.program_start_offset;
 		current_fragment_program.texture_state.import(current_fp_texture_state, current_fp_metadata.referenced_textures_mask);
+		current_fragment_program.shadow_filter = static_cast<u8>(rsx_fp_patch_shadow_filter_now());
 		current_fragment_program.valid = true;
 
 		if (!m_graphics_state.test(rsx::pipeline_state::fragment_program_state_dirty))

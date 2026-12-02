@@ -486,6 +486,26 @@ PPU-83681f6110d33442329073b72b8dc88a2f677172:
       - [ rsx_fp, 0x0, 0x7e56324b4a2a3cfe ] # Fil_HDR_ColAdj
       - [ rsx_fmul, 0x00010020, "Strength" ]
       - [ rsx_fmul, 0x00010050, "Strength" ]
+  "Softer Shadow Edges":
+    Games:
+      "Demon's Souls":
+        BLUS30443: [ 01.00 ]
+    Author: "LibretroAdmin"
+    Notes: >-
+      The one sample the game's shaders take of the shadow map becomes 4 or 9, a texel of the map apart and each
+      filtered by the hardware as the game's are, so shadow edges are smooth instead of stair-stepped. Changes the
+      code of every shader of the game that samples the shadow map: those are made again when it is switched (a
+      moment's stutter), and they cost the GPU more. Applies at once.
+    Configurable Values:
+      "Samples":
+        Type: long_enum
+        Value: 2
+        Allowed Values:
+          "4 (2x2)": 2
+          "9 (3x3)": 3
+    Patch Version: 1.0
+    Patch:
+      - [ rsx_fpcf, 0x0, "Samples" ] # every shadow map sample, over Samples by Samples
 
 # Dark Souls: Prepare to Die Edition (EU disc, BLES01765): Unlock FPS for the executable RPCS3's patch.yml has
 # no patch for (its own is for another build of the game, PPU-03679186..., and does nothing on this one)
@@ -2659,6 +2679,26 @@ PPU-d764d35ca136442f72228ab715a629f26994e641:
       - [ rsx_fmul, 0x00020070, "Strength" ]
       - [ rsx_fmul, 0x00010090, "Strength" ]
       - [ rsx_fmul, 0x000100d0, "Strength" ]
+  "Softer Shadow Edges":
+    Games:
+      "Dark Souls: Prepare to Die Edition":
+        BLES01765: [ All ]
+    Author: "LibretroAdmin"
+    Notes: >-
+      Each of the four samples the game's shaders take of the shadow map becomes 4 or 9, a texel of the map apart and
+      each filtered by the hardware as the game's are, so shadow edges are smooth instead of stair-stepped. Changes
+      the code of every shader of the game that samples the shadow map: those are made again when it is switched (a
+      moment's stutter), and they cost the GPU more. Applies at once.
+    Configurable Values:
+      "Samples":
+        Type: long_enum
+        Value: 2
+        Allowed Values:
+          "4 (2x2)": 2
+          "9 (3x3)": 3
+    Patch Version: 1.0
+    Patch:
+      - [ rsx_fpcf, 0x0, "Samples" ] # every shadow map sample, over Samples by Samples
   "Disable FXAA":
     Games:
       "Dark Souls: Prepare to Die Edition":

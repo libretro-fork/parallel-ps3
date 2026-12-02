@@ -93,6 +93,39 @@ R"(
 	#define TEX3D_SHADOW(index, coord4) texture(TEX_NAME(index), vec4(COORD_SCALE3(index, coord4.xyz), coord4.w))
 	#define TEX2D_SHADOWPROJ(index, coord4) texture(TEX_NAME(index), COORD_PROJ3_SHADOW(index, coord4))
 #endif
+
+// A game patch's shadow filter (libretro/rsx_fp_patch.h): the sample taken
+// over 2x2 or 3x3 hardware-filtered samples a texel of the map apart
+#ifdef _EMULATED_TEXSHADOW
+	#define TEX2D_SHADOWPROJ_PCF2(index, coord4) _shadow_pcf2(TEX_NAME(index), SHADOW_COORD_PROJ(index, coord4))
+	#define TEX2D_SHADOWPROJ_PCF3(index, coord4) _shadow_pcf3(TEX_NAME(index), SHADOW_COORD_PROJ(index, coord4))
+#else
+	#define TEX2D_SHADOWPROJ_PCF2(index, coord4) _shadow_pcf2(TEX_NAME(index), COORD_PROJ3_SHADOW(index, coord4))
+	#define TEX2D_SHADOWPROJ_PCF3(index, coord4) _shadow_pcf3(TEX_NAME(index), COORD_PROJ3_SHADOW(index, coord4))
+#endif
+
+float _shadow_pcf2(const in sampler2DShadow tex, const in vec3 coord)
+{
+	vec2 t = 0.5 / vec2(textureSize(tex, 0));
+	return 0.25 * (texture(tex, vec3(coord.xy + vec2(-t.x, -t.y), coord.z))
+		+ texture(tex, vec3(coord.xy + vec2(t.x, -t.y), coord.z))
+		+ texture(tex, vec3(coord.xy + vec2(-t.x, t.y), coord.z))
+		+ texture(tex, vec3(coord.xy + vec2(t.x, t.y), coord.z)));
+}
+
+float _shadow_pcf3(const in sampler2DShadow tex, const in vec3 coord)
+{
+	vec2 t = 1.0 / vec2(textureSize(tex, 0));
+	float sum = 0.;
+	for (int y = -1; y <= 1; y++)
+	{
+		for (int x = -1; x <= 1; x++)
+		{
+			sum += texture(tex, vec3(coord.xy + vec2(float(x), float(y)) * t, coord.z));
+		}
+	}
+	return sum / 9.;
+}
 #endif
 
 #ifdef _ENABLE_TEX3D

@@ -20,7 +20,7 @@ static const char *const s_type_names[PATCH_TYPE_COUNT] = {
    "invalid", "load", "alloc", "calloc", "jump", "jumpl", "jumpf", "byte",
    "le16", "le32", "le64", "lef32", "lef64", "be16", "be32", "bd32", "be64",
    "bd64", "bef32", "bef64", "bpex", "utf8", "cutf8", "move_file", "hide_file",
-   "rsx_fp", "rsx_fmatch", "rsx_fset", "rsx_fmul", "rsx_fres"
+   "rsx_fp", "rsx_fmatch", "rsx_fset", "rsx_fmul", "rsx_fres", "rsx_fpcf"
 };
 
 static const char *const s_config_type_names[4] = {
@@ -1173,6 +1173,7 @@ static int rd_data(reader_t *r, patch_info_t *info, int node, uint32_t modifier,
          case PATCH_LE32:
          case PATCH_BE32:
          case PATCH_BD32:
+         case PATCH_RSX_FPCF:
             bits = 32;
             break;
          case PATCH_ALLOC:
@@ -1753,7 +1754,7 @@ static size_t apply_one(patch_db_t *db, patch_u32s_t *applied, size_t pi, size_t
 
       /* The renderer's: no memory, and once only (a container is applied
        * segment by segment, and the core keeps the first of the same) */
-      if (p->type >= PATCH_RSX_FP && p->type <= PATCH_RSX_FRES)
+      if (p->type >= PATCH_RSX_FP && p->type <= PATCH_RSX_FPCF)
       {
          /* A float type's value goes as the double's bits */
          uint64_t value = u;

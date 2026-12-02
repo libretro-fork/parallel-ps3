@@ -491,7 +491,7 @@ static int renderer_only(const patch_option_t *o)
          for (d = info->first_data; d < info->first_data + info->num_data; d++)
          {
             const int type = s.db->data[d].type;
-            if (type < PATCH_RSX_FP || type > PATCH_RSX_FRES)
+            if (type < PATCH_RSX_FP || type > PATCH_RSX_FPCF)
                return 0;
             any = 1;
          }
@@ -912,7 +912,7 @@ static double rsx_value(const patch_data_t *p, const patch_config_choice_t *choi
 {
    size_t k;
    if (p->config == NONE)
-      return p->type == PATCH_RSX_FP ? 0.0 : p->value.d;
+      return p->type == PATCH_RSX_FP || p->type == PATCH_RSX_FPCF ? 0.0 : p->value.d;
    for (k = 0; k < choice->num_picks; k++)
    {
       const patch_str_t name = s.db->configs[p->config].name;
@@ -953,7 +953,7 @@ void patch_options_renderer(patch_options_get_t get, void *user)
                   const patch_data_t *e = &s.db->data[d];
                   const unsigned off = (unsigned)(e->offset & 0xffffu);
                   const unsigned mask = (unsigned)((e->offset >> 16) & 0xfu);
-                  if (e->type < PATCH_RSX_FP || e->type > PATCH_RSX_FRES)
+                  if (e->type < PATCH_RSX_FP || e->type > PATCH_RSX_FPCF)
                      continue;
                   if (first)
                   {
@@ -975,6 +975,10 @@ void patch_options_renderer(patch_options_get_t get, void *user)
                         break;
                      case PATCH_RSX_FMUL:
                         rsx_fp_patch_add(RSX_FP_MUL, off, mask, (float)rsx_value(e, choice));
+                        break;
+                     case PATCH_RSX_FPCF:
+                        rsx_fp_patch_shadow_filter(e->config != NONE
+                              ? (unsigned)rsx_value(e, choice) : (unsigned)e->value.u);
                         break;
                      default:
                         rsx_fp_patch_add(RSX_FP_RES, off, mask, (float)rsx_value(e, choice));

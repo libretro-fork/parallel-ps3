@@ -114,6 +114,27 @@ int main(void)
    rsx_fp_patch_refresh(u1, 64, &acts);
    TEST_CHECK(acts.count == 3);
 
+   /* The shadow filter: the set's, once committed; clamped to 2 or 3 */
+   rsx_fp_patch_begin();
+   rsx_fp_patch_shadow_filter(3);
+   TEST_CHECK(rsx_fp_patch_shadow_filter_now() == 0);
+   rsx_fp_patch_commit();
+   TEST_CHECK(rsx_fp_patch_shadow_filter_now() == 3);
+   rsx_fp_patch_begin();
+   rsx_fp_patch_shadow_filter(9);
+   rsx_fp_patch_commit();
+   TEST_CHECK(rsx_fp_patch_shadow_filter_now() == 3);
+   rsx_fp_patch_begin();
+   rsx_fp_patch_shadow_filter(1);
+   rsx_fp_patch_commit();
+   TEST_CHECK(rsx_fp_patch_shadow_filter_now() == 0);
+   rsx_fp_patch_begin();
+   rsx_fp_patch_shadow_filter(2);
+   rsx_fp_patch_commit();
+   rsx_fp_patch_begin();
+   rsx_fp_patch_commit();
+   TEST_CHECK(rsx_fp_patch_shadow_filter_now() == 0);
+
    /* Round the ring many times: each set its own */
    for (i = 0; i < 100; i++)
    {

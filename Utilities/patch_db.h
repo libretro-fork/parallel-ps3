@@ -68,12 +68,15 @@ enum patch_db_type
     * it, rsx_fmatch the value constants are matched by (for an offset of
     * 0xFFFF); rsx_fset, rsx_fmul and rsx_fres set, multiply, or multiply by
     * the value over the resolution scale, the components (bits 16-19 of the
-    * offset) of the constant at the byte offset (bits 0-15) */
+    * offset) of the constant at the byte offset (bits 0-15); rsx_fpcf
+    * filters every shadow map sample of every program over N by N samples
+    * a texel apart (the value; 0 or 1 for none) */
    PATCH_RSX_FP,
    PATCH_RSX_FMATCH,
    PATCH_RSX_FSET,
    PATCH_RSX_FMUL,
    PATCH_RSX_FRES,
+   PATCH_RSX_FPCF,
    PATCH_TYPE_COUNT
 };
 

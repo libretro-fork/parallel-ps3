@@ -1217,7 +1217,15 @@ bool FragmentProgramDecompiler::handle_tex_srb(u32 opcode)
 			break;
 		}
 
-		SetDst(getFunction(func_id) + swz_mask);
+		if (func_id == FUNCTION::TEXTURE_SAMPLE2D_SHADOW_PROJ && m_prog.shadow_filter_key() >= 2)
+		{
+			// The game patches' shadow filter (libretro/rsx_fp_patch.h)
+			SetDst((m_prog.shadow_filter_key() == 3 ? "TEX2D_SHADOWPROJ_PCF3($_i, $0)" : "TEX2D_SHADOWPROJ_PCF2($_i, $0)") + swz_mask);
+		}
+		else
+		{
+			SetDst(getFunction(func_id) + swz_mask);
+		}
 
 		if (dst.exp_tex)
 		{

@@ -631,7 +631,8 @@ static void test_versions(void)
    TEST_CHECK(patch_db_type_from_name("0x18", 4) == PATCH_HIDE_FILE);
    TEST_CHECK(patch_db_type_from_name("25", 2) == PATCH_RSX_FP);
    TEST_CHECK(patch_db_type_from_name("rsx_fres", 8) == PATCH_RSX_FRES);
-   TEST_CHECK(patch_db_type_from_name("30", 2) == PATCH_INVALID);
+   TEST_CHECK(patch_db_type_from_name("rsx_fpcf", 8) == PATCH_RSX_FPCF);
+   TEST_CHECK(patch_db_type_from_name("31", 2) == PATCH_INVALID);
    TEST_CHECK(patch_db_type_from_name("0x", 2) == PATCH_INVALID);
    TEST_CHECK(patch_db_type_from_name("", 0) == PATCH_INVALID);
    TEST_CHECK(patch_db_type_from_name("be3", 3) == PATCH_INVALID);
@@ -693,6 +694,7 @@ static void test_rsx(void)
       "      - [ rsx_fmul, 0x00010030, \"Strength\" ]\n"
       "      - [ rsx_fmatch, 0x0, 0.00048828125 ]\n"
       "      - [ rsx_fres, 0x000fffff, 1.0 ]\n"
+      "      - [ rsx_fpcf, 0x0, 3 ]\n"
       "      - [ be32, 0x10, 0x11111111 ]\n";
    static const char config[] =
       "PPU-rsx:\n"
@@ -717,8 +719,9 @@ static void test_rsx(void)
    /* A segment far from the entries' offsets: they come all the same, the
     * memory entry does not */
    patch_db_apply(&db, &applied, "PPU-rsx", 7, "BLUS00001", "01.00", &s_rsx_ops, 0x100, 0x10000);
-   TEST_CHECK(s_num_rsx == 5);
-   TEST_CHECK(applied.n == 5);
+   TEST_CHECK(s_num_rsx == 6);
+   TEST_CHECK(applied.n == 6);
+   TEST_CHECK(s_rsx[5].type == PATCH_RSX_FPCF && s_rsx[5].u == 3);
    TEST_CHECK(s_rsx[0].type == PATCH_RSX_FP && s_rsx[0].u == ((uint64_t)0x8934c3dfu << 32 | 0xd6812df6u));
    TEST_CHECK(s_rsx[1].type == PATCH_RSX_FSET && s_rsx[1].offset == 0x10150 && s_rsx[1].d == 0.0);
    TEST_CHECK(s_rsx[2].type == PATCH_RSX_FMUL && s_rsx[2].offset == 0x10030 && s_rsx[2].d == 0.0);
@@ -746,6 +749,7 @@ static void test_core_file(void)
       fprintf(stderr, "last message: %s\n", s_last);
    TEST_CHECK(find_patch(&db, "PPU-d764d35ca136442f72228ab715a629f26994e641", "Disable FXAA") != NULL);
    TEST_CHECK(find_patch(&db, "PPU-83681f6110d33442329073b72b8dc88a2f677172", "Bloom Strength") != NULL);
+   TEST_CHECK(find_patch(&db, "PPU-83681f6110d33442329073b72b8dc88a2f677172", "Softer Shadow Edges") != NULL);
    patch_db_free(&db);
 }
 
