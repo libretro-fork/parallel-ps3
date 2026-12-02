@@ -79,6 +79,16 @@ namespace vk
 
 		// State cache
 		mutable std::array<VkDescriptorSet, 2> m_bound_descriptor_sets {{ VK_NULL_HANDLE }};
+
+		// The sets bound already (at most two: compared in place, not by a
+		// call to memcmp per draw)
+		bool same_sets(const std::span<VkDescriptorSet>& sets) const
+		{
+			const usz n = sets.size();
+			return n <= 2 &&
+				(n < 1 || sets[0] == m_bound_descriptor_sets[0]) &&
+				(n < 2 || sets[1] == m_bound_descriptor_sets[1]);
+		}
 		mutable std::array<VkPipeline, 2> m_bound_pipelines{{ VK_NULL_HANDLE }};
 
 		void clear_state_cache();

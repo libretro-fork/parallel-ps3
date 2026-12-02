@@ -193,6 +193,14 @@ static void w_put(writer_t *w, const void *p, size_t bytes)
    w->used += PK_ALIGN(bytes);
 }
 
+/* Room for @bytes of fixed arguments, to write in place */
+static void *w_args(writer_t *w, size_t bytes)
+{
+   void *at = w->base + w->used;
+   w->used += PK_ALIGN(bytes);
+   return at;
+}
+
 static void w_end(writer_t *w, int draw)
 {
    s_wpos += ((pk_header_t*)w->base)->size;
@@ -329,37 +337,50 @@ static void get_dependency(reader_t *r, VkDependencyInfo *d)
 /* the recorder's stand-ins                                           */
 /* ------------------------------------------------------------------ */
 
-#define SIMPLE(op, args, draw) \
-   { writer_t w; size_t total = size_of(sizeof(args), NULL, 0); \
-     w_begin(&w, op, cb, total); w_put(&w, &args, sizeof(args)); w_end(&w, draw); }
+/* A packet of fixed arguments: where they go, written there field by field
+ * (made on the stack and copied, the copy read them back wider than they
+ * were written, a stall on every store before it) */
+static void *simple_begin(writer_t *w, unsigned op, VkCommandBuffer cb, size_t bytes)
+{
+   void *at;
+   w_begin(w, op, cb, size_of(bytes, NULL, 0));
+   at = w_args(w, bytes);
+   return at;
+}
 
 static VKAPI_ATTR VkResult VKAPI_CALL d_begin_cb(VkCommandBuffer cb, const VkCommandBufferBeginInfo *info)
 {
-   a_begin_cb_t a;
+   a_begin_cb_t *a;
+   writer_t w;
    if (!deferred(cb))
       return real_vkBeginCommandBuffer(cb, info);
-   a.flags = info->flags;
-   SIMPLE(OP_BEGIN_CB, a, 0);
+   a = (a_begin_cb_t*)simple_begin(&w, OP_BEGIN_CB, cb, sizeof(*a));
+   a->flags = info->flags;
+   w_end(&w, 0);
    return VK_SUCCESS;
 }
 
 static VKAPI_ATTR VkResult VKAPI_CALL d_end_cb(VkCommandBuffer cb)
 {
-   a_draw_t a;
+   a_draw_t *a;
+   writer_t w;
    if (!deferred(cb))
       return real_vkEndCommandBuffer(cb);
-   memset(&a, 0, sizeof(a));
-   SIMPLE(OP_END_CB, a, 1);
+   a = (a_draw_t*)simple_begin(&w, OP_END_CB, cb, sizeof(*a));
+   memset(a, 0, sizeof(*a));
+   w_end(&w, 1);
    return VK_SUCCESS;
 }
 
 static VKAPI_ATTR VkResult VKAPI_CALL d_reset_cb(VkCommandBuffer cb, VkCommandBufferResetFlags flags)
 {
-   a_reset_cb_t a;
+   a_reset_cb_t *a;
+   writer_t w;
    if (!deferred(cb))
       return real_vkResetCommandBuffer(cb, flags);
-   a.flags = flags;
-   SIMPLE(OP_RESET_CB, a, 0);
+   a = (a_reset_cb_t*)simple_begin(&w, OP_RESET_CB, cb, sizeof(*a));
+   a->flags = flags;
+   w_end(&w, 0);
    return VK_SUCCESS;
 }
 
@@ -401,18 +422,22 @@ static VKAPI_ATTR VkResult VKAPI_CALL d_queue_submit(VkQueue queue, uint32_t cou
 
 static VKAPI_ATTR void VKAPI_CALL d_begin_query(VkCommandBuffer cb, VkQueryPool pool, uint32_t query, VkQueryControlFlags flags)
 {
-   a_query_t a;
+   a_query_t *a;
+   writer_t w;
    if (!deferred(cb)) { real_vkCmdBeginQuery(cb, pool, query, flags); return; }
-   a.pool = pool; a.query = query; a.flags = flags;
-   SIMPLE(OP_BEGIN_QUERY, a, 0);
+   a = (a_query_t*)simple_begin(&w, OP_BEGIN_QUERY, cb, sizeof(*a));
+   a->pool = pool; a->query = query; a->flags = flags;
+   w_end(&w, 0);
 }
 
 static VKAPI_ATTR void VKAPI_CALL d_end_query(VkCommandBuffer cb, VkQueryPool pool, uint32_t query)
 {
-   a_query_t a;
+   a_query_t *a;
+   writer_t w;
    if (!deferred(cb)) { real_vkCmdEndQuery(cb, pool, query); return; }
-   a.pool = pool; a.query = query; a.flags = 0;
-   SIMPLE(OP_END_QUERY, a, 0);
+   a = (a_query_t*)simple_begin(&w, OP_END_QUERY, cb, sizeof(*a));
+   a->pool = pool; a->query = query; a->flags = 0;
+   w_end(&w, 0);
 }
 
 static VKAPI_ATTR void VKAPI_CALL d_begin_render_pass(VkCommandBuffer cb, const VkRenderPassBeginInfo *info, VkSubpassContents contents)
@@ -433,10 +458,12 @@ static VKAPI_ATTR void VKAPI_CALL d_begin_render_pass(VkCommandBuffer cb, const 
 
 static VKAPI_ATTR void VKAPI_CALL d_end_render_pass(VkCommandBuffer cb)
 {
-   a_draw_t a;
+   a_draw_t *a;
+   writer_t w;
    if (!deferred(cb)) { real_vkCmdEndRenderPass(cb); return; }
-   memset(&a, 0, sizeof(a));
-   SIMPLE(OP_END_RENDER_PASS, a, 0);
+   a = (a_draw_t*)simple_begin(&w, OP_END_RENDER_PASS, cb, sizeof(*a));
+   memset(a, 0, sizeof(*a));
+   w_end(&w, 0);
 }
 
 static void xfb(unsigned op, VkCommandBuffer cb, uint32_t first, uint32_t count, const VkBuffer *buffers,
@@ -480,14 +507,14 @@ static VKAPI_ATTR void VKAPI_CALL d_bind_sets(VkCommandBuffer cb, VkPipelineBind
       uint32_t first, uint32_t count, const VkDescriptorSet *sets, uint32_t dyn_count, const uint32_t *dyn)
 {
    writer_t w;
-   a_bind_sets_t a;
+   a_bind_sets_t *a;
    size_t arrays[2];
    if (!deferred(cb)) { real_vkCmdBindDescriptorSets(cb, point, layout, first, count, sets, dyn_count, dyn); return; }
-   a.point = point; a.layout = layout; a.first = first; a.count = count; a.dyn_count = dyn_count;
    arrays[0] = count * sizeof(VkDescriptorSet);
    arrays[1] = dyn_count * sizeof(uint32_t);
-   w_begin(&w, OP_BIND_DESCRIPTOR_SETS, cb, size_of(sizeof(a), arrays, 2));
-   w_put(&w, &a, sizeof(a));
+   w_begin(&w, OP_BIND_DESCRIPTOR_SETS, cb, size_of(sizeof(*a), arrays, 2));
+   a = (a_bind_sets_t*)w_args(&w, sizeof(*a));
+   a->point = point; a->layout = layout; a->first = first; a->count = count; a->dyn_count = dyn_count;
    w_put(&w, sets, arrays[0]);
    w_put(&w, dyn, arrays[1]);
    w_end(&w, 0);
@@ -495,31 +522,35 @@ static VKAPI_ATTR void VKAPI_CALL d_bind_sets(VkCommandBuffer cb, VkPipelineBind
 
 static VKAPI_ATTR void VKAPI_CALL d_bind_index(VkCommandBuffer cb, VkBuffer buffer, VkDeviceSize offset, VkIndexType type)
 {
-   a_index_t a;
+   a_index_t *a;
+   writer_t w;
    if (!deferred(cb)) { real_vkCmdBindIndexBuffer(cb, buffer, offset, type); return; }
-   a.buffer = buffer; a.offset = offset; a.type = type;
-   SIMPLE(OP_BIND_INDEX_BUFFER, a, 0);
+   a = (a_index_t*)simple_begin(&w, OP_BIND_INDEX_BUFFER, cb, sizeof(*a));
+   a->buffer = buffer; a->offset = offset; a->type = type;
+   w_end(&w, 0);
 }
 
 static VKAPI_ATTR void VKAPI_CALL d_bind_pipeline(VkCommandBuffer cb, VkPipelineBindPoint point, VkPipeline pipeline)
 {
-   a_pipeline_t a;
+   a_pipeline_t *a;
+   writer_t w;
    if (!deferred(cb)) { real_vkCmdBindPipeline(cb, point, pipeline); return; }
-   a.point = point; a.pipeline = pipeline;
-   SIMPLE(OP_BIND_PIPELINE, a, 0);
+   a = (a_pipeline_t*)simple_begin(&w, OP_BIND_PIPELINE, cb, sizeof(*a));
+   a->point = point; a->pipeline = pipeline;
+   w_end(&w, 0);
 }
 
 static VKAPI_ATTR void VKAPI_CALL d_bind_vertex(VkCommandBuffer cb, uint32_t first, uint32_t count, const VkBuffer *buffers, const VkDeviceSize *offsets)
 {
    writer_t w;
-   a_first_count_t a;
+   a_first_count_t *a;
    size_t arrays[2];
    if (!deferred(cb)) { real_vkCmdBindVertexBuffers(cb, first, count, buffers, offsets); return; }
-   a.first = first; a.count = count;
    arrays[0] = count * sizeof(VkBuffer);
    arrays[1] = count * sizeof(VkDeviceSize);
-   w_begin(&w, OP_BIND_VERTEX_BUFFERS, cb, size_of(sizeof(a), arrays, 2));
-   w_put(&w, &a, sizeof(a));
+   w_begin(&w, OP_BIND_VERTEX_BUFFERS, cb, size_of(sizeof(*a), arrays, 2));
+   a = (a_first_count_t*)w_args(&w, sizeof(*a));
+   a->first = first; a->count = count;
    w_put(&w, buffers, arrays[0]);
    w_put(&w, offsets, arrays[1]);
    w_end(&w, 0);
@@ -649,44 +680,54 @@ static VKAPI_ATTR void VKAPI_CALL d_image_to_buffer(VkCommandBuffer cb, VkImage 
 static VKAPI_ATTR void VKAPI_CALL d_query_results(VkCommandBuffer cb, VkQueryPool pool, uint32_t first, uint32_t count,
       VkBuffer dst, VkDeviceSize offset, VkDeviceSize stride, VkQueryResultFlags flags)
 {
-   a_query_results_t a;
+   a_query_results_t *a;
+   writer_t w;
    if (!deferred(cb)) { real_vkCmdCopyQueryPoolResults(cb, pool, first, count, dst, offset, stride, flags); return; }
-   a.pool = pool; a.first = first; a.count = count; a.dst = dst; a.offset = offset; a.stride = stride; a.flags = flags;
-   SIMPLE(OP_COPY_QUERY_POOL_RESULTS, a, 0);
+   a = (a_query_results_t*)simple_begin(&w, OP_COPY_QUERY_POOL_RESULTS, cb, sizeof(*a));
+   a->pool = pool; a->first = first; a->count = count; a->dst = dst; a->offset = offset; a->stride = stride; a->flags = flags;
+   w_end(&w, 0);
 }
 
 static VKAPI_ATTR void VKAPI_CALL d_dispatch(VkCommandBuffer cb, uint32_t x, uint32_t y, uint32_t z)
 {
-   a_dispatch_t a;
+   a_dispatch_t *a;
+   writer_t w;
    if (!deferred(cb)) { real_vkCmdDispatch(cb, x, y, z); return; }
-   a.x = x; a.y = y; a.z = z;
-   SIMPLE(OP_DISPATCH, a, 1);
+   a = (a_dispatch_t*)simple_begin(&w, OP_DISPATCH, cb, sizeof(*a));
+   a->x = x; a->y = y; a->z = z;
+   w_end(&w, 1);
 }
 
 static VKAPI_ATTR void VKAPI_CALL d_draw(VkCommandBuffer cb, uint32_t vertex_count, uint32_t instance_count, uint32_t first_vertex, uint32_t first_instance)
 {
-   a_draw_t a;
+   a_draw_t *a;
+   writer_t w;
    if (!deferred(cb)) { real_vkCmdDraw(cb, vertex_count, instance_count, first_vertex, first_instance); return; }
-   a.vertex_count = vertex_count; a.instance_count = instance_count; a.first_vertex = first_vertex; a.first_instance = first_instance;
-   SIMPLE(OP_DRAW, a, 1);
+   a = (a_draw_t*)simple_begin(&w, OP_DRAW, cb, sizeof(*a));
+   a->vertex_count = vertex_count; a->instance_count = instance_count; a->first_vertex = first_vertex; a->first_instance = first_instance;
+   w_end(&w, 1);
 }
 
 static VKAPI_ATTR void VKAPI_CALL d_draw_indexed(VkCommandBuffer cb, uint32_t index_count, uint32_t instance_count, uint32_t first_index,
       int32_t vertex_offset, uint32_t first_instance)
 {
-   a_draw_indexed_t a;
+   a_draw_indexed_t *a;
+   writer_t w;
    if (!deferred(cb)) { real_vkCmdDrawIndexed(cb, index_count, instance_count, first_index, vertex_offset, first_instance); return; }
-   a.index_count = index_count; a.instance_count = instance_count; a.first_index = first_index;
-   a.vertex_offset = vertex_offset; a.first_instance = first_instance;
-   SIMPLE(OP_DRAW_INDEXED, a, 1);
+   a = (a_draw_indexed_t*)simple_begin(&w, OP_DRAW_INDEXED, cb, sizeof(*a));
+   a->index_count = index_count; a->instance_count = instance_count; a->first_index = first_index;
+   a->vertex_offset = vertex_offset; a->first_instance = first_instance;
+   w_end(&w, 1);
 }
 
 static VKAPI_ATTR void VKAPI_CALL d_fill(VkCommandBuffer cb, VkBuffer buffer, VkDeviceSize offset, VkDeviceSize size, uint32_t data)
 {
-   a_fill_t a;
+   a_fill_t *a;
+   writer_t w;
    if (!deferred(cb)) { real_vkCmdFillBuffer(cb, buffer, offset, size, data); return; }
-   a.buffer = buffer; a.offset = offset; a.size = size; a.data = data;
-   SIMPLE(OP_FILL_BUFFER, a, 0);
+   a = (a_fill_t*)simple_begin(&w, OP_FILL_BUFFER, cb, sizeof(*a));
+   a->buffer = buffer; a->offset = offset; a->size = size; a->data = data;
+   w_end(&w, 0);
 }
 
 static void put_barriers(writer_t *w, uint32_t mem, const VkMemoryBarrier *m, uint32_t buf,
@@ -717,64 +758,79 @@ static VKAPI_ATTR void VKAPI_CALL d_push_constants(VkCommandBuffer cb, VkPipelin
       uint32_t offset, uint32_t size, const void *values)
 {
    writer_t w;
-   a_push_t a;
-   size_t arrays[1];
+   a_push_t *a;
+   size_t total;
    if (!deferred(cb)) { real_vkCmdPushConstants(cb, layout, stages, offset, size, values); return; }
-   a.layout = layout; a.stages = stages; a.offset = offset; a.size = size;
-   arrays[0] = size;
-   w_begin(&w, OP_PUSH_CONSTANTS, cb, size_of(sizeof(a), arrays, 1));
-   w_put(&w, &a, sizeof(a));
+   total = PK_ALIGN(sizeof(pk_header_t)) + PK_ALIGN(sizeof(a_push_t)) + PK_ALIGN(size);
+   w_begin(&w, OP_PUSH_CONSTANTS, cb, total);
+   a = (a_push_t*)w_args(&w, sizeof(*a));
+   a->layout = layout;
+   a->stages = stages;
+   a->offset = offset;
+   a->size = size;
    w_put(&w, values, size);
    w_end(&w, 0);
 }
 
 static VKAPI_ATTR void VKAPI_CALL d_reset_query_pool(VkCommandBuffer cb, VkQueryPool pool, uint32_t first, uint32_t count)
 {
-   a_query_results_t a;
+   a_query_results_t *a;
+   writer_t w;
    if (!deferred(cb)) { real_vkCmdResetQueryPool(cb, pool, first, count); return; }
-   memset(&a, 0, sizeof(a));
-   a.pool = pool; a.first = first; a.count = count;
-   SIMPLE(OP_RESET_QUERY_POOL, a, 0);
+   a = (a_query_results_t*)simple_begin(&w, OP_RESET_QUERY_POOL, cb, sizeof(*a));
+   memset(a, 0, sizeof(*a));
+   a->pool = pool; a->first = first; a->count = count;
+   w_end(&w, 0);
 }
 
 static VKAPI_ATTR void VKAPI_CALL d_blend_constants(VkCommandBuffer cb, const float values[4])
 {
-   a_blend_t a;
+   a_blend_t *a;
+   writer_t w;
    if (!deferred(cb)) { real_vkCmdSetBlendConstants(cb, values); return; }
-   memcpy(a.values, values, sizeof(a.values));
-   SIMPLE(OP_SET_BLEND_CONSTANTS, a, 0);
+   a = (a_blend_t*)simple_begin(&w, OP_SET_BLEND_CONSTANTS, cb, sizeof(*a));
+   memcpy(a->values, values, sizeof(a->values));
+   w_end(&w, 0);
 }
 
 static VKAPI_ATTR void VKAPI_CALL d_depth_bias(VkCommandBuffer cb, float constant, float clamp, float slope)
 {
-   a_floats_t a;
+   a_floats_t *a;
+   writer_t w;
    if (!deferred(cb)) { real_vkCmdSetDepthBias(cb, constant, clamp, slope); return; }
-   a.a = constant; a.b = clamp; a.c = slope;
-   SIMPLE(OP_SET_DEPTH_BIAS, a, 0);
+   a = (a_floats_t*)simple_begin(&w, OP_SET_DEPTH_BIAS, cb, sizeof(*a));
+   a->a = constant; a->b = clamp; a->c = slope;
+   w_end(&w, 0);
 }
 
 static VKAPI_ATTR void VKAPI_CALL d_depth_bounds(VkCommandBuffer cb, float lo, float hi)
 {
-   a_floats_t a;
+   a_floats_t *a;
+   writer_t w;
    if (!deferred(cb)) { real_vkCmdSetDepthBounds(cb, lo, hi); return; }
-   a.a = lo; a.b = hi; a.c = 0.0f;
-   SIMPLE(OP_SET_DEPTH_BOUNDS, a, 0);
+   a = (a_floats_t*)simple_begin(&w, OP_SET_DEPTH_BOUNDS, cb, sizeof(*a));
+   a->a = lo; a->b = hi; a->c = 0.0f;
+   w_end(&w, 0);
 }
 
 static VKAPI_ATTR void VKAPI_CALL d_set_event(VkCommandBuffer cb, VkEvent event, VkPipelineStageFlags stages)
 {
-   a_set_event_t a;
+   a_set_event_t *a;
+   writer_t w;
    if (!deferred(cb)) { real_vkCmdSetEvent(cb, event, stages); return; }
-   a.event = event; a.stages = stages;
-   SIMPLE(OP_SET_EVENT, a, 0);
+   a = (a_set_event_t*)simple_begin(&w, OP_SET_EVENT, cb, sizeof(*a));
+   a->event = event; a->stages = stages;
+   w_end(&w, 0);
 }
 
 static VKAPI_ATTR void VKAPI_CALL d_line_width(VkCommandBuffer cb, float width)
 {
-   a_floats_t a;
+   a_floats_t *a;
+   writer_t w;
    if (!deferred(cb)) { real_vkCmdSetLineWidth(cb, width); return; }
-   a.a = width; a.b = a.c = 0.0f;
-   SIMPLE(OP_SET_LINE_WIDTH, a, 0);
+   a = (a_floats_t*)simple_begin(&w, OP_SET_LINE_WIDTH, cb, sizeof(*a));
+   a->a = width; a->b = a->c = 0.0f;
+   w_end(&w, 0);
 }
 
 static VKAPI_ATTR void VKAPI_CALL d_scissor(VkCommandBuffer cb, uint32_t first, uint32_t count, const VkRect2D *rects)
@@ -807,26 +863,32 @@ static VKAPI_ATTR void VKAPI_CALL d_viewport(VkCommandBuffer cb, uint32_t first,
 
 static VKAPI_ATTR void VKAPI_CALL d_stencil_compare(VkCommandBuffer cb, VkStencilFaceFlags faces, uint32_t value)
 {
-   a_stencil_t a;
+   a_stencil_t *a;
+   writer_t w;
    if (!deferred(cb)) { real_vkCmdSetStencilCompareMask(cb, faces, value); return; }
-   a.faces = faces; a.value = value;
-   SIMPLE(OP_SET_STENCIL_COMPARE_MASK, a, 0);
+   a = (a_stencil_t*)simple_begin(&w, OP_SET_STENCIL_COMPARE_MASK, cb, sizeof(*a));
+   a->faces = faces; a->value = value;
+   w_end(&w, 0);
 }
 
 static VKAPI_ATTR void VKAPI_CALL d_stencil_reference(VkCommandBuffer cb, VkStencilFaceFlags faces, uint32_t value)
 {
-   a_stencil_t a;
+   a_stencil_t *a;
+   writer_t w;
    if (!deferred(cb)) { real_vkCmdSetStencilReference(cb, faces, value); return; }
-   a.faces = faces; a.value = value;
-   SIMPLE(OP_SET_STENCIL_REFERENCE, a, 0);
+   a = (a_stencil_t*)simple_begin(&w, OP_SET_STENCIL_REFERENCE, cb, sizeof(*a));
+   a->faces = faces; a->value = value;
+   w_end(&w, 0);
 }
 
 static VKAPI_ATTR void VKAPI_CALL d_stencil_write(VkCommandBuffer cb, VkStencilFaceFlags faces, uint32_t value)
 {
-   a_stencil_t a;
+   a_stencil_t *a;
+   writer_t w;
    if (!deferred(cb)) { real_vkCmdSetStencilWriteMask(cb, faces, value); return; }
-   a.faces = faces; a.value = value;
-   SIMPLE(OP_SET_STENCIL_WRITE_MASK, a, 0);
+   a = (a_stencil_t*)simple_begin(&w, OP_SET_STENCIL_WRITE_MASK, cb, sizeof(*a));
+   a->faces = faces; a->value = value;
+   w_end(&w, 0);
 }
 
 static VKAPI_ATTR void VKAPI_CALL d_update_buffer(VkCommandBuffer cb, VkBuffer buffer, VkDeviceSize offset, VkDeviceSize size, const void *data)
@@ -863,19 +925,23 @@ static VKAPI_ATTR void VKAPI_CALL d_wait_events(VkCommandBuffer cb, uint32_t eve
 
 static VKAPI_ATTR void VKAPI_CALL d_begin_conditional(VkCommandBuffer cb, const VkConditionalRenderingBeginInfoEXT *info)
 {
-   a_conditional_t a;
+   a_conditional_t *a;
+   writer_t w;
    if (!deferred(cb)) { real_begin_conditional(cb, info); return; }
-   a.info = *info;
-   a.info.pNext = NULL;
-   SIMPLE(OP_BEGIN_CONDITIONAL, a, 0);
+   a = (a_conditional_t*)simple_begin(&w, OP_BEGIN_CONDITIONAL, cb, sizeof(*a));
+   a->info = *info;
+   a->info.pNext = NULL;
+   w_end(&w, 0);
 }
 
 static VKAPI_ATTR void VKAPI_CALL d_end_conditional(VkCommandBuffer cb)
 {
-   a_draw_t a;
+   a_draw_t *a;
+   writer_t w;
    if (!deferred(cb)) { real_end_conditional(cb); return; }
-   memset(&a, 0, sizeof(a));
-   SIMPLE(OP_END_CONDITIONAL, a, 0);
+   a = (a_draw_t*)simple_begin(&w, OP_END_CONDITIONAL, cb, sizeof(*a));
+   memset(a, 0, sizeof(*a));
+   w_end(&w, 0);
 }
 
 static VKAPI_ATTR void VKAPI_CALL d_debug_label(VkCommandBuffer cb, const VkDebugUtilsLabelEXT *label)

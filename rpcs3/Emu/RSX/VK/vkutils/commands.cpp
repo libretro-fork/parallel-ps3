@@ -180,8 +180,7 @@ namespace vk
 		const u32 num_sets = ::size32(sets);
 		ensure(num_sets <= 2);
 
-		if (dynamic_offsets.empty() &&
-			!memcmp(sets.data(), m_bound_descriptor_sets.data(), sets.size_bytes()))
+		if (dynamic_offsets.empty() && same_sets(sets))
 		{
 			return;
 		}
@@ -198,7 +197,7 @@ namespace vk
 		const u32 num_sets = ::size32(sets);
 		ensure(is_open && num_sets <= 2);
 
-		if (!memcmp(sets.data(), m_bound_descriptor_sets.data(), sets.size_bytes()))
+		if (same_sets(sets))
 		{
 			return;
 		}
