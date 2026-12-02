@@ -241,6 +241,16 @@ namespace rsx
 			retro_atomic_64_t waited_nop{0};
 			retro_atomic_64_t waited_semaphore{0};
 			retro_atomic_64_t waited_limit{0};
+			// Where the busy time went, in microseconds, never reset, with the performance overlay at "High"
+			// (the renderer's own timing, as the debug overlay has it): setting up a draw (state, programs,
+			// render targets), uploading vertices, uploading textures, recording and submitting draws,
+			// presenting; and the draw calls
+			retro_atomic_64_t time_setup{0};
+			retro_atomic_64_t time_vertex{0};
+			retro_atomic_64_t time_textures{0};
+			retro_atomic_64_t time_draw{0};
+			retro_atomic_64_t time_flip{0};
+			retro_atomic_64_t draw_calls{0};
 			u64 last_update_timestamp = 0; // Timestamp of last load update
 			u64 FIFO_idle_timestamp = 0;   // Timestamp of when FIFO queue becomes idle
 			FIFO::state state = FIFO::state::running;

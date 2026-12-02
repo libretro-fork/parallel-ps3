@@ -3445,9 +3445,21 @@ namespace rsx
 			}
 		}
 
+		// The frame's times, for the performance overlay
+		if (m_profiler.mode & rsx::profiling_timer::timing)
+		{
+			retro_atomic_fetch_add_64(&performance_counters.time_setup, m_frame_stats.setup_time);
+			retro_atomic_fetch_add_64(&performance_counters.time_vertex, m_frame_stats.vertex_upload_time);
+			retro_atomic_fetch_add_64(&performance_counters.time_textures, m_frame_stats.textures_upload_time);
+			retro_atomic_fetch_add_64(&performance_counters.time_draw, m_frame_stats.draw_exec_time);
+			retro_atomic_fetch_add_64(&performance_counters.time_flip, m_frame_stats.flip_time);
+			retro_atomic_fetch_add_64(&performance_counters.draw_calls, m_frame_stats.draw_calls);
+		}
+
 		// Reset current stats
 		m_frame_stats = {};
-		m_profiler.mode = (g_cfg.video.debug_overlay ? +rsx::profiling_timer::timing : 0)
+		const bool perf_high = g_cfg.video.perf_overlay.enabled && g_cfg.video.perf_overlay.level >= detail_level::high;
+		m_profiler.mode = (g_cfg.video.debug_overlay || perf_high ? +rsx::profiling_timer::timing : 0)
 			| (g_cfg.video.perf_overlay.enabled && g_cfg.video.perf_overlay.level >= detail_level::medium ? +rsx::profiling_timer::looking : 0);
 	}
 
