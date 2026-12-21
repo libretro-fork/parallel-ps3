@@ -84,6 +84,39 @@ static VkQueue                          s_queue;
 static VkCommandPool                    s_pool;
 static VkPhysicalDeviceMemoryProperties s_memory;
 
+/* The last fragment run, for shader_run_fragment_case */
+static struct shader_run_case s_case;
+
+const struct shader_run_case *shader_run_fragment_case(void)
+{
+   return s_case.valid ? &s_case : NULL;
+}
+
+static void case_reset(void)
+{
+   unsigned i;
+   for (i = 0; i < SHADER_RUN_CASE_SEEDS; i++)
+   {
+      free(s_case.blocks[i]);
+      free(s_case.drawn[i]);
+   }
+   memset(&s_case, 0, sizeof(s_case));
+}
+
+static struct shader_run_case_resource *case_resource(uint8_t kind, uint32_t set, uint32_t binding, uint32_t count)
+{
+   struct shader_run_case_resource *c;
+   if (s_case.nresources == SHADER_RUN_CASE_RESOURCES)
+      return NULL;
+   c = &s_case.resources[s_case.nresources++];
+   memset(c, 0, sizeof(*c));
+   c->kind    = kind;
+   c->set     = set;
+   c->binding = binding;
+   c->count   = count;
+   return c;
+}
+
 static void must(int ok, const char *what)
 {
    if (!ok)
@@ -796,6 +829,13 @@ static int run_bind(struct run *x, const struct reflection *r, VkShaderStageFlag
       {
          int storage = sc == SC_STORAGEBUFFER || deco(r, type, DEC_BUFFERBLOCK, NULL);
          p->type   = storage ? VK_DESCRIPTOR_TYPE_STORAGE_BUFFER : VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER;
+         if (stage == VK_SHADER_STAGE_FRAGMENT_BIT)
+         {
+            struct shader_run_case_resource *c = case_resource(
+                  storage ? SHADER_RUN_CASE_STORAGE_BLOCK : SHADER_RUN_CASE_UNIFORM_BLOCK, set, binding, count);
+            if (c)
+               c->block = (uint8_t)x->nblocks;
+         }
          p->buffer = make_buffer(x, BUFFER_SIZE,
                storage ? VK_BUFFER_USAGE_STORAGE_BUFFER_BIT : VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT,
                &x->block_maps[x->nblocks]);
@@ -853,6 +893,12 @@ static int run_bind(struct run *x, const struct reflection *r, VkShaderStageFlag
             must(vkCreateBufferView(s_dev, &view, NULL, &p->buffer_view) == VK_SUCCESS, "vkCreateBufferView");
             x->buffer_views[x->nbuffer_views++] = p->buffer_view;
             p->type = VK_DESCRIPTOR_TYPE_UNIFORM_TEXEL_BUFFER;
+            if (stage == VK_SHADER_STAGE_FRAGMENT_BIT)
+            {
+               struct shader_run_case_resource *c = case_resource(SHADER_RUN_CASE_TEXEL_BUFFER, set, binding, count);
+               if (c)
+                  c->real = (uint8_t)real;
+            }
          }
          else
          {
@@ -862,6 +908,18 @@ static int run_bind(struct run *x, const struct reflection *r, VkShaderStageFlag
             p->sampler = DEFW(r, image_type, 4) == 1 ? x->compare : x->plain;
             for (k = 0; k < count; k++)
                p->views[k] = make_texture(x, r, image_type, real, binding + k);
+            if (stage == VK_SHADER_STAGE_FRAGMENT_BIT)
+            {
+               struct shader_run_case_resource *c = case_resource(SHADER_RUN_CASE_TEXTURE, set, binding, count);
+               if (c)
+               {
+                  c->dim          = (uint8_t)dim;
+                  c->depth        = (uint8_t)(DEFW(r, image_type, 4) == 1);
+                  c->real         = (uint8_t)real;
+                  c->multisampled = (uint8_t)(DEFW(r, image_type, 6) == 1);
+                  c->salt         = binding;
+               }
+            }
          }
       }
 
@@ -1085,6 +1143,7 @@ enum shader_run_verdict shader_run_fragment(const uint32_t *a, size_t a_len,
    uint32_t   color_count = 0, i, seed, which;
 
    memset(&x, 0, sizeof(x));
+   case_reset();
    if (!reflect(&r, a, a_len))
    {
       say(why, why_cap, "is not a module");
@@ -1369,6 +1428,16 @@ enum shader_run_verdict shader_run_fragment(const uint32_t *a, size_t a_len,
          drawn_len += ds_bytes;
       }
 
+      /* kept for shader_run_fragment_case */
+      s_case.blocks[seed] = (uint8_t*)malloc((size_t)x.nblocks * BUFFER_SIZE + 1);
+      s_case.drawn[seed]  = (uint8_t*)malloc(drawn_len);
+      must(s_case.blocks[seed] && s_case.drawn[seed], "malloc");
+      for (i = 0; i < x.nblocks; i++)
+         memcpy(s_case.blocks[seed] + (size_t)i * BUFFER_SIZE, x.block_maps[i], BUFFER_SIZE);
+      memcpy(s_case.push[seed], push, 128);
+      memcpy(s_case.drawn[seed], drawn[0], drawn_len);
+      s_case.drawn_len = drawn_len;
+
       at = first_difference(drawn[0], drawn[1], drawn_len);
       if (at >= 0)
       {
@@ -1381,6 +1450,18 @@ enum shader_run_verdict shader_run_fragment(const uint32_t *a, size_t a_len,
       }
    }
    verdict = SHADER_RUN_SAME;
+
+   s_case.vs          = vs;
+   s_case.vs_len      = vs_len;
+   s_case.color_count = color_count;
+   s_case.nblocks     = x.nblocks;
+   s_case.has_push    = x.push_type != 0;
+   for (i = 0; i < color_count; i++)
+   {
+      uint32_t scalar = out_type_at[i] ? scalar_of(&r, out_type_at[i]) : 0;
+      s_case.out_kind[i] = (uint8_t)(!scalar ? 0 : DEFOP(&r, scalar) == OP_TYPEFLOAT ? 1 : DEFW(&r, scalar, 3) ? 2 : 3);
+   }
+   s_case.valid = 1;
 
 done:
    free(drawn[0]);

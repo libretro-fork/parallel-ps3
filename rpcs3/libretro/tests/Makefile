@@ -454,6 +454,12 @@ test_d3d11_device: test_d3d11_device.c test_common.h ../libretro_d3d11_device.c 
 	$(CC) $(CFLAGS) $(TEST_STD) -Wno-long-long -DHAVE_DYLIB -o $@ test_d3d11_device.c ../libretro_d3d11_device.c ../libretro_d3d11_frames.c \
 		$(LRC)/dynamic/dylib.c $(LRC)/encodings/encoding_utf.c $(LRC)/compat/compat_strl.c $(LDFLAGS) -ld3d11
 
+# Draws the cases `make d3d11-shader-cases` writes (the core's Makefile) on
+# Direct3D 11. Windows only, and not part of `check`:
+#   make shader_runner_d3d11 && ./shader_runner_d3d11.exe <the cases' directory>
+shader_runner_d3d11: shader_runner_d3d11.c shader_run_case.h
+	$(CC) $(CFLAGS) $(TEST_STD) -Wno-long-long -o $@ shader_runner_d3d11.c $(LDFLAGS) -ld3d11
+
 test_gl_fallback: test_gl_fallback.c test_common.h ../libretro_gl_fallback.c ../libretro_gl_fallback.h ../libretro_gl_frames.h
 	$(CC) $(CFLAGS) -std=gnu99 -I../../../3rdparty/GL $(SANITIZE) -o $@ test_gl_fallback.c ../libretro_gl_fallback.c $(LDFLAGS) $(LDLIBS) -lEGL -lpthread -ldl
 

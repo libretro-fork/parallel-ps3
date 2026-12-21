@@ -10,6 +10,8 @@
 
 #include "Emu/RSX/VK/vk_loader.h"
 
+#include "shader_run_case.h"
+
 #ifdef __cplusplus
 extern "C" {
 #endif
@@ -40,6 +42,10 @@ enum shader_run_verdict shader_run_vertex(const uint32_t *a, size_t a_len,
       const uint32_t *b, size_t b_len, char *why, size_t why_cap);
 enum shader_run_verdict shader_run_compute(const uint32_t *a, size_t a_len,
       const uint32_t *b, size_t b_len, char *why, size_t why_cap);
+
+/* What the last shader_run_fragment that came out SAME was made of
+ * (shader_run_case.h). Valid until the next shader_run_fragment. */
+const struct shader_run_case *shader_run_fragment_case(void);
 
 #ifdef __cplusplus
 }

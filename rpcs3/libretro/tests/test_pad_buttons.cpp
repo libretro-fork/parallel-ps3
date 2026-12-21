@@ -282,7 +282,9 @@ int main()
 				}
 			});
 		}
-		for (u32 n = 0; n < 20000; n++)
+		// At least 20000 times, and on until a poll has seen a whole mapping:
+		// on a busy machine the pollers may not have started by then
+		for (u32 n = 0; n < 20000 || (whole == 0 && n < 20000000); n++)
 		{
 			all_to(cfg, (n & 1) ? pad_button::cross : pad_button::circle);
 			cfg.clear_buttons();
@@ -293,7 +295,7 @@ int main()
 			t[i].join();
 		CHECK(mixed == 0);
 		CHECK(whole != 0);
-		std::printf("test_pad_buttons: %llu polls on %u threads while the mapping was made again 20000 times: %llu whole, %llu between two, %llu mixed\n",
+		std::printf("test_pad_buttons: %llu polls on %u threads while the mapping was made again at least 20000 times: %llu whole, %llu between two, %llu mixed\n",
 			static_cast<unsigned long long>(polls.load()), static_cast<u32>(pollers), static_cast<unsigned long long>(whole.load()),
 			static_cast<unsigned long long>(none.load()), static_cast<unsigned long long>(mixed.load()));
 	}

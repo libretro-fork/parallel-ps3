@@ -595,6 +595,14 @@ $(VK_FIXED_GEN): $(CORE_DIR)/rpcs3/libretro/make/vk_fixed_shaders_gen.c $(CORE_D
 vk-known-spirv: $(SHADER_CORPUS_TEST)
 	SHADER_CORPUS_KNOWN=$(CORE_DIR)/rpcs3/libretro/vk_known_spirv_data.c $(SHADER_CORPUS_TEST)
 
+# The fragment programs written for Direct3D as cases for
+# rpcs3/libretro/tests/shader_runner_d3d11.c, which draws each on Direct3D 11
+# and holds it to what it drew on Vulkan here (needs a Vulkan driver):
+#   make d3d11-shader-cases D3D11_CASES=<an empty directory>
+.PHONY: d3d11-shader-cases
+d3d11-shader-cases: $(SHADER_CORPUS_TEST)
+	SHADER_CORPUS_D3D_CASES=$(D3D11_CASES) $(SHADER_CORPUS_TEST)
+
 .PHONY: vk-fixed-shaders vk-fixed-shaders-check
 vk-fixed-shaders: $(VK_FIXED_GEN)
 	$(VK_FIXED_GEN) write $(CORE_DIR)/rpcs3 $(CORE_DIR)/rpcs3/libretro/vk_fixed_spirv.c

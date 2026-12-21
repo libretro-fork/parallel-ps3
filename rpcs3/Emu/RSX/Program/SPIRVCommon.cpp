@@ -131,6 +131,10 @@ namespace spirv
 		{
 			opts.dst = RSLC_DST_DXBC;
 			opts.version = 50;
+			// A vertex and a fragment program are made apart and do not
+			// declare the same varyings: Direct3D joins them register to
+			// register, so each varying is in the register its location is
+			opts.dx_link_by_location = true;
 		}
 
 		rslc_result result{};

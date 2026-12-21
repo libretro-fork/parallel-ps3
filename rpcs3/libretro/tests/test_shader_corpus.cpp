@@ -278,6 +278,83 @@ static void reference_compile_all(const char* tool)
 
 // One gathered source: taken by the driver, held to glslang's where there is
 // one, and run
+// The fragment programs written for Direct3D, as cases for
+// shader_runner_d3d11.c (SHADER_CORPUS_D3D_CASES=<dir>): the program and the
+// vertex stage it was drawn with as Direct3D bytecode, what it read and what
+// it drew on Vulkan
+static usz s_d3d_first = umax, s_d3d_end = 0, s_d3d_cases = 0;
+
+static void write_d3d_case(usz index, const gathered& g, const char* dir)
+{
+	const shader_run_case* c = shader_run_fragment_case();
+	if (!c)
+		return;
+
+	for (u32 i = 0; i < c->nresources; i++)
+		if (c->resources[i].count != 1)
+			return;
+
+	const auto compiled = [](std::string source, ::glsl::program_domain domain) -> std::vector<u8>
+	{
+		const u8* bytes;
+		usz size;
+		if (!spirv::compile_glsl_bytecode_lent(bytes, size, source, domain, ::glsl::glsl_bytecode_dxbc))
+			return {};
+		return std::vector<u8>(bytes, bytes + size);
+	};
+
+	// The vertex stage with the picture the same way up: Direct3D's clip
+	// space has y up where Vulkan's has it down
+	std::string vs(c->vs, c->vs_len);
+	const usz close = vs.rfind('}');
+	CHECK(close != umax);
+	vs.insert(close, "\tgl_Position.y = -gl_Position.y;\n");
+
+	const std::vector<u8> fs_code = compiled(g.source, ::glsl::glsl_fragment_program);
+	const std::vector<u8> vs_code = compiled(vs, ::glsl::glsl_vertex_program);
+	CHECK(!fs_code.empty() && !vs_code.empty());
+	if (fs_code.empty() || vs_code.empty())
+		return;
+
+	std::vector<u8> out;
+	const auto put = [&](const void* data, usz size)
+	{
+		const u8* at = static_cast<const u8*>(data);
+		out.insert(out.end(), at, at + size);
+	};
+	const auto put32 = [&](usz value)
+	{
+		const u32 v = static_cast<u32>(value);
+		put(&v, 4);
+	};
+
+	put("RSXD3DC1", 8);
+	put32(fs_code.size());
+	put32(vs_code.size());
+	put32(c->color_count);
+	put32(c->nresources);
+	put32(c->nblocks);
+	put32(c->has_push);
+	put32(c->drawn_len);
+	// A program that rounds through half floats: lavapipe, which the Vulkan
+	// run is made on here, leaves the second of each pair it packs
+	// unrounded, so such a case is held to a half float's step
+	put32(g.source.find("clamp16(r") != umax ? 1 : 0);
+	put(c->out_kind, 12);
+	put(c->resources, c->nresources * sizeof(c->resources[0]));
+	for (u32 seed = 0; seed < SHADER_RUN_CASE_SEEDS; seed++)
+	{
+		put(c->blocks[seed], usz{c->nblocks} * SHADER_RUN_CASE_BLOCK);
+		put(c->push[seed], 128);
+		put(c->drawn[seed], c->drawn_len);
+	}
+	put(fs_code.data(), fs_code.size());
+	put(vs_code.data(), vs_code.size());
+
+	fs::write_file(fmt::format("%s/%04u.d3dcase", dir, static_cast<u32>(index)), fs::rewrite, out.data(), out.size());
+	s_d3d_cases++;
+}
+
 static void check_source(usz index, const gathered& g, const char* dir, const char* tool)
 {
 	const char* ext = g.domain == ::glsl::glsl_vertex_program ? "vert" : g.domain == ::glsl::glsl_fragment_program ? "frag" : "comp";
@@ -344,7 +421,9 @@ static void check_source(usz index, const gathered& g, const char* dir, const ch
 	// Run: against glslang's module, or on its own. On its own a run shows
 	// only that the module runs, and the programs as this driver gets them
 	// are enough for that
-	if (s_can_run && (tool || index < s_first_variant))
+	const char* cases = std::getenv("SHADER_CORPUS_D3D_CASES");
+	const bool for_d3d = cases && *cases && index >= s_d3d_first && index < s_d3d_end && g.domain == ::glsl::glsl_fragment_program;
+	if (s_can_run && (tool || index < s_first_variant || for_d3d))
 	{
 		char why[200]{};
 		const std::vector<u32>& first = tool ? reference : g.compiled;
@@ -352,6 +431,8 @@ static void check_source(usz index, const gathered& g, const char* dir, const ch
 			? shader_run_fragment(first.data(), first.size(), g.compiled.data(), g.compiled.size(), compile_for_runner, nullptr, why, sizeof(why))
 			: g.domain == ::glsl::glsl_vertex_program ? shader_run_vertex(first.data(), first.size(), g.compiled.data(), g.compiled.size(), why, sizeof(why))
 			: shader_run_compute(first.data(), first.size(), g.compiled.data(), g.compiled.size(), why, sizeof(why));
+		if (v == SHADER_RUN_SAME && for_d3d)
+			write_d3d_case(index, g, cases);
 		if (v == SHADER_RUN_SAME)
 			(g.domain == ::glsl::glsl_fragment_program ? s_ran : g.domain == ::glsl::glsl_vertex_program ? s_ran_vertex : s_ran_compute)++;
 		else if (v == SHADER_RUN_NOT_RUN)
@@ -2183,6 +2264,8 @@ int main()
 		}
 		::glsl::g_glsl_bytecode = ::glsl::glsl_bytecode_spirv;
 		s_variants += s_corpus.size() - before;
+		s_d3d_first = before;
+		s_d3d_end = s_corpus.size();
 
 		const char* out = std::getenv("SHADER_CORPUS_DIR");
 		for (usz i = before; i < s_corpus.size(); i++)
@@ -2297,6 +2380,8 @@ int main()
 			static_cast<u32>(s_ran), static_cast<u32>(s_ran_vertex), static_cast<u32>(s_ran_compute), static_cast<u32>(s_run_differs), static_cast<u32>(s_not_run));
 	}
 
+	if (s_d3d_cases)
+		std::printf("test_shader_corpus: %u fragment programs written out as cases for Direct3D 11 (shader_runner_d3d11)\n", static_cast<u32>(s_d3d_cases));
 	for (const auto& [why, count] : s_not_run_why)
 		std::printf("test_shader_corpus:   %u not run: %s\n", count, why.c_str());
 	std::printf("test_shader_corpus: %s\n", failures ? "FAIL" : "ok");
