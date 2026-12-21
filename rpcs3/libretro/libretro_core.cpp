@@ -62,6 +62,11 @@
 #include <libretro_vulkan.h>
 #endif
 #include "Emu/RSX/Null/NullGSRender.h"
+#ifdef _WIN32
+// libretro_d3d11_device.h, without Direct3D's headers in this file
+extern "C" bool lr_d3d11_device_open_alone(void);
+extern "C" void lr_d3d11_device_close(void);
+#endif
 #include "Emu/IdManager.h"
 #include "Emu/Cell/PPUThread.h"
 #include "Emu/Cell/SPUThread.h"
@@ -206,6 +211,10 @@ bool g_libretro_deferred_readback = false;
 // to it as an image (vk::libretro). Off, Vulkan draws on a device of its own
 // and the frame comes back through memory (g_libretro_software_present).
 bool g_libretro_vulkan_hw = false;
+
+// The Direct3D 11 renderer (Windows): for now on a device of its own, its
+// frames read back through memory (g_libretro_software_present with it).
+bool g_libretro_d3d11 = false;
 
 // Core state
 static bool core_initialized = false;
@@ -1964,6 +1973,9 @@ void retro_init(void)
 #ifdef HAVE_VULKAN
     supported_renderers.insert(video_renderer::vulkan);
 #endif
+#ifdef _WIN32
+    supported_renderers.insert(video_renderer::d3d11);
+#endif
     Emu.SetSupportedRenderers(std::move(supported_renderers));
 
     // Initialize the emulator
@@ -1983,6 +1995,24 @@ void retro_init(void)
     // the frontend's context; Vulkan has none to draw into here, so it finishes
     // each frame into memory and retro_run hands the pixels over - the same
     // path Android and the Apple embedded systems already take.
+#ifdef _WIN32
+    if (get_option_value("rpcs3_renderer", "vulkan") == "d3d11")
+    {
+        // A device of the renderer's own, and no context asked of the
+        // frontend: its frames come back through memory until they are
+        // shared with the frontend's device.
+        if (lr_d3d11_device_open_alone())
+        {
+            g_libretro_d3d11 = true;
+            g_libretro_software_present = true;
+            if (log_cb)
+                log_cb(RETRO_LOG_INFO, "RPCS3: Direct3D 11 on a device of its own - frames are copied back through memory\n");
+        }
+        else if (log_cb)
+            log_cb(RETRO_LOG_WARN, "RPCS3: no Direct3D 11 device to be had - using OpenGL\n");
+    }
+#endif
+
 #ifdef HAVE_VULKAN
     if (get_option_value("rpcs3_renderer", "vulkan") == "vulkan")
     {
@@ -2113,6 +2143,16 @@ void retro_deinit(void)
         // down global state the stopping threads would still be standing on.
         stop_emulation();
     }
+
+#ifdef _WIN32
+    // The renderer's thread has ended: its device goes
+    if (g_libretro_d3d11)
+    {
+        lr_d3d11_device_close();
+        g_libretro_d3d11 = false;
+        g_libretro_software_present = false;
+    }
+#endif
 
     Emulator::CleanUp();
     core_initialized = false;
@@ -2968,6 +3008,8 @@ bool retro_load_game(const struct retro_game_info* game)
     // the question is whether the emulator runs rather than what it looks like.
     if (get_option_value("rpcs3_renderer", "vulkan") == "null")
         g_cfg.video.renderer.set(video_renderer::null);
+    else if (g_libretro_d3d11)
+        g_cfg.video.renderer.set(video_renderer::d3d11);
     else if (g_libretro_software_present || g_libretro_vulkan_hw)
         g_cfg.video.renderer.set(video_renderer::vulkan);
     else
@@ -3855,6 +3897,11 @@ static void init_emu_callbacks()
         // renderer and no picture at all.
         case video_renderer::vulkan:
             g_fxo->init<rsx::thread, named_thread<VKGSRender>>(ar);
+            break;
+#endif
+#ifdef _WIN32
+        case video_renderer::d3d11:
+            g_fxo->init<rsx::thread, named_thread<D3D11GSRender>>(ar);
             break;
 #endif
         default:

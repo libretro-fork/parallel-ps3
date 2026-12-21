@@ -517,7 +517,7 @@ struct retro_core_option_v2_definition option_defs_ar[] = {
         "rpcs3_renderer", RPCS3_RENDERER_LABEL_AR, NULL,
         RPCS3_RENDERER_INFO_0_AR,
         NULL, "gpu",
-        { {"opengl", OPTION_VAL_OPENGL_AR}, {"vulkan", OPTION_VAL_VULKAN_AR}, {"null", OPTION_VAL_NULL_AR}, {NULL, NULL} },
+        { {"opengl", OPTION_VAL_OPENGL_AR}, {"vulkan", OPTION_VAL_VULKAN_AR}, RPCS3_OPTION_VAL_D3D11 {"null", OPTION_VAL_NULL_AR}, {NULL, NULL} },
         "vulkan"
     },
     {
@@ -1560,7 +1560,7 @@ struct retro_core_option_v2_definition option_defs_ast[] = {
         "rpcs3_renderer", RPCS3_RENDERER_LABEL_AST, NULL,
         RPCS3_RENDERER_INFO_0_AST,
         NULL, "gpu",
-        { {"opengl", OPTION_VAL_OPENGL_AST}, {"vulkan", OPTION_VAL_VULKAN_AST}, {"null", OPTION_VAL_NULL_AST}, {NULL, NULL} },
+        { {"opengl", OPTION_VAL_OPENGL_AST}, {"vulkan", OPTION_VAL_VULKAN_AST}, RPCS3_OPTION_VAL_D3D11 {"null", OPTION_VAL_NULL_AST}, {NULL, NULL} },
         "vulkan"
     },
     {
@@ -2603,7 +2603,7 @@ struct retro_core_option_v2_definition option_defs_be[] = {
         "rpcs3_renderer", RPCS3_RENDERER_LABEL_BE, NULL,
         RPCS3_RENDERER_INFO_0_BE,
         NULL, "gpu",
-        { {"opengl", OPTION_VAL_OPENGL_BE}, {"vulkan", OPTION_VAL_VULKAN_BE}, {"null", OPTION_VAL_NULL_BE}, {NULL, NULL} },
+        { {"opengl", OPTION_VAL_OPENGL_BE}, {"vulkan", OPTION_VAL_VULKAN_BE}, RPCS3_OPTION_VAL_D3D11 {"null", OPTION_VAL_NULL_BE}, {NULL, NULL} },
         "vulkan"
     },
     {
@@ -3646,7 +3646,7 @@ struct retro_core_option_v2_definition option_defs_bg[] = {
         "rpcs3_renderer", RPCS3_RENDERER_LABEL_BG, NULL,
         RPCS3_RENDERER_INFO_0_BG,
         NULL, "gpu",
-        { {"opengl", OPTION_VAL_OPENGL_BG}, {"vulkan", OPTION_VAL_VULKAN_BG}, {"null", OPTION_VAL_NULL_BG}, {NULL, NULL} },
+        { {"opengl", OPTION_VAL_OPENGL_BG}, {"vulkan", OPTION_VAL_VULKAN_BG}, RPCS3_OPTION_VAL_D3D11 {"null", OPTION_VAL_NULL_BG}, {NULL, NULL} },
         "vulkan"
     },
     {
@@ -4689,7 +4689,7 @@ struct retro_core_option_v2_definition option_defs_ca[] = {
         "rpcs3_renderer", RPCS3_RENDERER_LABEL_CA, NULL,
         RPCS3_RENDERER_INFO_0_CA,
         NULL, "gpu",
-        { {"opengl", OPTION_VAL_OPENGL_CA}, {"vulkan", OPTION_VAL_VULKAN_CA}, {"null", OPTION_VAL_NULL_CA}, {NULL, NULL} },
+        { {"opengl", OPTION_VAL_OPENGL_CA}, {"vulkan", OPTION_VAL_VULKAN_CA}, RPCS3_OPTION_VAL_D3D11 {"null", OPTION_VAL_NULL_CA}, {NULL, NULL} },
         "vulkan"
     },
     {
@@ -5732,7 +5732,7 @@ struct retro_core_option_v2_definition option_defs_chs[] = {
         "rpcs3_renderer", RPCS3_RENDERER_LABEL_CHS, NULL,
         RPCS3_RENDERER_INFO_0_CHS,
         NULL, "gpu",
-        { {"opengl", OPTION_VAL_OPENGL_CHS}, {"vulkan", OPTION_VAL_VULKAN_CHS}, {"null", OPTION_VAL_NULL_CHS}, {NULL, NULL} },
+        { {"opengl", OPTION_VAL_OPENGL_CHS}, {"vulkan", OPTION_VAL_VULKAN_CHS}, RPCS3_OPTION_VAL_D3D11 {"null", OPTION_VAL_NULL_CHS}, {NULL, NULL} },
         "vulkan"
     },
     {
@@ -6775,7 +6775,7 @@ struct retro_core_option_v2_definition option_defs_cht[] = {
         "rpcs3_renderer", RPCS3_RENDERER_LABEL_CHT, NULL,
         RPCS3_RENDERER_INFO_0_CHT,
         NULL, "gpu",
-        { {"opengl", OPTION_VAL_OPENGL_CHT}, {"vulkan", OPTION_VAL_VULKAN_CHT}, {"null", OPTION_VAL_NULL_CHT}, {NULL, NULL} },
+        { {"opengl", OPTION_VAL_OPENGL_CHT}, {"vulkan", OPTION_VAL_VULKAN_CHT}, RPCS3_OPTION_VAL_D3D11 {"null", OPTION_VAL_NULL_CHT}, {NULL, NULL} },
         "vulkan"
     },
     {
@@ -7818,7 +7818,7 @@ struct retro_core_option_v2_definition option_defs_cs[] = {
         "rpcs3_renderer", RPCS3_RENDERER_LABEL_CS, NULL,
         RPCS3_RENDERER_INFO_0_CS,
         NULL, "gpu",
-        { {"opengl", OPTION_VAL_OPENGL_CS}, {"vulkan", OPTION_VAL_VULKAN_CS}, {"null", OPTION_VAL_NULL_CS}, {NULL, NULL} },
+        { {"opengl", OPTION_VAL_OPENGL_CS}, {"vulkan", OPTION_VAL_VULKAN_CS}, RPCS3_OPTION_VAL_D3D11 {"null", OPTION_VAL_NULL_CS}, {NULL, NULL} },
         "vulkan"
     },
     {
@@ -8861,7 +8861,7 @@ struct retro_core_option_v2_definition option_defs_cy[] = {
         "rpcs3_renderer", RPCS3_RENDERER_LABEL_CY, NULL,
         RPCS3_RENDERER_INFO_0_CY,
         NULL, "gpu",
-        { {"opengl", OPTION_VAL_OPENGL_CY}, {"vulkan", OPTION_VAL_VULKAN_CY}, {"null", OPTION_VAL_NULL_CY}, {NULL, NULL} },
+        { {"opengl", OPTION_VAL_OPENGL_CY}, {"vulkan", OPTION_VAL_VULKAN_CY}, RPCS3_OPTION_VAL_D3D11 {"null", OPTION_VAL_NULL_CY}, {NULL, NULL} },
         "vulkan"
     },
     {
@@ -9904,7 +9904,7 @@ struct retro_core_option_v2_definition option_defs_da[] = {
         "rpcs3_renderer", RPCS3_RENDERER_LABEL_DA, NULL,
         RPCS3_RENDERER_INFO_0_DA,
         NULL, "gpu",
-        { {"opengl", OPTION_VAL_OPENGL_DA}, {"vulkan", OPTION_VAL_VULKAN_DA}, {"null", OPTION_VAL_NULL_DA}, {NULL, NULL} },
+        { {"opengl", OPTION_VAL_OPENGL_DA}, {"vulkan", OPTION_VAL_VULKAN_DA}, RPCS3_OPTION_VAL_D3D11 {"null", OPTION_VAL_NULL_DA}, {NULL, NULL} },
         "vulkan"
     },
     {
@@ -10947,7 +10947,7 @@ struct retro_core_option_v2_definition option_defs_de[] = {
         "rpcs3_renderer", RPCS3_RENDERER_LABEL_DE, NULL,
         RPCS3_RENDERER_INFO_0_DE,
         NULL, "gpu",
-        { {"opengl", OPTION_VAL_OPENGL_DE}, {"vulkan", OPTION_VAL_VULKAN_DE}, {"null", OPTION_VAL_NULL_DE}, {NULL, NULL} },
+        { {"opengl", OPTION_VAL_OPENGL_DE}, {"vulkan", OPTION_VAL_VULKAN_DE}, RPCS3_OPTION_VAL_D3D11 {"null", OPTION_VAL_NULL_DE}, {NULL, NULL} },
         "vulkan"
     },
     {
@@ -11990,7 +11990,7 @@ struct retro_core_option_v2_definition option_defs_el[] = {
         "rpcs3_renderer", RPCS3_RENDERER_LABEL_EL, NULL,
         RPCS3_RENDERER_INFO_0_EL,
         NULL, "gpu",
-        { {"opengl", OPTION_VAL_OPENGL_EL}, {"vulkan", OPTION_VAL_VULKAN_EL}, {"null", OPTION_VAL_NULL_EL}, {NULL, NULL} },
+        { {"opengl", OPTION_VAL_OPENGL_EL}, {"vulkan", OPTION_VAL_VULKAN_EL}, RPCS3_OPTION_VAL_D3D11 {"null", OPTION_VAL_NULL_EL}, {NULL, NULL} },
         "vulkan"
     },
     {
@@ -13033,7 +13033,7 @@ struct retro_core_option_v2_definition option_defs_en[] = {
         "rpcs3_renderer", RPCS3_RENDERER_LABEL_EN, NULL,
         RPCS3_RENDERER_INFO_0_EN,
         NULL, "gpu",
-        { {"opengl", OPTION_VAL_OPENGL_EN}, {"vulkan", OPTION_VAL_VULKAN_EN}, {"null", OPTION_VAL_NULL_EN}, {NULL, NULL} },
+        { {"opengl", OPTION_VAL_OPENGL_EN}, {"vulkan", OPTION_VAL_VULKAN_EN}, RPCS3_OPTION_VAL_D3D11 {"null", OPTION_VAL_NULL_EN}, {NULL, NULL} },
         "vulkan"
     },
     {
@@ -14076,7 +14076,7 @@ struct retro_core_option_v2_definition option_defs_eo[] = {
         "rpcs3_renderer", RPCS3_RENDERER_LABEL_EO, NULL,
         RPCS3_RENDERER_INFO_0_EO,
         NULL, "gpu",
-        { {"opengl", OPTION_VAL_OPENGL_EO}, {"vulkan", OPTION_VAL_VULKAN_EO}, {"null", OPTION_VAL_NULL_EO}, {NULL, NULL} },
+        { {"opengl", OPTION_VAL_OPENGL_EO}, {"vulkan", OPTION_VAL_VULKAN_EO}, RPCS3_OPTION_VAL_D3D11 {"null", OPTION_VAL_NULL_EO}, {NULL, NULL} },
         "vulkan"
     },
     {
@@ -15119,7 +15119,7 @@ struct retro_core_option_v2_definition option_defs_es[] = {
         "rpcs3_renderer", RPCS3_RENDERER_LABEL_ES, NULL,
         RPCS3_RENDERER_INFO_0_ES,
         NULL, "gpu",
-        { {"opengl", OPTION_VAL_OPENGL_ES}, {"vulkan", OPTION_VAL_VULKAN_ES}, {"null", OPTION_VAL_NULL_ES}, {NULL, NULL} },
+        { {"opengl", OPTION_VAL_OPENGL_ES}, {"vulkan", OPTION_VAL_VULKAN_ES}, RPCS3_OPTION_VAL_D3D11 {"null", OPTION_VAL_NULL_ES}, {NULL, NULL} },
         "vulkan"
     },
     {
@@ -16162,7 +16162,7 @@ struct retro_core_option_v2_definition option_defs_fa[] = {
         "rpcs3_renderer", RPCS3_RENDERER_LABEL_FA, NULL,
         RPCS3_RENDERER_INFO_0_FA,
         NULL, "gpu",
-        { {"opengl", OPTION_VAL_OPENGL_FA}, {"vulkan", OPTION_VAL_VULKAN_FA}, {"null", OPTION_VAL_NULL_FA}, {NULL, NULL} },
+        { {"opengl", OPTION_VAL_OPENGL_FA}, {"vulkan", OPTION_VAL_VULKAN_FA}, RPCS3_OPTION_VAL_D3D11 {"null", OPTION_VAL_NULL_FA}, {NULL, NULL} },
         "vulkan"
     },
     {
@@ -17205,7 +17205,7 @@ struct retro_core_option_v2_definition option_defs_fi[] = {
         "rpcs3_renderer", RPCS3_RENDERER_LABEL_FI, NULL,
         RPCS3_RENDERER_INFO_0_FI,
         NULL, "gpu",
-        { {"opengl", OPTION_VAL_OPENGL_FI}, {"vulkan", OPTION_VAL_VULKAN_FI}, {"null", OPTION_VAL_NULL_FI}, {NULL, NULL} },
+        { {"opengl", OPTION_VAL_OPENGL_FI}, {"vulkan", OPTION_VAL_VULKAN_FI}, RPCS3_OPTION_VAL_D3D11 {"null", OPTION_VAL_NULL_FI}, {NULL, NULL} },
         "vulkan"
     },
     {
@@ -18248,7 +18248,7 @@ struct retro_core_option_v2_definition option_defs_fr[] = {
         "rpcs3_renderer", RPCS3_RENDERER_LABEL_FR, NULL,
         RPCS3_RENDERER_INFO_0_FR,
         NULL, "gpu",
-        { {"opengl", OPTION_VAL_OPENGL_FR}, {"vulkan", OPTION_VAL_VULKAN_FR}, {"null", OPTION_VAL_NULL_FR}, {NULL, NULL} },
+        { {"opengl", OPTION_VAL_OPENGL_FR}, {"vulkan", OPTION_VAL_VULKAN_FR}, RPCS3_OPTION_VAL_D3D11 {"null", OPTION_VAL_NULL_FR}, {NULL, NULL} },
         "vulkan"
     },
     {
@@ -19291,7 +19291,7 @@ struct retro_core_option_v2_definition option_defs_ga[] = {
         "rpcs3_renderer", RPCS3_RENDERER_LABEL_GA, NULL,
         RPCS3_RENDERER_INFO_0_GA,
         NULL, "gpu",
-        { {"opengl", OPTION_VAL_OPENGL_GA}, {"vulkan", OPTION_VAL_VULKAN_GA}, {"null", OPTION_VAL_NULL_GA}, {NULL, NULL} },
+        { {"opengl", OPTION_VAL_OPENGL_GA}, {"vulkan", OPTION_VAL_VULKAN_GA}, RPCS3_OPTION_VAL_D3D11 {"null", OPTION_VAL_NULL_GA}, {NULL, NULL} },
         "vulkan"
     },
     {
@@ -20334,7 +20334,7 @@ struct retro_core_option_v2_definition option_defs_gl[] = {
         "rpcs3_renderer", RPCS3_RENDERER_LABEL_GL, NULL,
         RPCS3_RENDERER_INFO_0_GL,
         NULL, "gpu",
-        { {"opengl", OPTION_VAL_OPENGL_GL}, {"vulkan", OPTION_VAL_VULKAN_GL}, {"null", OPTION_VAL_NULL_GL}, {NULL, NULL} },
+        { {"opengl", OPTION_VAL_OPENGL_GL}, {"vulkan", OPTION_VAL_VULKAN_GL}, RPCS3_OPTION_VAL_D3D11 {"null", OPTION_VAL_NULL_GL}, {NULL, NULL} },
         "vulkan"
     },
     {
@@ -21377,7 +21377,7 @@ struct retro_core_option_v2_definition option_defs_he[] = {
         "rpcs3_renderer", RPCS3_RENDERER_LABEL_HE, NULL,
         RPCS3_RENDERER_INFO_0_HE,
         NULL, "gpu",
-        { {"opengl", OPTION_VAL_OPENGL_HE}, {"vulkan", OPTION_VAL_VULKAN_HE}, {"null", OPTION_VAL_NULL_HE}, {NULL, NULL} },
+        { {"opengl", OPTION_VAL_OPENGL_HE}, {"vulkan", OPTION_VAL_VULKAN_HE}, RPCS3_OPTION_VAL_D3D11 {"null", OPTION_VAL_NULL_HE}, {NULL, NULL} },
         "vulkan"
     },
     {
@@ -22420,7 +22420,7 @@ struct retro_core_option_v2_definition option_defs_hr[] = {
         "rpcs3_renderer", RPCS3_RENDERER_LABEL_HR, NULL,
         RPCS3_RENDERER_INFO_0_HR,
         NULL, "gpu",
-        { {"opengl", OPTION_VAL_OPENGL_HR}, {"vulkan", OPTION_VAL_VULKAN_HR}, {"null", OPTION_VAL_NULL_HR}, {NULL, NULL} },
+        { {"opengl", OPTION_VAL_OPENGL_HR}, {"vulkan", OPTION_VAL_VULKAN_HR}, RPCS3_OPTION_VAL_D3D11 {"null", OPTION_VAL_NULL_HR}, {NULL, NULL} },
         "vulkan"
     },
     {
@@ -23463,7 +23463,7 @@ struct retro_core_option_v2_definition option_defs_hu[] = {
         "rpcs3_renderer", RPCS3_RENDERER_LABEL_HU, NULL,
         RPCS3_RENDERER_INFO_0_HU,
         NULL, "gpu",
-        { {"opengl", OPTION_VAL_OPENGL_HU}, {"vulkan", OPTION_VAL_VULKAN_HU}, {"null", OPTION_VAL_NULL_HU}, {NULL, NULL} },
+        { {"opengl", OPTION_VAL_OPENGL_HU}, {"vulkan", OPTION_VAL_VULKAN_HU}, RPCS3_OPTION_VAL_D3D11 {"null", OPTION_VAL_NULL_HU}, {NULL, NULL} },
         "vulkan"
     },
     {
@@ -24506,7 +24506,7 @@ struct retro_core_option_v2_definition option_defs_id[] = {
         "rpcs3_renderer", RPCS3_RENDERER_LABEL_ID, NULL,
         RPCS3_RENDERER_INFO_0_ID,
         NULL, "gpu",
-        { {"opengl", OPTION_VAL_OPENGL_ID}, {"vulkan", OPTION_VAL_VULKAN_ID}, {"null", OPTION_VAL_NULL_ID}, {NULL, NULL} },
+        { {"opengl", OPTION_VAL_OPENGL_ID}, {"vulkan", OPTION_VAL_VULKAN_ID}, RPCS3_OPTION_VAL_D3D11 {"null", OPTION_VAL_NULL_ID}, {NULL, NULL} },
         "vulkan"
     },
     {
@@ -25549,7 +25549,7 @@ struct retro_core_option_v2_definition option_defs_it[] = {
         "rpcs3_renderer", RPCS3_RENDERER_LABEL_IT, NULL,
         RPCS3_RENDERER_INFO_0_IT,
         NULL, "gpu",
-        { {"opengl", OPTION_VAL_OPENGL_IT}, {"vulkan", OPTION_VAL_VULKAN_IT}, {"null", OPTION_VAL_NULL_IT}, {NULL, NULL} },
+        { {"opengl", OPTION_VAL_OPENGL_IT}, {"vulkan", OPTION_VAL_VULKAN_IT}, RPCS3_OPTION_VAL_D3D11 {"null", OPTION_VAL_NULL_IT}, {NULL, NULL} },
         "vulkan"
     },
     {
@@ -26592,7 +26592,7 @@ struct retro_core_option_v2_definition option_defs_ja[] = {
         "rpcs3_renderer", RPCS3_RENDERER_LABEL_JA, NULL,
         RPCS3_RENDERER_INFO_0_JA,
         NULL, "gpu",
-        { {"opengl", OPTION_VAL_OPENGL_JA}, {"vulkan", OPTION_VAL_VULKAN_JA}, {"null", OPTION_VAL_NULL_JA}, {NULL, NULL} },
+        { {"opengl", OPTION_VAL_OPENGL_JA}, {"vulkan", OPTION_VAL_VULKAN_JA}, RPCS3_OPTION_VAL_D3D11 {"null", OPTION_VAL_NULL_JA}, {NULL, NULL} },
         "vulkan"
     },
     {
@@ -27635,7 +27635,7 @@ struct retro_core_option_v2_definition option_defs_ko[] = {
         "rpcs3_renderer", RPCS3_RENDERER_LABEL_KO, NULL,
         RPCS3_RENDERER_INFO_0_KO,
         NULL, "gpu",
-        { {"opengl", OPTION_VAL_OPENGL_KO}, {"vulkan", OPTION_VAL_VULKAN_KO}, {"null", OPTION_VAL_NULL_KO}, {NULL, NULL} },
+        { {"opengl", OPTION_VAL_OPENGL_KO}, {"vulkan", OPTION_VAL_VULKAN_KO}, RPCS3_OPTION_VAL_D3D11 {"null", OPTION_VAL_NULL_KO}, {NULL, NULL} },
         "vulkan"
     },
     {
@@ -28678,7 +28678,7 @@ struct retro_core_option_v2_definition option_defs_nl[] = {
         "rpcs3_renderer", RPCS3_RENDERER_LABEL_NL, NULL,
         RPCS3_RENDERER_INFO_0_NL,
         NULL, "gpu",
-        { {"opengl", OPTION_VAL_OPENGL_NL}, {"vulkan", OPTION_VAL_VULKAN_NL}, {"null", OPTION_VAL_NULL_NL}, {NULL, NULL} },
+        { {"opengl", OPTION_VAL_OPENGL_NL}, {"vulkan", OPTION_VAL_VULKAN_NL}, RPCS3_OPTION_VAL_D3D11 {"null", OPTION_VAL_NULL_NL}, {NULL, NULL} },
         "vulkan"
     },
     {
@@ -29721,7 +29721,7 @@ struct retro_core_option_v2_definition option_defs_no[] = {
         "rpcs3_renderer", RPCS3_RENDERER_LABEL_NO, NULL,
         RPCS3_RENDERER_INFO_0_NO,
         NULL, "gpu",
-        { {"opengl", OPTION_VAL_OPENGL_NO}, {"vulkan", OPTION_VAL_VULKAN_NO}, {"null", OPTION_VAL_NULL_NO}, {NULL, NULL} },
+        { {"opengl", OPTION_VAL_OPENGL_NO}, {"vulkan", OPTION_VAL_VULKAN_NO}, RPCS3_OPTION_VAL_D3D11 {"null", OPTION_VAL_NULL_NO}, {NULL, NULL} },
         "vulkan"
     },
     {
@@ -30764,7 +30764,7 @@ struct retro_core_option_v2_definition option_defs_or[] = {
         "rpcs3_renderer", RPCS3_RENDERER_LABEL_OR, NULL,
         RPCS3_RENDERER_INFO_0_OR,
         NULL, "gpu",
-        { {"opengl", OPTION_VAL_OPENGL_OR}, {"vulkan", OPTION_VAL_VULKAN_OR}, {"null", OPTION_VAL_NULL_OR}, {NULL, NULL} },
+        { {"opengl", OPTION_VAL_OPENGL_OR}, {"vulkan", OPTION_VAL_VULKAN_OR}, RPCS3_OPTION_VAL_D3D11 {"null", OPTION_VAL_NULL_OR}, {NULL, NULL} },
         "vulkan"
     },
     {
@@ -31807,7 +31807,7 @@ struct retro_core_option_v2_definition option_defs_pl[] = {
         "rpcs3_renderer", RPCS3_RENDERER_LABEL_PL, NULL,
         RPCS3_RENDERER_INFO_0_PL,
         NULL, "gpu",
-        { {"opengl", OPTION_VAL_OPENGL_PL}, {"vulkan", OPTION_VAL_VULKAN_PL}, {"null", OPTION_VAL_NULL_PL}, {NULL, NULL} },
+        { {"opengl", OPTION_VAL_OPENGL_PL}, {"vulkan", OPTION_VAL_VULKAN_PL}, RPCS3_OPTION_VAL_D3D11 {"null", OPTION_VAL_NULL_PL}, {NULL, NULL} },
         "vulkan"
     },
     {
@@ -32850,7 +32850,7 @@ struct retro_core_option_v2_definition option_defs_pt_br[] = {
         "rpcs3_renderer", RPCS3_RENDERER_LABEL_PT_BR, NULL,
         RPCS3_RENDERER_INFO_0_PT_BR,
         NULL, "gpu",
-        { {"opengl", OPTION_VAL_OPENGL_PT_BR}, {"vulkan", OPTION_VAL_VULKAN_PT_BR}, {"null", OPTION_VAL_NULL_PT_BR}, {NULL, NULL} },
+        { {"opengl", OPTION_VAL_OPENGL_PT_BR}, {"vulkan", OPTION_VAL_VULKAN_PT_BR}, RPCS3_OPTION_VAL_D3D11 {"null", OPTION_VAL_NULL_PT_BR}, {NULL, NULL} },
         "vulkan"
     },
     {
@@ -33893,7 +33893,7 @@ struct retro_core_option_v2_definition option_defs_pt_pt[] = {
         "rpcs3_renderer", RPCS3_RENDERER_LABEL_PT_PT, NULL,
         RPCS3_RENDERER_INFO_0_PT_PT,
         NULL, "gpu",
-        { {"opengl", OPTION_VAL_OPENGL_PT_PT}, {"vulkan", OPTION_VAL_VULKAN_PT_PT}, {"null", OPTION_VAL_NULL_PT_PT}, {NULL, NULL} },
+        { {"opengl", OPTION_VAL_OPENGL_PT_PT}, {"vulkan", OPTION_VAL_VULKAN_PT_PT}, RPCS3_OPTION_VAL_D3D11 {"null", OPTION_VAL_NULL_PT_PT}, {NULL, NULL} },
         "vulkan"
     },
     {
@@ -34936,7 +34936,7 @@ struct retro_core_option_v2_definition option_defs_ru[] = {
         "rpcs3_renderer", RPCS3_RENDERER_LABEL_RU, NULL,
         RPCS3_RENDERER_INFO_0_RU,
         NULL, "gpu",
-        { {"opengl", OPTION_VAL_OPENGL_RU}, {"vulkan", OPTION_VAL_VULKAN_RU}, {"null", OPTION_VAL_NULL_RU}, {NULL, NULL} },
+        { {"opengl", OPTION_VAL_OPENGL_RU}, {"vulkan", OPTION_VAL_VULKAN_RU}, RPCS3_OPTION_VAL_D3D11 {"null", OPTION_VAL_NULL_RU}, {NULL, NULL} },
         "vulkan"
     },
     {
@@ -35979,7 +35979,7 @@ struct retro_core_option_v2_definition option_defs_sk[] = {
         "rpcs3_renderer", RPCS3_RENDERER_LABEL_SK, NULL,
         RPCS3_RENDERER_INFO_0_SK,
         NULL, "gpu",
-        { {"opengl", OPTION_VAL_OPENGL_SK}, {"vulkan", OPTION_VAL_VULKAN_SK}, {"null", OPTION_VAL_NULL_SK}, {NULL, NULL} },
+        { {"opengl", OPTION_VAL_OPENGL_SK}, {"vulkan", OPTION_VAL_VULKAN_SK}, RPCS3_OPTION_VAL_D3D11 {"null", OPTION_VAL_NULL_SK}, {NULL, NULL} },
         "vulkan"
     },
     {
@@ -37022,7 +37022,7 @@ struct retro_core_option_v2_definition option_defs_sr[] = {
         "rpcs3_renderer", RPCS3_RENDERER_LABEL_SR, NULL,
         RPCS3_RENDERER_INFO_0_SR,
         NULL, "gpu",
-        { {"opengl", OPTION_VAL_OPENGL_SR}, {"vulkan", OPTION_VAL_VULKAN_SR}, {"null", OPTION_VAL_NULL_SR}, {NULL, NULL} },
+        { {"opengl", OPTION_VAL_OPENGL_SR}, {"vulkan", OPTION_VAL_VULKAN_SR}, RPCS3_OPTION_VAL_D3D11 {"null", OPTION_VAL_NULL_SR}, {NULL, NULL} },
         "vulkan"
     },
     {
@@ -38065,7 +38065,7 @@ struct retro_core_option_v2_definition option_defs_sv[] = {
         "rpcs3_renderer", RPCS3_RENDERER_LABEL_SV, NULL,
         RPCS3_RENDERER_INFO_0_SV,
         NULL, "gpu",
-        { {"opengl", OPTION_VAL_OPENGL_SV}, {"vulkan", OPTION_VAL_VULKAN_SV}, {"null", OPTION_VAL_NULL_SV}, {NULL, NULL} },
+        { {"opengl", OPTION_VAL_OPENGL_SV}, {"vulkan", OPTION_VAL_VULKAN_SV}, RPCS3_OPTION_VAL_D3D11 {"null", OPTION_VAL_NULL_SV}, {NULL, NULL} },
         "vulkan"
     },
     {
@@ -39108,7 +39108,7 @@ struct retro_core_option_v2_definition option_defs_th[] = {
         "rpcs3_renderer", RPCS3_RENDERER_LABEL_TH, NULL,
         RPCS3_RENDERER_INFO_0_TH,
         NULL, "gpu",
-        { {"opengl", OPTION_VAL_OPENGL_TH}, {"vulkan", OPTION_VAL_VULKAN_TH}, {"null", OPTION_VAL_NULL_TH}, {NULL, NULL} },
+        { {"opengl", OPTION_VAL_OPENGL_TH}, {"vulkan", OPTION_VAL_VULKAN_TH}, RPCS3_OPTION_VAL_D3D11 {"null", OPTION_VAL_NULL_TH}, {NULL, NULL} },
         "vulkan"
     },
     {
@@ -40151,7 +40151,7 @@ struct retro_core_option_v2_definition option_defs_tr[] = {
         "rpcs3_renderer", RPCS3_RENDERER_LABEL_TR, NULL,
         RPCS3_RENDERER_INFO_0_TR,
         NULL, "gpu",
-        { {"opengl", OPTION_VAL_OPENGL_TR}, {"vulkan", OPTION_VAL_VULKAN_TR}, {"null", OPTION_VAL_NULL_TR}, {NULL, NULL} },
+        { {"opengl", OPTION_VAL_OPENGL_TR}, {"vulkan", OPTION_VAL_VULKAN_TR}, RPCS3_OPTION_VAL_D3D11 {"null", OPTION_VAL_NULL_TR}, {NULL, NULL} },
         "vulkan"
     },
     {
@@ -41194,7 +41194,7 @@ struct retro_core_option_v2_definition option_defs_tt[] = {
         "rpcs3_renderer", RPCS3_RENDERER_LABEL_TT, NULL,
         RPCS3_RENDERER_INFO_0_TT,
         NULL, "gpu",
-        { {"opengl", OPTION_VAL_OPENGL_TT}, {"vulkan", OPTION_VAL_VULKAN_TT}, {"null", OPTION_VAL_NULL_TT}, {NULL, NULL} },
+        { {"opengl", OPTION_VAL_OPENGL_TT}, {"vulkan", OPTION_VAL_VULKAN_TT}, RPCS3_OPTION_VAL_D3D11 {"null", OPTION_VAL_NULL_TT}, {NULL, NULL} },
         "vulkan"
     },
     {
@@ -42237,7 +42237,7 @@ struct retro_core_option_v2_definition option_defs_uk[] = {
         "rpcs3_renderer", RPCS3_RENDERER_LABEL_UK, NULL,
         RPCS3_RENDERER_INFO_0_UK,
         NULL, "gpu",
-        { {"opengl", OPTION_VAL_OPENGL_UK}, {"vulkan", OPTION_VAL_VULKAN_UK}, {"null", OPTION_VAL_NULL_UK}, {NULL, NULL} },
+        { {"opengl", OPTION_VAL_OPENGL_UK}, {"vulkan", OPTION_VAL_VULKAN_UK}, RPCS3_OPTION_VAL_D3D11 {"null", OPTION_VAL_NULL_UK}, {NULL, NULL} },
         "vulkan"
     },
     {
@@ -43280,7 +43280,7 @@ struct retro_core_option_v2_definition option_defs_val[] = {
         "rpcs3_renderer", RPCS3_RENDERER_LABEL_VAL, NULL,
         RPCS3_RENDERER_INFO_0_VAL,
         NULL, "gpu",
-        { {"opengl", OPTION_VAL_OPENGL_VAL}, {"vulkan", OPTION_VAL_VULKAN_VAL}, {"null", OPTION_VAL_NULL_VAL}, {NULL, NULL} },
+        { {"opengl", OPTION_VAL_OPENGL_VAL}, {"vulkan", OPTION_VAL_VULKAN_VAL}, RPCS3_OPTION_VAL_D3D11 {"null", OPTION_VAL_NULL_VAL}, {NULL, NULL} },
         "vulkan"
     },
     {
@@ -44323,7 +44323,7 @@ struct retro_core_option_v2_definition option_defs_vn[] = {
         "rpcs3_renderer", RPCS3_RENDERER_LABEL_VN, NULL,
         RPCS3_RENDERER_INFO_0_VN,
         NULL, "gpu",
-        { {"opengl", OPTION_VAL_OPENGL_VN}, {"vulkan", OPTION_VAL_VULKAN_VN}, {"null", OPTION_VAL_NULL_VN}, {NULL, NULL} },
+        { {"opengl", OPTION_VAL_OPENGL_VN}, {"vulkan", OPTION_VAL_VULKAN_VN}, RPCS3_OPTION_VAL_D3D11 {"null", OPTION_VAL_NULL_VN}, {NULL, NULL} },
         "vulkan"
     },
     {

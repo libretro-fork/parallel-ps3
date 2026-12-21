@@ -19,6 +19,7 @@
 
 #include "libretro_d3d11_device.h"
 #include "libretro_d3d11_frames.h"
+#include "libretro_sw_frames.h"
 
 typedef HRESULT (WINAPI *lr_d3d11_create_device_t)(IDXGIAdapter*, D3D_DRIVER_TYPE, HMODULE, UINT,
       const D3D_FEATURE_LEVEL*, UINT, UINT, ID3D11Device**, D3D_FEATURE_LEVEL*, ID3D11DeviceContext**);
@@ -51,6 +52,12 @@ static struct
    ID3D11Fence          *shown_own;
    ID3D11Fence          *shown_front;
    struct lr_d3d11_slot  slots[LR_D3D11_FRAMES_SLOTS];
+   /* Read back: the frame, and the copy of it the CPU can read */
+   ID3D11Texture2D        *readback_texture;
+   ID3D11RenderTargetView *readback_target;
+   ID3D11Texture2D        *readback_staging;
+   int                     readback_width;
+   int                     readback_height;
 } lr_d3d11;
 
 #define LR_D3D11_RELEASE(type, p) do { if (p) { type##_Release(p); (p) = NULL; } } while (0)
@@ -281,9 +288,114 @@ fail:
    return false;
 }
 
+bool lr_d3d11_device_open_alone(void)
+{
+   static const D3D_FEATURE_LEVEL levels[] = { D3D_FEATURE_LEVEL_11_1, D3D_FEATURE_LEVEL_11_0 };
+   lr_d3d11_create_device_t create;
+   HRESULT hr;
+
+   lr_d3d11_device_close();
+   lr_d3d11.library = dylib_load("d3d11.dll");
+   create = lr_d3d11.library ? (lr_d3d11_create_device_t)dylib_proc(lr_d3d11.library, "D3D11CreateDevice") : NULL;
+   if (!create)
+   {
+      lr_d3d11_device_close();
+      return false;
+   }
+
+   hr = create(NULL, D3D_DRIVER_TYPE_HARDWARE, NULL, 0, levels, 2, D3D11_SDK_VERSION,
+         &lr_d3d11.own_device, &lr_d3d11.own_level, &lr_d3d11.own_context);
+   if (hr == E_INVALIDARG)
+      hr = create(NULL, D3D_DRIVER_TYPE_HARDWARE, NULL, 0, levels + 1, 1, D3D11_SDK_VERSION,
+            &lr_d3d11.own_device, &lr_d3d11.own_level, &lr_d3d11.own_context);
+   if (FAILED(hr) || !lr_d3d11.own_device || !lr_d3d11.own_context)
+   {
+      lr_d3d11_device_close();
+      return false;
+   }
+   if (FAILED(ID3D11DeviceContext_QueryInterface(lr_d3d11.own_context, &IID_ID3D11DeviceContext1, (void**)&lr_d3d11.own_context1)))
+      lr_d3d11.own_context1 = NULL;
+   return true;
+}
+
+ID3D11RenderTargetView *lr_d3d11_device_readback_target(int width, int height)
+{
+   D3D11_TEXTURE2D_DESC desc;
+
+   if (!lr_d3d11.own_device || width <= 0 || height <= 0)
+      return NULL;
+   if (lr_d3d11.readback_target && lr_d3d11.readback_width == width && lr_d3d11.readback_height == height)
+      return lr_d3d11.readback_target;
+
+   LR_D3D11_RELEASE(ID3D11RenderTargetView, lr_d3d11.readback_target);
+   LR_D3D11_RELEASE(ID3D11Texture2D, lr_d3d11.readback_texture);
+   LR_D3D11_RELEASE(ID3D11Texture2D, lr_d3d11.readback_staging);
+
+   /* Blue first, as the frontend's 32-bit software frames are */
+   memset(&desc, 0, sizeof(desc));
+   desc.Width            = (UINT)width;
+   desc.Height           = (UINT)height;
+   desc.MipLevels        = 1;
+   desc.ArraySize        = 1;
+   desc.Format           = DXGI_FORMAT_B8G8R8A8_UNORM;
+   desc.SampleDesc.Count = 1;
+   desc.Usage            = D3D11_USAGE_DEFAULT;
+   desc.BindFlags        = D3D11_BIND_RENDER_TARGET | D3D11_BIND_SHADER_RESOURCE;
+   if (     FAILED(ID3D11Device_CreateTexture2D(lr_d3d11.own_device, &desc, NULL, &lr_d3d11.readback_texture))
+         || FAILED(ID3D11Device_CreateRenderTargetView(lr_d3d11.own_device,
+               (ID3D11Resource*)lr_d3d11.readback_texture, NULL, &lr_d3d11.readback_target)))
+      goto fail;
+   desc.Usage          = D3D11_USAGE_STAGING;
+   desc.BindFlags      = 0;
+   desc.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+   if (FAILED(ID3D11Device_CreateTexture2D(lr_d3d11.own_device, &desc, NULL, &lr_d3d11.readback_staging)))
+      goto fail;
+
+   lr_d3d11.readback_width  = width;
+   lr_d3d11.readback_height = height;
+   return lr_d3d11.readback_target;
+
+fail:
+   LR_D3D11_RELEASE(ID3D11RenderTargetView, lr_d3d11.readback_target);
+   LR_D3D11_RELEASE(ID3D11Texture2D, lr_d3d11.readback_texture);
+   LR_D3D11_RELEASE(ID3D11Texture2D, lr_d3d11.readback_staging);
+   return NULL;
+}
+
+void lr_d3d11_device_readback_publish(void)
+{
+   D3D11_MAPPED_SUBRESOURCE map;
+   size_t pitch = (size_t)lr_d3d11.readback_width * 4;
+   uint8_t *out;
+   int y;
+
+   if (!lr_d3d11.readback_staging)
+      return;
+
+   ID3D11DeviceContext_CopyResource(lr_d3d11.own_context, (ID3D11Resource*)lr_d3d11.readback_staging,
+         (ID3D11Resource*)lr_d3d11.readback_texture);
+   if (FAILED(ID3D11DeviceContext_Map(lr_d3d11.own_context, (ID3D11Resource*)lr_d3d11.readback_staging,
+               0, D3D11_MAP_READ, 0, &map)))
+      return;
+
+   out = sw_frames_begin(pitch * (size_t)lr_d3d11.readback_height);
+   if (out)
+   {
+      for (y = 0; y < lr_d3d11.readback_height; y++)
+         memcpy(out + (size_t)y * pitch, (const uint8_t*)map.pData + (size_t)y * map.RowPitch, pitch);
+      sw_frames_end((unsigned)lr_d3d11.readback_width, (unsigned)lr_d3d11.readback_height, pitch);
+   }
+   ID3D11DeviceContext_Unmap(lr_d3d11.own_context, (ID3D11Resource*)lr_d3d11.readback_staging, 0);
+}
+
 void lr_d3d11_device_close(void)
 {
    unsigned i;
+
+   LR_D3D11_RELEASE(ID3D11RenderTargetView, lr_d3d11.readback_target);
+   LR_D3D11_RELEASE(ID3D11Texture2D, lr_d3d11.readback_texture);
+   LR_D3D11_RELEASE(ID3D11Texture2D, lr_d3d11.readback_staging);
+   lr_d3d11.readback_width = lr_d3d11.readback_height = 0;
 
    for (i = 0; i < LR_D3D11_FRAMES_SLOTS; i++)
    {

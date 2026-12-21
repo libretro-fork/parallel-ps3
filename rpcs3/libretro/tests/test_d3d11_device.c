@@ -28,6 +28,7 @@
 
 #include "../libretro_d3d11_device.h"
 #include "../libretro_d3d11_frames.h"
+#include "../libretro_sw_frames.h"
 #include "test_common.h"
 
 #define FRAMES 3000
@@ -65,6 +66,60 @@ static DWORD WINAPI renderer(LPVOID arg)
    return 0;
 }
 
+/* The device by itself, its frames read back: a frame cleared to a colour
+ * comes out of the software frames as that colour, blue first, at the size
+ * it was drawn, and again at another size */
+static int alone(void)
+{
+   static const FLOAT colour[4] = { 0.2f, 0.4f, 0.6f, 1.0f };
+   int size, frames = 0;
+
+   if (!lr_d3d11_device_open_alone())
+   {
+      printf("test_d3d11_device: no Direct3D 11 device here: skipped\n");
+      return 0;
+   }
+   TEST_CHECK(lr_d3d11_device() && lr_d3d11_device_context());
+   TEST_CHECK(lr_d3d11_device_level() >= D3D_FEATURE_LEVEL_11_0);
+
+   for (size = 0; size < 3; size++)
+   {
+      int width = size == 1 ? 96 : 64, height = size == 1 ? 40 : 48;
+      ID3D11RenderTargetView *target = lr_d3d11_device_readback_target(width, height);
+      const void *data = NULL;
+      unsigned got_width = 0, got_height = 0;
+      size_t pitch = 0;
+
+      TEST_CHECK(target != NULL);
+      if (!target)
+         break;
+      /* the same size again is the same target */
+      TEST_CHECK(lr_d3d11_device_readback_target(width, height) == target);
+      ID3D11DeviceContext_ClearRenderTargetView(lr_d3d11_device_context(), target, colour);
+      lr_d3d11_device_readback_publish();
+
+      TEST_CHECK(sw_frames_take(&data, &got_width, &got_height, &pitch));
+      TEST_CHECK((int)got_width == width && (int)got_height == height && pitch == (size_t)width * 4);
+      if (data && (int)got_width == width && (int)got_height == height)
+      {
+         const uint8_t *first = (const uint8_t*)data;
+         int x, y, whole = 1;
+         for (y = 0; y < height; y++)
+            for (x = 0; x < width; x++)
+               whole &= !memcmp(first + (size_t)y * pitch + x * 4, first, 4);
+         TEST_CHECK(whole);
+         /* blue, green, red */
+         TEST_CHECK(first[0] == 153 && first[1] == 102 && first[2] == 51 && first[3] == 255);
+         frames++;
+      }
+   }
+   lr_d3d11_device_close();
+   sw_frames_free();
+   TEST_CHECK(!lr_d3d11_device());
+   printf("test_d3d11_device: the device by itself: %d frames read back whole, in the colour they were cleared to\n", frames);
+   return frames;
+}
+
 int main(void)
 {
    static const D3D_FEATURE_LEVEL level = D3D_FEATURE_LEVEL_11_0;
@@ -74,6 +129,9 @@ int main(void)
    int staging_width = 0;
    HANDLE thread;
    int last = 0, shown = 0, finished = 0;
+
+   if (alone() != 3 && test_failures)
+      return 1;
 
    if (FAILED(D3D11CreateDevice(NULL, D3D_DRIVER_TYPE_HARDWARE, NULL, 0, &level, 1,
                D3D11_SDK_VERSION, &device, NULL, &context)))
@@ -87,7 +145,7 @@ int main(void)
       printf("test_d3d11_device: a second device beside the first, or a texture open on both, cannot be had here: skipped\n");
       ID3D11DeviceContext_Release(context);
       ID3D11Device_Release(device);
-      return 0;
+      return test_failures ? 1 : 0;
    }
    TEST_CHECK(lr_d3d11_device() && lr_d3d11_device() != device);
 

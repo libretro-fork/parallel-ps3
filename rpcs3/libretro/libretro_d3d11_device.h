@@ -29,6 +29,13 @@ extern "C" {
  * cannot be had: there is then no Direct3D 11 renderer on this system. */
 bool lr_d3d11_device_open(ID3D11Device *frontend_device, ID3D11DeviceContext *frontend_context);
 
+/* Without a frontend's device (the frontend draws with something else, or
+ * was asked for no Direct3D 11 context): the renderer's device on the default
+ * adapter, by itself. Its frames are then read back into memory
+ * (lr_d3d11_device_readback_*) and shown as software frames. False when
+ * there is no Direct3D 11 device to be had. */
+bool lr_d3d11_device_open_alone(void);
+
 /* The frontend's thread, the renderer's thread ended: everything released,
  * the frames started over (lr_d3d11_frames_reset) */
 void lr_d3d11_device_close(void);
@@ -51,6 +58,18 @@ ID3D11RenderTargetView *lr_d3d11_device_slot_target(int slot);
 /* retro_run: the frontend's device's texture for the slot
  * lr_d3d11_frames_take gave, to hand to the frontend */
 ID3D11Texture2D *lr_d3d11_device_slot_texture(int slot);
+
+/* --- read back, where the frames cannot be shared with the frontend ----- */
+
+/* The renderer's thread: what to draw the next frame into, width x height
+ * (made again when the size changes); NULL when it cannot be had */
+ID3D11RenderTargetView *lr_d3d11_device_readback_target(int width, int height);
+
+/* The renderer's thread: the frame drawn since, copied out of the GPU into
+ * the software frames retro_run shows (libretro_sw_frames.h). The thread
+ * waits here for the GPU to finish the frame: this is the path without a
+ * shared texture, not the one a frame normally takes. */
+void lr_d3d11_device_readback_publish(void);
 
 #ifdef __cplusplus
 }

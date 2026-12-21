@@ -4,6 +4,12 @@ What changed in the libretro core of this fork, newest first. Changes that come 
 
 ## Unreleased
 
+- **Direct3D 11 renderer, fifth step: it can be chosen, and shows frames - but draws nothing of the game yet.** Not yet run with a game, on Windows or anywhere. Vulkan and OpenGL are unchanged and Vulkan is still the default.
+  - **Renderer option:** a new value, "Direct3D 11 (unfinished)", on Windows only. With it the core makes a Direct3D 11 device of its own, the RSX thread runs on a new renderer class (`D3D11GSRender`, beside the Null renderer it grows from), and each flip shows a frame cleared to the colour the game last cleared to. No geometry is drawn: a game should boot, play its sound and run at its speed, with a plain picture.
+  - **For now the frames are read back through memory** and shown as software frames, as Vulkan's are when the frontend does not run its Vulkan driver. That works whatever video driver the frontend uses. The path without a copy (0802: a texture shared with the frontend's Direct3D 11 device) is joined on once its test has been run on a Windows machine.
+  - `video_renderer` has a `d3d11` value; `lr_d3d11_device_open_alone` and the read-back are in `libretro_d3d11_device.c` (C89).
+  - Tested here: under wine (DXVK), `tests/test_d3d11_device.c` now also opens the device by itself, clears frames of two sizes and reads them back whole and in the right colour. The changed files compile for Windows (clang, mingw); the whole core for Windows was not linked or run here. The Linux build and `make check` pass.
+
 - **Direct3D 11 renderer, fourth step: the vertex programs are run as Direct3D bytecode too, which found a second fault.** Not yet run on a game or on a Windows driver. There is still no Direct3D renderer to choose; nothing changes for Vulkan or OpenGL.
   - **The fault:** the bytecode read every uniform block as if it were laid out std140, and the vertex programs' context block is std430. Every vertex program read its viewport matrix from the wrong bytes, so every position was wrong. Fixed in libretro-common's rslc (synced from RetroArch's): the bytecode now goes by the layout the block declares, as the SPIR-V does.
   - **How it was found:** `tests/shader_runner_d3d11.c` now also runs each vertex program written for Direct3D, capturing its position and every output with stream output, and holds them to what transform feedback captured of the same program on Vulkan (`make d3d11-shader-cases` writes vertex cases as well).

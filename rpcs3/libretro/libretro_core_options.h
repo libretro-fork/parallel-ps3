@@ -7,6 +7,14 @@
 #include "libretro.h"
 
 #ifndef HAVE_NO_LANGEXTRA
+/* The Direct3D 11 renderer's value, where there is one: in every language's
+ * list at the same place, as the lists are matched by position */
+#ifdef _WIN32
+#define RPCS3_OPTION_VAL_D3D11 {"d3d11", "Direct3D 11 (unfinished)"},
+#else
+#define RPCS3_OPTION_VAL_D3D11
+#endif
+
 #include "libretro_core_options_intl.h"
 #endif
 
@@ -185,9 +193,9 @@ struct retro_core_option_v2_definition option_defs_us[] = {
     // ==================== GPU ====================
     {
         "rpcs3_renderer", "Renderer", NULL,
-        "Vulkan renders on the frontend's Vulkan device and hands it each finished frame as an image; when the frontend is not running its Vulkan video driver, the frame is copied back through memory instead. OpenGL draws straight into the frontend's OpenGL context. (Restart required)",
+        "Vulkan renders on the frontend's Vulkan device and hands it each finished frame as an image; when the frontend is not running its Vulkan video driver, the frame is copied back through memory instead. OpenGL draws straight into the frontend's OpenGL context. Direct3D 11 (Windows) is being written and shows no picture of the game yet. (Restart required)",
         NULL, "gpu",
-        { {"opengl", "OpenGL"}, {"vulkan", "Vulkan"}, {"null", "Null (No Video)"}, {NULL, NULL} },
+        { {"opengl", "OpenGL"}, {"vulkan", "Vulkan"}, RPCS3_OPTION_VAL_D3D11 {"null", "Null (No Video)"}, {NULL, NULL} },
         "vulkan"
     },
     {

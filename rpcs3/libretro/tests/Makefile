@@ -451,7 +451,7 @@ test_d3d11_frames_tsan: $(D3D11_FRAMES_DEPS)
 # standing for the frontend's. Windows only, and not part of `check`:
 #   make test_d3d11_device && ./test_d3d11_device.exe
 test_d3d11_device: test_d3d11_device.c test_common.h ../libretro_d3d11_device.c ../libretro_d3d11_device.h $(D3D11_FRAMES_DEPS)
-	$(CC) $(CFLAGS) $(TEST_STD) -Wno-long-long -DHAVE_DYLIB -o $@ test_d3d11_device.c ../libretro_d3d11_device.c ../libretro_d3d11_frames.c \
+	$(CC) $(CFLAGS) $(TEST_STD) -Wno-long-long -DHAVE_DYLIB -o $@ test_d3d11_device.c ../libretro_d3d11_device.c ../libretro_d3d11_frames.c ../libretro_sw_frames.c \
 		$(LRC)/dynamic/dylib.c $(LRC)/encodings/encoding_utf.c $(LRC)/compat/compat_strl.c $(LDFLAGS) -ld3d11
 
 # Draws the cases `make d3d11-shader-cases` writes (the core's Makefile) on
