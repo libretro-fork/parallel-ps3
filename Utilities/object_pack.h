@@ -16,10 +16,13 @@
  * The index is added to and read by any number of threads with no lock, and
  * so is an open pack: found in, read from and added to.
  *
- * A pack is read once, whole, when it is opened. What was in it then can be
- * borrowed from that block (object_pack_lent) for as long as the block is
- * held: the pack holds it until it is closed, and a borrower that outlives
- * the pack takes its own hold (object_pack_image_take). */
+ * A pack's file is mapped when it is opened, where it can be: nothing of it
+ * is read then but its records' marks, and an object is read by whoever
+ * uses it, from the file's own pages. Where it cannot be mapped it is read
+ * once, whole. Either way what was in it then can be borrowed from that
+ * image (object_pack_lent) for as long as the image is held: the pack holds
+ * it until it is closed, and a borrower that outlives the pack takes its own
+ * hold (object_pack_image_take). */
 
 #ifndef OBJECT_PACK_H
 #define OBJECT_PACK_H
@@ -89,7 +92,12 @@ const struct object_pack_entry *object_pack_index_find(
       uint32_t name_len);
 
 /* The file a pack is in. read_at and write_at return the bytes done and do
- * not use a position of the file's. */
+ * not use a position of the file's.
+ *
+ * map, when set, gives the file as it is now, mapped read-only through
+ * map_file (a second, read-only opening of it), or NULL; unmap ends that
+ * opening and is called once, whether map gave a mapping or not: at once
+ * when it gave none, else when the image's last hold is dropped. */
 struct object_pack_io
 {
    void *file;
@@ -97,13 +105,25 @@ struct object_pack_io
    uint64_t (*read_at)(void *file, uint64_t offset, void *buf, uint64_t len);
    uint64_t (*write_at)(void *file, uint64_t offset, const void *buf,
          uint64_t len);
+   void *map_file;
+   const uint8_t *(*map)(void *map_file, uint64_t *len);
+   void (*unmap)(void *map_file);
+};
+
+/* An image's holds, and what ends it */
+struct object_pack_image
+{
+   retro_atomic_int_t holds;
+   void *map_file;              /* a mapping's: unmap(map_file) ends it */
+   void (*unmap)(void *map_file);
 };
 
 struct object_pack
 {
    struct object_pack_io io;
    retro_atomic_64_t end;             /* where the next record goes */
-   uint8_t *image;                    /* the file as read, or NULL */
+   const uint8_t *image;              /* the file as mapped or read, or NULL */
+   struct object_pack_image *image_hold; /* its holds */
    uint64_t lent_len;                 /* how much of it counts */
    struct object_pack_entry *scanned; /* its records */
    size_t scanned_count;
@@ -144,10 +164,11 @@ typedef void (*object_pack_each_t)(void *ud,
 void object_pack_each(const struct object_pack *pack, object_pack_each_t fn,
       void *ud);
 
-/* A hold on the image for a borrower that may outlive the pack, and its
- * release; the image is freed with the last hold. */
-void object_pack_image_take(uint8_t *image);
-void object_pack_image_drop(uint8_t *image);
+/* A hold on the pack's image (pack->image_hold) for a borrower that may
+ * outlive the pack, and its release; the image is unmapped or freed with the
+ * last hold. */
+void object_pack_image_take(struct object_pack_image *hold);
+void object_pack_image_drop(struct object_pack_image *hold);
 
 #ifdef __cplusplus
 }
@@ -162,6 +183,21 @@ inline object_pack_io object_pack_io_of(File& file)
    io.size     = [](void* f) -> uint64_t { return static_cast<File*>(f)->size(); };
    io.read_at  = [](void* f, uint64_t offset, void* buf, uint64_t len) -> uint64_t { return static_cast<File*>(f)->read_at(offset, buf, len); };
    io.write_at = [](void* f, uint64_t offset, const void* buf, uint64_t len) -> uint64_t { return static_cast<File*>(f)->write_at(offset, buf, len); };
+   io.map_file = nullptr;
+   io.map      = nullptr;
+   io.unmap    = nullptr;
+   return io;
+}
+
+/* The same with the pack mapped: mapped is a second opening of the file,
+ * read-only, made with new, which the image owns from here on */
+template <typename File>
+inline object_pack_io object_pack_io_of(File& file, File* mapped)
+{
+   object_pack_io io = object_pack_io_of(file);
+   io.map_file = mapped;
+   io.map      = [](void* f, uint64_t* len) -> const uint8_t* { return static_cast<File*>(f)->map(*len); };
+   io.unmap    = [](void* f) { delete static_cast<File*>(f); };
    return io;
 }
 #endif

@@ -607,10 +607,10 @@ namespace
 	// An object lent from a pack's image, which it holds
 	class lent_object final : public llvm::MemoryBuffer
 	{
-		u8* const m_image;
+		object_pack_image* const m_image;
 
 	public:
-		lent_object(u8* image, const u8* start, u64 size)
+		lent_object(object_pack_image* image, const u8* start, u64 size)
 			: m_image(image)
 		{
 			object_pack_image_take(image);
@@ -621,6 +621,18 @@ namespace
 
 		BufferKind getBufferKind() const override { return MemoryBuffer_Malloc; }
 	};
+
+	// A second, read-only opening of a pack for its mapping; null where
+	// there is none to open
+	fs::file* open_for_mapping(const std::string& path)
+	{
+		auto mapped = new fs::file;
+		if (mapped->open(path, fs::read))
+			return mapped;
+
+		delete mapped;
+		return nullptr;
+	}
 
 	// A directory's pack and the file it is in
 	struct dir_pack
@@ -661,7 +673,10 @@ namespace
 
 		if (made->file.open(dir + "objects.pack", fs::read + fs::write + fs::create))
 		{
-			const object_pack_io io = object_pack_io_of(made->file);
+			// Mapped where it can be: objects are then read from the file's
+			// own pages by LLVM as it loads each, and nothing is read here
+			fs::file* mapped = open_for_mapping(dir + "objects.pack");
+			const object_pack_io io = mapped ? object_pack_io_of(made->file, mapped) : object_pack_io_of(made->file);
 			object_pack_open(&made->pack, &io);
 		}
 		else
@@ -716,7 +731,7 @@ namespace
 		if (const u8* lent = object_pack_lent(&pack, entry))
 		{
 			// As it lies in the pack
-			return std::make_unique<lent_object>(pack.image, lent, entry->size);
+			return std::make_unique<lent_object>(pack.image_hold, lent, entry->size);
 		}
 
 		// Written since the pack was read

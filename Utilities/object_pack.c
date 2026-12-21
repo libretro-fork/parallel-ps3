@@ -183,30 +183,63 @@ const struct object_pack_entry *object_pack_index_find(
    return NULL;
 }
 
-/* The image's block starts with its count of holds; the image itself is 64
- * bytes in, so objects lie at multiples of 16 as they do in the file */
+/* A read image's block starts with its holds; the image itself is 64 bytes
+ * in, so objects lie at multiples of 16 as they do in the file. A mapped
+ * image's holds are a block of their own. */
 #define PACK_IMAGE_HEAD 64
 
-static uint8_t *pack_image_new(uint64_t len)
+static struct object_pack_image *pack_image_new(uint64_t len)
 {
-   uint8_t *block = (uint8_t*)malloc(PACK_IMAGE_HEAD + (size_t)len);
-   if (!block)
+   struct object_pack_image *hold = (struct object_pack_image*)
+      malloc(PACK_IMAGE_HEAD + (size_t)len);
+   if (!hold)
       return NULL;
-   retro_atomic_int_init((retro_atomic_int_t*)block, 1);
-   return block + PACK_IMAGE_HEAD;
+   retro_atomic_int_init(&hold->holds, 1);
+   hold->map_file = NULL;
+   hold->unmap    = NULL;
+   return hold;
 }
 
-void object_pack_image_take(uint8_t *image)
+void object_pack_image_take(struct object_pack_image *hold)
 {
-   retro_atomic_fetch_add_int(
-         (retro_atomic_int_t*)(image - PACK_IMAGE_HEAD), 1);
+   retro_atomic_fetch_add_int(&hold->holds, 1);
 }
 
-void object_pack_image_drop(uint8_t *image)
+void object_pack_image_drop(struct object_pack_image *hold)
 {
-   if (retro_atomic_fetch_sub_int(
-            (retro_atomic_int_t*)(image - PACK_IMAGE_HEAD), 1) == 1)
-      free(image - PACK_IMAGE_HEAD);
+   if (retro_atomic_fetch_sub_int(&hold->holds, 1) == 1)
+   {
+      if (hold->unmap)
+         hold->unmap(hold->map_file);
+      free(hold);
+   }
+}
+
+/* The records of an image the pack takes: its hold is the pack's from here.
+ * Returns the length of the file that counts, 0 when nothing of it does. */
+static uint64_t pack_take_image(struct object_pack *pack,
+      struct object_pack_image *hold, const uint8_t *image, uint64_t size)
+{
+   size_t count   = 0;
+   uint64_t valid = object_pack_scan(image, size, NULL, 0, &count);
+
+   if (count)
+      pack->scanned = (struct object_pack_entry*)
+         malloc(count * sizeof(*pack->scanned));
+   if (pack->scanned)
+   {
+      size_t i;
+      object_pack_scan(image, size, pack->scanned, count, &count);
+      pack->scanned_count = count;
+      pack->image         = image;
+      pack->image_hold    = hold;
+      pack->lent_len      = valid;
+      for (i = 0; i < count; i++)
+         object_pack_index_add(&pack->index, &pack->scanned[i]);
+   }
+   else
+      object_pack_image_drop(hold);
+   return valid;
 }
 
 void object_pack_open(struct object_pack *pack,
@@ -219,6 +252,7 @@ void object_pack_open(struct object_pack *pack,
    if (io)
       pack->io = *io;
    pack->image         = NULL;
+   pack->image_hold    = NULL;
    pack->lent_len      = 0;
    pack->scanned       = NULL;
    pack->scanned_count = 0;
@@ -229,31 +263,41 @@ void object_pack_open(struct object_pack *pack,
       return;
 
    size = pack->io.size(pack->io.file);
+
+   if (pack->io.map)
+   {
+      /* Mapped: nothing is read now but the records' marks */
+      uint64_t mapped_len      = 0;
+      const uint8_t *mapped    = size ? pack->io.map(pack->io.map_file, &mapped_len) : NULL;
+      struct object_pack_image *hold = mapped
+         ? (struct object_pack_image*)malloc(sizeof(*hold)) : NULL;
+
+      if (hold)
+      {
+         retro_atomic_int_init(&hold->holds, 1);
+         hold->map_file = pack->io.map_file;
+         hold->unmap    = pack->io.unmap;
+         /* no more than the file had when its size was asked: what is
+          * appended from here on is read */
+         valid = pack_take_image(pack, hold, mapped,
+               mapped_len < size ? mapped_len : size);
+      }
+      else if (pack->io.unmap)
+         pack->io.unmap(pack->io.map_file);
+      pack->io.map_file = NULL;
+      if (hold)
+         size = 0;   /* seen whole: not read as well */
+   }
+
    if (size)
    {
       /* The whole pack in one read */
-      uint8_t *image = pack_image_new(size);
+      struct object_pack_image *hold = pack_image_new(size);
+      uint8_t *image = hold ? (uint8_t*)hold + PACK_IMAGE_HEAD : NULL;
       if (image && pack->io.read_at(pack->io.file, 0, image, size) == size)
-      {
-         size_t count = 0;
-         valid = object_pack_scan(image, size, NULL, 0, &count);
-         if (count)
-            pack->scanned = (struct object_pack_entry*)
-               malloc(count * sizeof(*pack->scanned));
-         if (pack->scanned)
-         {
-            size_t i;
-            object_pack_scan(image, size, pack->scanned, count, &count);
-            pack->scanned_count = count;
-            pack->image         = image;
-            pack->lent_len      = valid;
-            image               = NULL;
-            for (i = 0; i < count; i++)
-               object_pack_index_add(&pack->index, &pack->scanned[i]);
-         }
-      }
-      if (image)
-         object_pack_image_drop(image);
+         valid = pack_take_image(pack, hold, image, size);
+      else if (hold)
+         object_pack_image_drop(hold);
    }
 
    if (!valid)
@@ -290,10 +334,11 @@ void object_pack_close(struct object_pack *pack)
    free(pack->scanned);
    pack->scanned       = NULL;
    pack->scanned_count = 0;
-   if (pack->image)
-      object_pack_image_drop(pack->image);
-   pack->image    = NULL;
-   pack->lent_len = 0;
+   if (pack->image_hold)
+      object_pack_image_drop(pack->image_hold);
+   pack->image      = NULL;
+   pack->image_hold = NULL;
+   pack->lent_len   = 0;
    pack->io.file  = NULL;
 }
 

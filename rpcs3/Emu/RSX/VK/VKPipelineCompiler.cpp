@@ -375,20 +375,30 @@ namespace vk
 			return;
 		}
 
-		// Read once, at boot
+		// Once, at boot: lent to the driver from the file's mapping where it
+		// has one (held until the file is closed, when this returns), read
+		// where it has none
 		fs::file file(path);
-		const std::vector<u8> data = file ? file.to_vector<u8>() : std::vector<u8>{};
+		u64 size = 0;
+		const u8* data = file ? file.map(size) : nullptr;
+		std::vector<u8> read;
+		if (file && !data)
+		{
+			read = file.to_vector<u8>();
+			data = read.data();
+			size = read.size();
+		}
 
 		// Taken only when this GPU and driver made it (the driver checks it
 		// too, but not every driver checks it well)
-		if (!pipeline_cache_fits(data.data(), data.size(), g_render_device->gpu().get_properties()))
+		if (!pipeline_cache_fits(data, size, g_render_device->gpu().get_properties()))
 		{
 			return;
 		}
 
 		VkPipelineCacheCreateInfo info{ VK_STRUCTURE_TYPE_PIPELINE_CACHE_CREATE_INFO };
-		info.initialDataSize = data.size();
-		info.pInitialData = data.data();
+		info.initialDataSize = size;
+		info.pInitialData = data;
 		VkPipelineCache kept = VK_NULL_HANDLE;
 		if (vkCreatePipelineCache(*g_render_device, &info, nullptr, &kept) == VK_SUCCESS && kept)
 		{

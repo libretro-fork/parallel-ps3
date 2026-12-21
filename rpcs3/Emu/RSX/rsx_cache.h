@@ -106,7 +106,16 @@ namespace rsx
 
 			if (m_pack_file.open(pipelines_path() + "/shaders.pack", fs::read + fs::write + fs::create))
 			{
-				const object_pack_io io = object_pack_io_of(m_pack_file);
+				// Mapped where it can be: a program or pipeline is then read
+				// from the file's own pages when it is asked for
+				auto mapped = new fs::file;
+				if (!mapped->open(pipelines_path() + "/shaders.pack", fs::read))
+				{
+					delete mapped;
+					mapped = nullptr;
+				}
+
+				const object_pack_io io = mapped ? object_pack_io_of(m_pack_file, mapped) : object_pack_io_of(m_pack_file);
 				object_pack_open(&m_pack, &io);
 			}
 			else

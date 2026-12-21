@@ -400,6 +400,29 @@ namespace libretro_vfs
 			});
 		}
 
+		// The frontend's mapping of the file (VFS v7), on a drive that stays
+		// where it is: a read of a mapping of a drive that went away faults
+		const u8* map(u64& size) override
+		{
+			size = 0;
+
+			if (!m_handle || s_vfs_version < 7 || !s_vfs_interface->map || !s_vfs_interface->volume)
+				return nullptr;
+
+			struct retro_vfs_volume vol{};
+			if (!s_vfs_interface->volume(m_handle, RETRO_VFS_VOLUME_WANT_KIND, &vol)
+				|| (vol.kind != RETRO_VFS_VOLUME_FIXED && vol.kind != RETRO_VFS_VOLUME_RAM))
+				return nullptr;
+
+			int64_t len = 0;
+			const u8* at = s_vfs_interface->map(m_handle, &len);
+			if (!at || len <= 0)
+				return nullptr;
+
+			size = static_cast<u64>(len);
+			return at;
+		}
+
 		u64 size() override
 		{
 			if (!m_handle || !s_vfs_interface)

@@ -141,6 +141,11 @@ namespace fs
 		// threads can write different parts of one file at once. 0 when the
 		// file cannot (only real files can).
 		virtual u64 write_at(u64 offset, const void* buffer, u64 size);
+		// The whole file, mapped read-only, for as long as the handle is
+		// open: lent, never copied. Null where it cannot be mapped (a file
+		// open for writing, an empty one, a drive that can go away, a
+		// frontend without mappings): the caller then reads.
+		virtual const u8* map(u64& size);
 		virtual void release()
 		{
 		}
@@ -393,6 +398,13 @@ namespace fs
 		{
 			if (!m_file) xnull(src_loc);
 			return m_file->write(buffer, count);
+		}
+
+		// The file mapped read-only (file_base::map), or null: read it then
+		const u8* map(u64& size, std::source_location src_loc = std::source_location::current()) const
+		{
+			if (!m_file) xnull(src_loc);
+			return m_file->map(size);
 		}
 
 		// Write the data at the specified offset in a thread-safe manner

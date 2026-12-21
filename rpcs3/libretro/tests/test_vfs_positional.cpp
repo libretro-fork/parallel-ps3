@@ -5,7 +5,10 @@
 //    seeks the frontend's handle and nothing waits on another thread;
 //  - with an older frontend, or one whose read_at says it has none for the
 //    file, the same reads and appends come out right through seek and the
-//    file's lock, as before.
+//    file's lock, as before;
+//  - with a frontend that maps files (VFS v7), fs::file lends a read-only
+//    file's mapping - not on a drive that can go away, not of a file open
+//    for writing - and a pack of objects opened from it reads nothing.
 //
 // The frontend here is a small one over file descriptors that counts its
 // calls. Built by `make check` from the core's own objects and archives, the
@@ -34,6 +37,7 @@
 #include "Emu/system_utils.hpp"
 #include "Emu/RSX/Overlays/overlay_controls.h"
 #include "Utilities/lf_u64_map.h"
+#include "Utilities/object_pack.h"
 #include "Crypto/unedat.h"
 #include "util/serialization.hpp"
 
@@ -58,6 +62,7 @@ int main()
 #else
 
 #include <fcntl.h>
+#include <sys/mman.h>
 #include <unistd.h>
 #include <sys/stat.h>
 
@@ -76,7 +81,17 @@ struct retro_vfs_file_handle
 {
 	int fd;
 	char path[512];
+	bool writes;
+	void* mapped;
+	size_t mapped_len;
 };
+
+// VFS v7: what kind of drive the frontend says its files are on, and what
+// it has mapped and let go of
+static uint8_t s_volume_kind = RETRO_VFS_VOLUME_FIXED;
+static retro_atomic_size_t s_maps;
+static retro_atomic_size_t s_unmaps;
+static retro_atomic_size_t s_closes;
 
 static retro_atomic_size_t s_seeks;
 static retro_atomic_size_t s_plain_io;
@@ -100,12 +115,21 @@ static retro_vfs_file_handle* fe_open(const char* path, unsigned mode, unsigned)
 		return nullptr;
 	retro_vfs_file_handle* h = new retro_vfs_file_handle;
 	h->fd = fd;
+	h->writes = (mode & RETRO_VFS_FILE_ACCESS_WRITE) != 0;
+	h->mapped = nullptr;
+	h->mapped_len = 0;
 	std::snprintf(h->path, sizeof(h->path), "%s", path);
 	return h;
 }
 
 static int fe_close(retro_vfs_file_handle* h)
 {
+	if (h->mapped)
+	{
+		munmap(h->mapped, h->mapped_len);
+		retro_atomic_inc_size(&s_unmaps);
+	}
+	retro_atomic_inc_size(&s_closes);
 	close(h->fd);
 	delete h;
 	return 0;
@@ -177,6 +201,36 @@ static int64_t fe_write_at(retro_vfs_file_handle* h, const void* s, uint64_t len
 	return pwrite(h->fd, s, len, offset);
 }
 
+// The whole file, read-only, as retro_vfs_map_t says: not a file open for
+// writing, not an empty one; the handle's until it is closed
+static const uint8_t* fe_map(retro_vfs_file_handle* h, int64_t* len)
+{
+	*len = 0;
+	if (h->writes)
+		return nullptr;
+	if (!h->mapped)
+	{
+		struct stat st;
+		if (fstat(h->fd, &st) != 0 || st.st_size == 0)
+			return nullptr;
+		void* at = mmap(nullptr, static_cast<size_t>(st.st_size), PROT_READ, MAP_SHARED, h->fd, 0);
+		if (at == MAP_FAILED)
+			return nullptr;
+		h->mapped = at;
+		h->mapped_len = static_cast<size_t>(st.st_size);
+		retro_atomic_inc_size(&s_maps);
+	}
+	*len = static_cast<int64_t>(h->mapped_len);
+	return static_cast<const uint8_t*>(h->mapped);
+}
+
+static bool fe_volume(retro_vfs_file_handle*, unsigned, retro_vfs_volume* vol)
+{
+	std::memset(vol, 0, sizeof(*vol));
+	vol->kind = s_volume_kind;
+	return true;
+}
+
 static retro_vfs_interface s_iface;
 
 static u8 pattern(u64 offset)
@@ -235,7 +289,7 @@ static void appender(const fs::file* f, u32 id)
 // One pass of everything with the frontend as it is set up now
 static void pass(const char* name, const std::string& dir)
 {
-	const std::string data = dir + "/data.bin";
+	const std::string data = std::string(dir) + "/data.bin";
 	const std::string log = dir + "/append.bin";
 
 	retro_atomic_store_release_size(&s_wrong, 0);
@@ -491,6 +545,138 @@ int main()
 	pass("VFS v6 without positional I/O", dir);
 	CHECK(retro_atomic_load_acquire_size(&s_at_io) == 0);
 	CHECK(retro_atomic_load_acquire_size(&s_plain_io) != 0);
+
+	// VFS v7: a file's mapping lent through fs::file, and a pack of objects
+	// opened from it
+	s_at_refused = false;
+	s_iface.map = fe_map;
+	s_iface.volume = fe_volume;
+	{
+		const std::string data = std::string(dir) + "/mapped.bin";
+
+		libretro_vfs::set_vfs_interface(&s_iface, 6);
+		{
+			fs::file f(data, fs::rewrite);
+			CHECK(!!f);
+			u8 buf[4096];
+			for (u64 off = 0; off < file_size; off += sizeof(buf))
+			{
+				for (u32 k = 0; k < sizeof(buf); k++)
+					buf[k] = pattern(off + k);
+				CHECK(f.write(buf, sizeof(buf)) == sizeof(buf));
+			}
+		}
+
+		// An older frontend has none; the file is read
+		{
+			fs::file f(data);
+			u64 size = 1;
+			CHECK(!!f && !f.map(size) && size == 0);
+		}
+
+		libretro_vfs::set_vfs_interface(&s_iface, 7);
+		reset_counts();
+		retro_atomic_store_release_size(&s_maps, 0);
+		retro_atomic_store_release_size(&s_unmaps, 0);
+		{
+			fs::file f(data);
+			const usz at_before = retro_atomic_load_acquire_size(&s_at_io);
+			u64 size = 0;
+			const u8* at = f ? f.map(size) : nullptr;
+			CHECK(at && size == file_size);
+			bool same = !!at;
+			for (u64 off = 0; same && off < file_size; off += 4093)
+				same = at[off] == pattern(off);
+			CHECK(same);
+			// The same one again; nothing read to get it
+			u64 again = 0;
+			CHECK(f.map(again) == at && again == size);
+			CHECK(retro_atomic_load_acquire_size(&s_maps) == 1);
+			CHECK(retro_atomic_load_acquire_size(&s_at_io) == at_before && retro_atomic_load_acquire_size(&s_plain_io) == 0);
+		}
+		CHECK(retro_atomic_load_acquire_size(&s_unmaps) == 1);
+
+		// Not of a file open for writing, nor on a drive that can go away
+		{
+			fs::file f(data, fs::read + fs::write);
+			u64 size = 1;
+			CHECK(!!f && !f.map(size) && size == 0);
+		}
+		s_volume_kind = RETRO_VFS_VOLUME_REMOVABLE;
+		{
+			fs::file f(data);
+			u64 size = 1;
+			CHECK(!!f && !f.map(size) && size == 0);
+		}
+		s_volume_kind = RETRO_VFS_VOLUME_REMOTE;
+		{
+			fs::file f(data);
+			u64 size = 1;
+			CHECK(!!f && !f.map(size) && size == 0);
+		}
+		s_volume_kind = RETRO_VFS_VOLUME_FIXED;
+
+		// A pack as the object caches open theirs: written, then opened
+		// again mapped - found, lent from the frontend's mapping with
+		// nothing read, added to at its end, and the mapping's opening
+		// closed with the image's last hold
+		const std::string pack_path = std::string(dir) + "/objects.pack";
+		fs::remove_file(pack_path);
+		u8 obj[5000];
+		for (u32 k = 0; k < sizeof(obj); k++)
+			obj[k] = static_cast<u8>(k * 7);
+		{
+			fs::file f(pack_path, fs::read + fs::write + fs::create);
+			object_pack pack{};
+			const object_pack_io io = object_pack_io_of(f);
+			object_pack_open(&pack, &io);
+			for (u32 i = 0; i < 40; i++)
+			{
+				const std::string name = "obj-" + std::to_string(i);
+				CHECK(object_pack_add(&pack, name.data(), static_cast<u32>(name.size()), obj + i, sizeof(obj) - 100));
+			}
+			object_pack_close(&pack);
+		}
+		{
+			reset_counts();
+			retro_atomic_store_release_size(&s_maps, 0);
+			retro_atomic_store_release_size(&s_unmaps, 0);
+			const usz closes = retro_atomic_load_acquire_size(&s_closes);
+			fs::file f(pack_path, fs::read + fs::write + fs::create);
+			auto mapped = new fs::file;
+			CHECK(mapped->open(pack_path, fs::read));
+			object_pack pack{};
+			const object_pack_io io = object_pack_io_of(f, mapped);
+			const usz at_before = retro_atomic_load_acquire_size(&s_at_io);
+			object_pack_open(&pack, &io);
+			CHECK(pack.image && pack.image_hold && retro_atomic_load_acquire_size(&s_maps) == 1);
+			// Nothing read to open it (the size asked is not a read)
+			CHECK(retro_atomic_load_acquire_size(&s_at_io) == at_before && retro_atomic_load_acquire_size(&s_plain_io) == 0);
+			bool all = true;
+			for (u32 i = 0; i < 40; i++)
+			{
+				const std::string name = "obj-" + std::to_string(i);
+				const object_pack_entry* e = object_pack_find(&pack, name.data(), static_cast<u32>(name.size()));
+				const u8* lent = e ? object_pack_lent(&pack, e) : nullptr;
+				all = all && lent && e->size == sizeof(obj) - 100 && !std::memcmp(lent, obj + i, e->size);
+			}
+			CHECK(all);
+			// One added now goes to the file and is read from it
+			const object_pack_entry* added = object_pack_add(&pack, "late", 4, obj, 64);
+			u8 got[64]{};
+			CHECK(added && !object_pack_lent(&pack, added) && object_pack_read(&pack, added, got) && !std::memcmp(got, obj, 64));
+			// A borrower holds the image past the pack
+			object_pack_image* hold = pack.image_hold;
+			object_pack_image_take(hold);
+			object_pack_close(&pack);
+			CHECK(retro_atomic_load_acquire_size(&s_unmaps) == 0);
+			object_pack_image_drop(hold);
+			CHECK(retro_atomic_load_acquire_size(&s_unmaps) == 1);
+			CHECK(retro_atomic_load_acquire_size(&s_closes) == closes + 1);
+		}
+	}
+	s_iface.map = nullptr;
+	s_iface.volume = nullptr;
 
 	// VFS_BENCH=1: what a read at an offset costs in the core itself, with
 	// four threads each on a file of its own - nothing of theirs is shared,

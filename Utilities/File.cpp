@@ -415,6 +415,12 @@ namespace fs
 		return 0;
 	}
 
+	const u8* file_base::map(u64& size)
+	{
+		size = 0;
+		return nullptr;
+	}
+
 	u64 file_base::write_gather(const iovec_clone* buffers, u64 buf_count)
 	{
 		u64 total = 0;
@@ -811,19 +817,72 @@ namespace fs
 	{
 		int m_fd;
 		u64 m_raw_device_size; // Size of the raw device, 0 if it's not one: it never changes, so it's retrieved once when the file is opened
+		// The file mapped (map), once asked for: the handle's until it closes
+		struct mapping
+		{
+			void* at;
+			u64 size;
+		};
+		retro_atomic_ptr_t m_mapped;
 
 	public:
 		unix_file(int fd, u64 raw_device_size = 0)
 			: m_fd(fd), m_raw_device_size(raw_device_size)
 		{
+			retro_atomic_ptr_init(&m_mapped, nullptr);
 		}
 
 		~unix_file() override
 		{
+			if (auto mapped = static_cast<mapping*>(retro_atomic_load_acquire_ptr(&m_mapped)))
+			{
+				::munmap(mapped->at, mapped->size);
+				delete mapped;
+			}
+
 			if (m_fd >= 0)
 			{
 				::close(m_fd);
 			}
+		}
+
+		// A regular file opened only for reading, where no frontend is asked
+		// (the core's own tools and tests): mapped once, by whoever asks first
+		const u8* map(u64& size) override
+		{
+			size = 0;
+
+			if (auto mapped = static_cast<mapping*>(retro_atomic_load_acquire_ptr(&m_mapped)))
+			{
+				size = mapped->size;
+				return static_cast<const u8*>(mapped->at);
+			}
+
+			struct ::stat file_info;
+			const int flags = ::fcntl(m_fd, F_GETFL);
+			if (flags < 0 || (flags & O_ACCMODE) != O_RDONLY || m_raw_device_size
+				|| ::fstat(m_fd, &file_info) != 0 || !S_ISREG(file_info.st_mode) || file_info.st_size <= 0)
+			{
+				return nullptr;
+			}
+
+			void* at = ::mmap(nullptr, static_cast<usz>(file_info.st_size), PROT_READ, MAP_SHARED, m_fd, 0);
+			if (at == MAP_FAILED)
+			{
+				return nullptr;
+			}
+
+			auto made = new mapping{at, static_cast<u64>(file_info.st_size)};
+			if (!retro_atomic_cas_ptr(&m_mapped, nullptr, made))
+			{
+				// Another thread mapped it first: that one is the file's
+				::munmap(made->at, made->size);
+				delete made;
+				made = static_cast<mapping*>(retro_atomic_load_acquire_ptr(&m_mapped));
+			}
+
+			size = made->size;
+			return static_cast<const u8*>(made->at);
 		}
 
 		stat_t get_stat() override
