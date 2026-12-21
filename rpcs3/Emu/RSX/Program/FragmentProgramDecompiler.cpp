@@ -660,15 +660,15 @@ template<typename T> std::string FragmentProgramDecompiler::GetSRC(T src)
 				// Point sprite coord generation. Stacks with the 2D override mask.
 				if (!m_prog.texcoord_is_2d(texcoord))
 				{
-					ret += getFloatTypeName(4) + "(gl_PointCoord, 1., 0.)";
+					ret += getFloatTypeName(4) + "(" + point_coord_name + ", 1., 0.)";
 				}
 				else if (!touches_w)
 				{
-					ret += getFloatTypeName(4) + "(gl_PointCoord, 0., 0.)";
+					ret += getFloatTypeName(4) + "(" + point_coord_name + ", 0., 0.)";
 				}
 				else
 				{
-					ret += getFloatTypeName(4) + "(gl_PointCoord, 0., in_w)";
+					ret += getFloatTypeName(4) + "(" + point_coord_name + ", 0., in_w)";
 					properties.has_w_access = true;
 				}
 			}

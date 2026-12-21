@@ -156,6 +156,15 @@ void VKFragmentDecompilerThread::insertInputs(fmt::text_writer & OS)
 		},
 		vk::get_varying_register_location
 	);
+
+	if (glsl::g_glsl_bytecode != glsl::glsl_bytecode_spirv && (m_prog.texcoord_control_mask >> 16))
+	{
+		// Direct3D rasterizes a point as a point and gives its fragments no
+		// coordinate within it: the renderer's geometry stage makes the
+		// sprite's quad and puts the coordinate out here, after the last
+		// varying
+		OS << "layout(location=" << vk::point_coord_location_direct3d << ") in vec2 " << point_coord_name << ";\n";
+	}
 }
 
 void VKFragmentDecompilerThread::insertOutputs(fmt::text_writer & OS)
@@ -399,7 +408,7 @@ void VKFragmentDecompilerThread::insertGlobalFunctions(fmt::text_writer &OS)
 	m_shader_props.emulate_shadow_compare = device_props.emulate_depth_compare;
 
 	m_shader_props.low_precision_tests = device_props.has_low_precision_rounding && !(m_prog.ctrl & RSX_SHADER_CONTROL_ATTRIBUTE_INTERPOLATION);
-	m_shader_props.disable_early_discard = !vk::is_NVIDIA(vk::get_driver_vendor());
+	m_shader_props.disable_early_discard = glsl::g_glsl_bytecode != glsl::glsl_bytecode_spirv || !vk::is_NVIDIA(vk::get_driver_vendor());
 	m_shader_props.supports_native_fp16 = device_props.has_native_half_support;
 
 	m_shader_props.ROP_output_rounding = (g_cfg.video.shader_precision != gpu_preset_level::low) && !!(m_prog.ctrl & RSX_SHADER_CONTROL_8BIT_FRAMEBUFFER);
@@ -618,16 +627,25 @@ void VKFragmentProgram::Decompile(const RSXFragmentProgram& prog)
 	std::string source;
 	VKFragmentDecompilerThread decompiler(source, parr, prog, size, *this);
 
-	const auto pdev = vk::get_current_renderer();
-
 	// Half registers are kept in floats and clamped, as on a GPU without
 	// 16-bit floats, whatever the GPU has: libretro-common's shader compiler
 	// has no 16-bit float type yet. Only the low precision setting ever used
 	// the native ones.
 	decompiler.device_props.has_native_half_support = false;
 
-	decompiler.device_props.emulate_depth_compare = !pdev->get_formats_support().d24_unorm_s8;
-	decompiler.device_props.has_low_precision_rounding = vk::is_NVIDIA(vk::get_driver_vendor());
+	if (glsl::g_glsl_bytecode == glsl::glsl_bytecode_spirv)
+	{
+		decompiler.device_props.emulate_depth_compare = !vk::get_current_renderer()->get_formats_support().d24_unorm_s8;
+		decompiler.device_props.has_low_precision_rounding = vk::is_NVIDIA(vk::get_driver_vendor());
+	}
+	else
+	{
+		// Direct3D: every GPU has the 24-bit depth format with stencil, and
+		// there is no Vulkan device here to ask
+		decompiler.device_props.emulate_depth_compare = false;
+		decompiler.device_props.has_low_precision_rounding = false;
+		decompiler.point_coord_name = "point_coord_in";
+	}
 	decompiler.Task();
 
 	constant_offsets = std::move(decompiler.properties.constant_offsets);

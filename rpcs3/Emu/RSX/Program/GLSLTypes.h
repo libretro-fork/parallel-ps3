@@ -18,6 +18,19 @@ namespace glsl
 		glsl_rules_vulkan
 	};
 
+	// What the GLSL written under glsl_rules_vulkan is compiled to. The
+	// program decompilers ask: Direct3D bytecode has no doubles, and a
+	// Direct3D renderer has no Vulkan device to ask what the GPU is.
+	enum glsl_bytecode : unsigned char
+	{
+		glsl_bytecode_spirv,
+		glsl_bytecode_dxbc   // shader model 5.0, for Direct3D 11
+	};
+
+	// Set by the renderer where it starts, before any program is made, and
+	// not changed while one is
+	extern glsl_bytecode g_glsl_bytecode;
+
 	struct shader_properties
 	{
 		glsl::program_domain domain : 3;

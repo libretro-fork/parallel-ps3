@@ -342,9 +342,15 @@ void VKVertexDecompilerThread::insertMainStart(fmt::text_writer& OS)
 	properties2.require_lit_emulation = properties.has_lit_op;
 	properties2.require_clip_plane_functions = true;
 	properties2.emulate_zclip_transform = true;
-	properties2.emulate_depth_clip_only = vk::g_render_device->get_shader_types_support().allow_float64;
-	properties2.low_precision_tests = vk::is_NVIDIA(vk::get_driver_vendor());
-	properties2.require_explicit_invariance = (vk::is_NVIDIA(vk::get_driver_vendor()) && g_cfg.video.shader_precision != gpu_preset_level::low);
+	if (glsl::g_glsl_bytecode == glsl::glsl_bytecode_spirv)
+	{
+		properties2.emulate_depth_clip_only = vk::g_render_device->get_shader_types_support().allow_float64;
+		properties2.low_precision_tests = vk::is_NVIDIA(vk::get_driver_vendor());
+		properties2.require_explicit_invariance = (vk::is_NVIDIA(vk::get_driver_vendor()) && g_cfg.video.shader_precision != gpu_preset_level::low);
+	}
+	// Direct3D bytecode: the depth range worked out in floats (it has no
+	// doubles in shader model 5.0 without an optional feature), and none of
+	// what one Vulkan driver wants
 	properties2.require_instanced_render = !!(m_prog.ctrl & RSX_SHADER_CONTROL_INSTANCED_CONSTANTS);
 
 	glsl::insert_glsl_legacy_function(OS, properties2);
@@ -484,7 +490,8 @@ void VKVertexDecompilerThread::insertMainEnd(fmt::text_writer& OS)
 
 void VKVertexDecompilerThread::Task()
 {
-	m_device_props.emulate_conditional_rendering = vk::emulate_conditional_rendering();
+	// Direct3D predicates a draw on a query by itself
+	m_device_props.emulate_conditional_rendering = glsl::g_glsl_bytecode == glsl::glsl_bytecode_spirv && vk::emulate_conditional_rendering();
 	m_shader = Decompile();
 	vk_prog->SetInputs(inputs);
 }

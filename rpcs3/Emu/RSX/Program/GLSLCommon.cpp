@@ -116,6 +116,8 @@ namespace glsl
 		fmt::throw_exception("Unknown compare function");
 	}
 
+	glsl_bytecode g_glsl_bytecode = glsl_bytecode_spirv;
+
 	void insert_vertex_input_fetch(fmt::text_writer& OS, glsl_rules rules, bool glsl4_compliant)
 	{
 		std::string vertex_id_name = (rules != glsl_rules_vulkan) ? "gl_VertexID" : "gl_VertexIndex";

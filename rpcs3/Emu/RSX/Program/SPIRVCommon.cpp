@@ -117,10 +117,8 @@ namespace spirv
 		}
 	}
 
-	bool compile_glsl_lent(const u32*& words, usz& count, std::string& shader, ::glsl::program_domain domain, ::glsl::glsl_rules rules)
+	static bool compile_lent(const u32*& words, usz& count, std::string& shader, ::glsl::program_domain domain, ::glsl::glsl_bytecode bytecode)
 	{
-		ensure(rules == ::glsl::glsl_rules_vulkan);
-
 		words = nullptr;
 		count = 0;
 
@@ -129,6 +127,12 @@ namespace spirv
 			return false;
 
 		rslc_opts& opts = prepare();
+		if (bytecode == ::glsl::glsl_bytecode_dxbc)
+		{
+			opts.dst = RSLC_DST_DXBC;
+			opts.version = 50;
+		}
+
 		rslc_result result{};
 		bool ok = rslc_compile(shader.data(), shader.size(), stage, &opts, &result);
 
@@ -153,6 +157,23 @@ namespace spirv
 		words = result.spirv;
 		count = result.spirv_len;
 		return true;
+	}
+
+	bool compile_glsl_lent(const u32*& words, usz& count, std::string& shader, ::glsl::program_domain domain, ::glsl::glsl_rules rules)
+	{
+		ensure(rules == ::glsl::glsl_rules_vulkan);
+		return compile_lent(words, count, shader, domain, ::glsl::glsl_bytecode_spirv);
+	}
+
+	bool compile_glsl_bytecode_lent(const u8*& bytes, usz& size, std::string& shader, ::glsl::program_domain domain, ::glsl::glsl_bytecode bytecode)
+	{
+		// The container comes in whole words
+		const u32* words;
+		usz count;
+		const bool ok = compile_lent(words, count, shader, domain, bytecode);
+		bytes = reinterpret_cast<const u8*>(words);
+		size = count * 4;
+		return ok;
 	}
 
 	bool compile_glsl_to_spv(std::vector<u32>& spv, std::string& shader, ::glsl::program_domain domain, ::glsl::glsl_rules rules)

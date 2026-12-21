@@ -129,6 +129,7 @@ namespace vk
 }
 
 static usz s_lent = 0, s_compiles = 0;
+static usz s_dxbc = 0, s_dxbc_refused = 0;
 
 namespace spirv
 {
@@ -621,6 +622,11 @@ struct fp_program
 		prog.ucode_length = ::size32(words) * 4;
 		prog.total_length = prog.ucode_length;
 		prog.valid = true;
+
+		// A Direct3D renderer does not ask a program to read its target
+		// back: there is no reading an attachment there
+		if (::glsl::g_glsl_bytecode != ::glsl::glsl_bytecode_spirv)
+			prog.ctrl &= ~u32{RSX_SHADER_CONTROL_PROGRAMMABLE_BLENDING};
 
 		VKFragmentProgram out;
 		out.Decompile(prog);
@@ -2149,6 +2155,53 @@ int main()
 		types = had_types;
 		formats = had_formats;
 		g_cfg.video.shader_precision.set(gpu_preset_level::high);
+	}
+
+	// The programs once more as a Direct3D 11 renderer gets them: written for
+	// Direct3D bytecode, and every one of them compiled to it. They are in
+	// the corpus as well, so what is written that way is also held to
+	// glslang and run. (Whether Direct3D takes the bytecode is not shown
+	// here: there is none on this side of a Windows driver.)
+	{
+		const usz before = s_corpus.size();
+		::glsl::g_glsl_bytecode = ::glsl::glsl_bytecode_dxbc;
+		fragment_programs();
+		vertex_programs();
+		::glsl::g_glsl_bytecode = ::glsl::glsl_bytecode_spirv;
+		s_variants += s_corpus.size() - before;
+
+		const char* out = std::getenv("SHADER_CORPUS_DIR");
+		for (usz i = before; i < s_corpus.size(); i++)
+		{
+			gathered& g = s_corpus[i];
+			const u8* bytes;
+			usz size;
+			const bool ok = spirv::compile_glsl_bytecode_lent(bytes, size, g.source, g.domain, ::glsl::glsl_bytecode_dxbc);
+			u32 stated = 0;
+			if (ok && size >= 32)
+				std::memcpy(&stated, bytes + 24, 4);
+			if (ok && size >= 32 && !std::memcmp(bytes, "DXBC", 4) && stated == size)
+			{
+				s_dxbc++;
+				if (out)
+					fs::write_file(fmt::format("%s/%04u.%s.dxbc", out, static_cast<u32>(s_dxbc), g.domain == ::glsl::glsl_vertex_program ? "vert" : "frag"), fs::rewrite, bytes, size);
+			}
+			else
+			{
+				s_dxbc_refused++;
+				std::fprintf(stderr, "test_shader_corpus: not to Direct3D bytecode: %s\n", this_thread().err);
+				if (out)
+					fs::write_file(std::string(out) + "/refused_dxbc.glsl", fs::rewrite, g.source);
+			}
+			// the depth range not worked out in doubles
+			CHECK(g.source.find("#define _EMULATE_ZCLIP_XFORM_STANDARD") == umax);
+			CHECK(g.domain != ::glsl::glsl_vertex_program || g.source.find("#define _EMULATE_ZCLIP_XFORM_FALLBACK") != umax);
+		}
+
+		CHECK(s_dxbc_refused == 0);
+		CHECK(s_dxbc >= 280);
+		std::printf("test_shader_corpus: written for Direct3D 11, %u programs compiled to its bytecode, %u refused\n",
+			static_cast<u32>(s_dxbc), static_cast<u32>(s_dxbc_refused));
 	}
 
 	CHECK(s_corpus.size() >= 79);

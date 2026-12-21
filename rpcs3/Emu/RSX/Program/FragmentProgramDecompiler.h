@@ -137,6 +137,10 @@ protected:
 	virtual void insertMainEnd(fmt::text_writer& OS) = 0;
 
 public:
+	// What a fragment reads for its place within a point sprite: the
+	// built-in, or the input a renderer declares where there is none
+	std::string point_coord_name = "gl_PointCoord";
+
 	enum : u16
 	{
 		in_wpos = (1 << 0),

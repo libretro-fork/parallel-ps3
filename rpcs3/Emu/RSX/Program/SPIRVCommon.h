@@ -4,6 +4,7 @@ namespace glsl
 {
 	enum program_domain : unsigned char;
 	enum glsl_rules : unsigned char;
+	enum glsl_bytecode : unsigned char;
 }
 
 struct rslc_builder;
@@ -14,6 +15,12 @@ namespace spirv
 	// block: no copy of it is made. Valid until that thread compiles or
 	// builds again.
 	bool compile_glsl_lent(const u32*& words, usz& count, std::string& shader, ::glsl::program_domain domain, ::glsl::glsl_rules rules);
+
+	// The same source as another bytecode than SPIR-V (glsl_bytecode_dxbc: a
+	// Direct3D bytecode container, as ID3D11Device::Create*Shader takes it),
+	// lent the same way. With no HLSL made on the way, and no compiler but
+	// the core's own.
+	bool compile_glsl_bytecode_lent(const u8*& bytes, usz& size, std::string& shader, ::glsl::program_domain domain, ::glsl::glsl_bytecode bytecode);
 
 	// The same, copied out for a caller that keeps it
 	bool compile_glsl_to_spv(std::vector<u32>& spv, std::string& shader, ::glsl::program_domain domain, ::glsl::glsl_rules rules);
