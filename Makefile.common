@@ -802,7 +802,7 @@ SOURCES_LIBRETRO_GL   := $(CORE_DIR)/rpcs3/libretro/libretro_video.cpp $(CORE_DI
 SOURCES_LIBRETRO_NOGL := $(CORE_DIR)/rpcs3/libretro/libretro_video_sw.cpp
 # The Direct3D 11 renderer's own device and its frames to the frontend (Windows)
 SOURCES_LIBRETRO_D3D11 := $(CORE_DIR)/rpcs3/libretro/libretro_d3d11_frames.c $(CORE_DIR)/rpcs3/libretro/libretro_d3d11_device.c \
-	$(CORE_DIR)/rpcs3/Emu/RSX/D3D11/d3d11_heap.c
+	$(CORE_DIR)/rpcs3/Emu/RSX/D3D11/d3d11_heap.c $(CORE_DIR)/rpcs3/Emu/RSX/D3D11/d3d11_state.c
 
 # Made by the build (rpcs3/libretro/make/embed.c): the data compiled in
 GEN_DIR := $(CORE_DIR)/rpcs3/libretro/generated

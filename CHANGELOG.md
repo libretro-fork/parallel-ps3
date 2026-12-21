@@ -4,6 +4,11 @@ What changed in the libretro core of this fork, newest first. Changes that come 
 
 ## Unreleased
 
+- **Direct3D 11 renderer, seventh step: its state objects.** Not yet used by the renderer, which still draws nothing; nothing changes for any renderer in use. Not run on a Windows driver.
+  - `Emu/RSX/D3D11/d3d11_state.c` (C89) makes a draw's blend, depth-stencil, rasterizer and sampler state from the console's own values, once, and finds it again by them in tables made with the renderer: nothing is allocated when a draw looks its state up.
+  - What Direct3D 11 has no form of is said in the header: the back face's own stencil reference and masks (the front's are used), a constant alpha and a constant colour as colour factors in the same draw, and logic operations (Direct3D has them for integer targets only).
+  - Tested under wine (DXVK): `tests/test_d3d11_state.c` makes 34 draws with stages compiled there by rslc and reads each back - blending (factors, subtracting both ways, min and max, constant colour and alpha, the write mask), depth, stencil (reference, read mask, the back face's own operation), culling and front face, depth clipping, and samplers (repeat, clamp, mirror, border colour, nearest and linear) - and fills a table past its size. All as the console's values say.
+
 - **Direct3D 11 renderer, sixth step: the heaps a draw's data goes into.** Not yet used by the renderer, which still draws nothing; nothing changes for any renderer in use. Not run on a Windows driver.
   - Every draw brings its own vertex data, constants and parameters. `Emu/RSX/D3D11/d3d11_heap.c` (C89) writes them one after another into a few large buffers the GPU reads in place: written on without waiting for the GPU, started over on new memory when full, and for constants bound a window at a time (Direct3D 11.1), so a draw binds no buffer of its own and nothing is allocated while a game runs. A heap's epoch says when it was started over and what it held is gone.
   - Where Direct3D cannot do that (Windows 7's 11.0), the same heaps are started over at every draw: slower, and the same to the renderer.

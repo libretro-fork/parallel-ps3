@@ -13,7 +13,7 @@ endif()
 # The Direct3D 11 renderer's own device and its frames to the frontend
 if(WIN32)
     list(APPEND LIBRETRO_VIDEO_SRC libretro_d3d11_frames.c libretro_d3d11_device.c
-        ../Emu/RSX/D3D11/d3d11_heap.c)
+        ../Emu/RSX/D3D11/d3d11_heap.c ../Emu/RSX/D3D11/d3d11_state.c)
 endif()
 
 include(${CMAKE_CURRENT_SOURCE_DIR}/embed_ui_icons.cmake)
