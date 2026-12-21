@@ -117,7 +117,7 @@ else ifneq (,$(findstring win,$(platform)))
    SHARED  := -shared -static -static-libgcc -static-libstdc++ -Wl,--no-undefined
    OS_LIBUSB   := $(SOURCES_LIBUSB_WINDOWS)
    OS_RPCS3    := $(SOURCES_RPCS3_GL)
-   OS_LIBRETRO := $(SOURCES_LIBRETRO_GL)
+   OS_LIBRETRO := $(SOURCES_LIBRETRO_GL) $(SOURCES_LIBRETRO_D3D11)
    DEFINES += -DUNICODE -D_UNICODE -D_WIN32_WINNT=0x0A00
    FLAGS_LIBUSB  += -DPLATFORM_WINDOWS=1
    # RtMidi's own default on Windows: Windows multimedia MIDI (winmm)
@@ -393,7 +393,7 @@ OBJ_DIRS := $(sort $(dir \
 	$(SOURCES_FUSION) $(SOURCES_RPCS3) $(SOURCES_RPCS3_GL) $(SOURCES_LIBRETRO) \
 	$(SOURCES_LIBUSB_LINUX) \
 	$(SOURCES_LIBUSB_DARWIN) $(SOURCES_LIBUSB_WINDOWS) $(SOURCES_RPCS3_AARCH64) \
-	$(SOURCES_RPCS3_DARWIN) $(SOURCES_LIBRETRO_GL) $(SOURCES_LIBRETRO_NOGL) \
+	$(SOURCES_RPCS3_DARWIN) $(SOURCES_LIBRETRO_GL) $(SOURCES_LIBRETRO_NOGL) $(SOURCES_LIBRETRO_D3D11) \
 	$(SOURCES_GENERATED) $(CORE_DIR)/rpcs3/libretro/tests/x.cpp))
 # Those that are there: a generated one goes with `make clean`
 REMOVE_OBJECTS = $(if $(wildcard $(OBJ_DIRS)),find $(wildcard $(OBJ_DIRS)) -maxdepth 1 -type f \( -name '*.o' -o -name '*.d' \) -delete,true)

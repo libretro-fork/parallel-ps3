@@ -130,6 +130,7 @@ namespace vk
 
 static usz s_lent = 0, s_compiles = 0;
 static usz s_dxbc = 0, s_dxbc_refused = 0;
+static u32 s_dxbc_max_sampler = 0;
 
 namespace spirv
 {
@@ -2167,6 +2168,19 @@ int main()
 		::glsl::g_glsl_bytecode = ::glsl::glsl_bytecode_dxbc;
 		fragment_programs();
 		vertex_programs();
+		{
+			// the last texture a program can have
+			fp_program p;
+			p.add(fp_inst(RSX_FP_OPCODE_MOV, 1).input(0, 4));
+			fp_inst tex(RSX_FP_OPCODE_TEX, 2);
+			tex.temp(0, 1);
+			tex.d.tex_num = 15;
+			p.add(tex);
+			fp_inst i(RSX_FP_OPCODE_MAD, 0);
+			i.temp(0, 2).temp(1, 1).temp(2, 1);
+			p.end(i);
+			p.run();
+		}
 		::glsl::g_glsl_bytecode = ::glsl::glsl_bytecode_spirv;
 		s_variants += s_corpus.size() - before;
 
@@ -2183,6 +2197,40 @@ int main()
 			if (ok && size >= 32 && !std::memcmp(bytes, "DXBC", 4) && stated == size)
 			{
 				s_dxbc++;
+				// Every resource in a register Direct3D 11 has: 14 constant
+				// buffers, 16 samplers, 128 textures and buffers
+				u32 parts = 0;
+				std::memcpy(&parts, bytes + 28, 4);
+				for (u32 part = 0; part < parts; part++)
+				{
+					u32 at = 0, length = 0;
+					std::memcpy(&at, bytes + 32 + part * 4, 4);
+					if (std::memcmp(bytes + at, "SHEX", 4))
+						continue;
+					std::memcpy(&length, bytes + at + 4, 4);
+					std::vector<u32> w(length / 4);
+					std::memcpy(w.data(), bytes + at + 8, w.size() * 4);
+					for (u32 k = 2; k < w[1];)
+					{
+						const u32 op = w[k] & 0x7ff;
+						const u32 len = op == 53 ? w[k + 1] : (w[k] >> 24) & 0x7f;
+						if (!len)
+							break;
+						// dcl_resource, dcl_constantbuffer, dcl_sampler, and
+						// the raw and structured buffers
+						if (op == 88 || op == 89 || op == 90 || op == 161 || op == 162)
+						{
+							u32 j = k + 1;
+							while (w[j] & 0x80000000u)
+								j++;
+							const u32 reg = w[j + 1];
+							if (op == 90)
+								s_dxbc_max_sampler = std::max(s_dxbc_max_sampler, reg);
+							CHECK(reg < (op == 89 ? 14u : op == 90 ? 16u : 128u));
+						}
+						k += len;
+					}
+				}
 				if (out)
 					fs::write_file(fmt::format("%s/%04u.%s.dxbc", out, static_cast<u32>(s_dxbc), g.domain == ::glsl::glsl_vertex_program ? "vert" : "frag"), fs::rewrite, bytes, size);
 			}
@@ -2200,6 +2248,7 @@ int main()
 
 		CHECK(s_dxbc_refused == 0);
 		CHECK(s_dxbc >= 280);
+		CHECK(s_dxbc_max_sampler == 15);
 		std::printf("test_shader_corpus: written for Direct3D 11, %u programs compiled to its bytecode, %u refused\n",
 			static_cast<u32>(s_dxbc), static_cast<u32>(s_dxbc_refused));
 	}

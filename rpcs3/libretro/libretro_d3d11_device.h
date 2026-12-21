@@ -1,0 +1,59 @@
+/* The Direct3D 11 renderer's own device, and its frames' textures and fences
+ * as Direct3D has them (the ops of libretro_d3d11_frames.h).
+ *
+ * The device is made on the adapter the frontend's device is on, so a frame's
+ * texture can be open on both and is never copied on its way to the screen.
+ * The renderer's thread has the device's immediate context to itself.
+ *
+ * Windows only. C89. */
+
+#ifndef LIBRETRO_D3D11_DEVICE_H
+#define LIBRETRO_D3D11_DEVICE_H
+
+#ifndef COBJMACROS
+#define COBJMACROS
+#endif
+#include <d3d11_1.h>
+
+#include <boolean.h>
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+/* The frontend's thread, where the frontend hands its device over
+ * (context_reset), with the frontend's context its own: makes the renderer's
+ * device on the same adapter, the fences where both devices have them, and
+ * shows that a texture made on the one opens on the other. Sets the frames'
+ * ops (lr_d3d11_frames_set_ops). False, with nothing kept, when any of it
+ * cannot be had: there is then no Direct3D 11 renderer on this system. */
+bool lr_d3d11_device_open(ID3D11Device *frontend_device, ID3D11DeviceContext *frontend_context);
+
+/* The frontend's thread, the renderer's thread ended: everything released,
+ * the frames started over (lr_d3d11_frames_reset) */
+void lr_d3d11_device_close(void);
+
+/* The renderer's device and its context, NULL before lr_d3d11_device_open.
+ * The context is the renderer thread's alone; its ID3D11DeviceContext1 is
+ * there on Direct3D 11.1 (constant buffers bound by range), else NULL. */
+ID3D11Device         *lr_d3d11_device(void);
+ID3D11DeviceContext  *lr_d3d11_device_context(void);
+ID3D11DeviceContext1 *lr_d3d11_device_context1(void);
+D3D_FEATURE_LEVEL     lr_d3d11_device_level(void);
+
+/* Whether the two devices' order is kept by fences (else by flushes) */
+bool lr_d3d11_device_fenced(void);
+
+/* The renderer's thread: what to draw a frame into, for the slot
+ * lr_d3d11_frames_draw_slot gave */
+ID3D11RenderTargetView *lr_d3d11_device_slot_target(int slot);
+
+/* retro_run: the frontend's device's texture for the slot
+ * lr_d3d11_frames_take gave, to hand to the frontend */
+ID3D11Texture2D *lr_d3d11_device_slot_texture(int slot);
+
+#ifdef __cplusplus
+}
+#endif
+
+#endif

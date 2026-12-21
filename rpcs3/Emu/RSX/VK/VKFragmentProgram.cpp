@@ -39,6 +39,71 @@ void VKFragmentDecompilerThread::prepareBindingTable()
 		}
 	}
 
+	if (glsl::g_glsl_bytecode != glsl::glsl_bytecode_spirv)
+	{
+		// Direct3D has a register space per kind of resource and few of some:
+		// 14 constant buffers, 16 samplers, 128 textures and buffers to read.
+		// A binding is its register in its kind's space: the uniform blocks
+		// first (b0..b2), a texture at its own index (t and s 0..15), the
+		// one buffer after them all. The textures are in a set of their own
+		// (fragment_texture_set_direct3d), so that no two declarations share
+		// a set and a binding.
+		vk_prog->binding_table.context_buffer_location = 0;
+		if (!properties.constant_offsets.empty())
+		{
+			vk_prog->binding_table.cbuf_location = 1;
+		}
+		vk_prog->binding_table.tex_param_location = 2;
+		vk_prog->binding_table.polygon_stipple_params_location = vk::fragment_buffer_binding_direct3d;
+
+		std::memset(vk_prog->binding_table.ftex_location, 0xff, sizeof(vk_prog->binding_table.ftex_location));
+		std::memset(vk_prog->binding_table.ftex_stencil_location, 0xff, sizeof(vk_prog->binding_table.ftex_stencil_location));
+		std::memset(vk_prog->binding_table.frag_src_location, 0xff, sizeof(vk_prog->binding_table.frag_src_location));
+
+		for (const ParamType& PT : m_parr.params[PF_PARAM_UNIFORM])
+		{
+			if (!PT.type.starts_with("sampler"))
+			{
+				continue;
+			}
+
+			for (const ParamItem& PI : PT.items)
+			{
+				const auto texture_id = vk::get_texture_index(PI.name);
+				vk_prog->binding_table.ftex_location[texture_id] = texture_id;
+			}
+		}
+
+		// What else is sampled takes the index of a texture the program does
+		// not have, from 15 down. With none left it is past the samplers
+		// Direct3D has, and the renderer does not take such a program.
+		u32 free_index = 16;
+		const auto take_free_index = [&](u32 otherwise) -> u32
+		{
+			while (free_index && vk_prog->binding_table.ftex_location[free_index - 1] != umax)
+			{
+				free_index--;
+			}
+
+			return free_index ? --free_index : otherwise;
+		};
+
+		for (u32 texture_id = 0; texture_id < 16; texture_id++)
+		{
+			if (vk_prog->binding_table.ftex_location[texture_id] != umax &&
+				(properties.redirected_sampler_mask & (1u << texture_id)))
+			{
+				vk_prog->binding_table.ftex_stencil_location[texture_id] = take_free_index(16 + texture_id);
+			}
+		}
+
+		if (m_prog.ctrl & RSX_SHADER_CONTROL_EMULATE_DEPTH_COMPARE)
+		{
+			vk_prog->binding_table.frag_depth_input_location = take_free_index(vk::fragment_buffer_binding_direct3d + 1);
+		}
+		return;
+	}
+
 	unsigned location = 0; // All bindings must be set from this var
 	vk_prog->binding_table.context_buffer_location = location++;
 	if (!properties.constant_offsets.empty())
@@ -203,6 +268,12 @@ void VKFragmentDecompilerThread::insertOutputs(fmt::text_writer & OS)
 
 void VKFragmentDecompilerThread::insertConstants(fmt::text_writer & OS)
 {
+	// Written for Direct3D the textures are in a set of their own: see
+	// prepareBindingTable
+	const u32 texture_set = glsl::g_glsl_bytecode != glsl::glsl_bytecode_spirv
+		? u32{vk::fragment_texture_set_direct3d}
+		: u32{vk::glsl::binding_set_index_fragment};
+
 	// Fixed inputs from shader decompilation process
 	for (const ParamType& PT : m_parr.params[PF_PARAM_UNIFORM])
 	{
@@ -244,12 +315,12 @@ void VKFragmentDecompilerThread::insertConstants(fmt::text_writer & OS)
 				glsl::glsl_fragment_program,
 				PI.name,
 				vk::glsl::input_type_texture,
-				vk::glsl::binding_set_index_fragment,
+				texture_set,
 				vk_prog->binding_table.ftex_location[id]
 			);
 			inputs.push_back(in);
 
-			OS << "layout(set=1, binding=" << in.location << ") uniform " << samplerType << " " << PI.name << ";\n";
+			OS << "layout(set=" << texture_set << ", binding=" << in.location << ") uniform " << samplerType << " " << PI.name << ";\n";
 
 			if (properties.redirected_sampler_mask & mask)
 			{
@@ -258,7 +329,7 @@ void VKFragmentDecompilerThread::insertConstants(fmt::text_writer & OS)
 				in.location = vk_prog->binding_table.ftex_stencil_location[id];
 				inputs.push_back(in);
 
-				OS << "layout(set=1, binding=" << in.location << ") uniform u" << samplerType << " " << in.name << ";\n";
+				OS << "layout(set=" << texture_set << ", binding=" << in.location << ") uniform u" << samplerType << " " << in.name << ";\n";
 			}
 		}
 	}
@@ -269,13 +340,13 @@ void VKFragmentDecompilerThread::insertConstants(fmt::text_writer & OS)
 			? "sampler2DMS"
 			: "sampler2D";
 
-		OS << "layout(set=" << vk::glsl::binding_set_index_fragment << ", binding=" << vk_prog->binding_table.frag_depth_input_location << ") uniform " << frag_depth_type << " frag_depth;\n";
+		OS << "layout(set=" << texture_set << ", binding=" << vk_prog->binding_table.frag_depth_input_location << ") uniform " << frag_depth_type << " frag_depth;\n";
 
 		inputs.push_back(vk::glsl::program_input::make(
 			glsl::glsl_fragment_program,
 			"frag_depth",
 			vk::glsl::input_type_texture,
-			vk::glsl::binding_set_index_fragment,
+			texture_set,
 			vk_prog->binding_table.frag_depth_input_location
 		));
 	}

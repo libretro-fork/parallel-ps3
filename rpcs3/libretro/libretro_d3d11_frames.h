@@ -1,0 +1,97 @@
+/* The Direct3D 11 renderer's frames on their way to the frontend.
+ *
+ * The renderer draws on a device of its own, so its thread has that device's
+ * immediate context to itself: it takes no lock of the frontend's, and no
+ * state of its is ever the frontend's to change. A frame reaches the frontend
+ * in a texture both devices have open (a shared texture): three of them, the
+ * renderer drawing into one, the frontend showing another, the third the
+ * newest finished - handed between the two threads with one atomic exchange
+ * each, as the OpenGL renderer's are (libretro_gl_frames.h).
+ *
+ * Between the two devices the order is kept by the GPU, not by a thread
+ * waiting: the renderer's context signals a fence after a frame's last draw
+ * and the frontend's context waits on it before it reads the texture; the
+ * frontend's context signals another once it is past a texture and the
+ * renderer's waits on that before it draws into the texture again. Where
+ * there are no fences to share (before Windows 10's Direct3D 11.4, or a
+ * driver without them) the renderer flushes its context at the hand-over and
+ * the order is that of submission.
+ *
+ * This file is the hand-over alone. What a texture, a fence and a flush are
+ * is the caller's (lr_d3d11_frames_ops): Direct3D's in the core
+ * (libretro_d3d11_device.c), plain memory in the test. One renderer thread,
+ * one retro_run thread. C89. */
+
+#ifndef LIBRETRO_D3D11_FRAMES_H
+#define LIBRETRO_D3D11_FRAMES_H
+
+#include <stddef.h>
+#include <stdint.h>
+
+#include <boolean.h>
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+#define LR_D3D11_FRAMES_SLOTS 3
+
+struct lr_d3d11_frames_ops
+{
+   /* --- the renderer's thread, on its own device ------------------------ */
+
+   /* Makes slot's texture, or makes it again at another size. The frontend
+    * is past the slot. False when it cannot be had. */
+   bool (*draw_make)(void *ud, unsigned slot, int width, int height);
+   /* A frame's last draw has been issued: signals the drawn fence with
+    * value after it, and flushes */
+   void (*draw_signal)(void *ud, uint64_t value);
+   /* Before the first draw into a slot the frontend has shown: the
+    * renderer's context waits (the GPU, not the thread) for the shown fence
+    * to reach value */
+   void (*draw_wait)(void *ud, uint64_t value);
+
+   /* --- retro_run's thread, with the frontend's context its own --------- */
+
+   /* Opens slot's texture on the frontend's device: it was made, or made
+    * again, since this thread last had the slot. False when it cannot. */
+   bool (*show_open)(void *ud, unsigned slot);
+   /* Before the frontend reads a slot: its context waits for the drawn
+    * fence to reach value */
+   void (*show_wait)(void *ud, uint64_t value);
+   /* Every read of the slot shown so far has been issued: signals the shown
+    * fence with value after them */
+   void (*show_signal)(void *ud, uint64_t value);
+};
+
+/* Either thread, once, before anything else; again only after
+ * lr_d3d11_frames_reset. ops is copied. */
+void lr_d3d11_frames_set_ops(const struct lr_d3d11_frames_ops *ops, void *ud);
+
+/* The renderer's thread: the slot to draw the next frame into, width x
+ * height; -1 when its texture cannot be had */
+int lr_d3d11_frames_draw_slot(int width, int height);
+
+/* The renderer's thread: the frame drawn since lr_d3d11_frames_draw_slot is
+ * finished - signalled, flushed and handed over */
+void lr_d3d11_frames_publish(void);
+
+/* retro_run, holding the frontend's context (lock_context, where the
+ * interface has one): the slot of the newest frame finished since the last
+ * take, open on the frontend's device and to be given to the frontend
+ * (set_texture) before the context is let go. *width and *height say its
+ * size. -1, with nothing changed, when there is none. -2 when the newest
+ * cannot be opened: the one shown so far has gone back to the renderer, and
+ * the frontend is to be given none (set_texture(NULL)) before the context
+ * is let go. */
+int lr_d3d11_frames_take(int *width, int *height);
+
+/* Both threads stopped (the renderer's has ended): starts over as at first.
+ * The textures and fences are the caller's to release. */
+void lr_d3d11_frames_reset(void);
+
+#ifdef __cplusplus
+}
+#endif
+
+#endif
