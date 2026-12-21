@@ -38,6 +38,12 @@ struct shader_run_case_resource
 struct shader_run_case
 {
    int         valid;
+   int         vertex;    /* a vertex stage's run: no vs, no targets, and
+                             what was drawn is what transform feedback
+                             captured of 4 vertices, 288 bytes each (the
+                             position, then the output at location L at 16 +
+                             16 * L; 0xee where nothing was written) */
+   uint32_t    nattributes; /* a vertex stage's inputs from a vertex buffer */
    const char *vs;        /* the vertex stage it was drawn with, as GLSL */
    size_t      vs_len;
    uint32_t    color_count;
@@ -46,7 +52,7 @@ struct shader_run_case
    struct shader_run_case_resource resources[SHADER_RUN_CASE_RESOURCES];
    /* per data set: the blocks' bytes one after another, the push constants,
     * and what was drawn (each target with an output, 16 bytes a pixel, then
-    * depth as floats, then stencil as bytes) */
+    * depth as floats, then stencil as bytes; or what was captured) */
    uint8_t    *blocks[SHADER_RUN_CASE_SEEDS];
    uint8_t     push[SHADER_RUN_CASE_SEEDS][128];
    uint8_t    *drawn[SHADER_RUN_CASE_SEEDS];

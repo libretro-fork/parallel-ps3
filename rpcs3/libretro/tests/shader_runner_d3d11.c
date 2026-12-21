@@ -1,6 +1,8 @@
-/* Runs the fragment programs the core compiles to Direct3D bytecode on a
- * Direct3D 11 driver, and holds what each draws to what the same program
- * drew on Vulkan from its SPIR-V.
+/* Runs the fragment and vertex programs the core compiles to Direct3D
+ * bytecode on a Direct3D 11 driver, and holds what each makes to what the
+ * same program made on Vulkan from its SPIR-V. A fragment program draws; a
+ * vertex program's position and outputs are captured (stream output here,
+ * transform feedback there).
  *
  * test_shader_corpus writes a case for each fragment program written for
  * Direct3D (SHADER_CORPUS_D3D_CASES=<dir>): the program and the vertex stage
@@ -36,7 +38,7 @@
 #define SIDE     SHADER_RUN_CASE_SIDE
 #define TARGETS  12
 
-static unsigned             s_halves;
+static unsigned             s_halves, s_vertex_cases;
 static ID3D11Device        *s_device;
 static ID3D11DeviceContext *s_context;
 
@@ -291,6 +293,275 @@ static int floats_differ(const uint8_t *a, const uint8_t *b)
    return !((float)fabs(x - y) <= scale * s_tolerance);
 }
 
+/* What a stage reads, each in the register its binding is; the push
+ * constants' buffer, or NULL */
+static ID3D11Buffer *bind_resources(struct made *m, const struct shader_run_case_resource *res,
+      uint32_t nresources, uint32_t has_push, int vertex, ID3D11SamplerState *plain, ID3D11SamplerState *compare)
+{
+   ID3D11Buffer *push = NULL;
+   uint32_t i;
+   for (i = 0; i < nresources; i++)
+   {
+      const struct shader_run_case_resource *c = &res[i];
+      ID3D11ShaderResourceView *srv = NULL;
+      switch (c->kind)
+      {
+         case SHADER_RUN_CASE_UNIFORM_BLOCK:
+            m->blocks[c->block] = make_constants(m, SHADER_RUN_CASE_BLOCK);
+            if (vertex)
+               ID3D11DeviceContext_VSSetConstantBuffers(s_context, c->binding, 1, &m->blocks[c->block]);
+            else
+               ID3D11DeviceContext_PSSetConstantBuffers(s_context, c->binding, 1, &m->blocks[c->block]);
+            continue;
+         case SHADER_RUN_CASE_STORAGE_BLOCK:
+            m->block_is_storage[c->block] = 1;
+            srv = make_buffer_view(m, NULL, 1, 0, &m->blocks[c->block]);
+            break;
+         case SHADER_RUN_CASE_TEXEL_BUFFER:
+         {
+            static uint8_t texels[SHADER_RUN_CASE_BLOCK];
+            size_t k;
+            for (k = 0; k < SHADER_RUN_CASE_BLOCK; k++)
+               texels[k] = (uint8_t)(k * 13 + c->binding);
+            srv = make_buffer_view(m, texels, 0, c->real, NULL);
+            break;
+         }
+         default:
+            srv = make_texture(m, c);
+            if (c->binding < 16)
+            {
+               if (vertex)
+                  ID3D11DeviceContext_VSSetSamplers(s_context, c->binding, 1, c->depth ? &compare : &plain);
+               else
+                  ID3D11DeviceContext_PSSetSamplers(s_context, c->binding, 1, c->depth ? &compare : &plain);
+            }
+            break;
+      }
+      if (vertex)
+         ID3D11DeviceContext_VSSetShaderResources(s_context, c->binding, 1, &srv);
+      else
+         ID3D11DeviceContext_PSSetShaderResources(s_context, c->binding, 1, &srv);
+   }
+   if (has_push)
+   {
+      /* the push constants are the block in register 1 */
+      push = make_constants(m, 128);
+      if (vertex)
+         ID3D11DeviceContext_VSSetConstantBuffers(s_context, 1, 1, &push);
+      else
+         ID3D11DeviceContext_PSSetConstantBuffers(s_context, 1, 1, &push);
+   }
+   return push;
+}
+
+static void make_samplers(ID3D11SamplerState **plain, ID3D11SamplerState **compare)
+{
+   /* The samplers the Vulkan run has: nearest, repeating, the first level */
+   D3D11_SAMPLER_DESC sampler;
+   memset(&sampler, 0, sizeof(sampler));
+   sampler.Filter         = D3D11_FILTER_MIN_MAG_MIP_POINT;
+   sampler.AddressU       = D3D11_TEXTURE_ADDRESS_WRAP;
+   sampler.AddressV       = D3D11_TEXTURE_ADDRESS_WRAP;
+   sampler.AddressW       = D3D11_TEXTURE_ADDRESS_WRAP;
+   sampler.ComparisonFunc = D3D11_COMPARISON_NEVER;
+   must(SUCCEEDED(ID3D11Device_CreateSamplerState(s_device, &sampler, plain)), "a sampler");
+   sampler.Filter         = D3D11_FILTER_COMPARISON_MIN_MAG_MIP_POINT;
+   sampler.ComparisonFunc = D3D11_COMPARISON_LESS_EQUAL;
+   must(SUCCEEDED(ID3D11Device_CreateSamplerState(s_device, &sampler, compare)), "a sampler");
+}
+
+/* ---- a vertex program's case: its outputs captured by stream output ---- */
+
+#define CAPTURE_STRIDE   288u
+#define CAPTURE_VERTICES 4u
+
+static int run_vertex_case(const uint8_t *code, uint32_t code_len,
+      const struct shader_run_case_resource *res, uint32_t nresources, uint32_t nblocks,
+      uint32_t has_push, const uint8_t *seeds, size_t seed_len, char *why)
+{
+   static struct made m;
+   static uint8_t untouched[CAPTURE_STRIDE * CAPTURE_VERTICES];
+   D3D11_SO_DECLARATION_ENTRY decl[40];
+   /* per captured component: 0 not written, 1 a float, 2 an integer */
+   uint8_t written[CAPTURE_STRIDE / 4];
+   uint8_t out_n[17], out_float[17];
+   ID3D11VertexShader *vertex = NULL;
+   ID3D11GeometryShader *stream = NULL;
+   ID3D11SamplerState *plain = NULL, *compare = NULL;
+   ID3D11Buffer *captured = NULL, *staging = NULL, *push;
+   D3D11_BUFFER_DESC desc;
+   UINT stride = CAPTURE_STRIDE, zero = 0, ndecl = 0;
+   uint32_t parts, i, seed, loc;
+   int result = 1, position = 0;
+
+   memset(&m, 0, sizeof(m));
+   memset(out_n, 0, sizeof(out_n));
+   memset(out_float, 0, sizeof(out_float));
+   memset(written, 0, sizeof(written));
+   memset(untouched, 0xee, sizeof(untouched));
+
+   /* What it writes, from its output signature */
+   parts = rd32(code + 28);
+   for (i = 0; i < parts; i++)
+   {
+      const uint8_t *part = code + rd32(code + 32 + i * 4);
+      uint32_t count, k;
+      if (memcmp(part, "OSGN", 4) && memcmp(part, "OSG5", 4))
+         continue;
+      count = rd32(part + 8);
+      for (k = 0; k < count; k++)
+      {
+         const uint8_t *el   = part + 16 + k * 24;
+         const char    *name = (const char*)part + 8 + rd32(el);
+         uint32_t       mask = el[20], n = 0;
+         while (mask & 1)
+         {
+            n++;
+            mask >>= 1;
+         }
+         if (!strcmp(name, "SV_Position"))
+            position = 1;
+         else if (!strcmp(name, "TEXCOORD") && rd32(el + 4) < 17)
+         {
+            out_n[rd32(el + 4)]     = (uint8_t)n;
+            out_float[rd32(el + 4)] = (uint8_t)(rd32(el + 12) == 3);
+         }
+      }
+   }
+   if (!position)
+   {
+      strcpy(why, "writes no position");
+      return 0;
+   }
+
+   /* The position, then each location's sixteen bytes: what it writes of
+    * them, the rest left as it was */
+   memset(decl, 0, sizeof(decl));
+   decl[ndecl].SemanticName   = "SV_Position";
+   decl[ndecl].ComponentCount = 4;
+   ndecl++;
+   for (i = 0; i < 4; i++)
+      written[i] = 1;
+   for (loc = 0; loc < 17; loc++)
+   {
+      if (out_n[loc])
+      {
+         decl[ndecl].SemanticName   = "TEXCOORD";
+         decl[ndecl].SemanticIndex  = loc;
+         decl[ndecl].ComponentCount = out_n[loc];
+         ndecl++;
+         for (i = 0; i < out_n[loc]; i++)
+            written[4 + loc * 4 + i] = (uint8_t)(out_float[loc] ? 1 : 2);
+      }
+      if (out_n[loc] < 4)
+      {
+         decl[ndecl].SemanticName   = NULL;
+         decl[ndecl].ComponentCount = (BYTE)(4 - out_n[loc]);
+         ndecl++;
+      }
+   }
+
+   if (FAILED(ID3D11Device_CreateVertexShader(s_device, code, code_len, NULL, &vertex)))
+   {
+      strcpy(why, "Direct3D does not take the program");
+      return 0;
+   }
+   if (FAILED(ID3D11Device_CreateGeometryShaderWithStreamOutput(s_device, code, code_len, decl, ndecl,
+               &stride, 1, D3D11_SO_NO_RASTERIZED_STREAM, NULL, &stream)))
+   {
+      strcpy(why, "Direct3D does not capture the program's outputs");
+      ID3D11VertexShader_Release(vertex);
+      return 0;
+   }
+
+   make_samplers(&plain, &compare);
+   push = bind_resources(&m, res, nresources, has_push, 1, plain, compare);
+
+   memset(&desc, 0, sizeof(desc));
+   desc.ByteWidth = CAPTURE_STRIDE * CAPTURE_VERTICES;
+   desc.BindFlags = D3D11_BIND_STREAM_OUTPUT;
+   must(SUCCEEDED(ID3D11Device_CreateBuffer(s_device, &desc, NULL, &captured)), "a capture buffer");
+   desc.Usage          = D3D11_USAGE_STAGING;
+   desc.BindFlags      = 0;
+   desc.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+   must(SUCCEEDED(ID3D11Device_CreateBuffer(s_device, &desc, NULL, &staging)), "a staging buffer");
+
+   ID3D11DeviceContext_IASetPrimitiveTopology(s_context, D3D11_PRIMITIVE_TOPOLOGY_POINTLIST);
+   ID3D11DeviceContext_IASetInputLayout(s_context, NULL);
+   ID3D11DeviceContext_VSSetShader(s_context, vertex, NULL, 0);
+   ID3D11DeviceContext_GSSetShader(s_context, stream, NULL, 0);
+   ID3D11DeviceContext_PSSetShader(s_context, NULL, NULL, 0);
+
+   for (seed = 0; seed < SHADER_RUN_CASE_SEEDS && result; seed++)
+   {
+      const uint8_t *blocks   = seeds + seed_len * seed;
+      const uint8_t *push_now = blocks + (size_t)nblocks * SHADER_RUN_CASE_BLOCK;
+      const uint8_t *expected = push_now + 128;
+      D3D11_MAPPED_SUBRESOURCE map;
+      uint32_t vtx, k;
+
+      for (i = 0; i < nblocks; i++)
+         if (m.blocks[i])
+            ID3D11DeviceContext_UpdateSubresource(s_context, (ID3D11Resource*)m.blocks[i], 0, NULL,
+                  blocks + (size_t)i * SHADER_RUN_CASE_BLOCK, 0, 0);
+      if (push)
+         ID3D11DeviceContext_UpdateSubresource(s_context, (ID3D11Resource*)push, 0, NULL, push_now, 0, 0);
+      ID3D11DeviceContext_UpdateSubresource(s_context, (ID3D11Resource*)captured, 0, NULL, untouched, 0, 0);
+
+      ID3D11DeviceContext_SOSetTargets(s_context, 1, &captured, &zero);
+      ID3D11DeviceContext_Draw(s_context, CAPTURE_VERTICES, 0);
+      ID3D11DeviceContext_SOSetTargets(s_context, 0, NULL, NULL);
+
+      ID3D11DeviceContext_CopyResource(s_context, (ID3D11Resource*)staging, (ID3D11Resource*)captured);
+      must(SUCCEEDED(ID3D11DeviceContext_Map(s_context, (ID3D11Resource*)staging, 0, D3D11_MAP_READ, 0, &map)), "the capture's map");
+      for (vtx = 0; vtx < CAPTURE_VERTICES && result; vtx++)
+         for (k = 0; k < CAPTURE_STRIDE / 4; k++)
+         {
+            const uint8_t *mine   = (const uint8_t*)map.pData + vtx * CAPTURE_STRIDE + k * 4;
+            const uint8_t *theirs = expected + vtx * CAPTURE_STRIDE + k * 4;
+            /* what this stage does not write, Vulkan's may still have
+             * (a location with nothing in its signature here was not
+             * captured): only what both wrote is held */
+            if (!written[k])
+               continue;
+            if (written[k] == 1 ? floats_differ(mine, theirs) : memcmp(mine, theirs, 4))
+            {
+               float a, b;
+               memcpy(&a, mine, 4);
+               memcpy(&b, theirs, 4);
+               if (k < 4)
+                  sprintf(why, "data set %u, vertex %u, position component %u: %g (%08x) here, %g (%08x) on Vulkan",
+                        (unsigned)seed, (unsigned)vtx, (unsigned)k, a, (unsigned)rd32(mine), b, (unsigned)rd32(theirs));
+               else
+                  sprintf(why, "data set %u, vertex %u, location %u component %u: %g (%08x) here, %g (%08x) on Vulkan",
+                        (unsigned)seed, (unsigned)vtx, (unsigned)(k / 4 - 1), (unsigned)(k & 3),
+                        a, (unsigned)rd32(mine), b, (unsigned)rd32(theirs));
+               result = 0;
+               break;
+            }
+         }
+      /* and every location Vulkan captured is one this stage writes */
+      for (k = 4; k < CAPTURE_STRIDE / 4 && result; k++)
+         if (!written[k] && rd32(expected + k * 4) != 0xeeeeeeeeu)
+         {
+            sprintf(why, "location %u component %u is written on Vulkan and is not in the signature here",
+                  (unsigned)(k / 4 - 1), (unsigned)(k & 3));
+            result = 0;
+         }
+      ID3D11DeviceContext_Unmap(s_context, (ID3D11Resource*)staging, 0);
+   }
+
+   ID3D11DeviceContext_ClearState(s_context);
+   ID3D11Buffer_Release(captured);
+   ID3D11Buffer_Release(staging);
+   ID3D11SamplerState_Release(plain);
+   ID3D11SamplerState_Release(compare);
+   ID3D11GeometryShader_Release(stream);
+   ID3D11VertexShader_Release(vertex);
+   made_free(&m);
+   return result;
+}
+
 /* ---- a case ---- */
 
 static int run_case(const char *name, const uint8_t *file, size_t len, char *why)
@@ -309,7 +580,6 @@ static int run_case(const char *name, const uint8_t *file, size_t len, char *why
    ID3D11DepthStencilState *depth_state = NULL;
    ID3D11RasterizerState *raster = NULL;
    ID3D11Buffer *push = NULL;
-   D3D11_SAMPLER_DESC sampler;
    D3D11_DEPTH_STENCIL_DESC depth;
    D3D11_RASTERIZER_DESC raster_desc;
    D3D11_TEXTURE2D_DESC desc;
@@ -351,6 +621,12 @@ static int run_case(const char *name, const uint8_t *file, size_t len, char *why
    vs          = fs + fs_len;
    must(at + fs_len + vs_len == len, "the case's length");
 
+   if (rd32(file + 36) & 2)
+   {
+      s_vertex_cases++;
+      return run_vertex_case(fs, fs_len, res, nresources, nblocks, has_push, seeds, seed_len, why);
+   }
+
    if (FAILED(ID3D11Device_CreateVertexShader(s_device, vs, vs_len, NULL, &vertex)))
    {
       strcpy(why, "Direct3D does not take its vertex stage");
@@ -363,58 +639,8 @@ static int run_case(const char *name, const uint8_t *file, size_t len, char *why
       return 0;
    }
 
-   /* The samplers the Vulkan run has: nearest, repeating, the first level */
-   memset(&sampler, 0, sizeof(sampler));
-   sampler.Filter         = D3D11_FILTER_MIN_MAG_MIP_POINT;
-   sampler.AddressU       = D3D11_TEXTURE_ADDRESS_WRAP;
-   sampler.AddressV       = D3D11_TEXTURE_ADDRESS_WRAP;
-   sampler.AddressW       = D3D11_TEXTURE_ADDRESS_WRAP;
-   sampler.ComparisonFunc = D3D11_COMPARISON_NEVER;
-   must(SUCCEEDED(ID3D11Device_CreateSamplerState(s_device, &sampler, &plain)), "a sampler");
-   sampler.Filter         = D3D11_FILTER_COMPARISON_MIN_MAG_MIP_POINT;
-   sampler.ComparisonFunc = D3D11_COMPARISON_LESS_EQUAL;
-   must(SUCCEEDED(ID3D11Device_CreateSamplerState(s_device, &sampler, &compare)), "a sampler");
-
-   /* What it reads, each in the register its binding is */
-   for (i = 0; i < nresources; i++)
-   {
-      const struct shader_run_case_resource *c = &res[i];
-      ID3D11ShaderResourceView *srv;
-      switch (c->kind)
-      {
-         case SHADER_RUN_CASE_UNIFORM_BLOCK:
-            m.blocks[c->block] = make_constants(&m, SHADER_RUN_CASE_BLOCK);
-            ID3D11DeviceContext_PSSetConstantBuffers(s_context, c->binding, 1, &m.blocks[c->block]);
-            break;
-         case SHADER_RUN_CASE_STORAGE_BLOCK:
-            m.block_is_storage[c->block] = 1;
-            srv = make_buffer_view(&m, NULL, 1, 0, &m.blocks[c->block]);
-            ID3D11DeviceContext_PSSetShaderResources(s_context, c->binding, 1, &srv);
-            break;
-         case SHADER_RUN_CASE_TEXEL_BUFFER:
-         {
-            static uint8_t texels[SHADER_RUN_CASE_BLOCK];
-            size_t k;
-            for (k = 0; k < SHADER_RUN_CASE_BLOCK; k++)
-               texels[k] = (uint8_t)(k * 13 + c->binding);
-            srv = make_buffer_view(&m, texels, 0, c->real, NULL);
-            ID3D11DeviceContext_PSSetShaderResources(s_context, c->binding, 1, &srv);
-            break;
-         }
-         default:
-            srv = make_texture(&m, c);
-            ID3D11DeviceContext_PSSetShaderResources(s_context, c->binding, 1, &srv);
-            if (c->binding < 16)
-               ID3D11DeviceContext_PSSetSamplers(s_context, c->binding, 1, c->depth ? &compare : &plain);
-            break;
-      }
-   }
-   if (has_push)
-   {
-      /* the push constants are the block in register 1 */
-      push = make_constants(&m, 128);
-      ID3D11DeviceContext_PSSetConstantBuffers(s_context, 1, 1, &push);
-   }
+   make_samplers(&plain, &compare);
+   push = bind_resources(&m, res, nresources, has_push, 0, plain, compare);
 
    /* A target for each output, and depth with stencil */
    memset(&desc, 0, sizeof(desc));
@@ -638,8 +864,8 @@ int main(int argc, char **argv)
    } while (FindNextFileA(search, &found));
    FindClose(search);
 
-   printf("shader_runner_d3d11: %u fragment programs drew on Direct3D 11 what they drew on Vulkan (%u of them, which round through half floats, held to a half float's step), %u did not: %s\n",
-         same, s_halves, differ, differ ? "FAIL" : "ok");
+   printf("shader_runner_d3d11: %u programs (%u of them vertex programs) made on Direct3D 11 what they made on Vulkan (%u, which round through half floats, held to a half float's step), %u did not: %s\n",
+         same, s_vertex_cases, s_halves, differ, differ ? "FAIL" : "ok");
    ID3D11DeviceContext_Release(s_context);
    ID3D11Device_Release(s_device);
    return differ ? 1 : 0;

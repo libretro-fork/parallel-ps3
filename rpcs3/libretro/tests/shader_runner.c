@@ -829,7 +829,7 @@ static int run_bind(struct run *x, const struct reflection *r, VkShaderStageFlag
       {
          int storage = sc == SC_STORAGEBUFFER || deco(r, type, DEC_BUFFERBLOCK, NULL);
          p->type   = storage ? VK_DESCRIPTOR_TYPE_STORAGE_BUFFER : VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER;
-         if (stage == VK_SHADER_STAGE_FRAGMENT_BIT)
+         if (stage != VK_SHADER_STAGE_COMPUTE_BIT)
          {
             struct shader_run_case_resource *c = case_resource(
                   storage ? SHADER_RUN_CASE_STORAGE_BLOCK : SHADER_RUN_CASE_UNIFORM_BLOCK, set, binding, count);
@@ -893,7 +893,7 @@ static int run_bind(struct run *x, const struct reflection *r, VkShaderStageFlag
             must(vkCreateBufferView(s_dev, &view, NULL, &p->buffer_view) == VK_SUCCESS, "vkCreateBufferView");
             x->buffer_views[x->nbuffer_views++] = p->buffer_view;
             p->type = VK_DESCRIPTOR_TYPE_UNIFORM_TEXEL_BUFFER;
-            if (stage == VK_SHADER_STAGE_FRAGMENT_BIT)
+            if (stage != VK_SHADER_STAGE_COMPUTE_BIT)
             {
                struct shader_run_case_resource *c = case_resource(SHADER_RUN_CASE_TEXEL_BUFFER, set, binding, count);
                if (c)
@@ -908,7 +908,7 @@ static int run_bind(struct run *x, const struct reflection *r, VkShaderStageFlag
             p->sampler = DEFW(r, image_type, 4) == 1 ? x->compare : x->plain;
             for (k = 0; k < count; k++)
                p->views[k] = make_texture(x, r, image_type, real, binding + k);
-            if (stage == VK_SHADER_STAGE_FRAGMENT_BIT)
+            if (stage != VK_SHADER_STAGE_COMPUTE_BIT)
             {
                struct shader_run_case_resource *c = case_resource(SHADER_RUN_CASE_TEXTURE, set, binding, count);
                if (c)
@@ -1595,6 +1595,7 @@ enum shader_run_verdict shader_run_vertex(const uint32_t *a, size_t a_len,
    uint32_t   attribute_stride = 16, i, seed, which, vtx, c;
 
    memset(&x, 0, sizeof(x));
+   case_reset();
    if (!reflect(&r, a, a_len))
    {
       say(why, why_cap, "is not a module");
@@ -1749,6 +1750,16 @@ enum shader_run_verdict shader_run_vertex(const uint32_t *a, size_t a_len,
          memcpy(made[which], feedback_map, capture_bytes);
       }
 
+      /* kept for shader_run_fragment_case */
+      s_case.blocks[seed] = (uint8_t*)malloc((size_t)x.nblocks * BUFFER_SIZE + 1);
+      s_case.drawn[seed]  = (uint8_t*)malloc(capture_bytes);
+      must(s_case.blocks[seed] && s_case.drawn[seed], "malloc");
+      for (i = 0; i < x.nblocks; i++)
+         memcpy(s_case.blocks[seed] + (size_t)i * BUFFER_SIZE, x.block_maps[i], BUFFER_SIZE);
+      memcpy(s_case.push[seed], push, 128);
+      memcpy(s_case.drawn[seed], made[0], capture_bytes);
+      s_case.drawn_len = capture_bytes;
+
       at = first_difference(made[0], made[1], capture_bytes);
       if (at >= 0)
       {
@@ -1761,6 +1772,12 @@ enum shader_run_verdict shader_run_vertex(const uint32_t *a, size_t a_len,
       }
    }
    verdict = SHADER_RUN_SAME;
+
+   s_case.vertex      = 1;
+   s_case.nattributes = x.ninputs;
+   s_case.nblocks     = x.nblocks;
+   s_case.has_push    = x.push_type != 0;
+   s_case.valid       = 1;
 
 done:
    free(made[0]);
@@ -1789,6 +1806,7 @@ enum shader_run_verdict shader_run_compute(const uint32_t *a, size_t a_len,
    int       first = 1;
 
    memset(&x, 0, sizeof(x));
+   case_reset();
    if (!reflect(&r, a, a_len))
    {
       say(why, why_cap, "is not a module");
