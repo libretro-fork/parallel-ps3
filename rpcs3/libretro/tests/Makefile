@@ -460,6 +460,15 @@ test_d3d11_device: test_d3d11_device.c test_common.h ../libretro_d3d11_device.c 
 shader_runner_d3d11: shader_runner_d3d11.c shader_run_case.h
 	$(CC) $(CFLAGS) $(TEST_STD) -Wno-long-long -o $@ shader_runner_d3d11.c $(LDFLAGS) -ld3d11
 
+# The Direct3D 11 renderer's heaps on a Direct3D 11 driver, with stages rslc
+# compiles here. Windows only, and not part of `check`:
+#   make test_d3d11_heap && ./test_d3d11_heap.exe
+D3D11_HEAP_RSLC := $(LRC)/gfx/shaders/rslc_front.c $(LRC)/gfx/shaders/rslc_ir.c $(LRC)/gfx/shaders/rslc_dxbc.c
+test_d3d11_heap: test_d3d11_heap.c test_common.h ../../Emu/RSX/D3D11/d3d11_heap.c ../../Emu/RSX/D3D11/d3d11_heap.h $(D3D11_HEAP_RSLC)
+	$(CC) $(CFLAGS) $(LRC_STD) -w -DRSLC_EXTENDED -DRSLC_NO_TEXT -c $(D3D11_HEAP_RSLC)
+	$(CC) $(CFLAGS) $(TEST_STD) -Wno-long-long -o $@ test_d3d11_heap.c ../../Emu/RSX/D3D11/d3d11_heap.c rslc_front.o rslc_ir.o rslc_dxbc.o $(LDFLAGS) -ld3d11 -lm
+	rm -f rslc_front.o rslc_ir.o rslc_dxbc.o
+
 test_gl_fallback: test_gl_fallback.c test_common.h ../libretro_gl_fallback.c ../libretro_gl_fallback.h ../libretro_gl_frames.h
 	$(CC) $(CFLAGS) -std=gnu99 -I../../../3rdparty/GL $(SANITIZE) -o $@ test_gl_fallback.c ../libretro_gl_fallback.c $(LDFLAGS) $(LDLIBS) -lEGL -lpthread -ldl
 

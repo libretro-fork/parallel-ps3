@@ -4,6 +4,11 @@ What changed in the libretro core of this fork, newest first. Changes that come 
 
 ## Unreleased
 
+- **Direct3D 11 renderer, sixth step: the heaps a draw's data goes into.** Not yet used by the renderer, which still draws nothing; nothing changes for any renderer in use. Not run on a Windows driver.
+  - Every draw brings its own vertex data, constants and parameters. `Emu/RSX/D3D11/d3d11_heap.c` (C89) writes them one after another into a few large buffers the GPU reads in place: written on without waiting for the GPU, started over on new memory when full, and for constants bound a window at a time (Direct3D 11.1), so a draw binds no buffer of its own and nothing is allocated while a game runs. A heap's epoch says when it was started over and what it held is gone.
+  - Where Direct3D cannot do that (Windows 7's 11.0), the same heaps are started over at every draw: slower, and the same to the renderer.
+  - Tested under wine (DXVK): `tests/test_d3d11_heap.c` makes 6,000 draws, each with its own blocks in five heaps read by stages declared as the renderer's are (compiled there by rslc), through heaps small enough to be started over 23 times; every draw read back has its own colour, in both modes. The Linux build and `make check` are unaffected (the module is Windows only).
+
 - **Direct3D 11 renderer, fifth step: it can be chosen, and shows frames - but draws nothing of the game yet.** Not yet run with a game, on Windows or anywhere. Vulkan and OpenGL are unchanged and Vulkan is still the default.
   - **Renderer option:** a new value, "Direct3D 11 (unfinished)", on Windows only. With it the core makes a Direct3D 11 device of its own, the RSX thread runs on a new renderer class (`D3D11GSRender`, beside the Null renderer it grows from), and each flip shows a frame cleared to the colour the game last cleared to. No geometry is drawn: a game should boot, play its sound and run at its speed, with a plain picture.
   - **For now the frames are read back through memory** and shown as software frames, as Vulkan's are when the frontend does not run its Vulkan driver. That works whatever video driver the frontend uses. The path without a copy (0802: a texture shared with the frontend's Direct3D 11 device) is joined on once its test has been run on a Windows machine.
