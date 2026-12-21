@@ -41,15 +41,20 @@
  * build, where glibc hides it, sees the same one. */
 extern long syscall(long number, ...);
 #endif
-#if defined(__linux__) && (defined(__arm__) || defined(__aarch64__))
+#if defined(__linux__) && (defined(__arm__) || defined(__aarch64__) || defined(__powerpc__))
 #if defined(HAVE_GETAUXVAL) || \
       (defined(__GLIBC__) && ((__GLIBC__ > 2) || \
        (__GLIBC__ == 2 && __GLIBC_MINOR__ >= 16))) || \
       (defined(__ANDROID__) && defined(__ANDROID_API__) && __ANDROID_API__ >= 18)
+#include <sys/auxv.h>
+#if defined(__powerpc__)
+#include <asm/cputable.h>
+#define CPU_PPC_GETAUXVAL 1
+#else
 #define CPU_ARM_GETAUXVAL 1
 #include <errno.h>
-#include <sys/auxv.h>
 #include <asm/hwcap.h>
+#endif
 #endif
 #endif
 #include <retro_atomic.h>
@@ -480,6 +485,33 @@ retro_perf_tick_t cpu_features_perf_from_usec(retro_time_t usec)
    return (retro_perf_tick_t)usec * (retro_perf_tick_t)rate / 1000;
 }
 
+void cpu_features_bound_begin(cpu_features_bound_t *b, retro_time_t usec)
+{
+   b->span = CPU_FEATURES_USEC_TO_MARK(usec);
+   b->mark = CPU_FEATURES_MARK();
+   b->end  = (!b->span && usec > 0)
+      ? cpu_features_get_time_usec() + usec
+      : 0;
+}
+
+retro_time_t cpu_features_bound_left(const cpu_features_bound_t *b)
+{
+   if (b->span)
+   {
+      retro_perf_tick_t gone = CPU_FEATURES_MARK() - b->mark;
+      if (gone >= b->span)
+         return 0;
+      return CPU_FEATURES_MARK_TO_USEC(b->span - gone);
+   }
+   if (b->end)
+   {
+      retro_time_t now = cpu_features_get_time_usec();
+      if (now < b->end)
+         return b->end - now;
+   }
+   return 0;
+}
+
 #endif /* RETRO_DISABLE_HOST_CLOCK */
 
 #if defined(__x86_64__) || defined(__i386__) || defined(__i486__) || defined(__i686__) || (defined(_M_X64) && _MSC_VER > 1310) || (defined(_M_IX86) && _MSC_VER > 1310)
@@ -582,7 +614,7 @@ static void arm_enable_runfast_mode(void)
 }
 #endif /* CPU_ARM_RUNFAST */
 
-#if defined(__linux__) && !defined(CPU_X86)
+#if defined(__linux__) && !defined(CPU_X86) && !defined(CPU_PPC_GETAUXVAL)
 static unsigned char check_arm_cpu_feature(const char* feature)
 {
    char line[1024];
@@ -1789,6 +1821,9 @@ static uint64_t cpu_features_probe(void)
       if (ymm_state && (flags[2] & (1 << 16)))
          cpu |= RETRO_SIMD_FMA4;
    }
+#elif defined(CPU_PPC_GETAUXVAL)
+   if (getauxval(AT_HWCAP) & PPC_FEATURE_HAS_ALTIVEC)
+      cpu |= RETRO_SIMD_VMX;
 #elif defined(__linux__)
    if (check_arm_cpu_feature("neon"))
    {
@@ -1917,8 +1952,9 @@ void cpu_features_get_model_name(char *s, int len)
    int pos    = 0;
    bool start = false;
 
-   if (!s)
+   if (!s || len <= 0)
       return;
+   s[0]       = '\0';
 
    x86_cpuid(0x80000000, flags.i);
 
@@ -1953,99 +1989,68 @@ end:
    if (pos < len)
       s[pos] = '\0';
 #elif defined(__MACH__)
-   if (!s)
+   if (!s || len <= 0)
       return;
    {
       size_t __len = len;
+      s[0]         = '\0';
       sysctlbyname("machdep.cpu.brand_string", s, &__len, NULL, 0);
    }
 #elif defined(__linux__)
-   if (!s)
+   char line[256];
+   FILE *fp;
+#if defined(WEBOS)
+   struct stat st;
+#endif
+
+   if (!s || len <= 0)
       return;
+   s[0] = '\0';
+
+   if (!(fp = fopen("/proc/cpuinfo", "r")))
+      return;
+
+   while (fgets(line, sizeof(line), fp))
    {
-      char *model_name, line[128];
-      FILE *fp = fopen("/proc/cpuinfo", "r");
-
-      if (!fp)
-         return;
-
-      while (fgets(line, sizeof(line), fp))
+      char *model_name;
+      if (strncmp(line, "model name", 10))
+         continue;
+      if ((model_name = strstr(line + 10, ": ")))
       {
-         if (strncmp(line, "model name", 10))
-            continue;
-
-         if ((model_name = strstr(line + 10, ": ")))
-         {
-            model_name += 2;
-            strlcpy(s, model_name, len);
-         }
-
-         break;
+         model_name += 2;
+         model_name[strcspn(model_name, "\r\n")] = '\0';
+         strlcpy(s, model_name, len);
       }
-
-      fclose(fp);
+      break;
+   }
+   fclose(fp);
 
 #if defined(WEBOS)
-      struct stat st;
-      if (stat("/usr/bin/lscpu", &st) == 0)
+   /* lscpu knows the core's name where cpuinfo has only the chip's */
+   if (     stat("/usr/bin/lscpu", &st) == 0
+         && (fp = popen("/usr/bin/lscpu", "r")))
+   {
+      while (fgets(line, sizeof(line), fp))
       {
-         FILE *pipe = popen("/usr/bin/lscpu", "r");
-         if (pipe)
+         char *model_name;
+         if (strncmp(line, "Model name:", 11))
+            continue;
+         model_name  = line + 11;
+         model_name += strspn(model_name, " \t");
+         model_name[strcspn(model_name, "\r\n")] = '\0';
+         if (*model_name)
          {
-            char buf[256];
-
-            while (fgets(buf, sizeof(buf), pipe))
-            {
-               if (strncmp(buf, "Model name:", 11) == 0)
-               {
-                  const char *p = strchr(buf, ':');
-                  if (p)
-                  {
-                     size_t len2;
-                     p++; /* skip ':' */
-                     while (*p == ' ' || *p == '\t')
-                        p++;
-                     len2 = strcspn(p, "\r\n");
-
-                     if (len2 > 0)
-                     {
-                        char *tmp = malloc(len2 + 1);
-                        if (tmp)
-                        {
-                           memcpy(tmp, p, len2);
-                           tmp[len2] = '\0';
-
-                           if (s[0] != '\0')
-                           {
-                              size_t oldlen  = strlen(s);
-                              char *combined = (char*)malloc(oldlen + len2 + 4);
-                              if (combined)
-                              {
-                                 memcpy(combined, s, oldlen);
-                                 combined[oldlen]     = ' ';
-                                 combined[oldlen + 1] = '(';
-                                 memcpy(combined + oldlen + 2, tmp, len2);
-                                 combined[oldlen + 2 + len2]     = ')';
-                                 combined[oldlen + 2 + len2 + 1] = '\0';
-
-                                 strlcpy(s, combined, len);
-                                 free(combined);
-                              }
-                           }
-                           else
-                              strlcpy(s, tmp, len);
-                           free(tmp);
-                        }
-                     }
-                  }
-                  break;
-               }
-            }
-            pclose(pipe);
+            size_t _len = strlen(s);
+            if (_len)
+               snprintf(s + _len, len - _len, " (%s)", model_name);
+            else
+               strlcpy(s, model_name, len);
          }
+         break;
       }
-#endif
+      pclose(fp);
    }
+#endif
 #endif
 }
 
@@ -2061,7 +2066,10 @@ end:
  * against that clock on any backend; late as every sleep may be, and
  * a caller that needs the instant itself sleeps short and spins the
  * rest, as the frame limiter does with its measured margin. */
-#if (defined(__linux__) || defined(ANDROID)) && !defined(__MACH__)
+/* uClibc before 1.0 (OpenDingux GCW0) keeps clock_nanosleep() in librt,
+ * which a core need not link, and takes the relative loop below. */
+#if (defined(__linux__) || defined(ANDROID)) && !defined(__MACH__) \
+   && !(defined(__UCLIBC__) && __UCLIBC_MAJOR__ < 1)
 /* The exact tool: the clock above is clock_gettime(CLOCK_MONOTONIC)
  * here, and clock_nanosleep() takes an absolute deadline on the same
  * clock. EINTR re-arms against the unchanged deadline by definition

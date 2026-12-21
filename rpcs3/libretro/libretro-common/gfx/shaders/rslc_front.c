@@ -337,11 +337,11 @@ static bool rslc_lex_next(struct rslc_lex *l, struct rslc_tok *t)
       struct rslc_sym *sym;
       const char      *s   = l->src + start;
       const char      *end = l->src + l->len;
-      uint32_t         h   = 2166136261u; /* FNV-1a, as rslc_hash */
+      uint32_t         h   = RSLC_FNV_OFFSET;
       do
       {
-         h ^= (uint8_t)*s++;
-         h *= 16777619u;
+         h = RSLC_FNV_STEP(h, *s);
+         s++;
       } while (s < end && rslc_is_ident(*s));
       l->pos = (size_t)(s - l->src);
       sym    = rslc_sym_hashed(l->c, l->src + start, l->pos - start, h);
@@ -3192,6 +3192,7 @@ struct rslc_bsig
 #define RSLC_X(s) ""
 #endif
 
+/* Keep in enum rslc_bfn order starting at RSLC_BFN_RADIANS. */
 static const struct rslc_bsig rslc_bsigs[] = {
    { RSLC_BFN_RADIANS, "radians", "F:F" }, { RSLC_BFN_DEGREES, "degrees", "F:F" },
    { RSLC_BFN_SIN, "sin", "F:F" }, { RSLC_BFN_COS, "cos", "F:F" }, { RSLC_BFN_TAN, "tan", "F:F" },
@@ -3314,11 +3315,10 @@ static const struct rslc_bsig rslc_bsigs[] = {
 
 static const struct rslc_bsig *rslc_bsig_by_id(unsigned id)
 {
-   unsigned i;
-   for (i = 0; i < sizeof(rslc_bsigs) / sizeof(rslc_bsigs[0]); i++)
-      if (rslc_bsigs[i].id == id)
-         return &rslc_bsigs[i];
-   return NULL;
+   /* NONE has no entry and the standard build omits the extended tail. */
+   if (!id || id > sizeof(rslc_bsigs) / sizeof(rslc_bsigs[0]))
+      return NULL;
+   return &rslc_bsigs[id - 1];
 }
 
 /* The GLSL name of a builtin, for the printers. */
@@ -3333,7 +3333,16 @@ static bool rslc_p_seed_builtins(struct rslc_parser *p)
    unsigned i;
    for (i = 0; i < sizeof(rslc_bsigs) / sizeof(rslc_bsigs[0]); i++)
    {
-      struct rslc_sym *s = rslc_sym(p->c, rslc_bsigs[i].name, strlen(rslc_bsigs[i].name));
+      const char *name = rslc_bsigs[i].name;
+      const char *end = name;
+      uint32_t h = RSLC_FNV_OFFSET;
+      struct rslc_sym *s;
+      while (*end)
+      {
+         h = RSLC_FNV_STEP(h, *end);
+         end++;
+      }
+      s = rslc_sym_hashed(p->c, name, end - name, h);
       if (!s)
          return false;
       s->bfn = rslc_bsigs[i].id;
@@ -4221,8 +4230,8 @@ static uint32_t rslc_p_primary(struct rslc_parser *p)
       if (     sym->decl && sym->decl->kind == RSLC_DK_VAR
             && ((struct rslc_var*)sym->decl->ptr)->storage == RSLC_ST_BUILTIN
             && ((struct rslc_var*)sym->decl->ptr)->builtin == RSLC_BI_FRAGSTENCILREF
-            && !p->c->prog.spirv_only)
-         p->c->prog.spirv_only = "gl_FragStencilRefARB";
+            && !p->c->prog.binary_only)
+         p->c->prog.binary_only = "gl_FragStencilRefARB";
 #endif
       if (sym->decl && sym->decl->kind == RSLC_DK_VAR)
          return rslc_p_var_ref(p, (struct rslc_var*)sym->decl->ptr, line);
@@ -4823,7 +4832,7 @@ static uint32_t rslc_p_expr(struct rslc_parser *p)
 /* A storage image's format qualifier, by its GLSL name. */
 static bool rslc_p_image_format(const char *s, uint32_t len, uint8_t *fmt)
 {
-   static const struct { const char *name; uint8_t fmt; } formats[] = {
+   static const struct { char name[15]; uint8_t fmt; } formats[] = {
       { "rgba32f", RSLC_IMGFMT_RGBA32F }, { "rgba16f", RSLC_IMGFMT_RGBA16F },
       { "r32f", RSLC_IMGFMT_R32F }, { "rgba8", RSLC_IMGFMT_RGBA8 },
       { "rg8", RSLC_IMGFMT_RG8 }, { "r8", RSLC_IMGFMT_R8 },
@@ -4838,8 +4847,13 @@ static bool rslc_p_image_format(const char *s, uint32_t len, uint8_t *fmt)
       { "rgba8ui", RSLC_IMGFMT_RGBA8UI }, { "r32ui", RSLC_IMGFMT_R32UI }
    };
    unsigned i;
+   /* The names are zero-padded. Check the last character and terminator
+    * to match the length without scanning each name. */
+   if (!len || len >= sizeof(formats[0].name))
+      return false;
    for (i = 0; i < sizeof(formats) / sizeof(formats[0]); i++)
-      if (strlen(formats[i].name) == len && !memcmp(s, formats[i].name, len))
+      if (formats[i].name[len - 1] && !formats[i].name[len]
+            && !memcmp(s, formats[i].name, len))
       {
          *fmt = formats[i].fmt;
          return true;
@@ -5980,12 +5994,12 @@ static bool rslc_p_block_decl(struct rslc_parser *p, struct rslc_quals *q,
          /* layout(offset = n) on a member: it is placed there and the
           * rest follow, as a fragment stage's half of a push block shared
           * with the vertex stage starts past the vertex stage's.  SPIR-V
-          * only: nothing printed says it. */
+          * and Direct3D bytecode only: nothing printed says it. */
          if (fq.offset != RSLC_UNSET)
          {
             fields[nfields].offset_p1 = fq.offset + 1;
-            if (!p->c->prog.spirv_only)
-               p->c->prog.spirv_only = "a block member's layout(offset)";
+            if (!p->c->prog.binary_only)
+               p->c->prog.binary_only = "a block member's layout(offset)";
          }
 #endif
          nfields++;
@@ -6573,7 +6587,7 @@ static struct rslc_var *rslc_p_var_make(struct rslc_parser *p, const struct rslc
 #ifdef RSLC_EXTENDED
       if (vt->kind == RSLC_TY_SAMPLERX
             || (vt->kind == RSLC_TY_ARRAY && vt->elem->kind == RSLC_TY_SAMPLERX))
-         p->c->prog.spirv_only = "a sampler other than 2D, 2D array, 2D multisample array or buffer";
+         p->c->prog.binary_only = "a sampler other than 2D, 2D array, 2D multisample array or buffer";
 #endif
    }
    else if (q->is_uniform)

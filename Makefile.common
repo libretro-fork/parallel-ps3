@@ -44,6 +44,7 @@ SOURCES_LRC := \
 	$(CORE_DIR)/rpcs3/libretro/libretro-common/formats/gif/rgif.c \
 	$(CORE_DIR)/rpcs3/libretro/libretro-common/formats/h264/rh264.c \
 	$(CORE_DIR)/rpcs3/libretro/libretro-common/formats/h264/rh264_encode.c \
+	$(CORE_DIR)/rpcs3/libretro/libretro-common/formats/image/image_cms.c \
 	$(CORE_DIR)/rpcs3/libretro/libretro-common/formats/image/image_yuv_blit.c \
 	$(CORE_DIR)/rpcs3/libretro/libretro-common/formats/jpeg/rjpeg.c \
 	$(CORE_DIR)/rpcs3/libretro/libretro-common/formats/jpeg/rjpeg_encode.c \

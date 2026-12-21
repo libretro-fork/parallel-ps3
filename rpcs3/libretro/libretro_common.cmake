@@ -40,6 +40,7 @@ add_library(libretro_common STATIC
     ${LIBRETRO_COMMON_DIR}/formats/gif/rgif.c
     ${LIBRETRO_COMMON_DIR}/formats/h264/rh264.c
     ${LIBRETRO_COMMON_DIR}/formats/h264/rh264_encode.c
+    ${LIBRETRO_COMMON_DIR}/formats/image/image_cms.c
     ${LIBRETRO_COMMON_DIR}/formats/image/image_yuv_blit.c
     ${LIBRETRO_COMMON_DIR}/formats/jpeg/rjpeg.c
     ${LIBRETRO_COMMON_DIR}/formats/jpeg/rjpeg_encode.c
