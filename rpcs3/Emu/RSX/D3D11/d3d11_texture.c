@@ -1,0 +1,277 @@
+/* The Direct3D 11 renderer's textures: see d3d11_texture.h. Windows only.
+ * C89. */
+
+#ifdef _WIN32
+
+#ifndef COBJMACROS
+#define COBJMACROS
+#endif
+#include <windows.h>
+#include <d3d11.h>
+
+#include <stdlib.h>
+#include <string.h>
+
+#include "d3d11_texture.h"
+
+/* the console's formats (CELL_GCM_TEXTURE_*) */
+enum
+{
+   GCM_B8 = 0x81, GCM_A1R5G5B5 = 0x82, GCM_A4R4G4B4 = 0x83, GCM_R5G6B5 = 0x84, GCM_A8R8G8B8 = 0x85,
+   GCM_DXT1 = 0x86, GCM_DXT23 = 0x87, GCM_DXT45 = 0x88, GCM_G8B8 = 0x8B, GCM_B8R8_G8R8 = 0x8D,
+   GCM_R8B8_R8G8 = 0x8E, GCM_R6G5B5 = 0x8F, GCM_X16 = 0x94, GCM_Y16_X16 = 0x95, GCM_R5G5B5A1 = 0x97,
+   GCM_HILO8 = 0x98, GCM_HILO_S8 = 0x99, GCM_W16_Z16_Y16_X16_FLOAT = 0x9A, GCM_W32_Z32_Y32_X32_FLOAT = 0x9B,
+   GCM_X32_FLOAT = 0x9C, GCM_D1R5G5B5 = 0x9D, GCM_D8R8G8B8 = 0x9E, GCM_Y16_X16_FLOAT = 0x9F
+};
+
+#define SW_R RSX_D3D11_SWIZZLE_R
+#define SW_G RSX_D3D11_SWIZZLE_G
+#define SW_B RSX_D3D11_SWIZZLE_B
+#define SW_A RSX_D3D11_SWIZZLE_A
+#define SW_0 RSX_D3D11_SWIZZLE_ZERO
+#define SW_1 RSX_D3D11_SWIZZLE_ONE
+
+static void rsx_d3d11_format_set(struct rsx_d3d11_texture_format *format, DXGI_FORMAT dxgi,
+      unsigned a, unsigned r, unsigned g, unsigned b, unsigned texel_size)
+{
+   format->format_dxgi       = dxgi;
+   format->format_swizzle[0] = (uint8_t)a;
+   format->format_swizzle[1] = (uint8_t)r;
+   format->format_swizzle[2] = (uint8_t)g;
+   format->format_swizzle[3] = (uint8_t)b;
+   format->format_texel_size = (uint8_t)texel_size;
+   format->format_fix        = RSX_D3D11_TEXEL_FIX_NONE;
+   format->format_compressed = false;
+}
+
+bool rsx_d3d11_texture_format_of(uint32_t gcm_format, struct rsx_d3d11_texture_format *format)
+{
+   memset(format, 0, sizeof(*format));
+   switch (gcm_format)
+   {
+      case GCM_A8R8G8B8:
+      case GCM_B8R8_G8R8:   /* decoded to 8-bit colour as they are uploaded */
+      case GCM_R8B8_R8G8:
+         rsx_d3d11_format_set(format, DXGI_FORMAT_B8G8R8A8_UNORM, SW_A, SW_R, SW_G, SW_B, 4);
+         return true;
+      case GCM_D8R8G8B8:
+         rsx_d3d11_format_set(format, DXGI_FORMAT_B8G8R8A8_UNORM, SW_1, SW_R, SW_G, SW_B, 4);
+         return true;
+      case GCM_DXT1:
+         rsx_d3d11_format_set(format, DXGI_FORMAT_BC1_UNORM, SW_A, SW_R, SW_G, SW_B, 8);
+         format->format_compressed = true;
+         return true;
+      case GCM_DXT23:
+         rsx_d3d11_format_set(format, DXGI_FORMAT_BC2_UNORM, SW_A, SW_R, SW_G, SW_B, 16);
+         format->format_compressed = true;
+         return true;
+      case GCM_DXT45:
+         rsx_d3d11_format_set(format, DXGI_FORMAT_BC3_UNORM, SW_A, SW_R, SW_G, SW_B, 16);
+         format->format_compressed = true;
+         return true;
+      case GCM_B8:
+         rsx_d3d11_format_set(format, DXGI_FORMAT_R8_UNORM, SW_1, SW_R, SW_R, SW_R, 1);
+         return true;
+      case GCM_G8B8:
+         rsx_d3d11_format_set(format, DXGI_FORMAT_R8G8_UNORM, SW_G, SW_R, SW_G, SW_R, 2);
+         return true;
+      case GCM_HILO8:
+         rsx_d3d11_format_set(format, DXGI_FORMAT_R8G8_UNORM, SW_R, SW_G, SW_R, SW_G, 2);
+         return true;
+      case GCM_HILO_S8:
+         rsx_d3d11_format_set(format, DXGI_FORMAT_R8G8_SNORM, SW_R, SW_G, SW_R, SW_G, 2);
+         return true;
+      case GCM_R5G6B5:
+      case GCM_R6G5B5:      /* made 5-6-5 as it is uploaded */
+         rsx_d3d11_format_set(format, DXGI_FORMAT_B5G6R5_UNORM, SW_A, SW_R, SW_G, SW_B, 2);
+         return true;
+      case GCM_A1R5G5B5:
+         rsx_d3d11_format_set(format, DXGI_FORMAT_B5G5R5A1_UNORM, SW_A, SW_R, SW_G, SW_B, 2);
+         return true;
+      case GCM_D1R5G5B5:
+         rsx_d3d11_format_set(format, DXGI_FORMAT_B5G5R5A1_UNORM, SW_1, SW_R, SW_G, SW_B, 2);
+         return true;
+      case GCM_R5G5B5A1:
+         rsx_d3d11_format_set(format, DXGI_FORMAT_B5G5R5A1_UNORM, SW_A, SW_R, SW_G, SW_B, 2);
+         format->format_fix = RSX_D3D11_TEXEL_FIX_RGBA5551;
+         return true;
+      case GCM_A4R4G4B4:
+         rsx_d3d11_format_set(format, DXGI_FORMAT_B4G4R4A4_UNORM, SW_A, SW_R, SW_G, SW_B, 2);
+         return true;
+      case GCM_X16:
+         rsx_d3d11_format_set(format, DXGI_FORMAT_R16_UNORM, SW_R, SW_1, SW_R, SW_1, 2);
+         return true;
+      case GCM_Y16_X16:
+         rsx_d3d11_format_set(format, DXGI_FORMAT_R16G16_UNORM, SW_G, SW_R, SW_G, SW_R, 4);
+         return true;
+      case GCM_Y16_X16_FLOAT:
+         rsx_d3d11_format_set(format, DXGI_FORMAT_R16G16_FLOAT, SW_R, SW_G, SW_R, SW_G, 4);
+         return true;
+      case GCM_W16_Z16_Y16_X16_FLOAT:
+         rsx_d3d11_format_set(format, DXGI_FORMAT_R16G16B16A16_FLOAT, SW_A, SW_R, SW_G, SW_B, 8);
+         return true;
+      case GCM_W32_Z32_Y32_X32_FLOAT:
+         rsx_d3d11_format_set(format, DXGI_FORMAT_R32G32B32A32_FLOAT, SW_A, SW_R, SW_G, SW_B, 16);
+         return true;
+      case GCM_X32_FLOAT:
+         rsx_d3d11_format_set(format, DXGI_FORMAT_R32_FLOAT, SW_R, SW_R, SW_R, SW_R, 4);
+         return true;
+      default:
+         break;
+   }
+   return false;
+}
+
+uint32_t rsx_d3d11_swizzle_bits(const uint8_t swizzle[4])
+{
+   /* red, green, blue, alpha from bit 20, three bits each */
+   return ((uint32_t)swizzle[1] << 20) | ((uint32_t)swizzle[2] << 23)
+        | ((uint32_t)swizzle[3] << 26) | ((uint32_t)swizzle[0] << 29);
+}
+
+void rsx_d3d11_texel_fix_rgba5551(uint16_t *words, size_t count)
+{
+   size_t i;
+   for (i = 0; i < count; i++)
+      words[i] = (uint16_t)((words[i] >> 1) | (words[i] << 15));
+}
+
+bool rsx_d3d11_textures_make(struct rsx_d3d11_textures *textures)
+{
+   memset(textures, 0, sizeof(*textures));
+   textures->textures_slots = (struct rsx_d3d11_texture*)calloc(RSX_D3D11_TEXTURES_SLOTS, sizeof(struct rsx_d3d11_texture));
+   return textures->textures_slots != NULL;
+}
+
+static void rsx_d3d11_textures_empty(struct rsx_d3d11_textures *textures)
+{
+   unsigned i;
+   for (i = 0; i < RSX_D3D11_TEXTURES_SLOTS; i++)
+   {
+      struct rsx_d3d11_texture *texture = &textures->textures_slots[i];
+      if (texture->texture_view)
+         ID3D11ShaderResourceView_Release(texture->texture_view);
+      if (texture->texture_resource)
+         ID3D11Resource_Release(texture->texture_resource);
+   }
+   memset(textures->textures_slots, 0, RSX_D3D11_TEXTURES_SLOTS * sizeof(struct rsx_d3d11_texture));
+   textures->textures_used = 0;
+}
+
+void rsx_d3d11_textures_free(struct rsx_d3d11_textures *textures)
+{
+   if (textures->textures_slots)
+   {
+      rsx_d3d11_textures_empty(textures);
+      free(textures->textures_slots);
+   }
+   memset(textures, 0, sizeof(*textures));
+}
+
+static uint32_t rsx_d3d11_texture_key_slot(const struct rsx_d3d11_texture_key *key)
+{
+   /* FNV-1a over the key's bytes */
+   const uint8_t *bytes = (const uint8_t*)key;
+   uint32_t hash = 2166136261u;
+   size_t i;
+   for (i = 0; i < sizeof(*key); i++)
+      hash = (hash ^ bytes[i]) * 16777619u;
+   return hash & (RSX_D3D11_TEXTURES_SLOTS - 1);
+}
+
+struct rsx_d3d11_texture *rsx_d3d11_textures_find(struct rsx_d3d11_textures *textures,
+      const struct rsx_d3d11_texture_key *key)
+{
+   uint32_t slot = rsx_d3d11_texture_key_slot(key);
+   for (;;)
+   {
+      struct rsx_d3d11_texture *texture = &textures->textures_slots[slot];
+      if (!texture->texture_resource)
+         return NULL;
+      if (!memcmp(&texture->texture_key, key, sizeof(*key)))
+         return texture;
+      slot = (slot + 1) & (RSX_D3D11_TEXTURES_SLOTS - 1);
+   }
+}
+
+struct rsx_d3d11_texture *rsx_d3d11_textures_add(struct rsx_d3d11_textures *textures,
+      ID3D11Device *device, const struct rsx_d3d11_texture_key *key, DXGI_FORMAT format)
+{
+   struct rsx_d3d11_texture *texture;
+   ID3D11Resource *resource = NULL;
+   ID3D11ShaderResourceView *view = NULL;
+   uint32_t slot;
+   HRESULT made;
+
+   if (!key->key_width || !key->key_height || !key->key_levels)
+      return NULL;
+
+   if (key->key_kind == RSX_D3D11_TEXTURE_3D)
+   {
+      D3D11_TEXTURE3D_DESC desc;
+      memset(&desc, 0, sizeof(desc));
+      desc.Width     = key->key_width;
+      desc.Height    = key->key_height;
+      desc.Depth     = key->key_depth ? key->key_depth : 1;
+      desc.MipLevels = key->key_levels;
+      desc.Format    = format;
+      desc.Usage     = D3D11_USAGE_DEFAULT;
+      desc.BindFlags = D3D11_BIND_SHADER_RESOURCE;
+      made = ID3D11Device_CreateTexture3D(device, &desc, NULL, (ID3D11Texture3D**)&resource);
+   }
+   else
+   {
+      D3D11_TEXTURE2D_DESC desc;
+      memset(&desc, 0, sizeof(desc));
+      desc.Width            = key->key_width;
+      desc.Height           = key->key_height;
+      desc.MipLevels        = key->key_levels;
+      desc.ArraySize        = key->key_kind == RSX_D3D11_TEXTURE_CUBE ? 6 : 1;
+      desc.Format           = format;
+      desc.SampleDesc.Count = 1;
+      desc.Usage            = D3D11_USAGE_DEFAULT;
+      desc.BindFlags        = D3D11_BIND_SHADER_RESOURCE;
+      desc.MiscFlags        = key->key_kind == RSX_D3D11_TEXTURE_CUBE ? D3D11_RESOURCE_MISC_TEXTURECUBE : 0;
+      made = ID3D11Device_CreateTexture2D(device, &desc, NULL, (ID3D11Texture2D**)&resource);
+   }
+   if (FAILED(made))
+      return NULL;
+   /* the view a texture of its kind has when none is described */
+   if (FAILED(ID3D11Device_CreateShaderResourceView(device, resource, NULL, &view)))
+   {
+      ID3D11Resource_Release(resource);
+      return NULL;
+   }
+
+   if (textures->textures_used >= RSX_D3D11_TEXTURES_SLOTS / 4 * 3)
+   {
+      rsx_d3d11_textures_empty(textures);
+      textures->textures_emptied++;
+   }
+
+   slot = rsx_d3d11_texture_key_slot(key);
+   while (textures->textures_slots[slot].texture_resource)
+      slot = (slot + 1) & (RSX_D3D11_TEXTURES_SLOTS - 1);
+
+   texture = &textures->textures_slots[slot];
+   texture->texture_key      = *key;
+   texture->texture_resource = resource;
+   texture->texture_view     = view;
+   texture->texture_tag      = 0;
+   texture->texture_checked  = 0;
+   texture->texture_levels   = key->key_levels;
+   textures->textures_used++;
+   textures->textures_made++;
+   return texture;
+}
+
+void rsx_d3d11_texture_write(const struct rsx_d3d11_texture *texture, ID3D11DeviceContext *context,
+      unsigned level, unsigned face, const void *texels, uint32_t row_pitch, uint32_t slice_pitch)
+{
+   if (level >= texture->texture_levels)
+      return;
+   ID3D11DeviceContext_UpdateSubresource(context, texture->texture_resource,
+         level + face * texture->texture_levels, NULL, texels, row_pitch, slice_pitch);
+}
+
+#endif

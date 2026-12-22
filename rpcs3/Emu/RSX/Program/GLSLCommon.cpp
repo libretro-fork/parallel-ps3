@@ -474,6 +474,11 @@ namespace glsl
 				enabled_options.push_back("_ENABLE_TEXTURE_MULTISAMPLE");
 			}
 
+			if (g_glsl_bytecode == glsl_bytecode_dxbc)
+			{
+				enabled_options.push_back("_DIRECT3D_TEXEL_SWIZZLE");
+			}
+
 			program_common::define_glsl_switches(OS, enabled_options);
 			enabled_options.clear();
 

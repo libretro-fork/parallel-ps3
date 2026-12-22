@@ -52,6 +52,31 @@ R"(
 	#define TEX_FLAGS(index) 0
 #endif
 
+// Direct3D has no view of a texture with its channels in another order, which
+// is how the console's formats and its texture remap are done elsewhere: the
+// order is in the bits the renderer puts above the remap word's own (20 up,
+// three for each of red, green, blue and alpha: 0 to 3 for the texel's red,
+// green, blue or alpha, 4 for zero, 5 for one), and a texel is put in it as
+// it is read.
+#ifdef _DIRECT3D_TEXEL_SWIZZLE
+float _swizzle_channel(const in vec4 texel, const in uint which)
+{
+	return which < 4u ? texel[which] : float(which & 1u);
+}
+
+vec4 _swizzle_texel(const in vec4 texel, const in uint remap)
+{
+	return vec4(
+		_swizzle_channel(texel, _get_bits(remap, 20, 3)),
+		_swizzle_channel(texel, _get_bits(remap, 23, 3)),
+		_swizzle_channel(texel, _get_bits(remap, 26, 3)),
+		_swizzle_channel(texel, _get_bits(remap, 29, 3)));
+}
+#define _TEXEL(index, texel) _swizzle_texel(texel, TEX_PARAM(index).remap)
+#else
+#define _TEXEL(index, texel) texel
+#endif
+
 #define TEX_NAME(index) tex##index
 #define TEX_NAME_STENCIL(index) tex##index##_stencil
 
@@ -63,19 +88,19 @@ R"(
 #define COORD_PROJ3(index, coord4) COORD_SCALE3(index, coord4.xyz / coord4.w)
 
 #ifdef _ENABLE_TEX1D
-#define TEX1D(index, coord1) _process_texel(texture(TEX_NAME(index), COORD_SCALE1(index, coord1)), TEX_FLAGS(index))
-#define TEX1D_BIAS(index, coord1, bias) _process_texel(texture(TEX_NAME(index), COORD_SCALE1(index, coord1), bias), TEX_FLAGS(index))
-#define TEX1D_LOD(index, coord1, lod) _process_texel(textureLod(TEX_NAME(index), COORD_SCALE1(index, coord1), lod), TEX_FLAGS(index))
-#define TEX1D_GRAD(index, coord1, dpdx, dpdy) _process_texel(textureGrad(TEX_NAME(index), COORD_SCALE1(index, coord1), dpdx, dpdy), TEX_FLAGS(index))
-#define TEX1D_PROJ(index, coord4) _process_texel(texture(TEX_NAME(index), COORD_PROJ1(index, coord4.xw)), TEX_FLAGS(index))
+#define TEX1D(index, coord1) _process_texel(_TEXEL(index, texture(TEX_NAME(index), COORD_SCALE1(index, coord1))), TEX_FLAGS(index))
+#define TEX1D_BIAS(index, coord1, bias) _process_texel(_TEXEL(index, texture(TEX_NAME(index), COORD_SCALE1(index, coord1), bias)), TEX_FLAGS(index))
+#define TEX1D_LOD(index, coord1, lod) _process_texel(_TEXEL(index, textureLod(TEX_NAME(index), COORD_SCALE1(index, coord1), lod)), TEX_FLAGS(index))
+#define TEX1D_GRAD(index, coord1, dpdx, dpdy) _process_texel(_TEXEL(index, textureGrad(TEX_NAME(index), COORD_SCALE1(index, coord1), dpdx, dpdy)), TEX_FLAGS(index))
+#define TEX1D_PROJ(index, coord4) _process_texel(_TEXEL(index, texture(TEX_NAME(index), COORD_PROJ1(index, coord4.xw))), TEX_FLAGS(index))
 #endif
 
 #ifdef _ENABLE_TEX2D
-#define TEX2D(index, coord2) _process_texel(texture(TEX_NAME(index), COORD_SCALE2(index, coord2)), TEX_FLAGS(index))
-#define TEX2D_BIAS(index, coord2, bias) _process_texel(texture(TEX_NAME(index), COORD_SCALE2(index, coord2), bias), TEX_FLAGS(index))
-#define TEX2D_LOD(index, coord2, lod) _process_texel(textureLod(TEX_NAME(index), COORD_SCALE2(index, coord2), lod), TEX_FLAGS(index))
-#define TEX2D_GRAD(index, coord2, dpdx, dpdy) _process_texel(textureGrad(TEX_NAME(index), COORD_SCALE2(index, coord2), dpdx, dpdy), TEX_FLAGS(index))
-#define TEX2D_PROJ(index, coord4) _process_texel(texture(TEX_NAME(index), COORD_PROJ2(index, coord4.xyw)), TEX_FLAGS(index))
+#define TEX2D(index, coord2) _process_texel(_TEXEL(index, texture(TEX_NAME(index), COORD_SCALE2(index, coord2))), TEX_FLAGS(index))
+#define TEX2D_BIAS(index, coord2, bias) _process_texel(_TEXEL(index, texture(TEX_NAME(index), COORD_SCALE2(index, coord2), bias)), TEX_FLAGS(index))
+#define TEX2D_LOD(index, coord2, lod) _process_texel(_TEXEL(index, textureLod(TEX_NAME(index), COORD_SCALE2(index, coord2), lod)), TEX_FLAGS(index))
+#define TEX2D_GRAD(index, coord2, dpdx, dpdy) _process_texel(_TEXEL(index, textureGrad(TEX_NAME(index), COORD_SCALE2(index, coord2), dpdx, dpdy)), TEX_FLAGS(index))
+#define TEX2D_PROJ(index, coord4) _process_texel(_TEXEL(index, texture(TEX_NAME(index), COORD_PROJ2(index, coord4.xyw))), TEX_FLAGS(index))
 #endif
 
 #ifdef _ENABLE_SHADOW
@@ -129,11 +154,11 @@ float _shadow_pcf3(const in sampler2DShadow tex, const in vec3 coord)
 #endif
 
 #ifdef _ENABLE_TEX3D
-#define TEX3D(index, coord3) _process_texel(texture(TEX_NAME(index), COORD_SCALE3(index, coord3)), TEX_FLAGS(index))
-#define TEX3D_BIAS(index, coord3, bias) _process_texel(texture(TEX_NAME(index), COORD_SCALE3(index, coord3), bias), TEX_FLAGS(index))
-#define TEX3D_LOD(index, coord3, lod) _process_texel(textureLod(TEX_NAME(index), COORD_SCALE3(index, coord3), lod), TEX_FLAGS(index))
-#define TEX3D_GRAD(index, coord3, dpdx, dpdy) _process_texel(textureGrad(TEX_NAME(index), COORD_SCALE3(index, coord3), dpdx, dpdy), TEX_FLAGS(index))
-#define TEX3D_PROJ(index, coord4) _process_texel(texture(TEX_NAME(index), COORD_PROJ3(index, coord4).xyz), TEX_FLAGS(index))
+#define TEX3D(index, coord3) _process_texel(_TEXEL(index, texture(TEX_NAME(index), COORD_SCALE3(index, coord3))), TEX_FLAGS(index))
+#define TEX3D_BIAS(index, coord3, bias) _process_texel(_TEXEL(index, texture(TEX_NAME(index), COORD_SCALE3(index, coord3), bias)), TEX_FLAGS(index))
+#define TEX3D_LOD(index, coord3, lod) _process_texel(_TEXEL(index, textureLod(TEX_NAME(index), COORD_SCALE3(index, coord3), lod)), TEX_FLAGS(index))
+#define TEX3D_GRAD(index, coord3, dpdx, dpdy) _process_texel(_TEXEL(index, textureGrad(TEX_NAME(index), COORD_SCALE3(index, coord3), dpdx, dpdy)), TEX_FLAGS(index))
+#define TEX3D_PROJ(index, coord4) _process_texel(_TEXEL(index, texture(TEX_NAME(index), COORD_PROJ3(index, coord4).xyz)), TEX_FLAGS(index))
 #endif
 
 #ifdef _ENABLE_TEX1D

@@ -29,6 +29,9 @@ void NullGSRender::end()
 #include "Emu/RSX/D3D11/d3d11_heap.h"
 #include "Emu/RSX/D3D11/d3d11_state.h"
 #include "Emu/RSX/D3D11/d3d11_target.h"
+#include "Emu/RSX/D3D11/d3d11_texture.h"
+#include "Emu/RSX/Common/TextureUtils.h"
+#include <encodings/xxh3.h>
 #include "libretro/libretro_d3d11_device.h"
 #include "libretro/rsx_fp_patch.h"
 #include "Emu/system_config.h"
@@ -132,11 +135,17 @@ namespace
 		}
 	};
 
-	// What a texture is to the RSX thread before this renderer has any: of
-	// no format, which is what makes a program's lookups of it not counted
-	struct d3d11_no_texture : rsx::sampled_image_descriptor_base
+	// A texture as a draw has it: of no format when there is none this
+	// renderer can give the program, which is what makes the program's
+	// lookups of it not counted
+	struct d3d11_sampled_texture : rsx::sampled_image_descriptor_base
 	{
-		u32 encoded_component_map() const override { return 0; }
+		ID3D11ShaderResourceView* view = nullptr;
+		ID3D11SamplerState* sampler = nullptr;
+		// The order its channels are read in, as the program is told it
+		u32 swizzle_bits = 0;
+
+		u32 encoded_component_map() const override { return swizzle_bits; }
 	};
 
 	// A block on a heap, and whether it is still there
@@ -205,6 +214,14 @@ struct D3D11GSRender::draw_state
 	rsx_d3d11_heap_caps caps{};
 	rsx_d3d11_states states{};
 	rsx_d3d11_targets targets{};
+	rsx_d3d11_textures textures{};
+	// A level's texels on their way from the console's memory to Direct3D;
+	// grown to the largest level seen and kept
+	std::vector<u8> texels;
+	// Flips so far: a texture's contents are looked at once between two
+	u32 frame = 1;
+	// The swizzles the texture parameters were last written with
+	u32 swizzles[16]{};
 	bool ready = false;
 
 	// A draw's vertex data, read by the vertex program as texels
@@ -259,6 +276,7 @@ struct D3D11GSRender::draw_state
 		rsx_d3d11_heap_free(&draw_index);
 		rsx_d3d11_heap_free(&stipple);
 		rsx_d3d11_targets_free(&targets, context);
+		rsx_d3d11_textures_free(&textures);
 		rsx_d3d11_states_free(&states);
 	}
 };
@@ -283,12 +301,12 @@ D3D11GSRender::D3D11GSRender(utils::serial* ar) noexcept : GSRender(ar)
 
 	for (auto& descriptor : fs_sampler_state)
 	{
-		descriptor = std::make_unique<d3d11_no_texture>();
+		descriptor = std::make_unique<d3d11_sampled_texture>();
 	}
 
 	for (auto& descriptor : vs_sampler_state)
 	{
-		descriptor = std::make_unique<d3d11_no_texture>();
+		descriptor = std::make_unique<d3d11_sampled_texture>();
 	}
 }
 
@@ -314,6 +332,7 @@ void D3D11GSRender::on_init_thread()
 
 		draw->ready =
 			rsx_d3d11_states_make(&draw->states, draw->device) &&
+			rsx_d3d11_textures_make(&draw->textures) &&
 			rsx_d3d11_heap_make(&draw->attributes, draw->device, &draw->caps, RSX_D3D11_HEAP_TEXELS, 0x2000000u) &&
 			rsx_d3d11_heap_make(&draw->parameters, draw->device, &draw->caps, RSX_D3D11_HEAP_RAW, 168u * 0x2000u /* a multiple of 256 too */) &&
 			rsx_d3d11_heap_make(&draw->indices, draw->device, &draw->caps, RSX_D3D11_HEAP_INDICES, 0x800000u) &&
@@ -402,6 +421,234 @@ bool D3D11GSRender::d3d11_set_targets()
 	return rsx_d3d11_targets_set(&draw->targets, draw->device, draw->context,
 		colour_address, get_zeta_surface_address(),
 		rsx::method_registers.surface_clip_width(), rsx::method_registers.surface_clip_height());
+}
+
+void D3D11GSRender::d3d11_load_textures()
+{
+	auto* draw = m_d3d11.get();
+
+	for (u32 textures_ref = current_fp_metadata.referenced_textures_mask, i = 0; textures_ref; textures_ref >>= 1, ++i)
+	{
+		if (!(textures_ref & 1))
+		{
+			continue;
+		}
+
+		auto* sampled = static_cast<d3d11_sampled_texture*>(fs_sampler_state[i].get());
+		const auto& tex = rsx::method_registers.fragment_textures[i];
+		const auto had_class = sampled->format_class;
+		const auto had_type = sampled->image_type;
+
+		sampled->view = nullptr;
+		sampled->sampler = nullptr;
+		sampled->format_class = rsx::RSX_FORMAT_CLASS_UNDEFINED;
+
+		u32 swizzle_bits = 0;
+		rsx_d3d11_texture_format format;
+		const u32 gcm_format = tex.format() & ~(CELL_GCM_TEXTURE_LN | CELL_GCM_TEXTURE_UN);
+
+		rsx_d3d11_texture_key key;
+		std::memset(&key, 0, sizeof(key));
+
+		const auto dimension = tex.get_extended_texture_dimension();
+		bool usable = tex.enabled() && rsx_d3d11_texture_format_of(gcm_format, &format);
+
+		switch (dimension)
+		{
+		case rsx::texture_dimension_extended::texture_dimension_2d:
+			key.key_kind = RSX_D3D11_TEXTURE_2D;
+			break;
+		case rsx::texture_dimension_extended::texture_dimension_cubemap:
+			key.key_kind = RSX_D3D11_TEXTURE_CUBE;
+			break;
+		case rsx::texture_dimension_extended::texture_dimension_3d:
+			key.key_kind = RSX_D3D11_TEXTURE_3D;
+			break;
+		default:
+			// one-dimensional textures are not there yet
+			usable = false;
+			break;
+		}
+
+		rsx_d3d11_texture* texture = nullptr;
+
+		if (usable)
+		{
+			key.key_address = rsx::get_address(tex.offset(), tex.location());
+			key.key_gcm_format = tex.format();
+			key.key_pitch = tex.pitch();
+			key.key_width = tex.width();
+			key.key_height = tex.height();
+			key.key_depth = key.key_kind == RSX_D3D11_TEXTURE_3D ? tex.depth() : u16{1};
+			key.key_levels = static_cast<u8>(tex.get_exact_mipmap_count());
+
+			texture = rsx_d3d11_textures_find(&draw->textures, &key);
+
+			if (!texture || texture->texture_checked != draw->frame)
+			{
+				// What the game has there now. Looked at once a frame, by
+				// reading it all: stands in for being told when the game
+				// writes there, which is to come
+				const auto layouts = rsx::get_subresources_layout(tex);
+
+				u64 tag = 1;
+				for (const auto& layout : layouts)
+				{
+					const auto [ptr, size] = layout.data.raw();
+					tag = xxh3_64(ptr, size, tag);
+				}
+
+				if (!texture)
+				{
+					texture = rsx_d3d11_textures_add(&draw->textures, draw->device, &key, format.format_dxgi);
+				}
+
+				if (texture && texture->texture_tag != tag)
+				{
+					rsx::texture_uploader_capabilities caps{};
+					caps.supports_dxt = true;
+
+					const bool is_swizzled = !(tex.format() & CELL_GCM_TEXTURE_LN);
+					const u32 block_size = rsx::get_format_block_size_in_bytes(gcm_format);
+
+					for (const auto& layout : layouts)
+					{
+						u32 row_pitch = (layout.border ? layout.width_in_block : layout.pitch_in_block) * block_size;
+						if (!format.format_compressed)
+						{
+							row_pitch = std::max<u32>(row_pitch, u32{format.format_texel_size} * layout.width_in_texel);
+						}
+
+						const u32 rows = format.format_compressed ? layout.height_in_block : layout.height_in_texel;
+						const u32 slice_pitch = row_pitch * rows;
+						const usz level_size = usz{slice_pitch} * layout.depth;
+
+						if (draw->texels.size() < level_size + 8)
+						{
+							draw->texels.resize(level_size + 8);
+						}
+
+						auto allocator = [&](usz) -> std::tuple<void*, usz>
+						{
+							return { draw->texels.data(), level_size };
+						};
+
+						caps.alignment = row_pitch;
+						auto io_buf = rsx::io_buffer(allocator);
+						rsx::upload_texture_subresource(io_buf, layout, gcm_format, is_swizzled, caps);
+
+						if (format.format_fix == RSX_D3D11_TEXEL_FIX_RGBA5551)
+						{
+							rsx_d3d11_texel_fix_rgba5551(reinterpret_cast<u16*>(draw->texels.data()), level_size / 2);
+						}
+
+						rsx_d3d11_texture_write(texture, draw->context, layout.level, layout.layer,
+							draw->texels.data(), row_pitch, slice_pitch);
+					}
+
+					texture->texture_tag = tag;
+				}
+
+				if (texture)
+				{
+					texture->texture_checked = draw->frame;
+				}
+			}
+		}
+
+		if (texture)
+		{
+			sampled->view = texture->texture_view;
+			sampled->format_class = rsx::RSX_FORMAT_CLASS_COLOR;
+			sampled->image_type = dimension;
+			sampled->format_ex = tex.format_ex();
+			sampled->texcoord_xform.scale[0] = sampled->texcoord_xform.scale[1] = sampled->texcoord_xform.scale[2] = 1.f;
+			sampled->texcoord_xform.bias[0] = sampled->texcoord_xform.bias[1] = sampled->texcoord_xform.bias[2] = 0.f;
+			sampled->texcoord_xform.clamp = false;
+
+			// The format's channel order with the game's remap of it
+			const std::array<u8, 4> base = { format.format_swizzle[0], format.format_swizzle[1], format.format_swizzle[2], format.format_swizzle[3] };
+			const auto remapped = tex.decoded_remap().remap(base, u8{RSX_D3D11_SWIZZLE_ZERO}, u8{RSX_D3D11_SWIZZLE_ONE});
+			swizzle_bits = rsx_d3d11_swizzle_bits(remapped.data());
+
+			rsx_d3d11_sampler_key sampler;
+			std::memset(&sampler, 0, sizeof(sampler));
+			sampler.sampler_wrap_s = static_cast<u8>(tex.wrap_s());
+			sampler.sampler_wrap_t = static_cast<u8>(tex.wrap_t());
+			sampler.sampler_wrap_r = static_cast<u8>(tex.wrap_r());
+			sampler.sampler_min = static_cast<u8>(tex.min_filter());
+			sampler.sampler_mag = static_cast<u8>(tex.mag_filter());
+			sampler.sampler_lod_bias = tex.bias();
+
+			if (key.key_levels > 1)
+			{
+				sampler.sampler_min_lod = tex.min_lod();
+				sampler.sampler_max_lod = tex.max_lod();
+			}
+
+			switch (tex.max_aniso())
+			{
+			case rsx::texture_max_anisotropy::x2: sampler.sampler_anisotropy = 2; break;
+			case rsx::texture_max_anisotropy::x4: sampler.sampler_anisotropy = 4; break;
+			case rsx::texture_max_anisotropy::x6: sampler.sampler_anisotropy = 6; break;
+			case rsx::texture_max_anisotropy::x8: sampler.sampler_anisotropy = 8; break;
+			case rsx::texture_max_anisotropy::x10: sampler.sampler_anisotropy = 10; break;
+			case rsx::texture_max_anisotropy::x12: sampler.sampler_anisotropy = 12; break;
+			case rsx::texture_max_anisotropy::x16: sampler.sampler_anisotropy = 16; break;
+			default: sampler.sampler_anisotropy = 1; break;
+			}
+
+			{
+				// The border is read through the swizzle like any texel:
+				// each of the texture's channels is given the border's
+				// value of an output channel that reads it
+				const u32 raw = tex.border_color();
+				const u8 argb[4] = { static_cast<u8>(raw >> 24), static_cast<u8>(raw >> 16), static_cast<u8>(raw >> 8), static_cast<u8>(raw) };
+				u8 rgba[4] = { 0, 0, 0, 0 };
+				for (u32 out = 0; out < 4; ++out)
+				{
+					if (remapped[out] < 4)
+					{
+						rgba[remapped[out]] = argb[out];
+					}
+				}
+
+				sampler.sampler_border = u32{rgba[0]} | (u32{rgba[1]} << 8) | (u32{rgba[2]} << 16) | (u32{rgba[3]} << 24);
+			}
+
+			sampled->sampler = rsx_d3d11_state_sampler(&draw->states, &sampler);
+		}
+
+		sampled->swizzle_bits = swizzle_bits;
+
+		if (draw->swizzles[i] != swizzle_bits)
+		{
+			draw->swizzles[i] = swizzle_bits;
+			m_graphics_state |= rsx::pipeline_state::fragment_texture_state_dirty;
+		}
+
+		if (had_class != sampled->format_class || had_type != sampled->image_type)
+		{
+			// The program is told of its textures from what is here
+			m_graphics_state |= rsx::pipeline_state::fragment_program_state_dirty;
+		}
+	}
+}
+
+void D3D11GSRender::d3d11_bind_textures()
+{
+	auto* draw = m_d3d11.get();
+
+	// A texture is in the register of its own number, and its sampler too
+	for (u32 textures_ref = current_fp_metadata.referenced_textures_mask, i = 0; textures_ref; textures_ref >>= 1, ++i)
+	{
+		if (textures_ref & 1)
+		{
+			const auto* sampled = static_cast<const d3d11_sampled_texture*>(fs_sampler_state[i].get());
+			draw->context->PSSetShaderResources(i, 1, &sampled->view);
+			draw->context->PSSetSamplers(i, 1, &sampled->sampler);
+		}
+	}
 }
 
 bool D3D11GSRender::d3d11_load_programs()
@@ -529,6 +776,17 @@ void D3D11GSRender::d3d11_load_program_env()
 				RSX_D3D11_HEAP_WINDOW_ALIGN, &draw->texture_params_block.offset))
 		{
 			current_fragment_program.texture_params.write_to(buf, current_fp_metadata.referenced_textures_mask);
+
+			// The order each texture's channels are read in, above the
+			// remap word's own bits
+			for (u32 i = 0; i < 16; ++i)
+			{
+				if (current_fp_metadata.referenced_textures_mask & (1u << i))
+				{
+					auto* remap = reinterpret_cast<u32*>(static_cast<u8*>(buf) + i * 48u + 40u);
+					*remap = (*remap & 0x000FFFFFu) | draw->swizzles[i];
+				}
+			}
 			draw->texture_params_block.epoch = draw->texture_params.heap_epoch;
 		}
 	}
@@ -1024,6 +1282,7 @@ void D3D11GSRender::end()
 	draw_call.is_trivial_instanced_draw = false;
 
 	analyse_current_rsx_pipeline();
+	d3d11_load_textures();
 
 	if (!d3d11_load_programs() ||
 		!d3d11_set_targets())
@@ -1039,6 +1298,7 @@ void D3D11GSRender::end()
 
 	d3d11_load_program_env();
 	d3d11_set_state();
+	d3d11_bind_textures();
 
 	u32 sub_index = 0;
 	draw_call.begin();
@@ -1086,6 +1346,11 @@ void D3D11GSRender::flip(const rsx::display_flip_info_t& info)
 			}
 
 			lr_d3d11_device_readback_publish();
+
+			if (draw)
+			{
+				draw->frame++;
+			}
 		}
 	}
 

@@ -1,0 +1,146 @@
+/* The Direct3D 11 renderer's textures: the ones a game has in the console's
+ * memory, each made once and found again by where it is and what it is, and
+ * the console's texture formats as Direct3D has them.
+ *
+ * Direct3D has no view of a texture with its channels in another order, so
+ * a format's channel order is not in the texture: it is given as a swizzle,
+ * which the fragment program applies as it reads a texel (the bits it is
+ * told in are rsx_d3d11_swizzle_bits's).
+ *
+ * A texture is as good as what the game had at its place when it was made.
+ * Whether the game has written there since is its user's to find out
+ * (texture_tag is the user's mark of the contents, texture_checked when they
+ * were last looked at).
+ *
+ * The renderer's thread alone. Windows only. C89. */
+
+#ifndef RSX_D3D11_TEXTURE_H
+#define RSX_D3D11_TEXTURE_H
+
+#ifndef COBJMACROS
+#define COBJMACROS
+#endif
+#include <d3d11.h>
+
+#include <stddef.h>
+#include <stdint.h>
+#include <boolean.h>
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+/* Which of a texel's channels an output channel is */
+enum rsx_d3d11_swizzle
+{
+   RSX_D3D11_SWIZZLE_R = 0,
+   RSX_D3D11_SWIZZLE_G,
+   RSX_D3D11_SWIZZLE_B,
+   RSX_D3D11_SWIZZLE_A,
+   RSX_D3D11_SWIZZLE_ZERO,
+   RSX_D3D11_SWIZZLE_ONE
+};
+
+/* What is done to a level's texels between the console's order and
+ * Direct3D's, after they are in the host's byte order */
+enum rsx_d3d11_texel_fix
+{
+   RSX_D3D11_TEXEL_FIX_NONE = 0,
+   /* 16-bit words with alpha in the lowest bit: turned by one bit, to
+    * alpha in the highest */
+   RSX_D3D11_TEXEL_FIX_RGBA5551
+};
+
+struct rsx_d3d11_texture_format
+{
+   DXGI_FORMAT format_dxgi;
+   /* For alpha, red, green and blue in turn (the order the console's remap
+    * is in), the texel's channel it is: enum rsx_d3d11_swizzle */
+   uint8_t     format_swizzle[4];
+   uint8_t     format_texel_size;   /* bytes of a texel as uploaded; of a block when compressed */
+   uint8_t     format_fix;          /* enum rsx_d3d11_texel_fix */
+   bool        format_compressed;   /* in blocks of four by four texels */
+};
+
+/* The console's texture format (CELL_GCM_TEXTURE_*, without its flags) as
+ * Direct3D has it. False for a format this renderer has not yet: the depth
+ * formats. */
+bool rsx_d3d11_texture_format_of(uint32_t gcm_format, struct rsx_d3d11_texture_format *format);
+
+/* The bits a fragment program is told a swizzle in, to go above bit 19 of
+ * a texture's remap word. swizzle is in the console's order: alpha, red,
+ * green, blue. */
+uint32_t rsx_d3d11_swizzle_bits(const uint8_t swizzle[4]);
+
+/* Turns 16-bit words by one bit in place (RSX_D3D11_TEXEL_FIX_RGBA5551) */
+void rsx_d3d11_texel_fix_rgba5551(uint16_t *words, size_t count);
+
+enum rsx_d3d11_texture_kind
+{
+   RSX_D3D11_TEXTURE_2D = 0,
+   RSX_D3D11_TEXTURE_CUBE,
+   RSX_D3D11_TEXTURE_3D
+};
+
+/* What a texture is found by. Zeroed whole (memset) before it is filled:
+ * it is compared as bytes. */
+struct rsx_d3d11_texture_key
+{
+   uint32_t key_address;     /* where its first texel is in the console's memory */
+   uint32_t key_gcm_format;  /* with its flags (swizzled or linear, normalized or not) */
+   uint32_t key_pitch;
+   uint16_t key_width;
+   uint16_t key_height;
+   uint16_t key_depth;
+   uint8_t  key_levels;
+   uint8_t  key_kind;        /* enum rsx_d3d11_texture_kind */
+};
+
+struct rsx_d3d11_texture
+{
+   struct rsx_d3d11_texture_key texture_key;
+   ID3D11Resource              *texture_resource;   /* NULL: an empty slot */
+   ID3D11ShaderResourceView    *texture_view;
+   uint64_t                     texture_tag;
+   uint32_t                     texture_checked;
+   uint8_t                      texture_levels;
+};
+
+#define RSX_D3D11_TEXTURES_SLOTS 2048
+
+struct rsx_d3d11_textures
+{
+   struct rsx_d3d11_texture *textures_slots;   /* RSX_D3D11_TEXTURES_SLOTS of them */
+   uint32_t                  textures_used;
+   /* how many textures were made, and how often the table was emptied */
+   uint32_t                  textures_made;
+   uint32_t                  textures_emptied;
+};
+
+/* The table, made once with the renderer. False when there is no memory
+ * for it. */
+bool rsx_d3d11_textures_make(struct rsx_d3d11_textures *textures);
+void rsx_d3d11_textures_free(struct rsx_d3d11_textures *textures);
+
+/* The texture with that key, or NULL */
+struct rsx_d3d11_texture *rsx_d3d11_textures_find(struct rsx_d3d11_textures *textures,
+      const struct rsx_d3d11_texture_key *key);
+
+/* A new texture with that key, of that Direct3D format, with nothing in it
+ * yet: every level and face is then written with rsx_d3d11_texture_write.
+ * When the table is three quarters full it is emptied first, and textures
+ * are made again as they are next used. NULL when Direct3D does not make
+ * it. */
+struct rsx_d3d11_texture *rsx_d3d11_textures_add(struct rsx_d3d11_textures *textures,
+      ID3D11Device *device, const struct rsx_d3d11_texture_key *key, DXGI_FORMAT format);
+
+/* One level of one face (0 for what is not a cube) from texels in rows of
+ * row_pitch bytes, slice_pitch bytes to a slice of a volume */
+void rsx_d3d11_texture_write(const struct rsx_d3d11_texture *texture, ID3D11DeviceContext *context,
+      unsigned level, unsigned face, const void *texels, uint32_t row_pitch, uint32_t slice_pitch);
+
+#ifdef __cplusplus
+}
+#endif
+
+#endif
