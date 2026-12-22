@@ -4,6 +4,10 @@ What changed in the libretro core of this fork, newest first. Changes that come 
 
 ## Unreleased
 
+- **Direct3D 12 renderer: the pipelines of earlier runs are made by all the shader compiler threads when a game starts.** The core keeps which pipelines a game needed, and makes them before it draws so that it does not stop for them later. It made them one after another. Now the threads that make pipelines while the game runs make these too, with the renderer's own beside them, and the game goes on when the last is there. Nothing changes for a game's first run. Not run on Windows, and the gain is not measured: it grows with the number of pipelines and of processor cores.
+  - With Shader Mode at a synchronous setting the threads are ended once the game starts, as nothing gives them more to do.
+  - Tested under wine: `test_d3d12_draw` gives 500 pipelines three times, more than are held at once, to one thread and to four, and each time all of them are there at the end. The core makes the pipelines a run before it left, with the synchronous and an asynchronous setting; the pictures are as before.
+
 - **Vulkan and Direct3D 12 renderers with a temporal upscaler: one copy fewer for each draw.** What each draw's vertex program ran with, up to 8 KB, is kept for the frame after, which is how the upscaler is told what moved. It was gathered into a block of the renderer's and copied from there to where it is kept. It is now gathered where it is kept (`Common/draw_history.c`), and gathered only when it can have changed since the draw before. The two renderers no longer have this each for themselves. With no upscaler nothing of it runs, as before. Not yet run on a game, and the gain is not measured.
   - Tested: `test_draw_history` with 127000 more draws, each handed what its draw of the frame before ran with. On Linux's software Vulkan and on Direct3D 12 under wine the upscaler's inputs of a scene that stands still say that nothing moved; the pictures of all four renderers are as before.
 

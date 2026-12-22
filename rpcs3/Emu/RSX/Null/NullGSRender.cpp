@@ -5532,18 +5532,15 @@ void D3D12GSRender::on_init_thread()
 	{
 		// The pipelines earlier runs of the game made, made now: a draw
 		// that needs one of them finds it, where it would have had the
-		// driver compile it in the middle of the game
-		struct made_t
-		{
-			draw_state* draw;
-			u32 pipelines;
-		}
-		made{draw.get(), 0};
+		// driver compile it in the middle of the game. By the workers and
+		// this thread together, and all there when it goes on.
+		const bool workers = rsx_d3d12_pipelines_worker_start(&draw->pipelines,
+			static_cast<unsigned>(vk::decay_num_worker_threads(g_cfg.video.shader_compiler_threads_count)));
+		const u32 had = draw->pipelines.pipelines_used - draw->pipelines.pipelines_refused;
 
 		object_pack_each(&draw->pack.pack, [](void* ud, const object_pack_entry* entry)
 		{
-			auto* made = static_cast<made_t*>(ud);
-			auto* draw = made->draw;
+			auto* draw = static_cast<draw_state*>(ud);
 			rsx_d3d12_pipeline_key key;
 
 			if (entry->name_len != 5 + sizeof(key) || entry->name[0] != 'P' || std::memcmp(entry->name + 1, &draw->pack.tag, 4))
@@ -5558,23 +5555,31 @@ void D3D12GSRender::on_init_thread()
 			const u8* vertex = draw->pack.find('V', &key.pipeline_vertex, 8, &vertex_size);
 			const u8* fragment = draw->pack.find('F', &key.pipeline_fragment, 8, &fragment_size);
 
-			if (vertex && fragment && rsx_d3d12_pipeline(&draw->pipelines, &key, vertex, vertex_size, fragment, fragment_size))
+			if (vertex && fragment)
 			{
-				made->pipelines++;
+				// Made here with no worker, or with as many given as they hold
+				rsx_d3d12_pipeline_async(&draw->pipelines, &key, vertex, vertex_size, fragment, fragment_size);
 			}
-		}, &made);
+		}, draw.get());
 
-		if (made.pipelines)
+		rsx_d3d12_pipelines_finish(&draw->pipelines);
+
+		if (const u32 made = draw->pipelines.pipelines_used - draw->pipelines.pipelines_refused - had)
 		{
-			rsx_log.notice("Direct3D 12: %u pipelines of earlier runs made", made.pipelines);
+			rsx_log.notice("Direct3D 12: %u pipelines of earlier runs made", made);
 		}
 
 		// From here on a pipeline no earlier run made is made by a worker,
 		// with Shader Mode at an asynchronous setting
 		const auto mode = g_cfg.video.shadermode.get();
-		draw->pipelines_wait = !(mode == shader_mode::async_recompiler || mode == shader_mode::async_with_interpreter) ||
-			!rsx_d3d12_pipelines_worker_start(&draw->pipelines,
-				static_cast<unsigned>(vk::decay_num_worker_threads(g_cfg.video.shader_compiler_threads_count)));
+		draw->pipelines_wait = !workers || !(mode == shader_mode::async_recompiler || mode == shader_mode::async_with_interpreter);
+
+		if (draw->pipelines_wait)
+		{
+			// There is nothing more for them
+			rsx_d3d12_pipelines_worker_stop(&draw->pipelines);
+		}
+
 		// The programs themselves are compiled by it as well
 		s_d3d12_worker = draw->pipelines_wait ? nullptr : &draw->pipelines;
 	}

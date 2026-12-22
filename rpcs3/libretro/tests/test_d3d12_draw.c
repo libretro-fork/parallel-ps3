@@ -547,6 +547,46 @@ int main(void)
          printf("test_d3d12_draw: 4 workers made %u calls between pipelines: %s\n", asked, test_failures ? "FAIL" : "ok");
       }
 
+      /* What a run of a game starts with: many given, and all there when it
+       * goes on - more than are held at once, one that Direct3D does not
+       * make, with one worker and with four, three times over with the
+       * workers ended and started between */
+      {
+         struct rsx_d3d12_pipeline_key early = key;
+         unsigned round, missing = 0;
+         for (round = 0; round < 3; round++)
+         {
+            const uint32_t had = pipelines.pipelines_used;
+            rsx_d3d12_pipelines_finish(&pipelines);
+            rsx_d3d12_pipelines_worker_stop(&pipelines);
+            TEST_CHECK(pipelines.pipelines_workers == 0 && !pipelines.pipelines_jobs);
+            /* with none there is nothing to wait for */
+            rsx_d3d12_pipelines_finish(&pipelines);
+            TEST_CHECK(rsx_d3d12_pipelines_worker_start(&pipelines, round == 1 ? 1 : 4));
+            refused = pipelines.pipelines_refused;
+            for (i = 0; i < 500; i++)
+            {
+               early.pipeline_raster.raster_depth_bias = -(int32_t)(1 + round * 1000 + i);
+               if (i == 77)
+                  rsx_d3d12_pipeline_async(&pipelines, &early, rubbish, sizeof(rubbish), rubbish, sizeof(rubbish));
+               else
+                  rsx_d3d12_pipeline_async(&pipelines, &early, vs.spirv, vs.spirv_len * 4, fs.spirv, fs.spirv_len * 4);
+            }
+            rsx_d3d12_pipelines_finish(&pipelines);
+            TEST_CHECK(pipelines.pipelines_refused == refused + 1);
+            TEST_CHECK(pipelines.pipelines_used == had + 500);
+            for (i = 0; i < 500; i++)
+            {
+               early.pipeline_raster.raster_depth_bias = -(int32_t)(1 + round * 1000 + i);
+               if (!rsx_d3d12_pipeline(&pipelines, &early, NULL, 0, NULL, 0) != (i == 77))
+                  missing++;
+            }
+            TEST_CHECK(pipelines.pipelines_used == had + 500);
+         }
+         TEST_CHECK(missing == 0);
+         printf("test_d3d12_draw: 3 times 500 pipelines given and waited for, %u not there: %s\n", missing, test_failures ? "FAIL" : "ok");
+      }
+
       /* and some it is left with */
       for (i = 401; i < 420; i++)
          rsx_d3d12_pipeline_async(&pipelines, &keys[i], vs.spirv, vs.spirv_len * 4, fs.spirv, fs.spirv_len * 4);

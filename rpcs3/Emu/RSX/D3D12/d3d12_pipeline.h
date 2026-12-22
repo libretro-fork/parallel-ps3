@@ -90,6 +90,7 @@ struct rsx_d3d12_pipelines
    void                *pipelines_threads[RSX_D3D12_PIPELINE_WORKERS];
    uint32_t             pipelines_workers;
    rsx_wake_t           pipelines_wake;
+   rsx_wake_t           pipelines_done;    /* moved with each job done, for rsx_d3d12_pipelines_finish */
    retro_atomic_int_t   pipelines_jobs_given;
    retro_atomic_int_t   pipelines_jobs_claimed;
    uint32_t             pipelines_jobs_taken;
@@ -121,6 +122,16 @@ bool rsx_d3d12_pipelines_worker_start(struct rsx_d3d12_pipelines *pipelines, uns
 ID3D12PipelineState *rsx_d3d12_pipeline_async(struct rsx_d3d12_pipelines *pipelines,
       const struct rsx_d3d12_pipeline_key *key,
       const void *vertex, size_t vertex_size, const void *fragment, size_t fragment_size);
+
+/* Every job given, done and in the table, before it returns. The caller
+ * makes what no worker has begun, beside them, and then waits for what they
+ * are at: for before the game draws, not for in the middle of it. */
+void rsx_d3d12_pipelines_finish(struct rsx_d3d12_pipelines *pipelines);
+
+/* Ends the workers, each when it is done with the job it is at. What was
+ * given and not begun is not made: finish comes first, or its places in the
+ * table stay marks. */
+void rsx_d3d12_pipelines_worker_stop(struct rsx_d3d12_pipelines *pipelines);
 
 /* Gives the workers something else to do: call(arg), once, on one of their
  * threads, which may be at it while another is at the call given before
