@@ -4,6 +4,8 @@ What changed in the libretro core of this fork, newest first. Changes that come 
 
 ## Unreleased
 
+- **Vulkan renderer: the second of several colour buffers was blended when the game had it off.** Where the fragment program does the blending itself, for the blends the GPU has no mode for, it is told which buffers blend. The number of the alpha test's comparison was put beside that with one bit too many, which fell on the second buffer. Seen while the next change was made, not in a game; not run on a game.
+
 - **Direct3D 11 and 12 renderers: no new texture each time a game draws at another size where it drew before.** Games use the same memory for several pictures in one frame, a shadow map and then a smaller one, say. For each change of size or format the renderers gave the texture back and made another, every frame. Now each is kept, hidden while another has its place, and cleared when it is drawn to again, as a new one was. Not run on Windows and not yet run on a game.
   - There is room for 32 buffers of each kind, for 16 before. When it is full, one whose place was taken goes before one that is still what the game would find.
   - It can hold more graphics memory than before: up to those 32.

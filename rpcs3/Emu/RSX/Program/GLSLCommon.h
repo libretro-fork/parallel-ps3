@@ -52,7 +52,8 @@ namespace rsx
 		void enable_framebuffer_INT() { value |= (1u << ROP_control_bits::INT_FRAMEBUFFER_BIT); }
 		void enable_MSAA_writes() { value |= (1u << ROP_control_bits::MSAA_WRITE_ENABLE_BIT); }
 
-		void set_alpha_test_func(uint func) { value |= (func << ROP_control_bits::ALPHA_FUNC_OFFSET); }
+		// The low bits alone: the console numbers its functions from 0x200, and that bit is another field's here
+		void set_alpha_test_func(uint func) { value |= ((func & ((1u << ROP_control_bits::ALPHA_FUNC_NUM_BITS) - 1u)) << ROP_control_bits::ALPHA_FUNC_OFFSET); }
 		void set_msaa_control(uint ctrl) { value |= (ctrl << ROP_control_bits::MSAA_SAMPLE_CTRL_OFFSET); }
 
 		void set_output_remap(uint remap) { value |= (remap << ROP_control_bits::MRT_CHANNEL_REMAP_OFFSET); }
