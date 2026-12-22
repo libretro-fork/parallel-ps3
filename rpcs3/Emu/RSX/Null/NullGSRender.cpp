@@ -48,6 +48,9 @@ void NullGSRender::end()
 #include "Emu/RSX/D3D12/d3d12_texture.h"
 #include "libretro/rsx_fp_patch.h"
 #include "Emu/system_config.h"
+#include "Emu/cache_utils.hpp"
+#include "Utilities/object_pack.h"
+#include "Utilities/File.h"
 
 namespace
 {
@@ -56,6 +59,150 @@ namespace
 	// (glsl::g_glsl_bytecode), compiled by the core's own compiler to a
 	// bytecode container, and made a shader object of. With no handle the
 	// program could not be made, and what would be drawn with it is not.
+	// What a Direct3D renderer keeps on disk between runs of a game, in one
+	// file (Utilities/object_pack.h) beside the Vulkan renderer's: each
+	// program's bytecode by the hash of the text it is compiled from, so
+	// that the text is compiled once and not once a run, and - the
+	// Direct3D 12 renderer's - the key of each pipeline it made, so that
+	// the next run makes them before the game draws. A record's name starts
+	// with its kind and the build of the core: another build can make
+	// other bytecode of the same text.
+	struct d3d_pack
+	{
+		fs::file file;
+		object_pack pack{};
+		u32 tag = 0;
+
+		d3d_pack()
+		{
+			object_pack_open(&pack, nullptr);
+		}
+
+		~d3d_pack()
+		{
+			object_pack_close(&pack);
+		}
+
+		void open(const char* renderer)
+		{
+			// The build, and the layout of what is kept
+			static const char build[] = "1 "
+#ifdef RPCS3_LIBRETRO_VERSION
+				RPCS3_LIBRETRO_VERSION
+#endif
+				;
+			tag = static_cast<u32>(xxh3_64(build, sizeof(build), 0));
+
+			if (g_cfg.video.disable_on_disk_shader_cache)
+			{
+				return;
+			}
+
+			std::string path = rpcs3::cache::get_ppu_cache();
+			if (path.empty())
+			{
+				return;
+			}
+
+			path += "shaders_cache/";
+			fs::create_path(path);
+			path += renderer;
+			path += ".pack";
+
+			if (file.open(path, fs::read + fs::write + fs::create))
+			{
+				// Mapped where it can be: bytecode is then read from the
+				// file's own pages when it is asked for
+				auto mapped = new fs::file;
+				if (!mapped->open(path, fs::read))
+				{
+					delete mapped;
+					mapped = nullptr;
+				}
+
+				object_pack_close(&pack);
+				const object_pack_io io = mapped ? object_pack_io_of(file, mapped) : object_pack_io_of(file);
+				object_pack_open(&pack, &io);
+			}
+		}
+
+		struct name_t
+		{
+			char bytes[240];
+			u32 size;
+		};
+
+		name_t name(char kind, const void* key, u32 key_size) const
+		{
+			name_t n;
+			n.bytes[0] = kind;
+			std::memcpy(n.bytes + 1, &tag, 4);
+			n.size = 5 + std::min<u32>(key_size, sizeof(n.bytes) - 5);
+			std::memcpy(n.bytes + 5, key, n.size - 5);
+			return n;
+		}
+
+		// The record of a kind and a key as it lies in the file: lent
+		// until the renderer is done. nullptr for none, and for one added
+		// in this run.
+		const u8* find(char kind, const void* key, u32 key_size, usz* size) const
+		{
+			const name_t n = name(kind, key, key_size);
+			if (const auto* entry = object_pack_find(&pack, n.bytes, n.size))
+			{
+				*size = entry->size;
+				return object_pack_lent(&pack, entry);
+			}
+
+			return nullptr;
+		}
+
+		void put(char kind, const void* key, u32 key_size, const void* data, usz size)
+		{
+			const name_t n = name(kind, key, key_size);
+			if (size && !object_pack_find(&pack, n.bytes, n.size))
+			{
+				object_pack_add(&pack, n.bytes, n.size, data, size);
+			}
+		}
+	};
+
+	// The renderer's, for where its programs are compiled
+	d3d_pack* s_d3d_pack = nullptr;
+
+	// A program's bytecode: as an earlier run left it, lent from the file,
+	// or compiled now from its text (lent by the compiler until this thread
+	// compiles again) and kept for the next run. kind: the stage and the
+	// bytecode, one letter. False when the compiler does not take the text.
+	bool d3d_bytecode(char kind, const std::string& source, ::glsl::program_domain domain, ::glsl::glsl_bytecode bytecode,
+		const u8*& bytes, usz& size, u64& hash, bool& lent)
+	{
+		hash = xxh3_64(source.data(), source.size(), static_cast<u64>(kind));
+		lent = false;
+
+		if (s_d3d_pack)
+		{
+			if ((bytes = s_d3d_pack->find(kind, &hash, 8, &size)))
+			{
+				lent = true;
+				return true;
+			}
+		}
+
+		std::string text = source;
+		if (!spirv::compile_glsl_bytecode_lent(bytes, size, text, domain, bytecode))
+		{
+			return false;
+		}
+
+		if (s_d3d_pack)
+		{
+			s_d3d_pack->put(kind, &hash, 8, bytes, size);
+		}
+
+		return true;
+	}
+
 	struct d3d11_vertex_program : VKVertexProgram
 	{
 		ID3D11VertexShader* d3d_handle = nullptr;
@@ -106,11 +253,11 @@ namespace
 			program.Decompile(RSXFP);
 			program.id = static_cast<u32>(ID);
 
-			// The compiler lends the container until this thread compiles again
-			std::string source = program.shader.get_source();
 			const u8* bytes = nullptr;
 			usz size = 0;
-			if (!spirv::compile_glsl_bytecode_lent(bytes, size, source, ::glsl::glsl_fragment_program, ::glsl::glsl_bytecode_dxbc) ||
+			u64 hash = 0;
+			bool lent = false;
+			if (!d3d_bytecode('f', program.shader.get_source(), ::glsl::glsl_fragment_program, ::glsl::glsl_bytecode_dxbc, bytes, size, hash, lent) ||
 				FAILED(lr_d3d11_device()->CreatePixelShader(bytes, size, nullptr, &program.d3d_handle)))
 			{
 				program.d3d_handle = nullptr;
@@ -123,10 +270,11 @@ namespace
 			program.Decompile(RSXVP);
 			program.id = static_cast<u32>(ID);
 
-			std::string source = program.shader.get_source();
 			const u8* bytes = nullptr;
 			usz size = 0;
-			if (!spirv::compile_glsl_bytecode_lent(bytes, size, source, ::glsl::glsl_vertex_program, ::glsl::glsl_bytecode_dxbc) ||
+			u64 hash = 0;
+			bool lent = false;
+			if (!d3d_bytecode('v', program.shader.get_source(), ::glsl::glsl_vertex_program, ::glsl::glsl_bytecode_dxbc, bytes, size, hash, lent) ||
 				FAILED(lr_d3d11_device()->CreateVertexShader(bytes, size, nullptr, &program.d3d_handle)))
 			{
 				program.d3d_handle = nullptr;
@@ -348,6 +496,10 @@ namespace
 
 struct D3D11GSRender::draw_state
 {
+	// The programs' bytecode as earlier runs left it: lent to the programs,
+	// and here before them, so that it goes after they do
+	d3d_pack pack;
+
 	ID3D11Device* device = nullptr;
 	ID3D11DeviceContext* context = nullptr;
 
@@ -706,6 +858,8 @@ void D3D11GSRender::on_init_thread()
 	auto draw = std::make_unique<draw_state>();
 	draw->device = lr_d3d11_device();
 	draw->context = lr_d3d11_device_context();
+	draw->pack.open("d3d11");
+	s_d3d_pack = &draw->pack;
 
 	if (draw->device && draw->context)
 	{
@@ -744,6 +898,7 @@ void D3D11GSRender::on_init_thread()
 void D3D11GSRender::on_exit()
 {
 	// The programs and all that is bound go before the device does
+	s_d3d_pack = nullptr;
 	m_d3d11.reset();
 	GSRender::on_exit();
 }
@@ -2334,18 +2489,47 @@ namespace
 	// Direct3D 11 renderer compiles, compiled to DXIL, which is kept - a
 	// pipeline is made of it and of a draw's state, and there are as many
 	// of those as states the program is drawn in.
-	struct d3d12_vertex_program : VKVertexProgram
+	// The bytecode is lent from the file an earlier run left it in, or -
+	// compiled in this run - kept here.
+	struct d3d12_bytecode
 	{
-		std::vector<u8> dxil;
+		const u8* dxil = nullptr;
+		usz dxil_size = 0;
+		// The hash of the text it was compiled from: what names the
+		// program in a pipeline's key, in this run and the next
+		u64 dxil_hash = 0;
+		std::vector<u8> dxil_own;
 
-		bool usable() const { return !dxil.empty(); }
+		bool usable() const { return dxil_size != 0; }
+
+		bool compile(char kind, const std::string& source, ::glsl::program_domain domain)
+		{
+			const u8* bytes = nullptr;
+			usz size = 0;
+			bool lent = false;
+			if (!d3d_bytecode(kind, source, domain, ::glsl::glsl_bytecode_dxil, bytes, size, dxil_hash, lent))
+			{
+				return false;
+			}
+
+			if (!lent)
+			{
+				dxil_own.assign(bytes, bytes + size);
+				bytes = dxil_own.data();
+			}
+
+			dxil = bytes;
+			dxil_size = size;
+			return true;
+		}
 	};
 
-	struct d3d12_fragment_program : VKFragmentProgram
+	struct d3d12_vertex_program : VKVertexProgram, d3d12_bytecode
 	{
-		std::vector<u8> dxil;
+	};
 
-		bool usable() const { return !dxil.empty(); }
+	struct d3d12_fragment_program : VKFragmentProgram, d3d12_bytecode
+	{
 	};
 
 	struct d3d12_traits
@@ -2361,15 +2545,7 @@ namespace
 			program.Decompile(RSXFP);
 			program.id = static_cast<u32>(ID);
 
-			// The compiler lends the container until this thread compiles again
-			std::string source = program.shader.get_source();
-			const u8* bytes = nullptr;
-			usz size = 0;
-			if (spirv::compile_glsl_bytecode_lent(bytes, size, source, ::glsl::glsl_fragment_program, ::glsl::glsl_bytecode_dxil))
-			{
-				program.dxil.assign(bytes, bytes + size);
-			}
-			else
+			if (!program.compile('F', program.shader.get_source(), ::glsl::glsl_fragment_program))
 			{
 				rsx_log.error("Direct3D 12: fragment program %u could not be made", program.id);
 			}
@@ -2380,14 +2556,7 @@ namespace
 			program.Decompile(RSXVP);
 			program.id = static_cast<u32>(ID);
 
-			std::string source = program.shader.get_source();
-			const u8* bytes = nullptr;
-			usz size = 0;
-			if (spirv::compile_glsl_bytecode_lent(bytes, size, source, ::glsl::glsl_vertex_program, ::glsl::glsl_bytecode_dxil))
-			{
-				program.dxil.assign(bytes, bytes + size);
-			}
-			else
+			if (!program.compile('V', program.shader.get_source(), ::glsl::glsl_vertex_program))
 			{
 				rsx_log.error("Direct3D 12: vertex program %u could not be made", program.id);
 			}
@@ -2473,6 +2642,9 @@ struct D3D12GSRender::draw_state
 	rsx_d3d12_pipelines pipelines{};
 	rsx_d3d12_targets targets{};
 	rsx_d3d12_textures textures{};
+	// What is kept between runs. It lends the programs their bytecode, and
+	// is here before them: it goes after they do.
+	d3d_pack pack;
 	bool ready = false;
 
 	u32 wide_mode = 0;
@@ -3047,9 +3219,17 @@ struct D3D12GSRender::draw_state
 
 		if (!set_pipeline_valid || std::memcmp(&key, &set_key, sizeof(key)))
 		{
+			const u32 made = pipelines.pipelines_used;
 			set_pipeline = rsx_d3d12_pipeline(&pipelines, &key,
-				vertex_program->dxil.data(), vertex_program->dxil.size(),
-				fragment_program->dxil.data(), fragment_program->dxil.size());
+				vertex_program->dxil, vertex_program->dxil_size,
+				fragment_program->dxil, fragment_program->dxil_size);
+
+			if (set_pipeline && pipelines.pipelines_used != made)
+			{
+				// One this run did not have: the next makes it before the
+				// game draws
+				pack.put('P', &key, sizeof(key), "", 1);
+			}
 			set_key = key;
 			set_pipeline_valid = true;
 			fresh_pipeline = true;
@@ -3306,6 +3486,51 @@ void D3D12GSRender::on_init_thread()
 		rsx_log.error("Direct3D 12: what the renderer draws with could not be made; nothing will be drawn");
 	}
 
+	draw->pack.open("d3d12");
+	s_d3d_pack = &draw->pack;
+
+	if (draw->ready)
+	{
+		// The pipelines earlier runs of the game made, made now: a draw
+		// that needs one of them finds it, where it would have had the
+		// driver compile it in the middle of the game
+		struct made_t
+		{
+			draw_state* draw;
+			u32 pipelines;
+		}
+		made{draw.get(), 0};
+
+		object_pack_each(&draw->pack.pack, [](void* ud, const object_pack_entry* entry)
+		{
+			auto* made = static_cast<made_t*>(ud);
+			auto* draw = made->draw;
+			rsx_d3d12_pipeline_key key;
+
+			if (entry->name_len != 5 + sizeof(key) || entry->name[0] != 'P' || std::memcmp(entry->name + 1, &draw->pack.tag, 4))
+			{
+				return;
+			}
+
+			std::memcpy(&key, entry->name + 5, sizeof(key));
+
+			usz vertex_size = 0;
+			usz fragment_size = 0;
+			const u8* vertex = draw->pack.find('V', &key.pipeline_vertex, 8, &vertex_size);
+			const u8* fragment = draw->pack.find('F', &key.pipeline_fragment, 8, &fragment_size);
+
+			if (vertex && fragment && rsx_d3d12_pipeline(&draw->pipelines, &key, vertex, vertex_size, fragment, fragment_size))
+			{
+				made->pipelines++;
+			}
+		}, &made);
+
+		if (made.pipelines)
+		{
+			rsx_log.notice("Direct3D 12: %u pipelines of earlier runs made", made.pipelines);
+		}
+	}
+
 	m_d3d12 = std::move(draw);
 }
 
@@ -3329,6 +3554,7 @@ void D3D12GSRender::on_exit()
 		draw->ready = false;
 	}
 
+	s_d3d_pack = nullptr;
 	m_d3d12.reset();
 	GSRender::on_exit();
 }
@@ -3466,8 +3692,8 @@ void D3D12GSRender::d3d12_set_state()
 	d3d_state_keys(draw->wide_mode, draw->targets.targets_now_colours_count, key.pipeline_blend, key.pipeline_depth, key.pipeline_raster,
 		draw->want_stencil_ref, draw->want_blend_factor);
 
-	key.pipeline_vertex = draw->vertex_program->id;
-	key.pipeline_fragment = draw->fragment_program->id;
+	key.pipeline_vertex = draw->vertex_program->dxil_hash;
+	key.pipeline_fragment = draw->fragment_program->dxil_hash;
 	for (u32 i = 0; i < draw->targets.targets_now_colours_count; ++i)
 	{
 		key.pipeline_formats[i] = u32{RSX_D3D12_TARGET_COLOUR_FORMAT};
