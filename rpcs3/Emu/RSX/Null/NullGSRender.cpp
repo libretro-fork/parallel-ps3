@@ -36,7 +36,15 @@ void NullGSRender::end()
 #include "Emu/Memory/vm.h"
 #include "util/vm.hpp"
 #include <retro_atomic.h>
+// libretro-common's headers are C, with C's casts
+#ifndef _MSC_VER
+#pragma GCC diagnostic push
+#pragma GCC diagnostic ignored "-Wold-style-cast"
+#endif
 #include <encodings/xxh3.h>
+#ifndef _MSC_VER
+#pragma GCC diagnostic pop
+#endif
 #include "libretro/libretro_d3d11_device.h"
 #include "libretro/libretro_d3d11_frames.h"
 #include "libretro/libretro_d3d12_device.h"
