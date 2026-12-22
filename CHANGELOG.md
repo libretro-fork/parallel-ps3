@@ -4,6 +4,9 @@ What changed in the libretro core of this fork, newest first. Changes that come 
 
 ## Unreleased
 
+- **Vulkan renderer: textures of four bits a channel (A4R4G4B4) are black on devices that lack one optional format.** Vulkan leaves it to the device whether it has the format these were made in; the core did not ask. They are now made in its counterpart that every device has to have, with the channels read in the order that makes them the same. Not yet run on a game, or on a device other than the one it was seen on.
+  - Seen on Mesa's software Vulkan with `texture_formats`, where one of the 25 squares was black; it now shows, and the whole picture is the same to the last bit as the OpenGL renderer's. On a device that has the optional format nothing changes to look at. macOS keeps the format it had.
+
 - **Vulkan and OpenGL renderers: fewer copies, and nothing allocated by the renderer from frame to frame.** What was done for the Direct3D renderers, for these two - this time with every allocation the core makes counted while a program draws, by where it is made. Not yet run on a game.
   - In a test program that draws every frame, Vulkan made 14 allocations a frame of its own and OpenGL 4; both make none now. Vulkan's: the list of its heaps' places taken at each flip (a hash table built anew each time) and the list of what a clear clears. OpenGL's: the names of the last pass's settings, made into strings to be looked up.
   - **OpenGL: compressed textures (DXT) are lent**: copied by OpenGL from where the game has them. They were copied into a buffer first, and that buffer was allocated for every texture, of whatever format, though with compute shaders only compressed ones used it.
