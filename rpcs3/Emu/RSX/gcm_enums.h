@@ -461,6 +461,7 @@ namespace gcm
 		RSX_SHADER_CONTROL_INTERPRETER_MODEL        = 0x00040000, // Compile internals expecting interpreter
 		RSX_SHADER_CONTROL_WIDE_POINTS              = 0x00001000, // Vertex program, Direct3D: a point is drawn as the quad of its size
 		RSX_SHADER_CONTROL_WIDE_LINES               = 0x00002000, // Vertex program, Direct3D: a line is drawn as the quad of its width
+		RSX_SHADER_CONTROL_UPSCALER_MOTION          = 0x00004000, // Both programs, for a temporal upscaler: the vertex is moved by the frame's jitter, and where it was the frame before goes out beside the colour
 
 		RSX_SHADER_CONTROL_8BIT_FRAMEBUFFER         = 0x00080000, // Quantize outputs to 8-bit FBO
 		RSX_SHADER_CONTROL_SRGB_FRAMEBUFFER         = 0x00100000, // Outputs are SRGB. We could reuse UNKNOWN1 but we just keep the namespaces separate.

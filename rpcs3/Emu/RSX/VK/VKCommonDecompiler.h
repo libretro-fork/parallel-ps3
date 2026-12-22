@@ -10,6 +10,10 @@ namespace vk
 	// Written for Direct3D bytecode, a fragment program reads its place
 	// within a point sprite from this input: one past the last varying
 	constexpr int point_coord_location_direct3d = 16;
+	// A vertex's place now and the frame before, for the motion a temporal
+	// upscaler is given (RSX_SHADER_CONTROL_UPSCALER_MOTION)
+	constexpr int upscaler_now_location = 17;
+	constexpr int upscaler_before_location = 18;
 
 	// Written for Direct3D bytecode, a fragment program's textures are
 	// declared in this set, at bindings that are their registers (t and s 0

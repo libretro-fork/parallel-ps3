@@ -76,6 +76,11 @@ vec4 _fetch_constant(const in uint base_offset)
 	// uint override
 	return _fetch_constant(int(base_offset));
 }
+#elif defined(_UPSCALER_MOTION)
+// The program is run twice: with the frame before's constants (which
+// follow that frame's scale and offset, four vectors) for where the vertex
+// was, then with this frame's
+#define _fetch_constant(x) (_upscaler_before ? vc_before[x + 4] : vc[x + xform_constants_offset])
 #elif defined(VULKAN)
 #define _fetch_constant(x) vc[x + xform_constants_offset]
 #else

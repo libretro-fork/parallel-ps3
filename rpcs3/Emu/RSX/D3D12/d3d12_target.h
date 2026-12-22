@@ -72,6 +72,11 @@ struct rsx_d3d12_targets
    struct rsx_d3d12_target *targets_now_colours[4];
    unsigned targets_now_colours_count;
    struct rsx_d3d12_target *targets_now_depth;
+   /* One more buffer, the user's own and of the size drawn at, bound after
+    * the game's colours while there are fewer of those than
+    * RSX_D3D12_TARGETS_DRAWN: its view, already a render target of the
+    * list's. ptr 0: none. */
+   D3D12_CPU_DESCRIPTOR_HANDLE targets_extra_view;
    uint32_t targets_now_width;
    uint32_t targets_now_height;
    uint32_t targets_clock;

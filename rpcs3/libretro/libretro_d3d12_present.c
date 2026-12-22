@@ -16,6 +16,7 @@
 #include <libretro_d3d12.h>
 
 #include "libretro_d3d12_present.h"
+#include "libretro_upscaler.h"
 #include "libretro_d3d12_device.h"
 #include "libretro_d3d11_frames.h"
 
@@ -152,6 +153,9 @@ bool lr_d3d12_present_frame(retro_video_refresh_t video_cb, unsigned *width, uns
    if (slot >= 0)
    {
       ID3D12Resource *texture = lr_d3d12_device_slot_texture(slot);
+      /* what a temporal upscaler takes beside the picture, before it: the
+       * fence the picture is given with is the one they are finished by */
+      lr_upscaler_present(slot);
       if (lr_d3d12_present_v2)
          iface->set_texture_fenced(iface->handle, texture, LR_D3D12_FRAME_FORMAT,
                lr_d3d12_device_drawn_fence(), lr_d3d12_device_drawn_value());

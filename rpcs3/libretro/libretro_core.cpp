@@ -71,6 +71,7 @@ extern "C" void lr_d3d11_device_close(void);
 extern "C" bool lr_d3d12_device_open_alone(void);
 extern "C" void lr_d3d12_device_close(void);
 #include "libretro_d3d12_present.h"
+#include "libretro_upscaler.h"
 #endif
 #include "Emu/IdManager.h"
 #include "Emu/Cell/PPUThread.h"
@@ -2059,6 +2060,13 @@ void retro_init(void)
         const char* readback = std::getenv("RPCS3_D3D12_READBACK");
         if (!(readback && *readback == '1') && lr_d3d12_present_request(environ_cb, d3d12_context_reset, d3d12_context_destroy))
         {
+            // The frontend is told that this core can draw for its
+            // temporal upscaler, so that it makes the context for one: it
+            // answers false here, and gives the interface once the context
+            // is there (d3d12_context_reset)
+            const struct retro_hw_render_upscaler_interface* upscaler = nullptr;
+            environ_cb(RETRO_ENVIRONMENT_GET_HW_RENDER_UPSCALER_INTERFACE, &upscaler);
+
             g_libretro_d3d12 = true;
             s_d3d11_context_asked = true;
             if (log_cb)
@@ -2378,6 +2386,15 @@ static void d3d12_context_reset()
         return;
     }
 
+    {
+        // The frontend's temporal upscaler, when it has one for this
+        // context; frames given as textures are the ones it takes
+        const struct retro_hw_render_upscaler_interface* upscaler = nullptr;
+        if (g_libretro_software_present || !environ_cb(RETRO_ENVIRONMENT_GET_HW_RENDER_UPSCALER_INTERFACE, &upscaler))
+            upscaler = nullptr;
+        lr_upscaler_set_interface(upscaler);
+    }
+
     if (pending_game_boot && !game_loaded)
     {
         if (do_boot_game(game_path))
@@ -2392,6 +2409,7 @@ static void d3d12_context_destroy()
 {
     // The renderer goes on, on the device it holds: its frames are read
     // back from here on
+    lr_upscaler_set_interface(nullptr);
     lr_d3d12_present_destroy();
     if (g_libretro_d3d12)
         g_libretro_software_present = true;
@@ -3627,6 +3645,7 @@ void retro_run(void)
     {
         // The newest finished frame, as the texture it is in
         static unsigned s_d3d12_width = 1280, s_d3d12_height = 720;
+        lr_upscaler_poll();
         if (lr_d3d12_present_frame(video_cb, &s_d3d12_width, &s_d3d12_height))
             report_frame_size(s_d3d12_width, s_d3d12_height);
         return;

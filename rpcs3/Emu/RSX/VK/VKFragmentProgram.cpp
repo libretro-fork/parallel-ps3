@@ -264,6 +264,15 @@ void VKFragmentDecompilerThread::insertOutputs(fmt::text_writer & OS)
 		OS << "layout(location=" << std::to_string(output_index++) << ") " << "out vec4 " << table[i].first << ";\n";
 		vk_prog->output_color_masks[i] = -1;
 	}
+
+	if (m_prog.ctrl & RSX_SHADER_CONTROL_UPSCALER_MOTION)
+	{
+		// For a temporal upscaler: how far what is seen at the fragment
+		// has moved since the frame before, after the game's colours
+		OS << "layout(location=" << m_prog.mrt_buffers_count << ") out vec4 upscaler_motion;\n";
+		OS << "layout(location=" << vk::upscaler_now_location << ") in vec4 upscaler_now;\n";
+		OS << "layout(location=" << vk::upscaler_before_location << ") in vec4 upscaler_before;\n";
+	}
 }
 
 void VKFragmentDecompilerThread::insertConstants(fmt::text_writer & OS)
@@ -655,6 +664,17 @@ void VKFragmentDecompilerThread::insertMainEnd(fmt::text_writer & OS)
 	}
 
 	glsl::insert_rop(OS, m_shader_props);
+
+	if (m_prog.ctrl & RSX_SHADER_CONTROL_UPSCALER_MOTION)
+	{
+		// From where the fragment is to where it was, each a place in the
+		// picture from -1 to 1 (the renderer says what that is in pixels);
+		// what was behind the eye the frame before has not moved
+		OS <<
+			"	upscaler_motion = (upscaler_before.w > 0. && upscaler_now.w > 0.)\n"
+			"		? vec4(upscaler_before.xy / upscaler_before.w - upscaler_now.xy / upscaler_now.w, 0., 1.)\n"
+			"		: vec4(0., 0., 0., 1.);\n\n";
+	}
 
 	if (m_prog.ctrl & CELL_GCM_SHADER_CONTROL_DEPTH_EXPORT)
 	{

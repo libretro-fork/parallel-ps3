@@ -12,8 +12,8 @@ else()
 endif()
 # The Direct3D 11 renderer's own device and its frames to the frontend
 if(WIN32)
-    list(APPEND LIBRETRO_VIDEO_SRC libretro_d3d11_frames.c libretro_d3d11_device.c libretro_d3d11_present.c libretro_d3d12_device.c libretro_d3d12_present.c
-        ../Emu/RSX/D3D12/d3d12_commands.c ../Emu/RSX/D3D12/d3d12_heap.c ../Emu/RSX/D3D12/d3d12_bind.c ../Emu/RSX/D3D12/d3d12_pipeline.c ../Emu/RSX/D3D12/d3d12_target.c ../Emu/RSX/D3D12/d3d12_texture.c
+    list(APPEND LIBRETRO_VIDEO_SRC libretro_d3d11_frames.c libretro_d3d11_device.c libretro_d3d11_present.c libretro_d3d12_device.c libretro_d3d12_present.c libretro_upscaler.c ../Emu/RSX/Common/draw_history.c
+        ../Emu/RSX/D3D12/d3d12_commands.c ../Emu/RSX/D3D12/d3d12_heap.c ../Emu/RSX/D3D12/d3d12_bind.c ../Emu/RSX/D3D12/d3d12_pipeline.c ../Emu/RSX/D3D12/d3d12_target.c ../Emu/RSX/D3D12/d3d12_upscaler.c ../Emu/RSX/D3D12/d3d12_texture.c
         ../Emu/RSX/D3D11/d3d11_heap.c ../Emu/RSX/D3D11/d3d11_state.c
         ../Emu/RSX/D3D11/d3d11_target.c
         ../Emu/RSX/D3D11/d3d11_texture.c)

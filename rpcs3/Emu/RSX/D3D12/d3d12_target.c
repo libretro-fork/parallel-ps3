@@ -362,8 +362,10 @@ void rsx_d3d12_targets_bind(struct rsx_d3d12_targets *targets, struct rsx_d3d12_
       colours[i] = targets->targets_now_colours[i]->target_view;
    }
    rsx_d3d12_target_state(commands, depth, D3D12_RESOURCE_STATE_DEPTH_WRITE);
-   ID3D12GraphicsCommandList_OMSetRenderTargets(list, targets->targets_now_colours_count,
-         targets->targets_now_colours_count ? colours : NULL, FALSE, depth ? &depth->target_view : NULL);
+   if (targets->targets_extra_view.ptr && i < RSX_D3D12_TARGETS_DRAWN)
+      colours[i++] = targets->targets_extra_view;
+   ID3D12GraphicsCommandList_OMSetRenderTargets(list, i, i ? colours : NULL, FALSE,
+         depth ? &depth->target_view : NULL);
 
    viewport.TopLeftX = 0.0f;
    viewport.TopLeftY = 0.0f;

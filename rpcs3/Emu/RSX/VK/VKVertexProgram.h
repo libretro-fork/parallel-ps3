@@ -52,6 +52,7 @@ public:
 
 	void insertFSExport(fmt::text_writer& OS);
 	u32 wide_primitives() const;
+	bool upscaler_motion();
 };
 
 class VKVertexProgram : public rsx::VertexProgramBase
@@ -75,6 +76,7 @@ public:
 		u32 instanced_lut_buffer_location = umax;  // Instancing redirection table
 		u32 instanced_cbuf_location = umax;        // Instancing constants register file
 		u32 vtex_location[4];                      // Vertex textures (inf)
+		u32 upscaler_before_location = umax;       // The frame before's scale and offset, then its constants (RSX_SHADER_CONTROL_UPSCALER_MOTION)
 
 	} binding_table;
 

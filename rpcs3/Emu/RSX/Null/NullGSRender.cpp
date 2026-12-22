@@ -54,6 +54,9 @@ void NullGSRender::end()
 #include "Emu/RSX/D3D12/d3d12_pipeline.h"
 #include "Emu/RSX/D3D12/d3d12_target.h"
 #include "Emu/RSX/D3D12/d3d12_texture.h"
+#include "Emu/RSX/D3D12/d3d12_upscaler.h"
+#include "Emu/RSX/Common/draw_history.h"
+#include "libretro/libretro_upscaler.h"
 #include "libretro/rsx_fp_patch.h"
 #include "Emu/system_config.h"
 #include "Emu/cache_utils.hpp"
@@ -435,6 +438,9 @@ namespace
 		fragment_env,
 		fragment_constants,
 		texture_params,
+		// what the vertex program ran with the frame before, for a draw
+		// that says where its vertices were
+		vertex_before,
 		count
 	};
 
@@ -1650,12 +1656,52 @@ bool D3DGSRender::d3d_load_programs(Backend& backend)
 		looked_up = true;
 	}
 
+	if constexpr (requires { draw->motion_wanted; })
+	{
+		// The programs that also say where a vertex was the frame before,
+		// for a temporal upscaler, are other programs than the ones that
+		// do not
+		const u32 motion_bit = draw->motion_wanted ? u32{RSX_SHADER_CONTROL_UPSCALER_MOTION} : 0u;
+
+		if ((current_vertex_program.ctrl & RSX_SHADER_CONTROL_UPSCALER_MOTION) != motion_bit)
+		{
+			current_vertex_program.ctrl = (current_vertex_program.ctrl & ~u32{RSX_SHADER_CONTROL_UPSCALER_MOTION}) | motion_bit;
+			m_program_cache_hint.invalidate_vertex_program(current_vertex_program);
+			looked_up = true;
+		}
+
+		if ((current_fragment_program.ctrl & RSX_SHADER_CONTROL_UPSCALER_MOTION) != motion_bit)
+		{
+			current_fragment_program.ctrl = (current_fragment_program.ctrl & ~u32{RSX_SHADER_CONTROL_UPSCALER_MOTION}) | motion_bit;
+			m_program_cache_hint.invalidate_fragment_program(current_fragment_program);
+			looked_up = true;
+		}
+	}
+
 	if (!looked_up && draw->vertex_program && draw->fragment_program)
 	{
 		return draw->vertex_program->usable() && draw->fragment_program->usable();
 	}
 
 	const auto* vertex_program = &draw->programs.vertex_program(&m_program_cache_hint, current_vertex_program);
+
+	if constexpr (requires { draw->motion_wanted; })
+	{
+		draw->motion_now = draw->motion_wanted;
+
+		if (draw->motion_wanted && vertex_program->binding_table.upscaler_before_location == umax)
+		{
+			// A vertex program that cannot be run for the frame before:
+			// the draw is made as it always was
+			current_vertex_program.ctrl &= ~u32{RSX_SHADER_CONTROL_UPSCALER_MOTION};
+			current_fragment_program.ctrl &= ~u32{RSX_SHADER_CONTROL_UPSCALER_MOTION};
+			m_program_cache_hint.invalidate_vertex_program(current_vertex_program);
+			m_program_cache_hint.invalidate_fragment_program(current_fragment_program);
+			vertex_program = &draw->programs.vertex_program(&m_program_cache_hint, current_vertex_program);
+			draw->motion_now = false;
+		}
+	}
+
 	const auto* fragment_program = &draw->programs.fragment_program(&m_program_cache_hint, current_fragment_program);
 
 	if (vertex_program != draw->vertex_program)
@@ -1684,12 +1730,95 @@ void D3DGSRender::d3d_load_program_env(Backend& backend)
 	const u32 vertex_constants_size = vertex_program.has_indexed_constants ? 8192u : ::size32(vertex_program.constant_ids) * 16u;
 	const u32 fragment_constants_size = current_fp_metadata.program_constants_buffer_length;
 
+	// For a temporal upscaler: what the vertex program runs with - the
+	// scale and offset, then its constants - is kept for the frame after,
+	// and what the same draw of the frame before ran with is given to the
+	// program beside it
+	const u8* motion_block = nullptr;
+	const u8* motion_before = nullptr;
+	u64 motion_before_tag = 0;
+
+	if constexpr (requires { draw->motion_now; })
+	{
+		if (draw->motion_now)
+		{
+			u8* block = draw->motion_block.data();
+			u8 scale_offset[64];
+			m_draw_processor.fill_scale_offset_data(scale_offset, true);
+			bool changed = std::memcmp(block, scale_offset, 64) != 0;
+			std::memcpy(block, scale_offset, 64);
+
+			if (vertex_constants_size &&
+				((m_graphics_state & rsx::pipeline_state::transform_constants_dirty) ||
+				 !draw->motion_constants_valid ||
+				 draw->motion_constants_size != vertex_constants_size ||
+				 draw->motion_constants_program != draw->vertex_program))
+			{
+				const auto constant_ids = (vertex_constants_size == 8192)
+					? std::span<const u16>{}
+					: std::span<const u16>(vertex_program.constant_ids);
+				m_draw_processor.fill_vertex_program_constants_data(block + 64, constant_ids);
+				draw->motion_constants_valid = true;
+				draw->motion_constants_size = vertex_constants_size;
+				draw->motion_constants_program = draw->vertex_program;
+				changed = true;
+			}
+
+			if (changed || draw->motion_block_size != 64 + vertex_constants_size)
+			{
+				draw->motion_block_size = 64 + vertex_constants_size;
+				draw->motion_tag++;
+			}
+
+			// The same draw of the frame before: the one of these programs
+			// and this many vertices that came as many such draws into
+			// its frame
+			const auto& clause = rsx::method_registers.current_draw_clause;
+			const u64 signature =
+				(reinterpret_cast<uptr>(draw->vertex_program) * 0x9E3779B97F4A7C15ull) ^
+				(reinterpret_cast<uptr>(draw->fragment_program) * 0xC2B2AE3D27D4EB4Full) ^
+				(u64{clause.get_elements_count()} << 8) ^ static_cast<u64>(clause.primitive);
+
+			u32 before_size = 0;
+			motion_block = block;
+			motion_before = static_cast<const u8*>(rsx_draw_history_draw(&draw->history, signature,
+				block, draw->motion_block_size, draw->motion_tag, &before_size));
+
+			if (!motion_before || before_size != draw->motion_block_size)
+			{
+				// A draw the frame before did not have: nothing of it moved
+				motion_before = block;
+				motion_before_tag = draw->motion_tag;
+			}
+		}
+		else if (m_graphics_state & rsx::pipeline_state::transform_constants_dirty)
+		{
+			draw->motion_constants_valid = false;
+		}
+	}
+
 	// A block is written when what it holds changed, and again when it is
 	// no longer where it was written; all of them again when writing one
 	// took the others' place away
 	do
 	{
 		draw->env_begin();
+
+		if constexpr (requires { draw->motion_before; })
+		{
+			if (motion_before &&
+				(draw->motion_before != motion_before || draw->motion_before_tag != motion_before_tag ||
+				 draw->env_gone(d3d_env::vertex_before)))
+			{
+				const u32 size = 64 + vertex_constants_size;
+				if (auto buf = draw->env_alloc(d3d_env::vertex_before, size))
+				{
+					std::memcpy(buf, motion_before, size);
+					draw->motion_before = motion_before;
+					draw->motion_before_tag = motion_before_tag;
+				}
+			}
+		}
 
 		if ((m_graphics_state & rsx::pipeline_state::vertex_state_dirty) || draw->env_gone(d3d_env::vertex_env))
 		{
@@ -1704,6 +1833,14 @@ void D3DGSRender::d3d_load_program_env(Backend& backend)
 				*(reinterpret_cast<f32*>(buf + 72)) = rsx::method_registers.point_size();
 				*(reinterpret_cast<f32*>(buf + 76)) = rsx::method_registers.clip_min();
 				*(reinterpret_cast<f32*>(buf + 80)) = rsx::method_registers.clip_max();
+
+				if constexpr (requires { draw->jitter; })
+				{
+					// The part of a pixel the frame is moved by for a
+					// temporal upscaler; read by the programs made for it
+					*(reinterpret_cast<f32*>(buf + 84)) = draw->jitter[0];
+					*(reinterpret_cast<f32*>(buf + 88)) = draw->jitter[1];
+				}
 			}
 		}
 
@@ -1714,10 +1851,19 @@ void D3DGSRender::d3d_load_program_env(Backend& backend)
 		{
 			if (auto buf = draw->env_alloc(d3d_env::vertex_constants, vertex_constants_size))
 			{
-				const auto constant_ids = (vertex_constants_size == 8192)
-					? std::span<const u16>{}
-					: std::span<const u16>(vertex_program.constant_ids);
-				m_draw_processor.fill_vertex_program_constants_data(buf, constant_ids);
+				if (motion_block)
+				{
+					// gathered above
+					std::memcpy(buf, motion_block + 64, vertex_constants_size);
+				}
+				else
+				{
+					const auto constant_ids = (vertex_constants_size == 8192)
+						? std::span<const u16>{}
+						: std::span<const u16>(vertex_program.constant_ids);
+					m_draw_processor.fill_vertex_program_constants_data(buf, constant_ids);
+				}
+
 				draw->vertex_constants_size = vertex_constants_size;
 			}
 		}
@@ -2687,6 +2833,37 @@ struct D3D12GSRender::draw_state
 	u32 vertex_constants_size = 0;
 	u32 fragment_constants_size = 0;
 
+	// ---- for the frontend's temporal upscaler ----
+
+	rsx_d3d12_upscaler upscaler{};
+	rsx_draw_history history{};
+	bool upscaler_ready = false;
+	// One takes the frame being drawn; and no frame before this one is
+	// anything to it
+	bool upscaler_on = false;
+	bool upscaler_reset = true;
+	u32 upscaler_frame = 0;
+	// How far the frame is moved, in pixels (right, down), and as the
+	// vertex programs add it to a place
+	f32 jitter_pixels[2]{};
+	f32 jitter[2]{};
+	// Whether this draw is to say where its vertices were, and does
+	bool motion_wanted = false;
+	bool motion_now = false;
+	// The depth buffer the frame's such draws went with
+	u32 motion_depth = 0;
+	// What the vertex program runs with - scale and offset, constants -
+	// and what names its contents
+	std::vector<u8> motion_block;
+	u32 motion_block_size = 0;
+	u64 motion_tag = 0;
+	bool motion_constants_valid = false;
+	u32 motion_constants_size = 0;
+	const void* motion_constants_program = nullptr;
+	// What the block of the frame before was last written from
+	const u8* motion_before = nullptr;
+	u64 motion_before_tag = 0;
+
 	d3d12_program_cache programs;
 	const d3d12_vertex_program* vertex_program = nullptr;
 	const d3d12_fragment_program* fragment_program = nullptr;
@@ -2742,6 +2919,7 @@ struct D3D12GSRender::draw_state
 	// The buffers it draws to, by the numbers they were made with
 	u32 set_colours[4]{};
 	u32 set_depth = 0;
+	SIZE_T set_extra = 0;
 	bool set_targets_valid = false;
 	bool set_tables = false;
 
@@ -2767,6 +2945,85 @@ struct D3D12GSRender::draw_state
 	D3D12_CPU_DESCRIPTOR_HANDLE tables_vertex_views[RSX_D3D12_BIND_VS_VIEWS]{};
 	D3D12_CPU_DESCRIPTOR_HANDLE tables_vertex_samplers[RSX_D3D12_BIND_VS_SAMPLERS]{};
 	u32 tables_vertex_serials[RSX_D3D12_BIND_VS_VIEWS]{};
+
+	// A frame is done, its picture in a slot: what a temporal upscaler
+	// takes beside it is left with the slot, and the next frame is set up
+	// for what the frontend asks. True when the vertex programs' jitter is
+	// another from here on.
+	bool upscaler_flip(int slot, u32 width, u32 height)
+	{
+		bool handed = false;
+
+		if (upscaler_on)
+		{
+			ID3D12Resource* motion = nullptr;
+			ID3D12Resource* depth = nullptr;
+
+			if (upscaler.upscaler_width == width && upscaler.upscaler_height == height &&
+				rsx_d3d12_upscaler_frame(&upscaler, &commands, static_cast<unsigned>(slot),
+					rsx_d3d12_targets_depth_at(&targets, motion_depth), &motion, &depth))
+			{
+				retro_hw_upscaler_inputs inputs{};
+				inputs.flags = upscaler_reset ? unsigned{RETRO_HW_UPSCALER_RESET} : 0u;
+				inputs.motion_vectors.image = reinterpret_cast<uptr>(motion);
+				inputs.motion_vectors.format = RSX_D3D12_UPSCALER_MOTION_FORMAT;
+				inputs.motion_vectors.state = RSX_D3D12_UPSCALER_STATE;
+				inputs.motion_vectors.width = width;
+				inputs.motion_vectors.height = height;
+				inputs.depth.image = reinterpret_cast<uptr>(depth);
+				inputs.depth.format = RSX_D3D12_TARGET_DEPTH_READ;
+				inputs.depth.state = RSX_D3D12_UPSCALER_STATE;
+				inputs.depth.width = width;
+				inputs.depth.height = height;
+				inputs.jitter_x = jitter_pixels[0];
+				inputs.jitter_y = jitter_pixels[1];
+				// The programs write how far a place has moved as parts of
+				// the picture, from -1 to 1 with y up
+				inputs.mv_scale_x = 0.5f * static_cast<f32>(width);
+				inputs.mv_scale_y = -0.5f * static_cast<f32>(height);
+				inputs.pre_exposure = 1.f;
+				inputs.exposure_scale = 1.f;
+				lr_upscaler_slot_inputs(slot, &inputs);
+				upscaler_reset = false;
+				handed = true;
+			}
+		}
+
+		if (!handed)
+		{
+			// Shown as it is; the upscaler's frames before it are then
+			// nothing to the next it takes
+			lr_upscaler_slot_inputs(slot, nullptr);
+			upscaler_reset = true;
+		}
+
+		retro_hw_upscaler_request request{};
+		const bool on = upscaler_ready && lr_upscaler_wanted(&request) &&
+			rsx_d3d12_upscaler_size(&upscaler, &commands, width, height);
+
+		if (on && !upscaler_on)
+		{
+			rsx_draw_history_reset(&history);
+		}
+
+		upscaler_on = on;
+		motion_depth = 0;
+		motion_before = nullptr;
+
+		const f32 was[2] = { jitter[0], jitter[1] };
+		jitter_pixels[0] = jitter_pixels[1] = 0.f;
+
+		if (on)
+		{
+			rsx_draw_history_next(&history);
+			lr_upscaler_jitter(++upscaler_frame, width, request.output_width, &jitter_pixels[0], &jitter_pixels[1]);
+		}
+
+		// Direct3D's clip space is two wide and two high, y up
+		jitter[0] = 2.f * jitter_pixels[0] / static_cast<f32>(width);
+		jitter[1] = -2.f * jitter_pixels[1] / static_cast<f32>(height);
+		return jitter[0] != was[0] || jitter[1] != was[1];
+	}
 
 	// The open list to the queue, and the next one open with nothing told
 	UINT64 run()
@@ -2966,6 +3223,11 @@ struct D3D12GSRender::draw_state
 		if (vp.binding_table.cbuf_location != umax && vertex_constants_bytes)
 		{
 			want(want_vs_constants, RSX_D3D12_BIND_VS_CONSTANTS, vp.binding_table.cbuf_location, env_address(d3d_env::vertex_constants));
+		}
+
+		if (motion_now)
+		{
+			want(want_vs_constants, RSX_D3D12_BIND_VS_CONSTANTS, vp.binding_table.upscaler_before_location, env_address(d3d_env::vertex_before));
 		}
 
 		want(want_ps_constants, RSX_D3D12_BIND_PS_CONSTANTS, fp.binding_table.context_buffer_location, env_address(d3d_env::fragment_env));
@@ -3322,11 +3584,13 @@ struct D3D12GSRender::draw_state
 
 		const u32 depth = targets.targets_now_depth ? targets.targets_now_depth->target_made : 0u;
 
-		if (!set_targets_valid || std::memcmp(set_colours, colours, sizeof(colours)) || set_depth != depth)
+		if (!set_targets_valid || std::memcmp(set_colours, colours, sizeof(colours)) || set_depth != depth ||
+			set_extra != targets.targets_extra_view.ptr)
 		{
 			rsx_d3d12_targets_bind(&targets, &commands);
 			std::memcpy(set_colours, colours, sizeof(colours));
 			set_depth = depth;
+			set_extra = targets.targets_extra_view.ptr;
 			set_targets_valid = true;
 		}
 
@@ -3494,6 +3758,13 @@ void D3D12GSRender::on_init_thread()
 		rsx_log.error("Direct3D 12: what the renderer draws with could not be made; nothing will be drawn");
 	}
 
+	// What a temporal upscaler in the frontend is given; without it the
+	// frames are drawn as they always were
+	draw->motion_block.resize(64 + 8192);
+	draw->upscaler_ready = draw->ready &&
+		rsx_d3d12_upscaler_make(&draw->upscaler, draw->device) &&
+		rsx_draw_history_make(&draw->history);
+
 	draw->pack.open("d3d12");
 	s_d3d_pack = &draw->pack;
 
@@ -3549,6 +3820,9 @@ void D3D12GSRender::on_exit()
 		// The queue past everything this thread gave it, before what it
 		// drew with is let go of
 		rsx_d3d12_commands_wait(&draw->commands, draw->commands.commands_value);
+		rsx_d3d12_upscaler_free(&draw->upscaler, nullptr);
+		rsx_draw_history_free(&draw->history);
+		draw->upscaler_ready = false;
 		rsx_d3d12_targets_free(&draw->targets, nullptr);
 		rsx_d3d12_textures_free(&draw->textures, nullptr);
 		rsx_d3d12_pipelines_free(&draw->pipelines);
@@ -3709,6 +3983,23 @@ void D3D12GSRender::d3d12_set_state()
 
 	key.pipeline_depth_format = draw->targets.targets_now_depth ? u32{RSX_D3D12_TARGET_DEPTH_FORMAT} : u32{DXGI_FORMAT_UNKNOWN};
 	key.pipeline_samples = 1;
+
+	draw->targets.targets_extra_view.ptr = 0;
+
+	if (draw->motion_now)
+	{
+		// The motion buffer after the game's colours: written plainly,
+		// its two channels
+		const u32 at = draw->targets.targets_now_colours_count;
+		rsx_d3d12_upscaler_draw(&draw->upscaler, &draw->commands);
+		draw->targets.targets_extra_view = draw->upscaler.upscaler_motion_view;
+		draw->motion_depth = draw->targets.targets_now_depth->target_address;
+
+		key.pipeline_blend.blend_targets = static_cast<u8>(at + 1);
+		key.pipeline_blend.blend_enabled &= static_cast<u8>(~(1u << at));
+		key.pipeline_blend.blend_write[at] = 3;
+		key.pipeline_formats[at] = u32{RSX_D3D12_UPSCALER_MOTION_FORMAT};
+	}
 }
 
 void D3D12GSRender::end()
@@ -3742,6 +4033,22 @@ void D3D12GSRender::end()
 
 	draw->wide_mode = d3d_wide_mode();
 
+	// For a temporal upscaler, the draws of the scene also say where their
+	// vertices were the frame before: the ones tested against a depth
+	// buffer, at the size the game shows at, with room for one more
+	// buffer after their colours
+	draw->motion_wanted = false;
+
+	if (draw->upscaler_on && have_targets && !draw->wide_mode && draw->upscaler.upscaler_motion &&
+		draw->targets.targets_now_depth && rsx::method_registers.depth_test_enabled() &&
+		draw->targets.targets_now_width == draw->upscaler.upscaler_width &&
+		draw->targets.targets_now_height == draw->upscaler.upscaler_height)
+	{
+		u8 surfaces[4]{};
+		const u32 colours = draw->targets.targets_now_colours_count;
+		draw->motion_wanted = colours >= 1 && colours < RSX_D3D12_TARGETS_DRAWN && colours == d3d_colour_surfaces(surfaces);
+	}
+
 	if (!d3d_load_programs(*draw) || !have_targets)
 	{
 		// A program that could not be compiled, or no target: not drawn
@@ -3750,12 +4057,15 @@ void D3D12GSRender::end()
 		return;
 	}
 
+	// The draw's first range from here on: what it is drawn with can go
+	// by how many vertices it has
+	draw_call.begin();
+
 	d3d_load_program_env(*draw);
 	d3d12_set_state();
 	d3d12_bind_textures();
 
 	u32 sub_index = 0;
-	draw_call.begin();
 	do
 	{
 		d3d_emit_geometry(*draw, sub_index++);
@@ -3814,6 +4124,12 @@ void D3D12GSRender::flip(const rsx::display_flip_info_t& info)
 				}
 
 				rsx_d3d12_targets_copy_out(&draw->targets, &draw->commands, shown, texture, state, width, height);
+
+				if (draw->upscaler_flip(slot, width, height))
+				{
+					m_graphics_state |= rsx::pipeline_state::vertex_state_dirty;
+				}
+
 				draw->run();
 				lr_d3d11_frames_publish();
 				draw->frame++;

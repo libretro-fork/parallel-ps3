@@ -68,6 +68,21 @@ void VKVertexDecompilerThread::prepareBindingTable()
 			}
 		}
 	}
+
+	if (upscaler_motion())
+	{
+		vk_prog->binding_table.upscaler_before_location = location++;
+	}
+}
+
+bool VKVertexDecompilerThread::upscaler_motion()
+{
+	// Where a vertex was the frame before is the program run with that
+	// frame's constants: for a program that puts a position out, and has
+	// its constants of its own
+	return (m_prog.ctrl & RSX_SHADER_CONTROL_UPSCALER_MOTION) &&
+		!(m_prog.ctrl & (RSX_SHADER_CONTROL_INSTANCED_CONSTANTS | RSX_SHADER_CONTROL_INTERPRETER_MODEL)) &&
+		m_parr.HasParam(PF_PARAM_OUT, "vec4", "dst_reg0");
 }
 
 void VKVertexDecompilerThread::insertHeader(fmt::text_writer& OS)
@@ -340,6 +355,14 @@ void VKVertexDecompilerThread::insertOutputs(fmt::text_writer& OS, const std::ve
 		// Where in the point a fragment is, which Direct3D does not say
 		OS << "layout(location=" << vk::point_coord_location_direct3d << ") out vec2 point_coord_out;\n";
 	}
+
+	if (upscaler_motion())
+	{
+		// Where the vertex is and where it was the frame before, as it is
+		// put out and before the frame's jitter
+		OS << "layout(location=" << vk::upscaler_now_location << ") out vec4 upscaler_now;\n";
+		OS << "layout(location=" << vk::upscaler_before_location << ") out vec4 upscaler_before;\n";
+	}
 }
 
 u32 VKVertexDecompilerThread::wide_primitives() const
@@ -383,6 +406,17 @@ void VKVertexDecompilerThread::insertMainStart(fmt::text_writer& OS)
 	// doubles in shader model 5.0 without an optional feature), and none of
 	// what one Vulkan driver wants
 	properties2.require_instanced_render = !!(m_prog.ctrl & RSX_SHADER_CONTROL_INSTANCED_CONSTANTS);
+
+	if (upscaler_motion())
+	{
+		OS <<
+			"#define _UPSCALER_MOTION\n"
+			"bool _upscaler_before = false;\n"
+			"layout(std430, set=0, binding=" << vk_prog->binding_table.upscaler_before_location << ") uniform VertexConstantsBefore\n"
+			"{\n"
+			"	vec4 vc_before[];\n"
+			"};\n\n";
+	}
 
 	glsl::insert_glsl_legacy_function(OS, properties2);
 
@@ -439,9 +473,10 @@ void VKVertexDecompilerThread::insertMainStart(fmt::text_writer& OS)
 		OS << registers << ";\n";
 	}
 
-	if (wide_primitives() & RSX_SHADER_CONTROL_WIDE_LINES)
+	if ((wide_primitives() & RSX_SHADER_CONTROL_WIDE_LINES) || upscaler_motion())
 	{
-		// A line's program runs for both of its ends: the registers as
+		// A line's program runs for both of its ends, and a program that
+		// says where its vertex was runs for both frames: the registers as
 		// they start out, for the second run
 		OS << "\nvoid _wide_reset_registers()\n{\n";
 
@@ -551,6 +586,21 @@ void VKVertexDecompilerThread::insertMainEnd(fmt::text_writer& OS)
 		}
 	}
 
+	const bool motion = upscaler_motion();
+
+	if (motion)
+	{
+		// Where the vertex was: the program run with the frame before's
+		// constants, and its place put through that frame's scale and
+		// offset
+		OS <<
+			"	_upscaler_before = true;\n"
+			"	vs_main();\n"
+			"	upscaler_before = dst_reg0 * mat4(vc_before[0], vc_before[1], vc_before[2], vc_before[3]);\n"
+			"	_upscaler_before = false;\n"
+			"	_wide_reset_registers();\n";
+	}
+
 	OS << "	vs_main();\n\n";
 
 	// FS payload
@@ -594,6 +644,16 @@ void VKVertexDecompilerThread::insertMainEnd(fmt::text_writer& OS)
 	}
 
 	OS << "	gl_Position = gl_Position * scale_offset_mat;\n";
+
+	if (motion)
+	{
+		// Then the frame's jitter: a part of a pixel, the same for every
+		// vertex of the frame, in the renderer's two spare words
+		OS <<
+			"	upscaler_now = gl_Position;\n"
+			"	gl_Position.xy += vec2(get_vertex_context().reserved[0], get_vertex_context().reserved[1]) * gl_Position.w;\n";
+	}
+
 	OS << "	gl_Position = apply_zclip_xform(gl_Position, z_near, z_far);\n";
 
 	if (wide & RSX_SHADER_CONTROL_WIDE_POINTS)
