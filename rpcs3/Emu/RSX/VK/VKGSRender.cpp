@@ -3296,10 +3296,31 @@ void VKGSRender::temporal_draw_begin()
 		m_draw_buffers.empty() || m_draw_buffers.size() > 3 ||
 		m_fbo_images.size() != m_draw_buffers.size() + 1 ||
 		ds->samples() != 1 ||
-		m_draw_fbo->width() != t.motion->width() || m_draw_fbo->height() != t.motion->height() ||
 		vk::renderpass_has_input_attachments(m_current_renderpass_key) ||
 		g_cfg.video.shadermode.get() == shader_mode::interpreter_only)
 	{
+		return;
+	}
+
+	if (m_draw_fbo->width() != t.motion->width() || m_draw_fbo->height() != t.motion->height())
+	{
+		// A draw of the kind, at another size than the motion buffer's:
+		// counted, for the size the next frame's buffer is made at
+		for (auto& size : t.scene_sizes)
+		{
+			if (!size.draws)
+			{
+				size.width = m_draw_fbo->width();
+				size.height = m_draw_fbo->height();
+			}
+
+			if (size.width == m_draw_fbo->width() && size.height == m_draw_fbo->height())
+			{
+				size.draws++;
+				break;
+			}
+		}
+
 		return;
 	}
 
@@ -3439,6 +3460,7 @@ void VKGSRender::temporal_load_env(bool constants_dirty)
 	m_program->bind_uniform(t.before_info, vk::glsl::binding_set_index_vertex, m_vs_binding_table->upscaler_before_location);
 
 	t.motion_drawn = true;
+	t.motion_draws++;
 	t.depth_address = m_depth_surface_info.address;
 }
 
@@ -3463,11 +3485,14 @@ void VKGSRender::temporal_flip(u32 present_image, u32 width, u32 height)
 	// its scene was drawn with, copied into the images that go with the
 	// one the picture is in, so that the game draws on while the frontend
 	// reads them
-	if (t.on && t.motion && t.motion_drawn && t.motion->width() == width && t.motion->height() == height)
+	if (t.on && t.motion && t.motion_drawn && width && height)
 	{
 		auto ds = m_rtts.get_surface_at(t.depth_address);
+		const u32 scene_width = t.motion->width();
+		const u32 scene_height = t.motion->height();
+		const bool same_size = scene_width == width && scene_height == height;
 
-		if (ds && ds->is_depth_surface() && ds->samples() == 1 && ds->width() == width && ds->height() == height)
+		if (ds && ds->is_depth_surface() && ds->samples() == 1 && ds->width() == scene_width && ds->height() == scene_height)
 		{
 			auto& slot = t.slots[present_image];
 
@@ -3495,24 +3520,46 @@ void VKGSRender::temporal_flip(u32 present_image, u32 width, u32 height)
 					ds->format(), vk::default_component_map, VkImageSubresourceRange{ VK_IMAGE_ASPECT_DEPTH_BIT, 0, 1, 0, 1 });
 			}
 
-			VkImageCopy region{};
-			region.extent = { width, height, 1 };
-
-			region.srcSubresource = { VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1 };
-			region.dstSubresource = region.srcSubresource;
 			t.motion->change_layout(cmd, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
 			slot.motion->change_layout(cmd, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
-			vkCmdCopyImage(cmd, t.motion->value, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, slot.motion->value, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &region);
-			slot.motion->change_layout(cmd, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
-
-			// depth and stencil both: the depth buffer as it is
-			region.srcSubresource = { ds->aspect(), 0, 0, 1 };
-			region.dstSubresource = region.srcSubresource;
-			ds->push_layout(cmd, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
 			slot.depth->change_layout(cmd, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
-			vkCmdCopyImage(cmd, ds->value, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, slot.depth->value, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &region);
+
+			if (same_size)
+			{
+				VkImageCopy region{};
+				region.extent = { width, height, 1 };
+				region.srcSubresource = { VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1 };
+				region.dstSubresource = region.srcSubresource;
+				vkCmdCopyImage(cmd, t.motion->value, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, slot.motion->value, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &region);
+
+				// depth and stencil both: the depth buffer as it is
+				region.srcSubresource = { ds->aspect(), 0, 0, 1 };
+				region.dstSubresource = region.srcSubresource;
+				ds->push_layout(cmd, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
+				vkCmdCopyImage(cmd, ds->value, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, slot.depth->value, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &region);
+				ds->pop_layout(cmd);
+			}
+			else
+			{
+				// The scene was drawn at another size than the picture is
+				// of: each pixel of the picture gets the motion and the
+				// depth of the pixel of the scene it is over, unmixed (what
+				// moved is in parts of the picture, whatever the size)
+				VkImageBlit blit{};
+				blit.srcSubresource = { VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1 };
+				blit.dstSubresource = blit.srcSubresource;
+				blit.srcOffsets[1] = { static_cast<s32>(scene_width), static_cast<s32>(scene_height), 1 };
+				blit.dstOffsets[1] = { static_cast<s32>(width), static_cast<s32>(height), 1 };
+				vkCmdBlitImage(cmd, t.motion->value, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, slot.motion->value, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &blit, VK_FILTER_NEAREST);
+
+				vk::copy_scaled_image(cmd, ds, slot.depth.get(),
+					{ 0, 0, 0, static_cast<s32>(scene_width), static_cast<s32>(scene_height), 1 },
+					{ 0, 0, 0, static_cast<s32>(width), static_cast<s32>(height), 1 },
+					{}, true, VK_FILTER_NEAREST);
+			}
+
+			slot.motion->change_layout(cmd, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
 			slot.depth->change_layout(cmd, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
-			ds->pop_layout(cmd);
 
 			retro_hw_upscaler_inputs inputs{};
 			inputs.flags = t.reset ? unsigned{RETRO_HW_UPSCALER_RESET} : 0u;
@@ -3528,8 +3575,10 @@ void VKGSRender::temporal_flip(u32 present_image, u32 width, u32 height)
 			inputs.depth.state = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
 			inputs.depth.width = width;
 			inputs.depth.height = height;
-			inputs.jitter_x = t.jitter_pixels[0];
-			inputs.jitter_y = t.jitter_pixels[1];
+			// The frame was moved by a part of a pixel of the scene's: as a
+			// part of a pixel of the picture's
+			inputs.jitter_x = t.jitter_pixels[0] * static_cast<f32>(width) / static_cast<f32>(scene_width);
+			inputs.jitter_y = t.jitter_pixels[1] * static_cast<f32>(height) / static_cast<f32>(scene_height);
 			// The programs write how far a place has moved as parts of the
 			// picture, from -1 to 1 with y down
 			inputs.mv_scale_x = 0.5f * static_cast<f32>(width);
@@ -3555,7 +3604,42 @@ void VKGSRender::temporal_flip(u32 present_image, u32 width, u32 height)
 	const bool on = t.history_ready && width && height && lr_upscaler_wanted(&request);
 	bool made = false;
 
-	if (on && (!t.motion || t.motion->width() != width || t.motion->height() != height))
+	// The size the scene is drawn at: the one the motion buffer has while
+	// most of the frame's draws of the scene were of it; another when more
+	// of them were of that one - of the picture's proportions more or
+	// less, which the buffers a game draws shadows or reflections into
+	// are mostly not; the picture's own before any draw has been seen
+	u32 scene_width = t.motion ? t.motion->width() : width;
+	u32 scene_height = t.motion ? t.motion->height() : height;
+	u32 scene_draws = t.motion_draws;
+
+	if (on)
+	{
+		for (const auto& size : t.scene_sizes)
+		{
+			if (size.draws > scene_draws && size.width && size.height)
+			{
+				const f32 proportion = (static_cast<f32>(size.width) * static_cast<f32>(height)) /
+					(static_cast<f32>(size.height) * static_cast<f32>(width));
+
+				if (proportion > 0.7f && proportion < 1.4f)
+				{
+					scene_width = size.width;
+					scene_height = size.height;
+					scene_draws = size.draws;
+				}
+			}
+		}
+	}
+
+	for (auto& size : t.scene_sizes)
+	{
+		size = {};
+	}
+
+	t.motion_draws = 0;
+
+	if (on && (!t.motion || t.motion->width() != scene_width || t.motion->height() != scene_height))
 	{
 		if (t.motion)
 		{
@@ -3564,7 +3648,7 @@ void VKGSRender::temporal_flip(u32 present_image, u32 width, u32 height)
 		}
 
 		t.motion = std::make_unique<vk::image>(*m_device, m_device->get_memory_mapping().device_local, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT,
-			VK_IMAGE_TYPE_2D, vk::upscaler_motion_format, width, height, 1, 1, 1, VK_SAMPLE_COUNT_1_BIT,
+			VK_IMAGE_TYPE_2D, vk::upscaler_motion_format, scene_width, scene_height, 1, 1, 1, VK_SAMPLE_COUNT_1_BIT,
 			VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_TILING_OPTIMAL,
 			VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT,
 			0, VMM_ALLOCATION_POOL_UNDEFINED);
@@ -3600,8 +3684,8 @@ void VKGSRender::temporal_flip(u32 present_image, u32 width, u32 height)
 	}
 
 	// Vulkan's clip space is two wide and two high, y down
-	t.jitter[0] = width ? 2.f * t.jitter_pixels[0] / static_cast<f32>(width) : 0.f;
-	t.jitter[1] = height ? 2.f * t.jitter_pixels[1] / static_cast<f32>(height) : 0.f;
+	t.jitter[0] = (on && t.motion) ? 2.f * t.jitter_pixels[0] / static_cast<f32>(t.motion->width()) : 0.f;
+	t.jitter[1] = (on && t.motion) ? 2.f * t.jitter_pixels[1] / static_cast<f32>(t.motion->height()) : 0.f;
 
 	if (t.jitter[0] != was[0] || t.jitter[1] != was[1])
 	{

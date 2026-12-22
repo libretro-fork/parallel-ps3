@@ -249,9 +249,21 @@ private:
 		f32 jitter_pixels[2]{};
 		f32 jitter[2]{};
 
-		// The motion buffer: cleared when a frame is done, drawn to since
+		// The motion buffer: cleared when a frame is done, drawn to since.
+		// It is of the size the game draws its scene at, which is not
+		// always the size it shows at: the size most of the frame
+		// before's draws of the scene were made at
 		std::unique_ptr<vk::image> motion;
 		bool motion_drawn = false;
+		u32 motion_draws = 0;
+		// The draws of the scene that were of another size, by size
+		struct scene_size_t
+		{
+			u32 width = 0;
+			u32 height = 0;
+			u32 draws = 0;
+		}
+		scene_sizes[4];
 		// The depth buffer the frame's draws of the scene went with
 		u32 depth_address = 0;
 
