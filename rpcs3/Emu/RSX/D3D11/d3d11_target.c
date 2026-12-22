@@ -232,7 +232,7 @@ struct rsx_d3d11_target *rsx_d3d11_targets_colour_at(struct rsx_d3d11_targets *t
    return NULL;
 }
 
-struct rsx_d3d11_target *rsx_d3d11_targets_colour_make(struct rsx_d3d11_targets *targets, ID3D11Device *device,
+static struct rsx_d3d11_target *rsx_d3d11_target_make(struct rsx_d3d11_targets *targets, bool is_depth, ID3D11Device *device,
       ID3D11DeviceContext *context, uint32_t address, uint32_t width, uint32_t height,
       DXGI_FORMAT format, struct rsx_d3d11_target *keep)
 {
@@ -253,7 +253,21 @@ struct rsx_d3d11_target *rsx_d3d11_targets_colour_make(struct rsx_d3d11_targets 
    targets->targets_clock++;
    if (keep)
       keep->target_used = targets->targets_clock;
-   return rsx_d3d11_target_get(targets, targets->targets_colour, false, device, context, address, width, height, format);
+   return rsx_d3d11_target_get(targets, is_depth ? targets->targets_depth : targets->targets_colour, is_depth, device, context, address, width, height, format);
+}
+
+struct rsx_d3d11_target *rsx_d3d11_targets_colour_make(struct rsx_d3d11_targets *targets, ID3D11Device *device,
+      ID3D11DeviceContext *context, uint32_t address, uint32_t width, uint32_t height,
+      DXGI_FORMAT format, struct rsx_d3d11_target *keep)
+{
+   return rsx_d3d11_target_make(targets, false, device, context, address, width, height, format, keep);
+}
+
+struct rsx_d3d11_target *rsx_d3d11_targets_depth_make(struct rsx_d3d11_targets *targets, ID3D11Device *device,
+      ID3D11DeviceContext *context, uint32_t address, uint32_t width, uint32_t height,
+      struct rsx_d3d11_target *keep)
+{
+   return rsx_d3d11_target_make(targets, true, device, context, address, width, height, DXGI_FORMAT_UNKNOWN, keep);
 }
 
 void rsx_d3d11_targets_copy(ID3D11DeviceContext *context, const struct rsx_d3d11_target *from,
@@ -261,6 +275,12 @@ void rsx_d3d11_targets_copy(ID3D11DeviceContext *context, const struct rsx_d3d11
       uint32_t width, uint32_t height)
 {
    D3D11_BOX box;
+   if (from->target_format == DXGI_FORMAT_UNKNOWN)
+   {
+      /* Direct3D copies no part of a depth buffer */
+      ID3D11DeviceContext_CopyResource(context, (ID3D11Resource*)to->target_texture, (ID3D11Resource*)from->target_texture);
+      return;
+   }
    box.left   = from_x;
    box.top    = from_y;
    box.front  = 0;

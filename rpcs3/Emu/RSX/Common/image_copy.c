@@ -5,17 +5,17 @@
 #include <string.h>
 
 bool rsx_image_texel_at(uint32_t address, uint32_t base, uint32_t pitch,
-      uint32_t width, uint32_t height, uint32_t *x, uint32_t *y)
+      uint32_t texel, uint32_t width, uint32_t height, uint32_t *x, uint32_t *y)
 {
    uint32_t offset, column;
 
-   if (!pitch || address < base)
+   if (!pitch || !texel || address < base)
       return false;
    offset = address - base;
    column = offset % pitch;
-   if ((column & 3u) || column / 4u >= width || offset / pitch >= height)
+   if (column % texel || column / texel >= width || offset / pitch >= height)
       return false;
-   *x = column / 4u;
+   *x = column / texel;
    *y = offset / pitch;
    return true;
 }

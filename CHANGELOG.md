@@ -4,6 +4,14 @@ What changed in the libretro core of this fork, newest first. Changes that come 
 
 ## Unreleased
 
+- **Direct3D 11 and 12 renderers: 2D copies of depth, of 16-bit and 8-bit buffers, and into swizzled textures, on the GPU.** Only copies of buffers of four bytes a pixel and more were; the others were made in the console's memory, where what the GPU drew is not, so the copy was of something old. Not run on Windows and not yet run on a game.
+  - **Depth**: a game that copies its depth buffer and reads the copy - for soft particles, fog, depth of field - gets what was drawn. A whole buffer is copied with its stencil. Direct3D copies no part of a depth buffer, so a part, or a copy of another size, is drawn: its stencil stays behind, and of several depths the nearest is taken, never a mixture.
+  - **Buffers of two bytes and one byte a pixel**, and buffers copied as texels of another size than their own, as the console's library does when it moves four bytes as two times two.
+  - **Into a texture in the swizzled order**, when all of it is written.
+  - A copy over memory where a buffer of the other kind was drawn, depth over colour or colour over depth, now replaces it for whoever reads that memory.
+  - Still in memory: a copy that turns 16-bit pixels into 32-bit ones or back, and part of a swizzled texture.
+  - Tested under wine on both renderers with a build that copies each frame, or a depth buffer made from it, away and back, in ten ways - whole, in two pieces, at half size, a part of it, as pairs of two bytes, through a swizzled texture, and three of them from a 16-bit buffer: every picture is the one it has to be. Pictures without such copies are as before.
+
 - **Direct3D 11 and 12 renderers: clears of some channels, and of a part of the depth buffer.** Direct3D has no clear for these, and they were left out or lost. They are now drawn, as a rectangle of the clear's colour or depth. Not run on Windows and not yet run on a game.
   - **Clears of some of the colour channels** (red, green and blue without alpha is a common one) were skipped by both renderers, and the last frame's picture stayed in the buffer. Which channels are cleared is the blend factor of the draw, so that the pipelines for it are two, made when the renderer starts.
   - **Direct3D 11: clears of a part of the depth buffer did nothing on Windows.** They used a call that Windows takes only for depth buffers without stencil, and drops without a word for others; all of the renderer's have stencil. DXVK, with which the renderer is tested here, does take it, so it was not seen. Clears of a part of the stencil buffer were left out altogether.

@@ -414,7 +414,7 @@ void rsx_d3d12_targets_clear(struct rsx_d3d12_targets *targets, struct rsx_d3d12
    }
 }
 
-struct rsx_d3d12_target *rsx_d3d12_targets_colour_make(struct rsx_d3d12_targets *targets,
+static struct rsx_d3d12_target *rsx_d3d12_target_make(struct rsx_d3d12_targets *targets, bool is_depth,
       struct rsx_d3d12_commands *commands, uint32_t address, uint32_t width, uint32_t height,
       DXGI_FORMAT format, struct rsx_d3d12_target *keep)
 {
@@ -435,7 +435,21 @@ struct rsx_d3d12_target *rsx_d3d12_targets_colour_make(struct rsx_d3d12_targets 
    targets->targets_clock++;
    if (keep)
       keep->target_used = targets->targets_clock;
-   return rsx_d3d12_target_get(targets, targets->targets_colour, false, commands, address, width, height, format);
+   return rsx_d3d12_target_get(targets, is_depth ? targets->targets_depth : targets->targets_colour, is_depth, commands, address, width, height, format);
+}
+
+struct rsx_d3d12_target *rsx_d3d12_targets_colour_make(struct rsx_d3d12_targets *targets,
+      struct rsx_d3d12_commands *commands, uint32_t address, uint32_t width, uint32_t height,
+      DXGI_FORMAT format, struct rsx_d3d12_target *keep)
+{
+   return rsx_d3d12_target_make(targets, false, commands, address, width, height, format, keep);
+}
+
+struct rsx_d3d12_target *rsx_d3d12_targets_depth_make(struct rsx_d3d12_targets *targets,
+      struct rsx_d3d12_commands *commands, uint32_t address, uint32_t width, uint32_t height,
+      struct rsx_d3d12_target *keep)
+{
+   return rsx_d3d12_target_make(targets, true, commands, address, width, height, DXGI_FORMAT_UNKNOWN, keep);
 }
 
 void rsx_d3d12_targets_copy(struct rsx_d3d12_commands *commands, struct rsx_d3d12_target *from,
@@ -464,7 +478,11 @@ void rsx_d3d12_targets_copy(struct rsx_d3d12_commands *commands, struct rsx_d3d1
 
    rsx_d3d12_target_state(commands, from, D3D12_RESOURCE_STATE_COPY_SOURCE);
    rsx_d3d12_target_state(commands, to, D3D12_RESOURCE_STATE_COPY_DEST);
-   ID3D12GraphicsCommandList_CopyTextureRegion(commands->commands_list, &dst, to_x, to_y, 0, &src, &box);
+   if (from->target_is_depth)
+      /* Direct3D copies no part of a depth buffer */
+      ID3D12GraphicsCommandList_CopyResource(commands->commands_list, to->target_texture, from->target_texture);
+   else
+      ID3D12GraphicsCommandList_CopyTextureRegion(commands->commands_list, &dst, to_x, to_y, 0, &src, &box);
    rsx_d3d12_target_state(commands, from, from_was);
    rsx_d3d12_target_state(commands, to, to_was);
 }

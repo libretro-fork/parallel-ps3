@@ -90,12 +90,15 @@ int main(void)
    TEST_CHECK(wrong == 0);
    TEST_CHECK(exact > 1000 && scaled > 1000 && mirrored > 1000 && none > 0);
 
-   TEST_CHECK(rsx_image_texel_at(0xC0000000u, 0xC0000000u, 5120, 1280, 720, &at_x, &at_y) && at_x == 0 && at_y == 0);
-   TEST_CHECK(rsx_image_texel_at(0xC0000000u + 60 * 5120 + 1024 * 4, 0xC0000000u, 5120, 1280, 720, &at_x, &at_y) && at_x == 1024 && at_y == 60);
-   TEST_CHECK(!rsx_image_texel_at(0xC0000000u + 720 * 5120, 0xC0000000u, 5120, 1280, 720, &at_x, &at_y));
-   TEST_CHECK(!rsx_image_texel_at(0xC0000000u + 1280 * 4, 0xC0000000u, 8192, 1280, 720, &at_x, &at_y));
-   TEST_CHECK(!rsx_image_texel_at(0xC0000002u, 0xC0000000u, 5120, 1280, 720, &at_x, &at_y));
-   TEST_CHECK(!rsx_image_texel_at(0xBFFFFFFCu, 0xC0000000u, 5120, 1280, 720, &at_x, &at_y));
+   TEST_CHECK(rsx_image_texel_at(0xC0000000u, 0xC0000000u, 5120, 4, 1280, 720, &at_x, &at_y) && at_x == 0 && at_y == 0);
+   TEST_CHECK(rsx_image_texel_at(0xC0000000u + 60 * 5120 + 1024 * 4, 0xC0000000u, 5120, 4, 1280, 720, &at_x, &at_y) && at_x == 1024 && at_y == 60);
+   TEST_CHECK(!rsx_image_texel_at(0xC0000000u + 720 * 5120, 0xC0000000u, 5120, 4, 1280, 720, &at_x, &at_y));
+   TEST_CHECK(!rsx_image_texel_at(0xC0000000u + 1280 * 4, 0xC0000000u, 8192, 4, 1280, 720, &at_x, &at_y));
+   TEST_CHECK(!rsx_image_texel_at(0xC0000002u, 0xC0000000u, 5120, 4, 1280, 720, &at_x, &at_y));
+   TEST_CHECK(rsx_image_texel_at(0xC0000000u + 3 * 2560 + 7 * 2, 0xC0000000u, 2560, 2, 1280, 720, &at_x, &at_y) && at_x == 7 && at_y == 3);
+   TEST_CHECK(rsx_image_texel_at(0xC0000000u + 3 * 10240 + 7 * 8, 0xC0000000u, 10240, 8, 1280, 720, &at_x, &at_y) && at_x == 7 && at_y == 3);
+   TEST_CHECK(!rsx_image_texel_at(0xC0000004u, 0xC0000000u, 10240, 8, 1280, 720, &at_x, &at_y));
+   TEST_CHECK(!rsx_image_texel_at(0xBFFFFFFCu, 0xC0000000u, 5120, 4, 1280, 720, &at_x, &at_y));
 
    printf("test_image_copy: %u exact, %u scaled, %u mirrored, %u of nothing, %u wrong: %s\n",
          exact, scaled, mirrored, none, wrong, test_failures ? "FAIL" : "ok");

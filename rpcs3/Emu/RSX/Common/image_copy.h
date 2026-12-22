@@ -53,10 +53,10 @@ struct rsx_image_region
 };
 
 /* Which texel of a buffer (its first texel at base in memory, its rows
- * pitch bytes apart, four bytes a texel) is at address. False when none
+ * pitch bytes apart, texel bytes to each of them) is at address. False when none
  * of its width by height texels is. */
 bool rsx_image_texel_at(uint32_t address, uint32_t base, uint32_t pitch,
-      uint32_t width, uint32_t height, uint32_t *x, uint32_t *y);
+      uint32_t texel, uint32_t width, uint32_t height, uint32_t *x, uint32_t *y);
 
 /* The copy from a buffer of width by height whose texel x, y is where the
  * image is read from. False when nothing of it is in the buffer. A part of

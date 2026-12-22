@@ -312,6 +312,16 @@ namespace
 		return rect.right > rect.left && rect.bottom > rect.top;
 	}
 
+	// The same for depth, which Direct3D makes no copy of a part of
+	const char* const s_image_depth_text =
+		"#version 450\n"
+		"layout(set=1, binding=0) uniform sampler2D image_from;\n"
+		"layout(location=0) in vec2 image_at;\n"
+		"void main()\n"
+		"{\n"
+		"	gl_FragDepth = textureLod(image_from, image_at, 0.).x;\n"
+		"}\n";
+
 	// The part of a picture a copy takes, as that program is told it
 	void d3d_image_words(const rsx_image_region& region, u32 width, u32 height, f32* words)
 	{
@@ -907,8 +917,10 @@ struct D3D11GSRender::draw_state
 
 	ID3D11VertexShader* image_vertex = nullptr;
 	ID3D11PixelShader* image_fragment = nullptr;
+	ID3D11PixelShader* image_depth = nullptr;
 
 	bool image_ready() const { return image_vertex && image_fragment; }
+	bool image_depth_ready() const { return image_vertex && image_depth; }
 
 	void image_init()
 	{
@@ -929,7 +941,13 @@ struct D3D11GSRender::draw_state
 			image_fragment = nullptr;
 		}
 
-		if (!image_ready())
+		if (!d3d_bytecode('f', s_image_depth_text, ::glsl::glsl_fragment_program, ::glsl::glsl_bytecode_dxbc, bytes, size, hash, lent) ||
+			FAILED(device->CreatePixelShader(bytes, size, nullptr, &image_depth)))
+		{
+			image_depth = nullptr;
+		}
+
+		if (!image_ready() || !image_depth_ready())
 		{
 			rsx_log.warning("Direct3D 11: the program for scaled copies could not be made; they are made in memory");
 		}
@@ -1053,10 +1071,27 @@ struct D3D11GSRender::draw_state
 	// Every draw of the game's sets all of this again
 	void image_draw(target_type* from, target_type* to, u32 to_x, u32 to_y, const rsx_image_region& region, bool interpolate)
 	{
-		image_pass(from, static_cast<ID3D11RenderTargetView*>(to->target_view), to_x, to_y, region, interpolate);
+		image_pass(from, static_cast<ID3D11RenderTargetView*>(to->target_view), nullptr, to_x, to_y, region, interpolate);
 	}
 
-	void image_pass(target_type* from, ID3D11RenderTargetView* target, u32 to_x, u32 to_y, const rsx_image_region& region, bool interpolate)
+	target_type* image_make_depth(u32 address, u32 width, u32 height, target_type* keep)
+	{
+		return rsx_d3d11_targets_depth_make(&targets, device, context, address, width, height, keep);
+	}
+
+	void image_clear_depth(target_type* to)
+	{
+		context->ClearDepthStencilView(static_cast<ID3D11DepthStencilView*>(to->target_view), D3D11_CLEAR_DEPTH | D3D11_CLEAR_STENCIL, 1.f, 0);
+	}
+
+	// The nearest texel always: between two depths there is nothing
+	void image_draw_depth(target_type* from, target_type* to, u32 to_x, u32 to_y, const rsx_image_region& region)
+	{
+		image_pass(from, nullptr, static_cast<ID3D11DepthStencilView*>(to->target_view), to_x, to_y, region, false);
+	}
+
+	// Into the one or the other
+	void image_pass(target_type* from, ID3D11RenderTargetView* target, ID3D11DepthStencilView* target_depth, u32 to_x, u32 to_y, const rsx_image_region& region, bool interpolate)
 	{
 		u32 words_at = 0;
 		void* words = rsx_d3d11_heap_alloc(&draw_index, context, 16, RSX_D3D11_HEAP_WINDOW_ALIGN, &words_at);
@@ -1083,15 +1118,17 @@ struct D3D11GSRender::draw_state
 		std::memset(&raster, 0, sizeof(raster));
 		blend.blend_targets = 1;
 		blend.blend_write[0] = 15;
+		depth.depth_func = CELL_GCM_ALWAYS;
+		depth.depth_test = depth.depth_write = !!target_depth;
 
-		context->OMSetRenderTargets(1, &target, nullptr);
+		context->OMSetRenderTargets(target ? 1 : 0, target ? &target : nullptr, target_depth);
 		context->RSSetViewports(1, &viewport);
 		context->RSSetScissorRects(1, &scissor);
 		context->OMSetBlendState(rsx_d3d11_state_blend(&states, &blend), factor, 0xFFFFFFFFu);
 		context->OMSetDepthStencilState(rsx_d3d11_state_depth(&states, &depth), 0);
 		context->RSSetState(rsx_d3d11_state_raster(&states, &raster));
 		context->VSSetShader(image_vertex, nullptr, 0);
-		context->PSSetShader(image_fragment, nullptr, 0);
+		context->PSSetShader(target_depth ? image_depth : image_fragment, nullptr, 0);
 		rsx_d3d11_heap_bind_window(&draw_index, &caps, context, 0, 1, words_at, 16);
 		context->PSSetShaderResources(0, 1, &from->target_resource_view);
 		context->PSSetSamplers(0, 1, &sampler);
@@ -1175,6 +1212,7 @@ struct D3D11GSRender::draw_state
 		rsx_vertex_ranges_free(&vertex_ranges);
 		if (image_vertex) image_vertex->Release();
 		if (image_fragment) image_fragment->Release();
+		if (image_depth) image_depth->Release();
 		if (fill_vertex) fill_vertex->Release();
 		if (fill_fragment) fill_fragment->Release();
 		rsx_d3d11_targets_free(&targets, context);
@@ -1546,10 +1584,16 @@ void D3DGSRender::d3d_watch_targets(Backend& backend)
 	if (auto* depth = draw->targets.targets_now_depth)
 	{
 		depth->target_stale = false;
+		depth->target_unsure = false;
+
+		const auto depth_format = rsx::method_registers.surface_depth_fmt();
+		depth->target_texel = depth_format == rsx::surface_depth_format2::z16_uint || depth_format == rsx::surface_depth_format2::z16_float ? 2 : 4;
+
+		const u32 pitch = std::max<u32>(rsx::method_registers.surface_z_pitch(), depth->target_width * depth->target_texel);
+		depth->target_pitch = pitch;
 
 		if (!depth->target_watched && draw->watch_textures)
 		{
-			const u32 pitch = std::max<u32>(rsx::method_registers.surface_z_pitch(), depth->target_width * 2u);
 			const u64 last = u64{depth->target_address} + u64{pitch} * depth->target_height - 1;
 
 			if (last <= 0xFFFFFFFFull && vm::check_addr(depth->target_address, vm::page_readable, static_cast<u32>(last - depth->target_address + 1)))
@@ -1793,7 +1837,7 @@ void D3DGSRender::d3d_write_frame(void* to, u32 row_pitch, u32 address, u32 pitc
 }
 
 template <typename Backend>
-bool D3DGSRender::d3d_copy_image(Backend& backend, u32 src_address, u32 src_pitch, u32 dst_address, u32 dst_pitch, rsx_image_copy& copy, bool interpolate)
+bool D3DGSRender::d3d_copy_image(Backend& backend, u32 src_address, u32 src_pitch, u32 dst_address, u32 dst_pitch, rsx_image_copy& copy, u32 unit, bool interpolate)
 {
 	auto* draw = &backend;
 
@@ -1808,21 +1852,6 @@ bool D3DGSRender::d3d_copy_image(Backend& backend, u32 src_address, u32 src_pitc
 	typename Backend::target_type* to = nullptr;
 	rsx_image_region region{};
 
-	// The copy is of texels of four bytes. A buffer of larger ones is
-	// copied two or four at a time: how many, and the texel of it that is
-	// at an address
-	u32 words = 1;
-	const auto texel_at = [&](u32 address, u32 base, u32 pitch, u32 width, u32 height, u32* x, u32* y) -> bool
-	{
-		if (!rsx_image_texel_at(address, base, pitch, width * words, height, x, y) || *x % words)
-		{
-			return false;
-		}
-
-		*x /= words;
-		return true;
-	};
-
 	// Of several over the same memory, the one drawn to last is what is there
 	const auto newer = [&](const auto& target, const auto* than) -> bool
 	{
@@ -1830,60 +1859,77 @@ bool D3DGSRender::d3d_copy_image(Backend& backend, u32 src_address, u32 src_pitc
 		return !than || now - target.target_used < now - than->target_used;
 	};
 
-	for (auto& target : draw->targets.targets_colour)
-	{
-		u32 x = 0;
-		u32 y = 0;
-		words = target.target_texel / 4u;
-		if (!target.target_texture || !newer(target, from) || target.target_stale || target.target_pitch != src_pitch || !words ||
-			!texel_at(src_address, target.target_address, src_pitch, target.target_width, target.target_height, &x, &y))
-		{
-			continue;
-		}
+	const bool scaled = copy.copy_mirror_x || copy.copy_mirror_y || copy.copy_scaled_width != copy.copy_width || copy.copy_scaled_height != copy.copy_height;
 
-		rsx_image_copy whole = copy;
-		if (words > 1)
+	for (auto* targets : { draw->targets.targets_colour, draw->targets.targets_depth })
+	{
+		for (u32 i = 0; i < RSX_D3D11_TARGETS_MAX; ++i)
 		{
-			// Texel for texel, and whole ones
-			if (copy.copy_mirror_x || copy.copy_mirror_y || copy.copy_scaled_width != copy.copy_width || copy.copy_scaled_height != copy.copy_height ||
-				copy.copy_width % words || copy.copy_clip_x % words || copy.copy_clip_width % words)
+			auto& target = targets[i];
+			const u32 texel = target.target_texel;
+			u32 x = 0;
+			u32 y = 0;
+			if (!target.target_texture || !newer(target, from) || target.target_stale || target.target_pitch != src_pitch ||
+				!rsx_image_texel_at(src_address, target.target_address, src_pitch, texel, target.target_width, target.target_height, &x, &y))
 			{
 				continue;
 			}
 
-			whole.copy_width = whole.copy_scaled_width = copy.copy_width / words;
-			whole.copy_clip_x = copy.copy_clip_x / words;
-			whole.copy_clip_width = copy.copy_clip_width / words;
-		}
+			rsx_image_copy whole = copy;
+			if (texel != unit)
+			{
+				// Counted in texels of another size than the buffer's: texel
+				// for texel, and a whole number of the buffer's
+				const u32 across = copy.copy_width * unit;
+				const u32 clip_x = copy.copy_clip_x * unit;
+				const u32 clip_width = copy.copy_clip_width * unit;
 
-		if (rsx_image_region found{}; rsx_image_region_of(&whole, x, y, target.target_width, target.target_height, &found))
-		{
-			from = &target;
-			region = found;
+				if (scaled || across % texel || clip_x % texel || clip_width % texel)
+				{
+					continue;
+				}
+
+				whole.copy_width = whole.copy_scaled_width = across / texel;
+				whole.copy_clip_x = clip_x / texel;
+				whole.copy_clip_width = clip_width / texel;
+			}
+
+			if (rsx_image_region found{}; rsx_image_region_of(&whole, x, y, target.target_width, target.target_height, &found))
+			{
+				from = &target;
+				region = found;
+			}
 		}
 	}
 
-	// (a scaled copy is drawn, into a buffer of the common format)
-	if (!from || (!region.region_exact && (!draw->image_ready() || from->target_format != DXGI_FORMAT_B8G8R8A8_UNORM)))
+	if (!from)
 	{
 		return false;
 	}
 
-	words = from->target_texel / 4u;
-
 	// Where it goes: into a buffer that is there and holds the place, or
 	// one made for it - all of a buffer the game shows, though this copy
 	// may be a part of it
+	const bool is_depth = from >= draw->targets.targets_depth && from < draw->targets.targets_depth + RSX_D3D11_TARGETS_MAX;
+	const u32 texel = from->target_texel;
 	u32 to_x = 0;
 	u32 to_y = 0;
 
-	for (auto& target : draw->targets.targets_colour)
+	// What cannot be copied is drawn, into a buffer of the common format or
+	// into depth, of which a part cannot be copied at all
+	if (!region.region_exact && (is_depth ? !draw->image_depth_ready() : (!draw->image_ready() || from->target_format != DXGI_FORMAT_B8G8R8A8_UNORM)))
 	{
+		return false;
+	}
+
+	for (u32 i = 0; i < RSX_D3D11_TARGETS_MAX; ++i)
+	{
+		auto& target = (is_depth ? draw->targets.targets_depth : draw->targets.targets_colour)[i];
 		u32 x = 0;
 		u32 y = 0;
 		if (target.target_texture && newer(target, to) && !target.target_stale && target.target_pitch == dst_pitch &&
-			target.target_format == from->target_format && target.target_texel == from->target_texel &&
-			texel_at(dst_address, target.target_address, dst_pitch, target.target_width, target.target_height, &x, &y) &&
+			target.target_format == from->target_format && target.target_texel == texel &&
+			rsx_image_texel_at(dst_address, target.target_address, dst_pitch, texel, target.target_width, target.target_height, &x, &y) &&
 			region.region_width <= target.target_width - x && region.region_height <= target.target_height - y)
 		{
 			to = &target;
@@ -1892,6 +1938,13 @@ bool D3DGSRender::d3d_copy_image(Backend& backend, u32 src_address, u32 src_pitc
 		}
 	}
 
+	// Whether a depth buffer can be copied to one of that size: whole
+	const auto whole_depth = [&](u32 width, u32 height) -> bool
+	{
+		return region.region_exact && !region.region_x && !region.region_y && !to_x && !to_y &&
+			region.region_width == width && region.region_height == height && from->target_width == width && from->target_height == height;
+	};
+
 	if (!to)
 	{
 		u32 address = dst_address;
@@ -1899,8 +1952,8 @@ bool D3DGSRender::d3d_copy_image(Backend& backend, u32 src_address, u32 src_pitc
 		u32 height = region.region_height;
 		to_x = to_y = 0;
 
-		if (region.region_exact && !region.region_x && !region.region_y && width * words == 1024 &&
-			from->target_width > width && from->target_width * from->target_texel <= dst_pitch)
+		if (region.region_exact && !region.region_x && !region.region_y && unit > 1 && width * texel == 1024 * unit &&
+			from->target_width > width && from->target_width * texel <= dst_pitch)
 		{
 			// The unit's copies are made 1024 texels wide at the most by
 			// the console's library: the first of several
@@ -1916,8 +1969,8 @@ bool D3DGSRender::d3d_copy_image(Backend& backend, u32 src_address, u32 src_pitc
 			u32 x = 0;
 			u32 y = 0;
 
-			if (words == 1 && display_buffers[i].pitch == dst_pitch &&
-				rsx_image_texel_at(dst_address, shown, dst_pitch, shown_width, shown_height, &x, &y) &&
+			if (!is_depth && texel == 4 && display_buffers[i].pitch == dst_pitch &&
+				rsx_image_texel_at(dst_address, shown, dst_pitch, 4, shown_width, shown_height, &x, &y) &&
 				region.region_width <= shown_width - x && region.region_height <= shown_height - y)
 			{
 				address = shown;
@@ -1936,13 +1989,25 @@ bool D3DGSRender::d3d_copy_image(Backend& backend, u32 src_address, u32 src_pitc
 			return true;
 		}
 
-		to = draw->image_make(address, width, height, from->target_format, from);
+		if (is_depth && !whole_depth(width, height) && !draw->image_depth_ready())
+		{
+			return false;
+		}
+
+		to = is_depth ? draw->image_make_depth(address, width, height, from) : draw->image_make(address, width, height, from->target_format, from);
 		if (!to)
 		{
 			return false;
 		}
 
-		if (region.region_width < to->target_width || region.region_height < to->target_height)
+		if (is_depth)
+		{
+			if (!whole_depth(width, height))
+			{
+				draw->image_clear_depth(to);
+			}
+		}
+		else if (region.region_width < to->target_width || region.region_height < to->target_height)
 		{
 			// Nothing of what was drawn there before shows beside it
 			draw->image_clear(to);
@@ -1956,7 +2021,16 @@ bool D3DGSRender::d3d_copy_image(Backend& backend, u32 src_address, u32 src_pitc
 		return true;
 	}
 
-	if (region.region_exact)
+	if (is_depth && !whole_depth(to->target_width, to->target_height))
+	{
+		if (!draw->image_depth_ready())
+		{
+			return false;
+		}
+
+		draw->image_draw_depth(from, to, to_x, to_y, region);
+	}
+	else if (region.region_exact)
 	{
 		draw->image_copy(from, to, to_x, to_y, region);
 	}
@@ -1965,7 +2039,14 @@ bool D3DGSRender::d3d_copy_image(Backend& backend, u32 src_address, u32 src_pitc
 		draw->image_draw(from, to, to_x, to_y, region, interpolate);
 	}
 
-	// What is there now is this, until the game writes there itself
+	// What is there now is this, until the game writes there itself; and not
+	// what was drawn there as the other kind of buffer
+	if (auto* other = is_depth ? draw->target_colour_at(to->target_address) : draw->target_depth_at(to->target_address))
+	{
+		other->target_stale = true;
+		other->target_unsure = false;
+	}
+
 	to->target_stale = false;
 	to->target_unsure = false;
 	to->target_pitch = dst_pitch;
@@ -1988,10 +2069,21 @@ bool D3DGSRender::d3d_copy_image(Backend& backend, u32 src_address, u32 src_pitc
 template <typename Backend>
 bool D3DGSRender::d3d_scaled_image(Backend& backend, const rsx::blit_src_info& src, const rsx::blit_dst_info& dst, bool interpolate)
 {
-	// Of 32-bit texels both, and not in the swizzled order of a texture
-	if (src.bpp != 4 || dst.bpp != 4 || dst.swizzled)
+	// Not from one size of texels to the other
+	if (src.bpp != dst.bpp)
 	{
 		return false;
+	}
+
+	if (dst.swizzled)
+	{
+		// In the swizzled order of a texture: all of one, which is then
+		// read where it was made, in whatever order the game has it
+		if (dst.offset_x || dst.offset_y || dst.clip_x || dst.clip_y || dst.clip_width != dst.width || dst.clip_height != dst.height ||
+			dst.pitch != dst.clip_width * dst.bpp || (dst.clip_width & (dst.clip_width - 1)) || (dst.clip_height & (dst.clip_height - 1)))
+		{
+			return false;
+		}
 	}
 
 	rsx_image_copy copy{};
@@ -2007,8 +2099,8 @@ bool D3DGSRender::d3d_scaled_image(Backend& backend, const rsx::blit_src_info& s
 	copy.copy_mirror_y = dst.scale_y < 0.f;
 
 	return d3d_copy_image(backend,
-		src.rsx_address + src.offset_y * src.pitch + src.offset_x * 4u, src.pitch,
-		dst.rsx_address + dst.offset_y * dst.pitch + dst.offset_x * 4u, dst.pitch, copy, interpolate);
+		src.rsx_address + src.offset_y * src.pitch + src.offset_x * u32{src.bpp}, src.pitch,
+		dst.rsx_address + dst.offset_y * dst.pitch + dst.offset_x * u32{dst.bpp}, dst.pitch, copy, u32{src.bpp}, interpolate);
 }
 
 template <typename Backend>
@@ -2020,29 +2112,30 @@ bool D3DGSRender::d3d_buffer(Backend& backend, u32 src_address, u32 src_pitch, u
 	{
 		// Memory in one piece: a picture when it is one, from its start
 		const auto* target = backend.target_colour_at(src_address);
-		if (!target || !target->target_pitch || target->target_texel < 4)
+		if (const auto* depth = backend.target_depth_at(src_address); depth &&
+			(!target || target->target_stale || backend.targets.targets_clock - depth->target_used < backend.targets.targets_clock - target->target_used))
+		{
+			target = depth;
+		}
+
+		if (!target || !target->target_pitch || !target->target_texel)
 		{
 			return false;
 		}
 
 		src_pitch = dst_pitch = target->target_pitch;
-		copy.copy_width = target->target_width * (target->target_texel / 4u);
-		copy.copy_height = static_cast<u32>(std::min<u64>((u64{line_length} * line_count + src_pitch - target->target_width * target->target_texel) / src_pitch, target->target_height));
+		copy.copy_width = target->target_width * target->target_texel;
+		copy.copy_height = static_cast<u32>(std::min<u64>((u64{line_length} * line_count + src_pitch - copy.copy_width) / src_pitch, target->target_height));
 	}
 	else
 	{
-		if (line_length % 4)
-		{
-			return false;
-		}
-
-		copy.copy_width = line_length / 4;
+		copy.copy_width = line_length;
 		copy.copy_height = line_count;
 	}
 
 	copy.copy_scaled_width = copy.copy_clip_width = copy.copy_width;
 	copy.copy_scaled_height = copy.copy_clip_height = copy.copy_height;
-	return d3d_copy_image(backend, src_address, src_pitch, dst_address, dst_pitch, copy, false);
+	return d3d_copy_image(backend, src_address, src_pitch, dst_address, dst_pitch, copy, 1, false);
 }
 
 bool D3D11GSRender::scaled_image_from_memory(const rsx::blit_src_info& src, const rsx::blit_dst_info& dst, bool interpolate)
@@ -3525,7 +3618,7 @@ void D3D11GSRender::flip(const rsx::display_flip_info_t& info)
 					if (auto* drawn = draw->target_colour_at(address); drawn && draw->image_ready() &&
 						d3d_image_whole(drawn->target_width, drawn->target_height, width, height, region))
 					{
-						draw->image_pass(drawn, target, 0, 0, region, false);
+						draw->image_pass(drawn, target, nullptr, 0, 0, region, false);
 					}
 				}
 			}
@@ -4037,8 +4130,10 @@ struct D3D12GSRender::draw_state
 	// ---- copies of pictures (D3DGSRender::d3d_copy_image) ----
 
 	ID3D12PipelineState* image_pipeline = nullptr;
+	ID3D12PipelineState* image_depth_pipeline = nullptr;
 
 	bool image_ready() const { return !!image_pipeline; }
+	bool image_depth_ready() const { return !!image_depth_pipeline; }
 
 	void image_init()
 	{
@@ -4067,7 +4162,20 @@ struct D3D12GSRender::draw_state
 			image_pipeline = rsx_d3d12_pipeline(&pipelines, &key, vertex.data(), vertex.size(), bytes, size);
 		}
 
-		if (!image_pipeline)
+		if (!vertex.empty() &&
+			d3d_bytecode('F', s_image_depth_text, ::glsl::glsl_fragment_program, ::glsl::glsl_bytecode_dxil, bytes, size, key.pipeline_fragment, lent))
+		{
+			std::memset(&key.pipeline_blend, 0, sizeof(key.pipeline_blend));
+			key.pipeline_depth.depth_func = CELL_GCM_ALWAYS;
+			key.pipeline_depth.depth_test = key.pipeline_depth.depth_write = 1;
+			key.pipeline_formats[0] = u32{DXGI_FORMAT_UNKNOWN};
+			key.pipeline_depth_format = u32{RSX_D3D12_TARGET_DEPTH_FORMAT};
+			key.pipeline_topology = D3D12_PRIMITIVE_TOPOLOGY_TYPE_TRIANGLE;
+			key.pipeline_samples = 1;
+			image_depth_pipeline = rsx_d3d12_pipeline(&pipelines, &key, vertex.data(), vertex.size(), bytes, size);
+		}
+
+		if (!image_pipeline || !image_depth_pipeline)
 		{
 			rsx_log.warning("Direct3D 12: the program for scaled copies could not be made; they are made in memory");
 		}
@@ -4174,6 +4282,27 @@ struct D3D12GSRender::draw_state
 		rsx_d3d12_target_state(&commands, to, to_was);
 	}
 
+	rsx_d3d12_target* image_make_depth(u32 address, u32 width, u32 height, rsx_d3d12_target* keep)
+	{
+		set_targets_valid = false;
+		return rsx_d3d12_targets_depth_make(&targets, &commands, address, width, height, keep);
+	}
+
+	void image_clear_depth(rsx_d3d12_target* to)
+	{
+		rsx_d3d12_target_state(&commands, to, D3D12_RESOURCE_STATE_DEPTH_WRITE);
+		commands.commands_list->ClearDepthStencilView(to->target_view, D3D12_CLEAR_FLAG_DEPTH | D3D12_CLEAR_FLAG_STENCIL, 1.f, 0, 0, nullptr);
+	}
+
+	// The nearest texel always: between two depths there is nothing
+	void image_draw_depth(rsx_d3d12_target* from, rsx_d3d12_target* to, u32 to_x, u32 to_y, const rsx_image_region& region)
+	{
+		const D3D12_RESOURCE_STATES to_was = to->target_state;
+		rsx_d3d12_target_state(&commands, to, D3D12_RESOURCE_STATE_DEPTH_WRITE);
+		image_pass(from, to->target_view, to_x, to_y, region, false, true);
+		rsx_d3d12_target_state(&commands, to, to_was);
+	}
+
 	// A buffer of another format than the frame's, drawn into the frame: to
 	// is in to_state and is left in it
 	void image_show(u32 address, ID3D12Resource* to, D3D12_CPU_DESCRIPTOR_HANDLE target, D3D12_RESOURCE_STATES to_state, u32 width, u32 height)
@@ -4189,8 +4318,9 @@ struct D3D12GSRender::draw_state
 		}
 	}
 
-	// target: of RSX_D3D12_TARGET_COLOUR_FORMAT, and a render target already
-	void image_pass(rsx_d3d12_target* from, D3D12_CPU_DESCRIPTOR_HANDLE target, u32 to_x, u32 to_y, const rsx_image_region& region, bool interpolate)
+	// target: of RSX_D3D12_TARGET_COLOUR_FORMAT and a render target already,
+	// or a depth buffer that is written to already
+	void image_pass(rsx_d3d12_target* from, D3D12_CPU_DESCRIPTOR_HANDLE target, u32 to_x, u32 to_y, const rsx_image_region& region, bool interpolate, bool into_depth = false)
 	{
 		auto* list = commands.commands_list;
 		const D3D12_RESOURCE_STATES from_was = from->target_state;
@@ -4202,10 +4332,10 @@ struct D3D12GSRender::draw_state
 		d3d_image_words(region, from->target_width, from->target_height, words);
 
 		rsx_d3d12_target_state(&commands, from, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
-		list->OMSetRenderTargets(1, &target, FALSE, nullptr);
+		list->OMSetRenderTargets(into_depth ? 0 : 1, into_depth ? nullptr : &target, FALSE, into_depth ? &target : nullptr);
 		list->RSSetViewports(1, &viewport);
 		list->RSSetScissorRects(1, &scissor);
-		own_draw(image_pipeline, 1, &from->target_read_view, d3d_image_sampler(interpolate), words);
+		own_draw(into_depth ? image_depth_pipeline : image_pipeline, 1, &from->target_read_view, d3d_image_sampler(interpolate), words);
 		rsx_d3d12_target_state(&commands, from, from_was);
 	}
 

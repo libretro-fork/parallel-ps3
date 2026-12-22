@@ -125,8 +125,14 @@ struct rsx_d3d12_target *rsx_d3d12_targets_colour_make(struct rsx_d3d12_targets 
       struct rsx_d3d12_commands *commands, uint32_t address, uint32_t width, uint32_t height,
       DXGI_FORMAT format, struct rsx_d3d12_target *keep);
 
+/* The same for a depth buffer; one that is made is of the furthest depth */
+struct rsx_d3d12_target *rsx_d3d12_targets_depth_make(struct rsx_d3d12_targets *targets,
+      struct rsx_d3d12_commands *commands, uint32_t address, uint32_t width, uint32_t height,
+      struct rsx_d3d12_target *keep);
+
 /* width by height texels of from, at from_x, from_y, to to_x, to_y of to,
- * another buffer of the same format; within both. Each is left in the state it was in. */
+ * another buffer of the same format; within both. A depth buffer is copied
+ * whole, with its stencil, to one of its size: the rest is not looked at. Each is left in the state it was in. */
 void rsx_d3d12_targets_copy(struct rsx_d3d12_commands *commands, struct rsx_d3d12_target *from,
       uint32_t from_x, uint32_t from_y, struct rsx_d3d12_target *to, uint32_t to_x, uint32_t to_y,
       uint32_t width, uint32_t height);

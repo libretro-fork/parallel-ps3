@@ -114,8 +114,14 @@ struct rsx_d3d11_target *rsx_d3d11_targets_colour_make(struct rsx_d3d11_targets 
       ID3D11DeviceContext *context, uint32_t address, uint32_t width, uint32_t height,
       DXGI_FORMAT format, struct rsx_d3d11_target *keep);
 
+/* The same for a depth buffer; one that is made is of the furthest depth */
+struct rsx_d3d11_target *rsx_d3d11_targets_depth_make(struct rsx_d3d11_targets *targets, ID3D11Device *device,
+      ID3D11DeviceContext *context, uint32_t address, uint32_t width, uint32_t height,
+      struct rsx_d3d11_target *keep);
+
 /* width by height texels of from, at from_x, from_y, to to_x, to_y of to,
- * another buffer of the same format; within both */
+ * another buffer of the same format; within both. A depth buffer is copied
+ * whole, with its stencil, to one of its size: the rest is not looked at */
 void rsx_d3d11_targets_copy(ID3D11DeviceContext *context, const struct rsx_d3d11_target *from,
       uint32_t from_x, uint32_t from_y, const struct rsx_d3d11_target *to, uint32_t to_x, uint32_t to_y,
       uint32_t width, uint32_t height);
