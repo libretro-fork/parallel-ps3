@@ -787,6 +787,15 @@ void VKGSRender::flip(const rsx::display_flip_info_t& info)
 	// Confirm that the driver did not silently fail
 	ensure(m_current_frame->present_image != umax);
 
+	if (vk::libretro::hw_present())
+	{
+		// What a temporal upscaler in the frontend takes beside the picture
+		// goes with the image the picture is in; a frame that is not the
+		// size of that image brings nothing
+		const bool whole = image_to_flip && buffer_width == static_cast<u32>(m_swapchain_dims.width) && buffer_height == static_cast<u32>(m_swapchain_dims.height);
+		temporal_flip(m_current_frame->present_image, whole ? buffer_width : 0u, whole ? buffer_height : 0u);
+	}
+
 	// Calculate output dimensions. Done after swapchain acquisition in case it was recreated.
 	areai aspect_ratio;
 	if (!g_cfg.video.stretch_to_display_area)

@@ -10,6 +10,10 @@ namespace vk
 	class command_buffer;
 
 	// Spans: a one-image array or a slice of a constant list of ids, nothing made (they were vectors, built per draw)
+	// The format of a temporal upscaler's motion buffer: an image of it among
+	// a pass's images is that buffer, and is to be the last of the colours
+	constexpr VkFormat upscaler_motion_format = VK_FORMAT_R16G16_SFLOAT;
+
 	u64 get_renderpass_key(std::span<vk::image* const> images, std::span<const u8> input_attachment_ids = {});
 	u64 get_renderpass_key(std::span<vk::image* const> images, u64 previous_key, std::span<const u8> input_attachment_ids = {});
 

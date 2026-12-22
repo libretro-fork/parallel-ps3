@@ -514,6 +514,7 @@ target_sources(rpcs3_emu PRIVATE
     RSX/Common/TextureUtils.cpp
     RSX/Common/dma_views.c
     RSX/Common/guest_page_locks.c
+    RSX/Common/draw_history.c
     RSX/Common/guest_faults.c
     RSX/Common/rsx_wake.c
     RSX/Common/rsx_hold.c

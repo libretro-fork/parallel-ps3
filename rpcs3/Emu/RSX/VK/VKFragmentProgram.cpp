@@ -270,6 +270,12 @@ void VKFragmentDecompilerThread::insertOutputs(fmt::text_writer & OS)
 		// For a temporal upscaler: how far what is seen at the fragment
 		// has moved since the frame before, after the game's colours
 		OS << "layout(location=" << m_prog.mrt_buffers_count << ") out vec4 upscaler_motion;\n";
+
+		if (m_prog.mrt_buffers_count < vk_prog->output_color_masks.size())
+		{
+			// its two channels are written
+			vk_prog->output_color_masks[m_prog.mrt_buffers_count] = VK_COLOR_COMPONENT_R_BIT | VK_COLOR_COMPONENT_G_BIT;
+		}
 		OS << "layout(location=" << vk::upscaler_now_location << ") in vec4 upscaler_now;\n";
 		OS << "layout(location=" << vk::upscaler_before_location << ") in vec4 upscaler_before;\n";
 	}

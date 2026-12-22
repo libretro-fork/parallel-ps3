@@ -1309,8 +1309,14 @@ void VKGSRender::end()
 	load_texture_env();
 	m_frame_stats.textures_upload_time += m_profiler.duration();
 
+	// For a temporal upscaler in the frontend, a draw of the scene goes to
+	// a framebuffer that has the motion buffer too, from here to its end
+	temporal_draw_begin();
+
 	if (!load_program())
 	{
+		temporal_draw_end();
+
 		// Program is not ready, skip drawing this (no yield: the renderer
 		// goes on to the next command)
 		execute_nop_draw();
@@ -1418,6 +1424,8 @@ void VKGSRender::end()
 	}
 
 	m_rtts.on_write(m_framebuffer_layout.color_write_enabled, m_framebuffer_layout.zeta_write_enabled);
+
+	temporal_draw_end();
 
 	rsx::thread::end();
 }

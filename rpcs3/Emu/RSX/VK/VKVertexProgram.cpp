@@ -412,10 +412,20 @@ void VKVertexDecompilerThread::insertMainStart(fmt::text_writer& OS)
 		OS <<
 			"#define _UPSCALER_MOTION\n"
 			"bool _upscaler_before = false;\n"
+			"uint _upscaler_before_at = 0;\n"
 			"layout(std430, set=0, binding=" << vk_prog->binding_table.upscaler_before_location << ") uniform VertexConstantsBefore\n"
 			"{\n"
 			"	vec4 vc_before[];\n"
 			"};\n\n";
+
+		inputs.push_back(vk::glsl::program_input
+		{
+			.domain = ::glsl::glsl_vertex_program,
+			.type = vk::glsl::input_type_uniform_buffer,
+			.set = vk::glsl::binding_set_index_vertex,
+			.location = vk_prog->binding_table.upscaler_before_location,
+			.name = "VertexConstantsBefore"
+		});
 	}
 
 	glsl::insert_glsl_legacy_function(OS, properties2);
@@ -594,9 +604,11 @@ void VKVertexDecompilerThread::insertMainEnd(fmt::text_writer& OS)
 		// constants, and its place put through that frame's scale and
 		// offset
 		OS <<
+			"	_upscaler_before_at = get_draw_params().reserved;\n"
 			"	_upscaler_before = true;\n"
 			"	vs_main();\n"
-			"	upscaler_before = dst_reg0 * mat4(vc_before[0], vc_before[1], vc_before[2], vc_before[3]);\n"
+			"	upscaler_before = dst_reg0 * mat4(vc_before[_upscaler_before_at], vc_before[_upscaler_before_at + 1],\n"
+			"		vc_before[_upscaler_before_at + 2], vc_before[_upscaler_before_at + 3]);\n"
 			"	_upscaler_before = false;\n"
 			"	_wide_reset_registers();\n";
 	}

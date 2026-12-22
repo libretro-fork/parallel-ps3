@@ -1777,7 +1777,7 @@ void D3DGSRender::d3d_load_program_env(Backend& backend)
 			const u64 signature =
 				(reinterpret_cast<uptr>(draw->vertex_program) * 0x9E3779B97F4A7C15ull) ^
 				(reinterpret_cast<uptr>(draw->fragment_program) * 0xC2B2AE3D27D4EB4Full) ^
-				(u64{clause.get_elements_count()} << 8) ^ static_cast<u64>(clause.primitive);
+				(u64{clause.first_range_count()} << 8) ^ static_cast<u64>(clause.primitive);
 
 			u32 before_size = 0;
 			motion_block = block;

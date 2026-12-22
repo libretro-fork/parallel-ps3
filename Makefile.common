@@ -512,6 +512,7 @@ SOURCES_RPCS3 := \
 	$(CORE_DIR)/rpcs3/Emu/RSX/Common/surface_store.cpp \
 	$(CORE_DIR)/rpcs3/Emu/RSX/Common/dma_views.c \
 	$(CORE_DIR)/rpcs3/Emu/RSX/Common/guest_page_locks.c \
+	$(CORE_DIR)/rpcs3/Emu/RSX/Common/draw_history.c \
 	$(CORE_DIR)/rpcs3/Emu/RSX/Common/guest_faults.c \
 	$(CORE_DIR)/rpcs3/Emu/RSX/Common/rsx_wake.c \
 	$(CORE_DIR)/rpcs3/Emu/RSX/Common/rsx_hold.c \
@@ -780,6 +781,7 @@ SOURCES_LIBRETRO := \
 	$(CORE_DIR)/rpcs3/libretro/libretro_pad_values.c \
 	$(CORE_DIR)/rpcs3/libretro/libretro_patch_manager.cpp \
 	$(CORE_DIR)/rpcs3/libretro/libretro_sw_frames.c \
+	$(CORE_DIR)/rpcs3/libretro/libretro_upscaler.c \
 	$(CORE_DIR)/rpcs3/libretro/libretro_vfs.cpp \
 	$(CORE_DIR)/rpcs3/libretro/vblank_list.c \
 	$(CORE_DIR)/rpcs3/libretro/rsx_fp_patch.c \
@@ -805,7 +807,6 @@ SOURCES_LIBRETRO_NOGL := $(CORE_DIR)/rpcs3/libretro/libretro_video_sw.cpp
 SOURCES_LIBRETRO_D3D11 := $(CORE_DIR)/rpcs3/libretro/libretro_d3d11_frames.c $(CORE_DIR)/rpcs3/libretro/libretro_d3d11_device.c \
 	$(CORE_DIR)/rpcs3/libretro/libretro_d3d11_present.c \
 	$(CORE_DIR)/rpcs3/libretro/libretro_d3d12_device.c $(CORE_DIR)/rpcs3/libretro/libretro_d3d12_present.c \
-	$(CORE_DIR)/rpcs3/libretro/libretro_upscaler.c $(CORE_DIR)/rpcs3/Emu/RSX/Common/draw_history.c \
 	$(CORE_DIR)/rpcs3/Emu/RSX/D3D12/d3d12_commands.c $(CORE_DIR)/rpcs3/Emu/RSX/D3D12/d3d12_heap.c \
 	$(CORE_DIR)/rpcs3/Emu/RSX/D3D12/d3d12_bind.c $(CORE_DIR)/rpcs3/Emu/RSX/D3D12/d3d12_pipeline.c \
 	$(CORE_DIR)/rpcs3/Emu/RSX/D3D12/d3d12_target.c $(CORE_DIR)/rpcs3/Emu/RSX/D3D12/d3d12_texture.c \

@@ -8,6 +8,7 @@
 #include "VKCommonPipelineLayout.h"
 #include "VKCompute.h"
 #include "VKGSRender.h"
+#include "libretro/libretro_upscaler.h"
 #include "vk_defer.h"
 
 // The core option "Vulkan Recording Thread" (libretro_core.cpp)
@@ -412,6 +413,12 @@ u64 VKGSRender::get_cycles()
 VKGSRender::VKGSRender(utils::serial* ar) noexcept : GSRender(ar)
 {
 	ensure(vk::queued_frames_init(&m_queued_frames, 16));
+
+	// What a temporal upscaler in the frontend is given; without one the
+	// frames are drawn as they always were
+	m_temporal.block.resize(64 + 8192);
+	m_temporal.images.reserve(8);
+	m_temporal.history_ready = rsx_draw_history_make(&m_temporal.history);
 
 	// Initialize dependencies
 	g_fxo->need<rsx::dma_manager>();
@@ -898,6 +905,7 @@ VKGSRender::~VKGSRender()
 	m_texture_cache.destroy();
 
 	m_overlay_recording_img.reset();
+	temporal_destroy();
 	for (auto& readback : m_libretro_readback)
 		readback = {};
 	m_stencil_mirror_sampler.reset();
@@ -1884,6 +1892,8 @@ bool VKGSRender::load_program()
 	// TODO: EXT_dynamic_state should get rid of this sillyness soon (kd)
 	const auto vertex_state = vk::decode_vertex_input_assembly_state();
 
+	bool programs_stale = false;
+
 	if (m_graphics_state & rsx::pipeline_state::invalidate_pipeline_bits)
 	{
 		get_current_fragment_program(fs_sampler_state);
@@ -1892,8 +1902,47 @@ bool VKGSRender::load_program()
 		get_current_vertex_program(vs_sampler_state);
 
 		m_graphics_state.clear(rsx::pipeline_state::invalidate_pipeline_bits);
+		programs_stale = true;
 	}
-	else if (!(m_graphics_state & rsx::pipeline_state::pipeline_config_dirty) &&
+
+	// For a temporal upscaler: the programs that also say where a vertex
+	// was the frame before are other programs than the ones that do not
+	const auto temporal_programs = [this](bool motion)
+	{
+		const u32 bit = motion ? u32{RSX_SHADER_CONTROL_UPSCALER_MOTION} : 0u;
+		bool changed = false;
+
+		if ((current_vertex_program.ctrl & RSX_SHADER_CONTROL_UPSCALER_MOTION) != bit)
+		{
+			current_vertex_program.ctrl = (current_vertex_program.ctrl & ~u32{RSX_SHADER_CONTROL_UPSCALER_MOTION}) | bit;
+			m_program_cache_hint.invalidate_vertex_program(current_vertex_program);
+			changed = true;
+		}
+
+		if ((current_fragment_program.ctrl & RSX_SHADER_CONTROL_UPSCALER_MOTION) != bit)
+		{
+			current_fragment_program.ctrl = (current_fragment_program.ctrl & ~u32{RSX_SHADER_CONTROL_UPSCALER_MOTION}) | bit;
+			m_program_cache_hint.invalidate_fragment_program(current_fragment_program);
+			changed = true;
+		}
+
+		return changed;
+	};
+
+	if (m_temporal.draw && (current_fragment_program.ctrl & RSX_SHADER_CONTROL_PROGRAMMABLE_BLENDING))
+	{
+		// Its pass reads the colours it writes: not one the motion buffer
+		// is added to
+		temporal_draw_end();
+	}
+
+	if (temporal_programs(m_temporal.draw) || m_temporal.draw != m_temporal.props_motion)
+	{
+		programs_stale = true;
+	}
+
+	if (!programs_stale &&
+		!(m_graphics_state & rsx::pipeline_state::pipeline_config_dirty) &&
 		m_program &&
 		m_pipeline_properties.state.ia.topology == vertex_state.primitive &&
 		m_pipeline_properties.state.ia.primitiveRestartEnable == vertex_state.restart_index_enabled)
@@ -1940,6 +1989,7 @@ bool VKGSRender::load_program()
 		);
 
 		properties.renderpass_key = m_current_renderpass_key;
+		temporal_apply_props(properties);
 		if (m_program &&
 			!m_shader_interpreter.is_interpreter(m_program) &&
 			m_pipeline_properties == properties)
@@ -1958,6 +2008,7 @@ bool VKGSRender::load_program()
 		m_pipeline_properties.state.set_primitive_type(vertex_state.primitive);
 		m_pipeline_properties.state.enable_primitive_restart(vertex_state.restart_index_enabled);
 		m_pipeline_properties.renderpass_key = m_current_renderpass_key;
+		temporal_apply_props(m_pipeline_properties);
 	}
 
 	m_vertex_prog = nullptr;
@@ -1987,6 +2038,25 @@ bool VKGSRender::load_program()
 			fragment_program,
 			m_pipeline_properties,
 			shadermode != shader_mode::recompiler, true);
+
+		if (m_temporal.draw &&
+			(!m_program || !m_vertex_prog || m_vertex_prog->binding_table.upscaler_before_location == umax))
+		{
+			// Its programs are not there yet, or its vertex program cannot
+			// be run for the frame before: the draw is made as it always
+			// was, to the game's own framebuffer
+			temporal_draw_end();
+			temporal_programs(false);
+			m_pipeline_properties.renderpass_key = m_current_renderpass_key;
+			temporal_apply_props(m_pipeline_properties);
+
+			std::tie(m_program, m_vertex_prog, m_fragment_prog) = m_prog_buffer->get_graphics_pipeline(
+				&m_program_cache_hint,
+				vertex_program,
+				fragment_program,
+				m_pipeline_properties,
+				shadermode != shader_mode::recompiler, true);
+		}
 
 		vk::leave_uninterruptible();
 
@@ -2087,6 +2157,10 @@ void VKGSRender::load_program_env()
 		*(reinterpret_cast<f32*>(buf + 72)) = ctx->point_size() * resolution_scaling_config.scale_factor();
 		*(reinterpret_cast<f32*>(buf + 76)) = ctx->clip_min();
 		*(reinterpret_cast<f32*>(buf + 80)) = ctx->clip_max();
+		// The part of a pixel the frame is moved by for a temporal
+		// upscaler; read by the programs made for it
+		*(reinterpret_cast<f32*>(buf + 84)) = m_temporal.jitter[0];
+		*(reinterpret_cast<f32*>(buf + 88)) = m_temporal.jitter[1];
 
 		m_vertex_env_ring_info.unmap();
 		m_vertex_env_dynamic_offset = mem;
@@ -2293,6 +2367,15 @@ void VKGSRender::load_program_env()
 		m_program->bind_uniform(m_vertex_constants_buffer_info, vk::glsl::binding_set_index_vertex, m_vs_binding_table->cbuf_location);
 	}
 
+	if (m_temporal.draw)
+	{
+		temporal_load_env(update_transform_constants);
+	}
+	else if (update_transform_constants)
+	{
+		m_temporal.constants_valid = false;
+	}
+
 	if (m_shader_interpreter.is_interpreter(m_program))
 	{
 		m_program->bind_uniform(m_vertex_instructions_buffer_info, vk::glsl::binding_set_index_vertex, m_shader_interpreter.get_vertex_instruction_location());
@@ -2419,6 +2502,8 @@ void VKGSRender::update_vertex_env(u32 id, const vk::vertex_upload_info& vertex_
 	dst->fs_context_offset = fs_context_offset;
 	dst->fs_texture_base_index = fs_texture_base_index;
 	dst->fs_stipple_pattern_offset = fs_stipple_pattern_offset;
+	// where the frame before's block starts, for a draw that reads one
+	dst->reserved = m_temporal.draw ? m_temporal.before_at : 0u;
 
 	const u32 push_val = vertex_layout_offset + id;
 	vkCmdPushConstants(
@@ -3191,4 +3276,362 @@ void VKGSRender::begin_conditional_rendering(const std::vector<rsx::reports::occ
 void VKGSRender::end_conditional_rendering()
 {
 	thread::end_conditional_rendering();
+}
+
+// ---- the frontend's temporal upscaler (VKGSRender.h, temporal_t) ----
+
+void VKGSRender::temporal_draw_begin()
+{
+	auto& t = m_temporal;
+
+	if (t.draw)
+	{
+		// left by a draw that ended early
+		temporal_draw_end();
+	}
+
+	auto ds = std::get<1>(m_rtts.m_bound_depth_stencil);
+
+	if (!t.on || !t.motion || !m_draw_fbo || !ds || !REGS(m_ctx)->depth_test_enabled() ||
+		m_draw_buffers.empty() || m_draw_buffers.size() > 3 ||
+		m_fbo_images.size() != m_draw_buffers.size() + 1 ||
+		ds->samples() != 1 ||
+		m_draw_fbo->width() != t.motion->width() || m_draw_fbo->height() != t.motion->height() ||
+		vk::renderpass_has_input_attachments(m_current_renderpass_key) ||
+		g_cfg.video.shadermode.get() == shader_mode::interpreter_only)
+	{
+		return;
+	}
+
+	// The game's colours, the motion buffer, the depth buffer
+	t.images.assign(m_fbo_images.begin(), m_fbo_images.end());
+	t.images.insert(t.images.end() - 1, t.motion.get());
+	std::swap(m_fbo_images, t.images);
+
+	t.kept_renderpass_key = m_current_renderpass_key;
+	t.kept_renderpass = m_cached_renderpass;
+	t.kept_fbo = m_draw_fbo;
+
+	m_current_renderpass_key = vk::get_renderpass_key(m_fbo_images);
+	m_cached_renderpass = vk::get_renderpass(*m_device, m_current_renderpass_key);
+	m_draw_fbo = vk::get_framebuffer(*m_device, t.kept_fbo->width(), t.kept_fbo->height(), VK_FALSE, m_cached_renderpass, m_fbo_images);
+	m_draw_fbo->add_ref();
+	t.draw = true;
+}
+
+void VKGSRender::temporal_draw_end()
+{
+	auto& t = m_temporal;
+
+	if (!t.draw)
+	{
+		return;
+	}
+
+	m_draw_fbo->release();
+	m_draw_fbo = t.kept_fbo;
+	std::swap(m_fbo_images, t.images);
+	t.draw = false;
+
+	// The game's own pass again, with the layouts its images are in now:
+	// the draw can have changed them
+	const std::span<const u8> input_attachments = vk::renderpass_has_input_attachments(t.kept_renderpass_key)
+		? vk::renderpass_attachment_ids(m_draw_buffers.size())
+		: std::span<const u8>{};
+
+	m_current_renderpass_key = vk::get_renderpass_key(m_fbo_images, t.kept_renderpass_key, input_attachments);
+	m_cached_renderpass = (m_current_renderpass_key == t.kept_renderpass_key) ? t.kept_renderpass : VK_NULL_HANDLE;
+}
+
+void VKGSRender::temporal_apply_props(vk::pipeline_props& properties)
+{
+	auto& t = m_temporal;
+	const u32 colours = ::size32(m_draw_buffers);
+
+	if (t.draw)
+	{
+		// The motion buffer after the game's colours: written plainly, its
+		// two channels
+		properties.state.set_attachment_count(colours + 1);
+		properties.state.att_state[colours] = {};
+		properties.state.set_color_mask(colours, true, true, false, false);
+	}
+	else if (t.props_motion)
+	{
+		properties.state.set_attachment_count(colours);
+
+		if (colours < std::size(properties.state.att_state))
+		{
+			properties.state.att_state[colours] = {};
+		}
+	}
+
+	t.props_motion = t.draw;
+}
+
+void VKGSRender::temporal_load_env(bool constants_dirty)
+{
+	auto& t = m_temporal;
+	ensure(m_vertex_prog);
+
+	// What the vertex program runs with - the scale and offset, then its
+	// constants - is kept for the frame after, and what the same draw of
+	// the frame before ran with is given to the program beside it
+	const u32 constants_size = m_vertex_prog->has_indexed_constants ? 8192u : ::size32(m_vertex_prog->constant_ids) * 16u;
+	u8* block = t.block.data();
+
+	u8 scale_offset[64];
+	m_draw_processor.fill_scale_offset_data(scale_offset, false);
+	bool changed = std::memcmp(block, scale_offset, 64) != 0;
+	std::memcpy(block, scale_offset, 64);
+
+	if (constants_size &&
+		(constants_dirty || !t.constants_valid || t.constants_size != constants_size || t.constants_program != m_vertex_prog))
+	{
+		const auto constant_ids = (constants_size == 8192)
+			? std::span<const u16>{}
+			: std::span<const u16>(m_vertex_prog->constant_ids);
+		m_draw_processor.fill_vertex_program_constants_data(block + 64, constant_ids);
+		t.constants_valid = true;
+		t.constants_size = constants_size;
+		t.constants_program = m_vertex_prog;
+		changed = true;
+	}
+
+	if (changed || t.block_size != 64 + constants_size)
+	{
+		t.block_size = 64 + constants_size;
+		t.block_tag++;
+	}
+
+	// The same draw of the frame before: the one of these programs and
+	// this many vertices that came as many such draws into its frame
+	const auto& clause = rsx::method_registers.current_draw_clause;
+	const u64 signature =
+		(reinterpret_cast<uptr>(m_vertex_prog) * 0x9E3779B97F4A7C15ull) ^
+		(reinterpret_cast<uptr>(m_fragment_prog) * 0xC2B2AE3D27D4EB4Full) ^
+		(u64{clause.first_range_count()} << 8) ^ static_cast<u64>(clause.primitive);
+
+	u32 before_size = 0;
+	u64 before_tag = 0;
+	auto before = static_cast<const u8*>(rsx_draw_history_draw(&t.history, signature, block, t.block_size, t.block_tag, &before_size));
+
+	if (!before || before_size != t.block_size)
+	{
+		// A draw the frame before did not have: nothing of it moved
+		before = block;
+		before_tag = t.block_tag;
+	}
+
+	if (t.before != before || t.before_tag != before_tag || t.before_epoch != m_heap_epoch)
+	{
+		const usz at = m_transform_constants_allocator->alloc_bytes(t.block_size);
+		std::memcpy(m_transform_constants_ring_info.map(at, t.block_size), before, t.block_size);
+		m_transform_constants_ring_info.unmap();
+
+		t.before_info = m_transform_constants_ring_info.window<16>(at, t.block_size, m_device->gpu().get_limits().maxUniformBufferRange);
+		t.before_at = static_cast<u32>(at - t.before_info.offset) / 16u;
+		t.before = before;
+		t.before_tag = before_tag;
+		t.before_epoch = m_heap_epoch;
+	}
+
+	m_program->bind_uniform(t.before_info, vk::glsl::binding_set_index_vertex, m_vs_binding_table->upscaler_before_location);
+
+	t.motion_drawn = true;
+	t.depth_address = m_depth_surface_info.address;
+}
+
+void VKGSRender::temporal_flip(u32 present_image, u32 width, u32 height)
+{
+	auto& t = m_temporal;
+	auto& cmd = *m_current_command_buffer;
+	const VkImageSubresourceRange colour_range = { VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1 };
+	bool handed = false;
+
+	if (present_image >= LR_MAX_IMAGES)
+	{
+		return;
+	}
+
+	if (vk::is_renderpass_open(cmd) && (t.on || t.motion))
+	{
+		close_render_pass();
+	}
+
+	// What this frame hands over: the motion buffer and the depth buffer
+	// its scene was drawn with, copied into the images that go with the
+	// one the picture is in, so that the game draws on while the frontend
+	// reads them
+	if (t.on && t.motion && t.motion_drawn && t.motion->width() == width && t.motion->height() == height)
+	{
+		auto ds = m_rtts.get_surface_at(t.depth_address);
+
+		if (ds && ds->is_depth_surface() && ds->samples() == 1 && ds->width() == width && ds->height() == height)
+		{
+			auto& slot = t.slots[present_image];
+
+			if (slot.motion && (slot.motion->width() != width || slot.motion->height() != height || slot.depth->format() != ds->format()))
+			{
+				vk::get_resource_manager()->dispose(slot.motion_view);
+				vk::get_resource_manager()->dispose(slot.depth_view);
+				vk::get_resource_manager()->dispose(slot.motion);
+				vk::get_resource_manager()->dispose(slot.depth);
+			}
+
+			if (!slot.motion)
+			{
+				slot.motion = std::make_unique<vk::image>(*m_device, m_device->get_memory_mapping().device_local, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT,
+					VK_IMAGE_TYPE_2D, vk::upscaler_motion_format, width, height, 1, 1, 1, VK_SAMPLE_COUNT_1_BIT,
+					VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_TILING_OPTIMAL, VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_SAMPLED_BIT,
+					0, VMM_ALLOCATION_POOL_UNDEFINED);
+				slot.depth = std::make_unique<vk::image>(*m_device, m_device->get_memory_mapping().device_local, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT,
+					VK_IMAGE_TYPE_2D, ds->format(), width, height, 1, 1, 1, VK_SAMPLE_COUNT_1_BIT,
+					VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_TILING_OPTIMAL, VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_SAMPLED_BIT,
+					0, VMM_ALLOCATION_POOL_UNDEFINED);
+				slot.motion_view = std::make_unique<vk::image_view>(*m_device, slot.motion->value, VK_IMAGE_VIEW_TYPE_2D,
+					vk::upscaler_motion_format, vk::default_component_map, colour_range);
+				slot.depth_view = std::make_unique<vk::image_view>(*m_device, slot.depth->value, VK_IMAGE_VIEW_TYPE_2D,
+					ds->format(), vk::default_component_map, VkImageSubresourceRange{ VK_IMAGE_ASPECT_DEPTH_BIT, 0, 1, 0, 1 });
+			}
+
+			VkImageCopy region{};
+			region.extent = { width, height, 1 };
+
+			region.srcSubresource = { VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1 };
+			region.dstSubresource = region.srcSubresource;
+			t.motion->change_layout(cmd, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
+			slot.motion->change_layout(cmd, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
+			vkCmdCopyImage(cmd, t.motion->value, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, slot.motion->value, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &region);
+			slot.motion->change_layout(cmd, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+
+			// depth and stencil both: the depth buffer as it is
+			region.srcSubresource = { ds->aspect(), 0, 0, 1 };
+			region.dstSubresource = region.srcSubresource;
+			ds->push_layout(cmd, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
+			slot.depth->change_layout(cmd, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
+			vkCmdCopyImage(cmd, ds->value, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, slot.depth->value, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &region);
+			slot.depth->change_layout(cmd, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+			ds->pop_layout(cmd);
+
+			retro_hw_upscaler_inputs inputs{};
+			inputs.flags = t.reset ? unsigned{RETRO_HW_UPSCALER_RESET} : 0u;
+			inputs.motion_vectors.image = reinterpret_cast<u64>(slot.motion->value);
+			inputs.motion_vectors.view = reinterpret_cast<u64>(slot.motion_view->value);
+			inputs.motion_vectors.format = vk::upscaler_motion_format;
+			inputs.motion_vectors.state = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+			inputs.motion_vectors.width = width;
+			inputs.motion_vectors.height = height;
+			inputs.depth.image = reinterpret_cast<u64>(slot.depth->value);
+			inputs.depth.view = reinterpret_cast<u64>(slot.depth_view->value);
+			inputs.depth.format = ds->format();
+			inputs.depth.state = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+			inputs.depth.width = width;
+			inputs.depth.height = height;
+			inputs.jitter_x = t.jitter_pixels[0];
+			inputs.jitter_y = t.jitter_pixels[1];
+			// The programs write how far a place has moved as parts of the
+			// picture, from -1 to 1 with y down
+			inputs.mv_scale_x = 0.5f * static_cast<f32>(width);
+			inputs.mv_scale_y = 0.5f * static_cast<f32>(height);
+			inputs.pre_exposure = 1.f;
+			inputs.exposure_scale = 1.f;
+			lr_upscaler_slot_inputs(static_cast<int>(present_image), &inputs);
+			t.reset = false;
+			handed = true;
+		}
+	}
+
+	if (!handed)
+	{
+		// Shown as it is; the upscaler's frames before it are then nothing
+		// to the next it takes
+		lr_upscaler_slot_inputs(static_cast<int>(present_image), nullptr);
+		t.reset = true;
+	}
+
+	// What the next frame is drawn for
+	retro_hw_upscaler_request request{};
+	const bool on = t.history_ready && width && height && lr_upscaler_wanted(&request);
+	bool made = false;
+
+	if (on && (!t.motion || t.motion->width() != width || t.motion->height() != height))
+	{
+		if (t.motion)
+		{
+			vk::remove_framebuffers_with_image(t.motion.get());
+			vk::get_resource_manager()->dispose(t.motion);
+		}
+
+		t.motion = std::make_unique<vk::image>(*m_device, m_device->get_memory_mapping().device_local, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT,
+			VK_IMAGE_TYPE_2D, vk::upscaler_motion_format, width, height, 1, 1, 1, VK_SAMPLE_COUNT_1_BIT,
+			VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_TILING_OPTIMAL,
+			VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT,
+			0, VMM_ALLOCATION_POOL_UNDEFINED);
+		made = true;
+	}
+
+	if (t.motion && (made || t.motion_drawn || t.motion->current_layout != VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL))
+	{
+		// Nothing has moved, until a draw says otherwise
+		const VkClearColorValue nothing{};
+		t.motion->change_layout(cmd, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
+		vkCmdClearColorImage(cmd, t.motion->value, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, &nothing, 1, &colour_range);
+		t.motion->change_layout(cmd, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL);
+	}
+
+	if (on && !t.on)
+	{
+		rsx_draw_history_reset(&t.history);
+	}
+
+	t.on = on;
+	t.motion_drawn = false;
+	t.depth_address = 0;
+	t.before = nullptr;
+
+	const f32 was[2] = { t.jitter[0], t.jitter[1] };
+	t.jitter_pixels[0] = t.jitter_pixels[1] = 0.f;
+
+	if (on)
+	{
+		rsx_draw_history_next(&t.history);
+		lr_upscaler_jitter(++t.frame, width, request.output_width, &t.jitter_pixels[0], &t.jitter_pixels[1]);
+	}
+
+	// Vulkan's clip space is two wide and two high, y down
+	t.jitter[0] = width ? 2.f * t.jitter_pixels[0] / static_cast<f32>(width) : 0.f;
+	t.jitter[1] = height ? 2.f * t.jitter_pixels[1] / static_cast<f32>(height) : 0.f;
+
+	if (t.jitter[0] != was[0] || t.jitter[1] != was[1])
+	{
+		m_graphics_state |= rsx::pipeline_state::vertex_state_dirty;
+	}
+}
+
+void VKGSRender::temporal_destroy()
+{
+	auto& t = m_temporal;
+
+	for (auto& slot : t.slots)
+	{
+		slot.motion_view.reset();
+		slot.depth_view.reset();
+		slot.motion.reset();
+		slot.depth.reset();
+	}
+
+	if (t.motion)
+	{
+		vk::remove_framebuffers_with_image(t.motion.get());
+		t.motion.reset();
+	}
+
+	if (t.history_ready)
+	{
+		rsx_draw_history_free(&t.history);
+		t.history_ready = false;
+	}
+
+	t.on = false;
 }

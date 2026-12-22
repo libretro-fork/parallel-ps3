@@ -51,6 +51,7 @@ namespace vk
 	// 16-21 sample_counts
 	// 22-36 current layouts
 	// 37-41 input attachments
+	// 42 the last colour attachment is a temporal upscaler's motion buffer
 	union renderpass_key_blob
 	{
 	private:
@@ -95,6 +96,7 @@ namespace vk
 			u64 sample_count  : 6;
 			u64 layout_blob   : 15;
 			u64 input_attachments_mask : 5;
+			u64 motion_attachment : 1;
 		};
 
 		renderpass_key_blob(u64 encoded_) : encoded(encoded_)
@@ -130,6 +132,11 @@ namespace vk
 			case VK_FORMAT_D24_UNORM_S8_UINT:
 			case VK_FORMAT_D32_SFLOAT_S8_UINT:
 				depth_format = static_cast<u64>(format);
+				break;
+			case vk::upscaler_motion_format:
+				// No surface the game draws to is of this format: it is the
+				// motion buffer, which comes after the game's colours
+				motion_attachment = 1;
 				break;
 			default:
 				color_format = static_cast<u64>(format);
@@ -321,7 +328,8 @@ namespace vk
 		for (const auto &layout : rtv_layouts)
 		{
 			VkAttachmentDescription color_attachment_description = {};
-			color_attachment_description.format = color_format;
+			color_attachment_description.format = (key.motion_attachment && attachment_count + 1 == rtv_layouts.size())
+				? vk::upscaler_motion_format : color_format;
 			color_attachment_description.samples = samples;
 			color_attachment_description.loadOp = VK_ATTACHMENT_LOAD_OP_LOAD;
 			color_attachment_description.storeOp = VK_ATTACHMENT_STORE_OP_STORE;

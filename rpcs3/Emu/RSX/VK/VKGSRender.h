@@ -22,6 +22,8 @@
 
 #include "Emu/RSX/GSRender.h"
 #include "Emu/RSX/Host/RSXDMAWriter.h"
+#include "Emu/RSX/Common/draw_history.h"
+#include "vkutils/libretro_images.h"
 #include <functional>
 #include <initializer_list>
 
@@ -225,6 +227,79 @@ private:
 	std::vector<vk::image*> m_fbo_images;
 
 	std::unique_ptr<vk::image> m_overlay_recording_img;
+
+	// What the frontend's temporal upscaler is given beside the picture
+	// (libretro/libretro_upscaler.h): motion vectors, depth and jitter.
+	// The draws of the scene - tested against a depth buffer, at the size
+	// the game shows at, to one, two or three colour buffers of one sample
+	// a pixel - are made with programs that also say where their vertices
+	// were the frame before, to a framebuffer that has the motion buffer
+	// after the game's colours. Every other draw is as it always was.
+	struct temporal_t
+	{
+		rsx_draw_history history{};
+		bool history_ready = false;
+		// An upscaler takes the frame being drawn; and no frame before it
+		// is anything to the upscaler
+		bool on = false;
+		bool reset = true;
+		u32 frame = 0;
+		// How far the frame is moved: in pixels (right, down), and as the
+		// vertex programs add it to a place
+		f32 jitter_pixels[2]{};
+		f32 jitter[2]{};
+
+		// The motion buffer: cleared when a frame is done, drawn to since
+		std::unique_ptr<vk::image> motion;
+		bool motion_drawn = false;
+		// The depth buffer the frame's draws of the scene went with
+		u32 depth_address = 0;
+
+		// A draw that takes part, from temporal_draw_begin to
+		// temporal_draw_end: the framebuffer, its images and its pass are
+		// the ones with the motion buffer, and the game's are kept here
+		bool draw = false;
+		std::vector<vk::image*> images;
+		u64 kept_renderpass_key = 0;
+		VkRenderPass kept_renderpass = VK_NULL_HANDLE;
+		vk::framebuffer_holder* kept_fbo = nullptr;
+		// Whether the pipeline's state has the motion buffer's attachment
+		bool props_motion = false;
+
+		// What the vertex program runs with - scale and offset, then its
+		// constants - and what names its contents
+		std::vector<u8> block;
+		u32 block_size = 0;
+		u64 block_tag = 0;
+		bool constants_valid = false;
+		u32 constants_size = 0;
+		const void* constants_program = nullptr;
+		// What the same draw ran with the frame before, on the ring
+		const u8* before = nullptr;
+		u64 before_tag = 0;
+		u64 before_epoch = umax;
+		VkDescriptorBufferInfoEx before_info{};
+		u32 before_at = 0;
+
+		// The copies that go with each of the images frames reach the
+		// frontend in
+		struct slot_t
+		{
+			std::unique_ptr<vk::image> motion;
+			std::unique_ptr<vk::image> depth;
+			std::unique_ptr<vk::image_view> motion_view;
+			std::unique_ptr<vk::image_view> depth_view;
+		}
+		slots[LR_MAX_IMAGES];
+	}
+	m_temporal;
+
+	void temporal_draw_begin();
+	void temporal_draw_end();
+	void temporal_apply_props(vk::pipeline_props& properties);
+	void temporal_load_env(bool constants_dirty);
+	void temporal_flip(u32 present_image, u32 width, u32 height);
+	void temporal_destroy();
 
 	// The libretro core without a hardware context reads every finished frame
 	// back. One buffer per frame context, kept rather than allocated per frame,

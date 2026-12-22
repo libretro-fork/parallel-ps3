@@ -71,8 +71,8 @@ extern "C" void lr_d3d11_device_close(void);
 extern "C" bool lr_d3d12_device_open_alone(void);
 extern "C" void lr_d3d12_device_close(void);
 #include "libretro_d3d12_present.h"
-#include "libretro_upscaler.h"
 #endif
+#include "libretro_upscaler.h"
 #include "Emu/IdManager.h"
 #include "Emu/Cell/PPUThread.h"
 #include "Emu/Cell/SPUThread.h"
@@ -2814,6 +2814,14 @@ static void vk_context_reset()
         return;
     }
 
+    {
+        // The frontend's temporal upscaler, when it has one for this context
+        const struct retro_hw_render_upscaler_interface* upscaler = nullptr;
+        if (!environ_cb(RETRO_ENVIRONMENT_GET_HW_RENDER_UPSCALER_INTERFACE, &upscaler))
+            upscaler = nullptr;
+        lr_upscaler_set_interface(upscaler);
+    }
+
     if (pending_game_boot && !game_loaded)
     {
         if (do_boot_game(game_path))
@@ -2826,6 +2834,7 @@ static void vk_context_reset()
 
 static void vk_context_destroy()
 {
+    lr_upscaler_set_interface(nullptr);
     vk_release_device_resources();
 }
 
@@ -2844,6 +2853,15 @@ static bool setup_vulkan_hw_render()
     s_vk_hw_render.cache_context = true;
     if (!environ_cb(RETRO_ENVIRONMENT_SET_HW_RENDER, &s_vk_hw_render))
         return false;
+
+    {
+        // The frontend is told that this core can draw for its temporal
+        // upscaler, so that it makes the context for one: it answers false
+        // here, and gives the interface once the context is there
+        // (vk_context_reset)
+        const struct retro_hw_render_upscaler_interface* upscaler = nullptr;
+        environ_cb(RETRO_ENVIRONMENT_GET_HW_RENDER_UPSCALER_INTERFACE, &upscaler);
+    }
 
     if (!environ_cb(RETRO_ENVIRONMENT_SET_HW_RENDER_CONTEXT_NEGOTIATION_INTERFACE, const_cast<retro_hw_render_context_negotiation_interface_vulkan*>(libretro_vulkan_negotiation(environ_cb))))
     {
@@ -2893,12 +2911,18 @@ static void vk_present_frame()
         s_shown = umax;
     }
 
+    // What the frontend's temporal upscaler asks for the frames to come
+    lr_upscaler_poll();
+
     u32 index = umax;
     vk::swapchain_LIBRETRO::hw_image image;
     const bool new_frame = swapchain && s_vk_iface && vk::libretro::take_frame(index) && swapchain->get_hw_image(index, image);
 
     if (new_frame)
     {
+        // what the upscaler takes beside the picture, before it
+        lr_upscaler_present(static_cast<int>(index));
+
         s_image.image_view = image.view;
         s_image.image_layout = VK_IMAGE_LAYOUT_GENERAL;
         s_image.create_info = image.view_info;

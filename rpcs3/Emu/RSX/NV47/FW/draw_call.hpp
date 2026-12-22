@@ -163,6 +163,15 @@ namespace rsx
 			return get_range().count;
 		}
 
+		/**
+		 * How many the clause's first range consumes: the same before the
+		 * ranges are gone through (begin) as after.
+		 */
+		u32 first_range_count() const
+		{
+			return draw_command_ranges.empty() ? 0u : draw_command_ranges.front().count;
+		}
+
 		u32 min_index() const
 		{
 			if (draw_command_ranges.empty())
