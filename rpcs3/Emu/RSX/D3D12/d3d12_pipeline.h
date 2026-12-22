@@ -23,7 +23,10 @@
 
 #include <boolean.h>
 
+#include <retro_atomic.h>
+
 #include "../D3D11/d3d11_state.h"
+#include "../Common/rsx_wake.h"
 
 #ifdef __cplusplus
 extern "C" {
@@ -45,15 +48,43 @@ struct rsx_d3d12_pipeline_key
    uint8_t  pipeline_unused;
 };
 
+/* A pipeline for the worker to make: its key and the two programs' DXIL,
+ * which stays where it is for as long as the pipelines do */
+struct rsx_d3d12_pipeline_job
+{
+   struct rsx_d3d12_pipeline_key job_key;
+   const void          *job_vertex;
+   size_t               job_vertex_size;
+   const void          *job_fragment;
+   size_t               job_fragment_size;
+   ID3D12PipelineState *job_made;          /* the worker's answer: NULL, Direct3D did not make it */
+};
+
+#define RSX_D3D12_PIPELINE_JOBS 256        /* a power of two */
+
 struct rsx_d3d12_pipelines
 {
    ID3D12Device        *pipelines_device;
    ID3D12RootSignature *pipelines_root;
    struct rsx_d3d12_pipeline_key *pipelines_keys;
-   ID3D12PipelineState **pipelines_objects;
+   ID3D12PipelineState **pipelines_objects; /* or one of two marks: being made, not made */
    uint32_t             pipelines_slots;   /* a power of two */
    uint32_t             pipelines_used;
    uint32_t             pipelines_refused; /* how many Direct3D did not make */
+
+   /* The worker: a thread that makes the pipelines given to it, one after
+    * another, so that the thread that draws does not stand still while
+    * the driver compiles. A ring of jobs with three counts that only go
+    * up: given (the drawing thread's), made (the worker's), taken into
+    * the table (the drawing thread's). No lock; the worker sleeps on a
+    * word until a job is given (Common/rsx_wake.h). */
+   struct rsx_d3d12_pipeline_job *pipelines_jobs;
+   void                *pipelines_thread;
+   rsx_wake_t           pipelines_wake;
+   retro_atomic_int_t   pipelines_jobs_given;
+   retro_atomic_int_t   pipelines_jobs_made;
+   uint32_t             pipelines_jobs_taken;
+   retro_atomic_int_t   pipelines_quit;
 };
 
 bool rsx_d3d12_pipelines_make(struct rsx_d3d12_pipelines *pipelines, ID3D12Device *device, ID3D12RootSignature *root);
@@ -64,6 +95,20 @@ void rsx_d3d12_pipelines_free(struct rsx_d3d12_pipelines *pipelines);
 /* The pipeline of key, made of the two programs' DXIL the first time. NULL
  * when Direct3D does not make it. */
 ID3D12PipelineState *rsx_d3d12_pipeline(struct rsx_d3d12_pipelines *pipelines,
+      const struct rsx_d3d12_pipeline_key *key,
+      const void *vertex, size_t vertex_size, const void *fragment, size_t fragment_size);
+
+/* Starts the worker. False when it cannot be started: every pipeline is
+ * then made where it is asked for. */
+bool rsx_d3d12_pipelines_worker_start(struct rsx_d3d12_pipelines *pipelines);
+
+/* The pipeline of key when it is there. When it is not, it is given to
+ * the worker and NULL is the answer until the worker has made it - the
+ * caller draws nothing with it meanwhile and asks again at the next draw;
+ * NULL for good when Direct3D did not make it. With no worker, or more
+ * given than the ring holds, it is made here as rsx_d3d12_pipeline makes
+ * it. The DXIL is not copied: it is to stay where it is. */
+ID3D12PipelineState *rsx_d3d12_pipeline_async(struct rsx_d3d12_pipelines *pipelines,
       const struct rsx_d3d12_pipeline_key *key,
       const void *vertex, size_t vertex_size, const void *fragment, size_t fragment_size);
 

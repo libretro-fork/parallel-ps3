@@ -431,6 +431,84 @@ int main(void)
    ID3D12Resource_Release(texture);
    ID3D12Resource_Release(target);
    ID3D12Resource_Release(target1);
+   /* Pipelines made by the worker: asked for, each is none at first and
+    * the same one from when it is there; one Direct3D does not make is
+    * counted once and not asked for again; more asked for at once than
+    * the worker holds are made where they are asked; and the worker goes
+    * with jobs still given. */
+   {
+      struct rsx_d3d12_pipeline_key keys[420];
+      ID3D12PipelineState *got[420];
+      unsigned i, there = 0, waited = 0, at_once = 0;
+      uint32_t used = pipelines.pipelines_used, refused = pipelines.pipelines_refused;
+      static const uint8_t rubbish[64] = { 1, 2, 3 };
+
+      TEST_CHECK(rsx_d3d12_pipelines_worker_start(&pipelines));
+      for (i = 0; i < 420; i++)
+      {
+         keys[i] = key;
+         keys[i].pipeline_raster.raster_depth_bias = (int32_t)(i + 1);
+         got[i] = NULL;
+      }
+
+      for (i = 0; i < 40; i++)
+         TEST_CHECK(rsx_d3d12_pipeline_async(&pipelines, &keys[i], vs.spirv, vs.spirv_len * 4, fs.spirv, fs.spirv_len * 4) == NULL);
+      TEST_CHECK(pipelines.pipelines_used == used + 40);
+      while (there < 40 && waited < 20000)
+      {
+         there = 0;
+         for (i = 0; i < 40; i++)
+         {
+            ID3D12PipelineState *now = rsx_d3d12_pipeline_async(&pipelines, &keys[i], vs.spirv, vs.spirv_len * 4, fs.spirv, fs.spirv_len * 4);
+            if (got[i])
+               TEST_CHECK(now == got[i]);
+            got[i] = now;
+            there += now != NULL;
+         }
+         if (there < 40)
+         {
+            Sleep(1);
+            waited++;
+         }
+      }
+      TEST_CHECK(there == 40);
+      TEST_CHECK(pipelines.pipelines_used == used + 40);
+      /* the one that draws with it: the same, asked either way */
+      TEST_CHECK(rsx_d3d12_pipeline(&pipelines, &keys[7], vs.spirv, vs.spirv_len * 4, fs.spirv, fs.spirv_len * 4) == got[7]);
+
+      /* not made */
+      TEST_CHECK(rsx_d3d12_pipeline_async(&pipelines, &keys[40], rubbish, sizeof(rubbish), rubbish, sizeof(rubbish)) == NULL);
+      for (waited = 0; waited < 20000 && pipelines.pipelines_refused == refused; waited++)
+      {
+         Sleep(1);
+         TEST_CHECK(rsx_d3d12_pipeline_async(&pipelines, &keys[40], rubbish, sizeof(rubbish), rubbish, sizeof(rubbish)) == NULL);
+      }
+      TEST_CHECK(pipelines.pipelines_refused == refused + 1);
+      TEST_CHECK(rsx_d3d12_pipeline_async(&pipelines, &keys[40], rubbish, sizeof(rubbish), rubbish, sizeof(rubbish)) == NULL);
+      TEST_CHECK(rsx_d3d12_pipeline(&pipelines, &keys[40], rubbish, sizeof(rubbish), rubbish, sizeof(rubbish)) == NULL);
+      TEST_CHECK(pipelines.pipelines_refused == refused + 1);
+
+      /* 360 at once, to a worker that holds 256 */
+      for (i = 41; i < 401; i++)
+         at_once += rsx_d3d12_pipeline_async(&pipelines, &keys[i], vs.spirv, vs.spirv_len * 4, fs.spirv, fs.spirv_len * 4) != NULL;
+      for (there = 0, waited = 0; there < 360 && waited < 60000; waited++)
+      {
+         there = 0;
+         for (i = 41; i < 401; i++)
+            there += rsx_d3d12_pipeline_async(&pipelines, &keys[i], vs.spirv, vs.spirv_len * 4, fs.spirv, fs.spirv_len * 4) != NULL;
+         if (there < 360)
+            Sleep(1);
+      }
+      TEST_CHECK(there == 360);
+      TEST_CHECK(pipelines.pipelines_used == used + 401);
+
+      /* and some it is left with */
+      for (i = 401; i < 420; i++)
+         rsx_d3d12_pipeline_async(&pipelines, &keys[i], vs.spirv, vs.spirv_len * 4, fs.spirv, fs.spirv_len * 4);
+      printf("test_d3d12_draw: the worker made 40 pipelines, then 360 asked for at once (%u of them made where they were asked): %s\n",
+            at_once, test_failures ? "FAIL" : "ok");
+   }
+
    rsx_d3d12_pipelines_free(&pipelines);
    rsx_d3d12_bind_free(&bind);
    rsx_d3d12_heap_free(&stream);

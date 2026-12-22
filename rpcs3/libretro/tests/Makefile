@@ -510,10 +510,11 @@ test_d3d12_texture: test_d3d12_texture.c test_common.h $(D3D12_TEXTURE_SRC) ../.
 # DXIL. Windows only, and not part of `check`:
 #   make test_d3d12_draw && ./test_d3d12_draw.exe
 D3D12_DRAW_SRC := ../../Emu/RSX/D3D12/d3d12_commands.c ../../Emu/RSX/D3D12/d3d12_heap.c ../../Emu/RSX/D3D12/d3d12_bind.c \
-	../../Emu/RSX/D3D12/d3d12_pipeline.c ../../Emu/RSX/D3D11/d3d11_state.c
+	../../Emu/RSX/D3D12/d3d12_pipeline.c ../../Emu/RSX/D3D11/d3d11_state.c \
+	../../Emu/RSX/Common/rsx_wake.c $(LRC)/rthreads/retro_waitaddr.c $(LRC)/rthreads/retro_eventcount.c $(LRC)/rthreads/rthreads.c
 test_d3d12_draw: test_d3d12_draw.c test_common.h $(D3D12_DRAW_SRC) ../libretro_d3d12_device.c $(D3D11_HEAP_RSLC) $(D3D11_FRAMES_DEPS)
 	$(CC) $(CFLAGS) $(LRC_STD) -w -DRSLC_EXTENDED -DRSLC_NO_TEXT -c $(D3D11_HEAP_RSLC)
-	$(CC) $(CFLAGS) $(TEST_STD) -Wno-long-long -DHAVE_DYLIB -o $@ test_d3d12_draw.c $(D3D12_DRAW_SRC) \
+	$(CC) $(CFLAGS) $(TEST_STD) -Wno-long-long -DHAVE_DYLIB -DHAVE_THREADS -o $@ test_d3d12_draw.c $(D3D12_DRAW_SRC) \
 		../libretro_d3d12_device.c ../libretro_d3d11_frames.c ../libretro_sw_frames.c \
 		$(LRC)/dynamic/dylib.c $(LRC)/encodings/encoding_utf.c $(LRC)/compat/compat_strl.c \
 		rslc_front.o rslc_ir.o rslc_dxbc.o rslc_dxil.o $(LDFLAGS) -ld3d12 -ld3d11 -lm

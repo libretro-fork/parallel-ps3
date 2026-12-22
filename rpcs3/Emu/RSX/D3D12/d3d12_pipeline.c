@@ -12,6 +12,8 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include <rthreads/rthreads.h>
+
 #include "d3d12_pipeline.h"
 
 /* The interface identifier, defined in libretro_d3d12_device.c */
@@ -73,18 +75,20 @@ bool rsx_d3d12_pipelines_make(struct rsx_d3d12_pipelines *pipelines, ID3D12Devic
    return true;
 }
 
-void rsx_d3d12_pipelines_free(struct rsx_d3d12_pipelines *pipelines)
+/* The two marks a place of the table can have where a pipeline would be:
+ * the worker has been given it and has not made it yet; Direct3D did not
+ * make it, and is not asked again */
+#define RSX_D3D12_PIPELINE_PENDING ((ID3D12PipelineState*)(size_t)1)
+#define RSX_D3D12_PIPELINE_REFUSED ((ID3D12PipelineState*)(size_t)2)
+
+static bool rsx_d3d12_pipeline_is_one(ID3D12PipelineState *object)
 {
-   uint32_t i;
-   for (i = 0; i < pipelines->pipelines_slots; i++)
-      if (pipelines->pipelines_objects[i])
-         ID3D12PipelineState_Release(pipelines->pipelines_objects[i]);
-   free(pipelines->pipelines_keys);
-   free(pipelines->pipelines_objects);
-   memset(pipelines, 0, sizeof(*pipelines));
+   return (size_t)object > 2;
 }
 
-ID3D12PipelineState *rsx_d3d12_pipeline(struct rsx_d3d12_pipelines *pipelines,
+/* The pipeline of a key, made: of nothing but what it is given, so that
+ * any thread can */
+static ID3D12PipelineState *rsx_d3d12_pipeline_build(ID3D12Device *device, ID3D12RootSignature *root,
       const struct rsx_d3d12_pipeline_key *key,
       const void *vertex, size_t vertex_size, const void *fragment, size_t fragment_size)
 {
@@ -93,17 +97,7 @@ ID3D12PipelineState *rsx_d3d12_pipeline(struct rsx_d3d12_pipelines *pipelines,
    D3D11_DEPTH_STENCIL_DESC depth;
    D3D11_RASTERIZER_DESC raster;
    ID3D12PipelineState *made = NULL;
-   uint32_t at, i;
-
-   if (!pipelines->pipelines_slots)
-      return NULL;
-   at = rsx_d3d12_pipeline_hash(key) & (pipelines->pipelines_slots - 1);
-   while (pipelines->pipelines_objects[at])
-   {
-      if (!memcmp(&pipelines->pipelines_keys[at], key, sizeof(*key)))
-         return pipelines->pipelines_objects[at];
-      at = (at + 1) & (pipelines->pipelines_slots - 1);
-   }
+   uint32_t i;
 
    /* The state as the Direct3D 11 renderer has it, in Direct3D 12's
     * structures: the same fields with the same values under other names */
@@ -112,7 +106,7 @@ ID3D12PipelineState *rsx_d3d12_pipeline(struct rsx_d3d12_pipelines *pipelines,
    rsx_d3d11_state_raster_desc(&key->pipeline_raster, &raster);
 
    memset(&desc, 0, sizeof(desc));
-   desc.pRootSignature     = pipelines->pipelines_root;
+   desc.pRootSignature     = root;
    desc.VS.pShaderBytecode = vertex;
    desc.VS.BytecodeLength  = vertex_size;
    desc.PS.pShaderBytecode = fragment;
@@ -174,28 +168,208 @@ ID3D12PipelineState *rsx_d3d12_pipeline(struct rsx_d3d12_pipelines *pipelines,
    desc.DSVFormat        = (DXGI_FORMAT)key->pipeline_depth_format;
    desc.SampleDesc.Count = key->pipeline_samples > 1 ? key->pipeline_samples : 1;
 
-   if (FAILED(ID3D12Device_CreateGraphicsPipelineState(pipelines->pipelines_device, &desc,
-               &IID_ID3D12PipelineState, (void**)&made)) || !made)
+   if (FAILED(ID3D12Device_CreateGraphicsPipelineState(device, &desc,
+               &IID_ID3D12PipelineState, (void**)&made)))
+      return NULL;
+   return made;
+}
+
+/* Where key is in the table, or the empty place it would go */
+static uint32_t rsx_d3d12_pipeline_place(const struct rsx_d3d12_pipelines *pipelines,
+      const struct rsx_d3d12_pipeline_key *key)
+{
+   uint32_t at = rsx_d3d12_pipeline_hash(key) & (pipelines->pipelines_slots - 1);
+   while (pipelines->pipelines_objects[at] && memcmp(&pipelines->pipelines_keys[at], key, sizeof(*key)))
+      at = (at + 1) & (pipelines->pipelines_slots - 1);
+   return at;
+}
+
+/* key into the table with what stands for its pipeline. False when the
+ * table could not be made larger. */
+static bool rsx_d3d12_pipeline_put(struct rsx_d3d12_pipelines *pipelines,
+      const struct rsx_d3d12_pipeline_key *key, ID3D12PipelineState *object)
+{
+   uint32_t at;
+   if ((pipelines->pipelines_used + 1) * 4 > pipelines->pipelines_slots * 3
+         && !rsx_d3d12_pipelines_room(pipelines, pipelines->pipelines_slots * 2))
+      return false;
+   at = rsx_d3d12_pipeline_place(pipelines, key);
+   pipelines->pipelines_keys[at]    = *key;
+   pipelines->pipelines_objects[at] = object;
+   pipelines->pipelines_used++;
+   return true;
+}
+
+/* What the worker has made, into the table: each in the place its mark
+ * holds */
+static void rsx_d3d12_pipelines_take(struct rsx_d3d12_pipelines *pipelines)
+{
+   uint32_t made;
+   if (!pipelines->pipelines_jobs)
+      return;
+   made = (uint32_t)retro_atomic_load_acquire_int(&pipelines->pipelines_jobs_made);
+   while (pipelines->pipelines_jobs_taken != made)
    {
+      struct rsx_d3d12_pipeline_job *job =
+         &pipelines->pipelines_jobs[pipelines->pipelines_jobs_taken & (RSX_D3D12_PIPELINE_JOBS - 1)];
+      uint32_t at = rsx_d3d12_pipeline_place(pipelines, &job->job_key);
+      if (pipelines->pipelines_objects[at] == RSX_D3D12_PIPELINE_PENDING)
+      {
+         if (job->job_made)
+            pipelines->pipelines_objects[at] = job->job_made;
+         else
+         {
+            pipelines->pipelines_objects[at] = RSX_D3D12_PIPELINE_REFUSED;
+            pipelines->pipelines_refused++;
+         }
+      }
+      else if (job->job_made)
+         ID3D12PipelineState_Release(job->job_made);
+      job->job_made = NULL;
+      pipelines->pipelines_jobs_taken++;
+   }
+}
+
+static void rsx_d3d12_pipelines_work(void *user)
+{
+   struct rsx_d3d12_pipelines *pipelines = (struct rsx_d3d12_pipelines*)user;
+   uint32_t made = 0;
+
+   for (;;)
+   {
+      /* the word first, then what is waited for: a job given after this
+       * moves the word, and the wait returns at once */
+      int seen = rsx_wake_seen(&pipelines->pipelines_wake);
+
+      if (retro_atomic_load_acquire_int(&pipelines->pipelines_quit))
+         break;
+
+      if (made != (uint32_t)retro_atomic_load_acquire_int(&pipelines->pipelines_jobs_given))
+      {
+         struct rsx_d3d12_pipeline_job *job = &pipelines->pipelines_jobs[made & (RSX_D3D12_PIPELINE_JOBS - 1)];
+         job->job_made = rsx_d3d12_pipeline_build(pipelines->pipelines_device, pipelines->pipelines_root,
+               &job->job_key, job->job_vertex, job->job_vertex_size, job->job_fragment, job->job_fragment_size);
+         made++;
+         retro_atomic_store_release_int(&pipelines->pipelines_jobs_made, (int)made);
+         continue;
+      }
+
+      rsx_wake_wait(&pipelines->pipelines_wake, seen);
+   }
+}
+
+bool rsx_d3d12_pipelines_worker_start(struct rsx_d3d12_pipelines *pipelines)
+{
+   if (!pipelines->pipelines_slots || pipelines->pipelines_thread)
+      return pipelines->pipelines_thread != NULL;
+
+   pipelines->pipelines_jobs = (struct rsx_d3d12_pipeline_job*)calloc(RSX_D3D12_PIPELINE_JOBS, sizeof(*pipelines->pipelines_jobs));
+   if (!pipelines->pipelines_jobs)
+      return false;
+   rsx_wake_init(&pipelines->pipelines_wake);
+   retro_atomic_store_release_int(&pipelines->pipelines_jobs_given, 0);
+   retro_atomic_store_release_int(&pipelines->pipelines_jobs_made, 0);
+   retro_atomic_store_release_int(&pipelines->pipelines_quit, 0);
+   pipelines->pipelines_jobs_taken = 0;
+
+   pipelines->pipelines_thread = sthread_create(rsx_d3d12_pipelines_work, pipelines);
+   if (!pipelines->pipelines_thread)
+   {
+      free(pipelines->pipelines_jobs);
+      pipelines->pipelines_jobs = NULL;
+      return false;
+   }
+   return true;
+}
+
+void rsx_d3d12_pipelines_free(struct rsx_d3d12_pipelines *pipelines)
+{
+   uint32_t i;
+
+   if (pipelines->pipelines_thread)
+   {
+      /* the worker finishes the job it is at and goes; what it made and
+       * was not taken yet is taken, to be let go of with the rest */
+      retro_atomic_store_release_int(&pipelines->pipelines_quit, 1);
+      rsx_wake_signal(&pipelines->pipelines_wake);
+      sthread_join((sthread_t*)pipelines->pipelines_thread);
+      rsx_d3d12_pipelines_take(pipelines);
+   }
+   free(pipelines->pipelines_jobs);
+
+   for (i = 0; i < pipelines->pipelines_slots; i++)
+      if (rsx_d3d12_pipeline_is_one(pipelines->pipelines_objects[i]))
+         ID3D12PipelineState_Release(pipelines->pipelines_objects[i]);
+   free(pipelines->pipelines_keys);
+   free(pipelines->pipelines_objects);
+   memset(pipelines, 0, sizeof(*pipelines));
+}
+
+ID3D12PipelineState *rsx_d3d12_pipeline(struct rsx_d3d12_pipelines *pipelines,
+      const struct rsx_d3d12_pipeline_key *key,
+      const void *vertex, size_t vertex_size, const void *fragment, size_t fragment_size)
+{
+   ID3D12PipelineState *made;
+   uint32_t at;
+
+   if (!pipelines->pipelines_slots)
+      return NULL;
+   rsx_d3d12_pipelines_take(pipelines);
+
+   at = rsx_d3d12_pipeline_place(pipelines, key);
+   if (pipelines->pipelines_objects[at])
+      /* there; or with the worker, or not made: none */
+      return rsx_d3d12_pipeline_is_one(pipelines->pipelines_objects[at]) ? pipelines->pipelines_objects[at] : NULL;
+
+   made = rsx_d3d12_pipeline_build(pipelines->pipelines_device, pipelines->pipelines_root, key,
+         vertex, vertex_size, fragment, fragment_size);
+   if (!made)
+   {
+      /* kept as not made, so that the driver is not asked at every draw */
       pipelines->pipelines_refused++;
+      rsx_d3d12_pipeline_put(pipelines, key, RSX_D3D12_PIPELINE_REFUSED);
       return NULL;
    }
-
-   if ((pipelines->pipelines_used + 1) * 4 > pipelines->pipelines_slots * 3)
+   if (!rsx_d3d12_pipeline_put(pipelines, key, made))
    {
-      if (!rsx_d3d12_pipelines_room(pipelines, pipelines->pipelines_slots * 2))
-      {
-         ID3D12PipelineState_Release(made);
-         return NULL;
-      }
-      at = rsx_d3d12_pipeline_hash(key) & (pipelines->pipelines_slots - 1);
-      while (pipelines->pipelines_objects[at])
-         at = (at + 1) & (pipelines->pipelines_slots - 1);
+      ID3D12PipelineState_Release(made);
+      return NULL;
    }
-   pipelines->pipelines_keys[at]    = *key;
-   pipelines->pipelines_objects[at] = made;
-   pipelines->pipelines_used++;
    return made;
+}
+
+ID3D12PipelineState *rsx_d3d12_pipeline_async(struct rsx_d3d12_pipelines *pipelines,
+      const struct rsx_d3d12_pipeline_key *key,
+      const void *vertex, size_t vertex_size, const void *fragment, size_t fragment_size)
+{
+   struct rsx_d3d12_pipeline_job *job;
+   uint32_t at, given;
+
+   if (!pipelines->pipelines_slots)
+      return NULL;
+   rsx_d3d12_pipelines_take(pipelines);
+
+   at = rsx_d3d12_pipeline_place(pipelines, key);
+   if (pipelines->pipelines_objects[at])
+      return rsx_d3d12_pipeline_is_one(pipelines->pipelines_objects[at]) ? pipelines->pipelines_objects[at] : NULL;
+
+   given = (uint32_t)retro_atomic_load_acquire_int(&pipelines->pipelines_jobs_given);
+   if (     !pipelines->pipelines_thread
+         || given - pipelines->pipelines_jobs_taken >= RSX_D3D12_PIPELINE_JOBS
+         || !rsx_d3d12_pipeline_put(pipelines, key, RSX_D3D12_PIPELINE_PENDING))
+      /* no worker, or it has all it can hold: made here */
+      return rsx_d3d12_pipeline(pipelines, key, vertex, vertex_size, fragment, fragment_size);
+
+   job = &pipelines->pipelines_jobs[given & (RSX_D3D12_PIPELINE_JOBS - 1)];
+   job->job_key           = *key;
+   job->job_vertex        = vertex;
+   job->job_vertex_size   = vertex_size;
+   job->job_fragment      = fragment;
+   job->job_fragment_size = fragment_size;
+   job->job_made          = NULL;
+   retro_atomic_store_release_int(&pipelines->pipelines_jobs_given, (int)(given + 1));
+   rsx_wake_signal(&pipelines->pipelines_wake);
+   return NULL;
 }
 
 #endif /* _WIN32 */

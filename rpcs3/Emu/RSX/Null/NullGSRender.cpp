@@ -2933,6 +2933,8 @@ struct D3D12GSRender::draw_state
 	D3D12_GPU_VIRTUAL_ADDRESS set_vs_constants[RSX_D3D12_BIND_VS_CONSTANTS]{};
 	D3D12_GPU_VIRTUAL_ADDRESS set_ps_constants[RSX_D3D12_BIND_PS_CONSTANTS]{};
 	rsx_d3d12_pipeline_key set_key{};
+	// Whether a draw waits for a pipeline that is not there (Shader Mode)
+	bool pipelines_wait = true;
 	ID3D12PipelineState* set_pipeline = nullptr;
 	bool set_pipeline_valid = false;
 	D3D12_RECT set_scissor{};
@@ -3643,17 +3645,26 @@ struct D3D12GSRender::draw_state
 			}
 		}
 
-		if (!set_pipeline_valid || std::memcmp(&key, &set_key, sizeof(key)))
+		if (!set_pipeline_valid || !set_pipeline || std::memcmp(&key, &set_key, sizeof(key)))
 		{
+			// One that is not there yet is made by the worker while the
+			// game goes on, and what would be drawn with it is not drawn
+			// until it is - as the Vulkan renderer does with Shader Mode
+			// at one of its asynchronous settings. With the others the
+			// draw waits for it here.
 			const u32 made = pipelines.pipelines_used;
-			set_pipeline = rsx_d3d12_pipeline(&pipelines, &key,
-				vertex_program->dxil, vertex_program->dxil_size,
-				fragment_program->dxil, fragment_program->dxil_size);
+			set_pipeline = pipelines_wait
+				? rsx_d3d12_pipeline(&pipelines, &key,
+					vertex_program->dxil, vertex_program->dxil_size,
+					fragment_program->dxil, fragment_program->dxil_size)
+				: rsx_d3d12_pipeline_async(&pipelines, &key,
+					vertex_program->dxil, vertex_program->dxil_size,
+					fragment_program->dxil, fragment_program->dxil_size);
 
-			if (set_pipeline && pipelines.pipelines_used != made)
+			if (pipelines.pipelines_used != made)
 			{
-				// One this run did not have: the next makes it before the
-				// game draws
+				// One this run did not have, made or being made: the next
+				// makes it before the game draws
 				pack.put('P', &key, sizeof(key), "", 1);
 			}
 			set_key = key;
@@ -4024,6 +4035,12 @@ void D3D12GSRender::on_init_thread()
 		{
 			rsx_log.notice("Direct3D 12: %u pipelines of earlier runs made", made.pipelines);
 		}
+
+		// From here on a pipeline no earlier run made is made by a worker,
+		// with Shader Mode at an asynchronous setting
+		const auto mode = g_cfg.video.shadermode.get();
+		draw->pipelines_wait = !(mode == shader_mode::async_recompiler || mode == shader_mode::async_with_interpreter) ||
+			!rsx_d3d12_pipelines_worker_start(&draw->pipelines);
 	}
 
 	m_d3d12 = std::move(draw);
