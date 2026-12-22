@@ -40,6 +40,7 @@ struct rsx_d3d12_target
 {
    ID3D12Resource             *target_texture;
    D3D12_CPU_DESCRIPTOR_HANDLE target_view;     /* a render target view, or a depth and stencil view */
+   D3D12_CPU_DESCRIPTOR_HANDLE target_read_view; /* to read it as a texture (a depth buffer's depth, in red): copied into a table */
    D3D12_RESOURCE_STATES       target_state;    /* what the list now open leaves it in */
    uint32_t                    target_address;  /* where the buffer is in the console's memory */
    uint32_t                    target_width;
@@ -58,6 +59,7 @@ struct rsx_d3d12_targets
    ID3D12Device         *targets_device;
    ID3D12DescriptorHeap *targets_colour_views;
    ID3D12DescriptorHeap *targets_depth_views;
+   ID3D12DescriptorHeap *targets_read_views;    /* the colour buffers', then the depth buffers' */
    struct rsx_d3d12_target targets_colour[RSX_D3D12_TARGETS_MAX];
    struct rsx_d3d12_target targets_depth[RSX_D3D12_TARGETS_MAX];
    /* What is drawn to now: NULL for none */

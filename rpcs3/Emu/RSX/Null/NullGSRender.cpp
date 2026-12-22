@@ -45,6 +45,7 @@ void NullGSRender::end()
 #include "Emu/RSX/D3D12/d3d12_bind.h"
 #include "Emu/RSX/D3D12/d3d12_pipeline.h"
 #include "Emu/RSX/D3D12/d3d12_target.h"
+#include "Emu/RSX/D3D12/d3d12_texture.h"
 #include "libretro/rsx_fp_patch.h"
 #include "Emu/system_config.h"
 
@@ -235,14 +236,16 @@ namespace
 		*watched = false;
 	}
 
-	void d3d11_texture_unwatch(rsx_d3d11_texture* texture, bool unmapped)
+	template <typename Texture>
+	void d3d11_texture_unwatch(Texture* texture, bool unmapped)
 	{
 		d3d11_memory_unwatch(texture->texture_first, texture->texture_last, &texture->texture_watched, unmapped);
 	}
 
 	// The game wrote where the buffer stands, or that memory is going: what
 	// was drawn is no longer what is there
-	void d3d11_target_unwatch(rsx_d3d11_target* target, bool unmapped)
+	template <typename Target>
+	void d3d11_target_unwatch(Target* target, bool unmapped)
 	{
 		if (target->target_watched)
 		{
@@ -407,6 +410,56 @@ struct D3D11GSRender::draw_state
 	u32 draw_index_offset = 0;
 
 	// ---- what D3DGSRender asks of a renderer's draw_state ----
+
+	using texture_type = rsx_d3d11_texture;
+	using target_type = rsx_d3d11_target;
+	using sampled_type = d3d11_sampled_texture;
+
+	target_type* target_colour_at(u32 address) { return rsx_d3d11_targets_colour_at(&targets, address); }
+	target_type* target_depth_at(u32 address) { return rsx_d3d11_targets_depth_at(&targets, address); }
+
+	texture_type* texture_find(const rsx_d3d11_texture_key& key)
+	{
+		return rsx_d3d11_textures_find(&textures, &key);
+	}
+
+	texture_type* texture_add(const rsx_d3d11_texture_key& key, const rsx_d3d11_texture_format& format)
+	{
+		return rsx_d3d11_textures_add(&textures, device, &key, format.format_dxgi, format.format_view_dxgi);
+	}
+
+	// Where a level's texels are decoded to, in rows *row_pitch apart:
+	// room of the renderer's, which Direct3D copies from
+	void* texture_level_begin(texture_type*, u32, u32, u32 natural_pitch, u32 rows, u32 depth, bool, u32* row_pitch)
+	{
+		const usz level_size = usz{natural_pitch} * rows * depth;
+		if (texels.size() < level_size + 8)
+		{
+			texels.resize(level_size + 8);
+		}
+
+		*row_pitch = natural_pitch;
+		return texels.data();
+	}
+
+	void texture_level_end(texture_type* texture, u32 level, u32 layer, void* data, u32 row_pitch, u32 rows, u32)
+	{
+		rsx_d3d11_texture_write(texture, context, level, layer, data, row_pitch, row_pitch * rows);
+	}
+
+	void texture_done(texture_type*) {}
+
+	void sampled_clear(sampled_type* sampled)
+	{
+		sampled->view = nullptr;
+		sampled->sampler = nullptr;
+	}
+
+	void sampled_set(sampled_type* sampled, texture_type* texture, target_type* surface, const rsx_d3d11_sampler_key& sampler)
+	{
+		sampled->view = surface ? surface->target_resource_view : texture->texture_view;
+		sampled->sampler = rsx_d3d11_state_sampler(&states, &sampler);
+	}
 
 	rsx_d3d11_heap& env_heap(d3d_env kind)
 	{
@@ -713,7 +766,7 @@ void D3D11GSRender::clear_surface(u32 arg)
 
 	if (draw->watch_textures)
 	{
-		d3d11_sync_texture_writes();
+		d3d_sync_texture_writes(*draw);
 	}
 
 	if (!d3d11_set_targets())
@@ -738,32 +791,10 @@ void D3D11GSRender::clear_surface(u32 arg)
 		clear_stencil, rsx::method_registers.stencil_clear_value());
 }
 
-bool D3D11GSRender::d3d11_set_targets()
+template <typename Backend>
+void D3DGSRender::d3d_watch_targets(Backend& backend)
 {
-	auto* draw = m_d3d11.get();
-
-	// The first of the colour buffers the game draws to: a draw goes to no
-	// other yet
-	u32 colour_address = 0;
-	const auto colour_addresses = get_color_surface_addresses();
-	switch (rsx::method_registers.surface_color_target())
-	{
-	case rsx::surface_target::none:
-		break;
-	case rsx::surface_target::surface_b:
-		colour_address = colour_addresses[1];
-		break;
-	default:
-		colour_address = colour_addresses[0];
-		break;
-	}
-
-	if (!rsx_d3d11_targets_set(&draw->targets, draw->device, draw->context,
-			colour_address, get_zeta_surface_address(),
-			rsx::method_registers.surface_clip_width(), rsx::method_registers.surface_clip_height()))
-	{
-		return false;
-	}
+	auto* draw = &backend;
 
 	// What is drawn there from here on is what is there, until the game
 	// writes to that memory itself - which is told of, as for a texture
@@ -801,11 +832,40 @@ bool D3D11GSRender::d3d11_set_targets()
 			}
 		}
 	}
+}
 
+bool D3D11GSRender::d3d11_set_targets()
+{
+	auto* draw = m_d3d11.get();
+
+	// The first of the colour buffers the game draws to: a draw goes to no
+	// other yet
+	u32 colour_address = 0;
+	const auto colour_addresses = get_color_surface_addresses();
+	switch (rsx::method_registers.surface_color_target())
+	{
+	case rsx::surface_target::none:
+		break;
+	case rsx::surface_target::surface_b:
+		colour_address = colour_addresses[1];
+		break;
+	default:
+		colour_address = colour_addresses[0];
+		break;
+	}
+
+	if (!rsx_d3d11_targets_set(&draw->targets, draw->device, draw->context,
+			colour_address, get_zeta_surface_address(),
+			rsx::method_registers.surface_clip_width(), rsx::method_registers.surface_clip_height()))
+	{
+		return false;
+	}
+
+	d3d_watch_targets(*draw);
 	return true;
 }
 
-bool D3D11GSRender::on_access_violation(u32 address, bool is_writing)
+bool D3DGSRender::on_access_violation(u32 address, bool is_writing)
 {
 	// Any thread. A write to a page that textures were made from: the
 	// thread makes the page writable itself and leaves a note, which the
@@ -848,13 +908,10 @@ bool D3D11GSRender::on_access_violation(u32 address, bool is_writing)
 	return false;
 }
 
-void D3D11GSRender::on_invalidate_memory_range(const utils::address_range32& range, rsx::invalidation_cause cause)
+template <typename Backend>
+void D3DGSRender::d3d_invalidate_range(Backend& backend, const utils::address_range32& range)
 {
-	auto* draw = m_d3d11.get();
-	if (!draw || !draw->textures.textures_slots || cause != rsx::invalidation_cause::unmap)
-	{
-		return;
-	}
+	auto* draw = &backend;
 
 	// The memory goes: what was made from it is not found there again
 	for (u32 i = 0; i < RSX_D3D11_TEXTURES_SLOTS; ++i)
@@ -881,9 +938,21 @@ void D3D11GSRender::on_invalidate_memory_range(const utils::address_range32& ran
 	}
 }
 
-void D3D11GSRender::d3d11_sync_texture_writes()
+void D3D11GSRender::on_invalidate_memory_range(const utils::address_range32& range, rsx::invalidation_cause cause)
 {
 	auto* draw = m_d3d11.get();
+	if (!draw || !draw->textures.textures_slots || cause != rsx::invalidation_cause::unmap)
+	{
+		return;
+	}
+
+	d3d_invalidate_range(*draw, range);
+}
+
+template <typename Backend>
+void D3DGSRender::d3d_sync_texture_writes(Backend& backend)
+{
+	auto* draw = &backend;
 
 	if (retro_atomic_load_acquire_int(&s_d3d11_textures_all_written)) [[unlikely]]
 	{
@@ -945,10 +1014,15 @@ void D3D11GSRender::d3d11_sync_texture_writes()
 	}
 }
 
-void D3D11GSRender::d3d11_load_textures()
+template <typename Backend>
+void D3DGSRender::d3d_load_textures(Backend& backend)
 {
-	auto* draw = m_d3d11.get();
+	auto* draw = &backend;
 
+	// Making a texture can empty the table of them: the textures found
+	// before it are then gone, and all are found again
+	for (u32 pass = 0, emptied = draw->textures.textures_emptied; pass < 2; ++pass, emptied = draw->textures.textures_emptied)
+	{
 	for (u32 textures_ref = current_fp_metadata.referenced_textures_mask, i = 0; textures_ref; textures_ref >>= 1, ++i)
 	{
 		if (!(textures_ref & 1))
@@ -956,13 +1030,12 @@ void D3D11GSRender::d3d11_load_textures()
 			continue;
 		}
 
-		auto* sampled = static_cast<d3d11_sampled_texture*>(fs_sampler_state[i].get());
+		auto* sampled = static_cast<typename Backend::sampled_type*>(fs_sampler_state[i].get());
 		const auto& tex = rsx::method_registers.fragment_textures[i];
 		const auto had_class = sampled->format_class;
 		const auto had_type = sampled->image_type;
 
-		sampled->view = nullptr;
-		sampled->sampler = nullptr;
+		draw->sampled_clear(sampled);
 		sampled->format_class = rsx::RSX_FORMAT_CLASS_UNDEFINED;
 
 		u32 swizzle_bits = 0;
@@ -992,8 +1065,8 @@ void D3D11GSRender::d3d11_load_textures()
 			break;
 		}
 
-		rsx_d3d11_texture* texture = nullptr;
-		rsx_d3d11_target* surface = nullptr;
+		typename Backend::texture_type* texture = nullptr;
+		typename Backend::target_type* surface = nullptr;
 		bool depth_as_colour = false;
 
 		if (usable)
@@ -1009,14 +1082,14 @@ void D3D11GSRender::d3d11_load_textures()
 			{
 				const u32 address = rsx::get_address(tex.offset(), tex.location());
 				auto* drawn = reads_colour
-					? rsx_d3d11_targets_colour_at(&draw->targets, address)
-					: rsx_d3d11_targets_depth_at(&draw->targets, address);
+					? draw->target_colour_at(address)
+					: draw->target_depth_at(address);
 
 				if (reads_colour && (!drawn || drawn->target_stale))
 				{
 					// Depth read as if it were colour: the program turns
 					// the depth into the four bytes the game would find
-					if (auto* depth = rsx_d3d11_targets_depth_at(&draw->targets, address); depth && !depth->target_stale)
+					if (auto* depth = draw->target_depth_at(address); depth && !depth->target_stale)
 					{
 						drawn = depth;
 						depth_as_colour = true;
@@ -1052,7 +1125,7 @@ void D3D11GSRender::d3d11_load_textures()
 			key.key_depth = key.key_kind == RSX_D3D11_TEXTURE_3D ? tex.depth() : u16{1};
 			key.key_levels = static_cast<u8>(tex.get_exact_mipmap_count());
 
-			texture = rsx_d3d11_textures_find(&draw->textures, &key);
+			texture = draw->texture_find(key);
 
 			const bool as_made = texture &&
 				(draw->watch_textures ? texture->texture_watched : texture->texture_checked == draw->frame);
@@ -1067,7 +1140,7 @@ void D3D11GSRender::d3d11_load_textures()
 
 				if (!texture)
 				{
-					texture = rsx_d3d11_textures_add(&draw->textures, draw->device, &key, format.format_dxgi, format.format_view_dxgi);
+					texture = draw->texture_add(key, format);
 				}
 
 				if (texture && draw->watch_textures && !layouts.empty())
@@ -1115,17 +1188,21 @@ void D3D11GSRender::d3d11_load_textures()
 						}
 
 						const u32 rows = format.format_compressed ? layout.height_in_block : layout.height_in_texel;
-						const u32 slice_pitch = row_pitch * rows;
-						const usz level_size = usz{slice_pitch} * layout.depth;
+						const bool fixed = format.format_fix != RSX_D3D11_TEXEL_FIX_NONE;
 
-						if (draw->texels.size() < level_size + 8)
+						// Where the renderer has the level decoded to, and
+						// how far apart it wants the rows
+						void* texels = draw->texture_level_begin(texture, layout.level, layout.layer, row_pitch, rows, layout.depth, fixed, &row_pitch);
+						if (!texels)
 						{
-							draw->texels.resize(level_size + 8);
+							continue;
 						}
+
+						const usz level_size = usz{row_pitch} * rows * layout.depth;
 
 						auto allocator = [&](usz) -> std::tuple<void*, usz>
 						{
-							return { draw->texels.data(), level_size };
+							return { texels, level_size };
 						};
 
 						caps.alignment = row_pitch;
@@ -1134,17 +1211,17 @@ void D3D11GSRender::d3d11_load_textures()
 
 						if (format.format_fix == RSX_D3D11_TEXEL_FIX_RGBA5551)
 						{
-							rsx_d3d11_texel_fix_rgba5551(reinterpret_cast<u16*>(draw->texels.data()), level_size / 2);
+							rsx_d3d11_texel_fix_rgba5551(static_cast<u16*>(texels), level_size / 2);
 						}
 						else if (format.format_fix == RSX_D3D11_TEXEL_FIX_D24S8)
 						{
-							rsx_d3d11_texel_fix_d24s8(reinterpret_cast<u32*>(draw->texels.data()), level_size / 4);
+							rsx_d3d11_texel_fix_d24s8(static_cast<u32*>(texels), level_size / 4);
 						}
 
-						rsx_d3d11_texture_write(texture, draw->context, layout.level, layout.layer,
-							draw->texels.data(), row_pitch, slice_pitch);
+						draw->texture_level_end(texture, layout.level, layout.layer, texels, row_pitch, rows, layout.depth);
 					}
 
+					draw->texture_done(texture);
 					texture->texture_tag = tag;
 				}
 
@@ -1157,7 +1234,6 @@ void D3D11GSRender::d3d11_load_textures()
 
 		if (texture || surface)
 		{
-			sampled->view = surface ? surface->target_resource_view : texture->texture_view;
 			sampled->format_class = depth_as_colour ? rsx::RSX_FORMAT_CLASS_DEPTH24_UNORM_X8_PACK32 : rsx::classify_format(gcm_format);
 			sampled->image_type = dimension;
 			sampled->format_ex = tex.format_ex();
@@ -1238,7 +1314,7 @@ void D3D11GSRender::d3d11_load_textures()
 				sampler.sampler_border = u32{rgba[0]} | (u32{rgba[1]} << 8) | (u32{rgba[2]} << 16) | (u32{rgba[3]} << 24);
 			}
 
-			sampled->sampler = rsx_d3d11_state_sampler(&draw->states, &sampler);
+			draw->sampled_set(sampled, texture, surface, sampler);
 		}
 
 		sampled->swizzle_bits = swizzle_bits;
@@ -1253,6 +1329,12 @@ void D3D11GSRender::d3d11_load_textures()
 		{
 			// The program is told of its textures from what is here
 			m_graphics_state |= rsx::pipeline_state::fragment_program_state_dirty;
+		}
+	}
+
+		if (emptied == draw->textures.textures_emptied)
+		{
+			break;
 		}
 	}
 }
@@ -2043,11 +2125,11 @@ void D3D11GSRender::end()
 	if (draw->watch_textures)
 	{
 		// What the game wrote to since the last draw, first
-		d3d11_sync_texture_writes();
+		d3d_sync_texture_writes(*draw);
 	}
 
 	const bool have_targets = d3d11_set_targets();
-	d3d11_load_textures();
+	d3d_load_textures(*draw);
 
 	draw->wide_mode = d3d_wide_mode();
 
@@ -2226,12 +2308,34 @@ namespace
 		}
 	};
 
-	// A texture as a draw has it. There are none yet: of no format, which
-	// is what makes the program's lookups of it not counted.
+	// A texture as a draw has it: of no format when there is none this
+	// renderer can give the program, which is what makes the program's
+	// lookups of it not counted
 	struct d3d12_sampled_texture : rsx::sampled_image_descriptor_base
 	{
-		u32 encoded_component_map() const override { return 0; }
+		// Its descriptor and its sampler's, to copy into the draw's table
+		D3D12_CPU_DESCRIPTOR_HANDLE view{};
+		D3D12_CPU_DESCRIPTOR_HANDLE sampler{};
+		// What the descriptor is of: a texture, or a buffer the game drew
+		// to, and which of all those made
+		rsx_d3d12_texture* texture = nullptr;
+		rsx_d3d12_target* surface = nullptr;
+		u32 serial = 0;
+		// The order its channels are read in, as the program is told it
+		u32 swizzle_bits = 0;
+
+		u32 encoded_component_map() const override { return swizzle_bits; }
 	};
+
+	void d3d12_target_release(void*, rsx_d3d12_target* target)
+	{
+		d3d11_memory_unwatch(target->target_first, target->target_last, &target->target_watched, false);
+	}
+
+	void d3d12_texture_release(void*, rsx_d3d12_texture* texture)
+	{
+		d3d11_texture_unwatch(texture, false);
+	}
 
 	D3D_PRIMITIVE_TOPOLOGY d3d12_topology(rsx::primitive_type mode)
 	{
@@ -2265,12 +2369,24 @@ struct D3D12GSRender::draw_state
 	rsx_d3d12_bind bind{};
 	rsx_d3d12_pipelines pipelines{};
 	rsx_d3d12_targets targets{};
+	rsx_d3d12_textures textures{};
 	bool ready = false;
 
 	u32 wide_mode = 0;
 	std::vector<u32> wide_stream;
 	std::vector<u32> wide_list;
+	// Writes to a texture's memory are told of (the host's pages are the
+	// size the page table is kept by); else its contents are looked at
+	// once between two flips, of which this is the count
+	bool watch_textures = false;
+	u32 frame = 1;
+	// The swizzles the texture parameters were last written with
 	u32 swizzles[16]{};
+	// A level whose texels are turned about after they are decoded: done
+	// here, in memory that is quick to read, and then copied to where the
+	// GPU copies from. Grown to the largest such level seen and kept.
+	std::vector<u8> texels;
+	void* level_mapping = nullptr;
 
 	// A draw's vertex data, read by the vertex program as texels; its
 	// parameters, read as words; its indices; the blocks its programs read
@@ -2297,6 +2413,14 @@ struct D3D12GSRender::draw_state
 	u32 draw_words[RSX_D3D12_BIND_DRAW_WORDS]{};
 
 	// ---- what a draw is to be made with ----
+
+	// The fragment program's textures by register: each one's descriptor
+	// and its sampler's (of nothing, where it has none), and what it is of
+	D3D12_CPU_DESCRIPTOR_HANDLE want_views[16]{};
+	D3D12_CPU_DESCRIPTOR_HANDLE want_samplers[16]{};
+	u32 want_serials[16]{};
+	rsx_d3d12_texture* want_textures[16]{};
+	rsx_d3d12_target* want_surfaces[16]{};
 
 	// Constant buffers by the register the program reads them at: where
 	// each is for the GPU, 0 for none
@@ -2347,6 +2471,11 @@ struct D3D12GSRender::draw_state
 	u32 tables_stipple_at = umax;
 	u32 tables_epoch = umax;
 	bool tables_valid = false;
+	// and the textures
+	D3D12_CPU_DESCRIPTOR_HANDLE tables_views[16]{};
+	D3D12_CPU_DESCRIPTOR_HANDLE tables_samplers[16]{};
+	u32 tables_serials[16]{};
+	u32 tables_samplers_epoch = umax;
 
 	// The open list to the queue, and the next one open with nothing told
 	UINT64 run()
@@ -2376,6 +2505,99 @@ struct D3D12GSRender::draw_state
 	}
 
 	// ---- what D3DGSRender asks of a renderer's draw_state ----
+
+	using texture_type = rsx_d3d12_texture;
+	using target_type = rsx_d3d12_target;
+	using sampled_type = d3d12_sampled_texture;
+
+	target_type* target_colour_at(u32 address) { return rsx_d3d12_targets_colour_at(&targets, address); }
+	target_type* target_depth_at(u32 address) { return rsx_d3d12_targets_depth_at(&targets, address); }
+
+	texture_type* texture_find(const rsx_d3d11_texture_key& key)
+	{
+		return rsx_d3d12_textures_find(&textures, &key);
+	}
+
+	texture_type* texture_add(const rsx_d3d11_texture_key& key, const rsx_d3d11_texture_format& format)
+	{
+		return rsx_d3d12_textures_add(&textures, &commands, &key, format.format_dxgi, format.format_view_dxgi);
+	}
+
+	// Where a level's texels are decoded to, in rows *row_pitch apart: the
+	// memory the GPU copies them from, so that they are copied by nobody
+	// else. With every page of it still the GPU's, the open list is run
+	// and the queue waited for.
+	void* texture_level_begin(texture_type* texture, u32 level, u32 layer, u32, u32 natural_rows, u32 depth, bool fixed, u32* row_pitch)
+	{
+		bool retry = false;
+		u32 rows = 0;
+		level_mapping = rsx_d3d12_texture_level(&textures, &commands, texture, level, layer, row_pitch, &rows, &retry);
+		if (!level_mapping && retry)
+		{
+			rsx_d3d12_commands_wait(&commands, run());
+			level_mapping = rsx_d3d12_texture_level(&textures, &commands, texture, level, layer, row_pitch, &rows, &retry);
+		}
+
+		if (!level_mapping)
+		{
+			return nullptr;
+		}
+
+		if (rows < natural_rows)
+		{
+			// Direct3D has the level smaller than the console does
+			rsx_d3d12_texture_level_cancel(&textures);
+			level_mapping = nullptr;
+			return nullptr;
+		}
+
+		if (fixed)
+		{
+			const usz level_size = usz{*row_pitch} * natural_rows * depth;
+			if (texels.size() < level_size + 8)
+			{
+				texels.resize(level_size + 8);
+			}
+
+			return texels.data();
+		}
+
+		return level_mapping;
+	}
+
+	void texture_level_end(texture_type* texture, u32, u32, void* data, u32 row_pitch, u32 rows, u32 depth)
+	{
+		if (data != level_mapping)
+		{
+			std::memcpy(level_mapping, data, usz{row_pitch} * rows * depth);
+		}
+
+		rsx_d3d12_texture_level_done(&textures, &commands, texture);
+		level_mapping = nullptr;
+	}
+
+	void texture_done(texture_type* texture)
+	{
+		rsx_d3d12_texture_read(&commands, texture);
+	}
+
+	void sampled_clear(sampled_type* sampled)
+	{
+		sampled->view = {};
+		sampled->sampler = {};
+		sampled->texture = nullptr;
+		sampled->surface = nullptr;
+		sampled->serial = 0;
+	}
+
+	void sampled_set(sampled_type* sampled, texture_type* texture, target_type* surface, const rsx_d3d11_sampler_key& sampler)
+	{
+		sampled->view = surface ? surface->target_read_view : texture->texture_view;
+		sampled->serial = surface ? surface->target_made : texture->texture_made;
+		sampled->surface = surface;
+		sampled->texture = surface ? nullptr : texture;
+		sampled->sampler = rsx_d3d12_sampler(&textures, &sampler);
+	}
 
 	// The blocks are all on one heap, which goes on in another page when
 	// one is full: the blocks written before are then in a page that is
@@ -2497,12 +2719,14 @@ struct D3D12GSRender::draw_state
 		return draw_words;
 	}
 
-	// The tables, written again when what they are of is elsewhere: the
-	// vertex program's streams (the vertex data twice, then the parameters)
-	// and the fragment program's stipple pattern, each a view of all of its
-	// heap's page - where in it a draw's are, the program is told. Every
-	// other place holds a descriptor of nothing, and every sampler is one
-	// that does nothing: there are no textures yet.
+	// The tables, written again when what they are of is another thing or
+	// elsewhere. The vertex program's: its streams (the vertex data twice,
+	// then the parameters), each a view of all of its heap's page - where
+	// in it a draw's are, the program is told. The fragment program's: its
+	// textures, each in the register of its number with its sampler in the
+	// same, and the stipple pattern, a view of its page. Every other place
+	// holds a descriptor of nothing or a sampler that does nothing: on
+	// some hardware a table has none left unwritten.
 	bool tables_write()
 	{
 		const u32 streams = vertex_program->binding_table.vertex_buffers_location;
@@ -2511,29 +2735,33 @@ struct D3D12GSRender::draw_state
 		ID3D12Resource* parameters_page = rsx_d3d12_heap_page(&parameters);
 		ID3D12Resource* stipple_page = rsx_d3d12_heap_page(&stipple);
 
-		if (tables_valid && tables_epoch == bind.bind_epoch &&
-			tables_attributes == attributes_page && tables_parameters == parameters_page && tables_stipple == stipple_page &&
-			tables_streams == streams && tables_stipple_at == stipple_at)
-		{
-			return true;
-		}
-
 		if (streams + 3 > RSX_D3D12_BIND_VS_VIEWS)
 		{
 			return false;
 		}
 
-		D3D12_SHADER_RESOURCE_VIEW_DESC nothing{};
-		nothing.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
-		nothing.ViewDimension = D3D12_SRV_DIMENSION_TEXTURE2D;
-		nothing.Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;
-		nothing.Texture2D.MipLevels = 1;
+		const bool moved = !tables_valid || tables_epoch != bind.bind_epoch;
 
-		D3D12_SHADER_RESOURCE_VIEW_DESC texels{};
-		texels.Format = DXGI_FORMAT_R8_UINT;
-		texels.ViewDimension = D3D12_SRV_DIMENSION_BUFFER;
-		texels.Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;
-		texels.Buffer.NumElements = attributes.heap_size;
+		bool vertex_changed = moved ||
+			tables_attributes != attributes_page || tables_parameters != parameters_page || tables_streams != streams;
+
+		bool fragment_changed = moved ||
+			tables_stipple != stipple_page || tables_stipple_at != stipple_at ||
+			tables_samplers_epoch != textures.textures_samplers_epoch ||
+			std::memcmp(tables_views, want_views, sizeof(tables_views)) ||
+			std::memcmp(tables_serials, want_serials, sizeof(tables_serials)) ||
+			std::memcmp(tables_samplers, want_samplers, sizeof(tables_samplers));
+
+		if (!vertex_changed && !fragment_changed)
+		{
+			return true;
+		}
+
+		D3D12_SHADER_RESOURCE_VIEW_DESC texels_view{};
+		texels_view.Format = DXGI_FORMAT_R8_UINT;
+		texels_view.ViewDimension = D3D12_SRV_DIMENSION_BUFFER;
+		texels_view.Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;
+		texels_view.Buffer.NumElements = attributes.heap_size;
 
 		D3D12_SHADER_RESOURCE_VIEW_DESC words{};
 		words.Format = DXGI_FORMAT_R32_TYPELESS;
@@ -2541,89 +2769,103 @@ struct D3D12GSRender::draw_state
 		words.Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;
 		words.Buffer.Flags = D3D12_BUFFER_SRV_FLAG_RAW;
 
-		D3D12_SAMPLER_DESC sampler{};
-		sampler.Filter = D3D12_FILTER_MIN_MAG_MIP_POINT;
-		sampler.AddressU = sampler.AddressV = sampler.AddressW = D3D12_TEXTURE_ADDRESS_MODE_CLAMP;
-		sampler.ComparisonFunc = D3D12_COMPARISON_FUNC_NEVER;
-		sampler.MaxLOD = D3D12_FLOAT32_MAX;
-
 		const SIZE_T view_step = bind.bind_views.ring_step;
-		const SIZE_T sampler_step = bind.bind_samplers.ring_step;
-		u32 epoch;
 
-		do
+		// A table's descriptors, each copied from where it is kept
+		D3D12_CPU_DESCRIPTOR_HANDLE from[RSX_D3D12_BIND_PS_VIEWS];
+		const auto copy = [&](D3D12_CPU_DESCRIPTOR_HANDLE to, UINT count, D3D12_DESCRIPTOR_HEAP_TYPE type)
+		{
+			device->CopyDescriptors(1, &to, &count, count, from, nullptr, type);
+		};
+
+		for (;;)
 		{
 			// A table that goes on in another page takes the list to other
 			// heaps: the tables written before it are not in them, and all
 			// are written again
-			epoch = bind.bind_epoch;
+			const u32 epoch = bind.bind_epoch;
 			D3D12_CPU_DESCRIPTOR_HANDLE cpu;
 
-			if (!rsx_d3d12_bind_views(&bind, &commands, RSX_D3D12_BIND_VS_VIEWS, &cpu, &vs_views))
+			if (vertex_changed)
 			{
-				return false;
+				if (!rsx_d3d12_bind_views(&bind, &commands, RSX_D3D12_BIND_VS_VIEWS, &cpu, &vs_views))
+				{
+					return false;
+				}
+
+				for (u32 i = 0; i < RSX_D3D12_BIND_VS_VIEWS; ++i)
+				{
+					const D3D12_CPU_DESCRIPTOR_HANDLE at{cpu.ptr + view_step * i};
+
+					if (i == streams || i == streams + 1)
+					{
+						device->CreateShaderResourceView(attributes_page, &texels_view, at);
+					}
+					else if (i == streams + 2)
+					{
+						words.Buffer.NumElements = parameters.heap_size / 4u;
+						device->CreateShaderResourceView(parameters_page, &words, at);
+					}
+					else
+					{
+						device->CopyDescriptorsSimple(1, at, textures.textures_no_view, D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV);
+					}
+				}
+
+				if (!rsx_d3d12_bind_samplers(&bind, &commands, RSX_D3D12_BIND_VS_SAMPLERS, &cpu, &vs_samplers))
+				{
+					return false;
+				}
+
+				for (u32 i = 0; i < RSX_D3D12_BIND_VS_SAMPLERS; ++i)
+				{
+					from[i] = textures.textures_no_sampler;
+				}
+
+				copy(cpu, RSX_D3D12_BIND_VS_SAMPLERS, D3D12_DESCRIPTOR_HEAP_TYPE_SAMPLER);
 			}
 
-			for (u32 i = 0; i < RSX_D3D12_BIND_VS_VIEWS; ++i)
+			if (fragment_changed)
 			{
-				const D3D12_CPU_DESCRIPTOR_HANDLE at{cpu.ptr + view_step * i};
-
-				if (i == streams || i == streams + 1)
+				if (!rsx_d3d12_bind_views(&bind, &commands, RSX_D3D12_BIND_PS_VIEWS, &cpu, &ps_views))
 				{
-					device->CreateShaderResourceView(attributes_page, &texels, at);
+					return false;
 				}
-				else if (i == streams + 2)
+
+				for (u32 i = 0; i < RSX_D3D12_BIND_PS_VIEWS; ++i)
 				{
-					words.Buffer.NumElements = parameters.heap_size / 4u;
-					device->CreateShaderResourceView(parameters_page, &words, at);
+					from[i] = (i < 16 && want_views[i].ptr) ? want_views[i] : textures.textures_no_view;
 				}
-				else
-				{
-					device->CreateShaderResourceView(nullptr, &nothing, at);
-				}
-			}
 
-			if (!rsx_d3d12_bind_views(&bind, &commands, RSX_D3D12_BIND_PS_VIEWS, &cpu, &ps_views))
-			{
-				return false;
-			}
+				copy(cpu, RSX_D3D12_BIND_PS_VIEWS, D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV);
 
-			for (u32 i = 0; i < RSX_D3D12_BIND_PS_VIEWS; ++i)
-			{
-				const D3D12_CPU_DESCRIPTOR_HANDLE at{cpu.ptr + view_step * i};
-
-				if (i == stipple_at)
+				if (stipple_at < RSX_D3D12_BIND_PS_VIEWS)
 				{
 					words.Buffer.NumElements = stipple.heap_size / 4u;
-					device->CreateShaderResourceView(stipple_page, &words, at);
+					device->CreateShaderResourceView(stipple_page, &words, D3D12_CPU_DESCRIPTOR_HANDLE{cpu.ptr + view_step * stipple_at});
 				}
-				else
+
+				if (!rsx_d3d12_bind_samplers(&bind, &commands, RSX_D3D12_BIND_PS_SAMPLERS, &cpu, &ps_samplers))
 				{
-					device->CreateShaderResourceView(nullptr, &nothing, at);
+					return false;
 				}
+
+				for (u32 i = 0; i < RSX_D3D12_BIND_PS_SAMPLERS; ++i)
+				{
+					from[i] = (i < 16 && want_samplers[i].ptr) ? want_samplers[i] : textures.textures_no_sampler;
+				}
+
+				copy(cpu, RSX_D3D12_BIND_PS_SAMPLERS, D3D12_DESCRIPTOR_HEAP_TYPE_SAMPLER);
 			}
 
-			if (!rsx_d3d12_bind_samplers(&bind, &commands, RSX_D3D12_BIND_VS_SAMPLERS, &cpu, &vs_samplers))
+			if (epoch == bind.bind_epoch)
 			{
-				return false;
+				break;
 			}
 
-			for (u32 i = 0; i < RSX_D3D12_BIND_VS_SAMPLERS; ++i)
-			{
-				device->CreateSampler(&sampler, D3D12_CPU_DESCRIPTOR_HANDLE{cpu.ptr + sampler_step * i});
-			}
-
-			if (!rsx_d3d12_bind_samplers(&bind, &commands, RSX_D3D12_BIND_PS_SAMPLERS, &cpu, &ps_samplers))
-			{
-				return false;
-			}
-
-			for (u32 i = 0; i < RSX_D3D12_BIND_PS_SAMPLERS; ++i)
-			{
-				device->CreateSampler(&sampler, D3D12_CPU_DESCRIPTOR_HANDLE{cpu.ptr + sampler_step * i});
-			}
+			vertex_changed = true;
+			fragment_changed = true;
 		}
-		while (epoch != bind.bind_epoch);
 
 		tables_attributes = attributes_page;
 		tables_parameters = parameters_page;
@@ -2631,6 +2873,10 @@ struct D3D12GSRender::draw_state
 		tables_streams = streams;
 		tables_stipple_at = stipple_at;
 		tables_epoch = bind.bind_epoch;
+		tables_samplers_epoch = textures.textures_samplers_epoch;
+		std::memcpy(tables_views, want_views, sizeof(tables_views));
+		std::memcpy(tables_serials, want_serials, sizeof(tables_serials));
+		std::memcpy(tables_samplers, want_samplers, sizeof(tables_samplers));
 		tables_valid = true;
 		set_tables = false;
 		return true;
@@ -2693,6 +2939,30 @@ struct D3D12GSRender::draw_state
 		if (!set_pipeline)
 		{
 			return false;
+		}
+
+		// What the fragment program reads, as it is read: a buffer the
+		// game drew to is one until here. A texture that went since the
+		// draw's were found (the table of them emptied) is none.
+		for (u32 i = 0; i < 16; ++i)
+		{
+			if (auto* surface = want_surfaces[i])
+			{
+				rsx_d3d12_target_state(&commands, surface, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
+			}
+			else if (auto* texture = want_textures[i])
+			{
+				if (texture->texture_resource && texture->texture_made == want_serials[i])
+				{
+					rsx_d3d12_texture_read(&commands, texture);
+				}
+				else
+				{
+					want_textures[i] = nullptr;
+					want_views[i] = {};
+					want_serials[i] = 0;
+				}
+			}
 		}
 
 		if (!tables_write())
@@ -2875,11 +3145,15 @@ void D3D12GSRender::on_init_thread()
 	auto draw = std::make_unique<draw_state>();
 	draw->device = lr_d3d12_device();
 	draw->queue = lr_d3d12_device_queue();
+	draw->textures.textures_release = &d3d12_texture_release;
+	draw->targets.targets_release = &d3d12_target_release;
+	draw->watch_textures = utils::get_page_size() == 4096;
 	draw->ready =
 		rsx_d3d12_commands_make(&draw->commands, draw->device, draw->queue) &&
 		rsx_d3d12_bind_make(&draw->bind, draw->device) &&
 		rsx_d3d12_pipelines_make(&draw->pipelines, draw->device, draw->bind.bind_root) &&
 		rsx_d3d12_targets_make(&draw->targets, draw->device) &&
+		rsx_d3d12_textures_make(&draw->textures, draw->device) &&
 		rsx_d3d12_heap_make(&draw->attributes, draw->device, 0x1000000u) &&
 		rsx_d3d12_heap_make(&draw->parameters, draw->device, 168u * 0x2000u) &&
 		rsx_d3d12_heap_make(&draw->indices, draw->device, 0x800000u) &&
@@ -2902,6 +3176,7 @@ void D3D12GSRender::on_exit()
 		// drew with is let go of
 		rsx_d3d12_commands_wait(&draw->commands, draw->commands.commands_value);
 		rsx_d3d12_targets_free(&draw->targets, nullptr);
+		rsx_d3d12_textures_free(&draw->textures, nullptr);
 		rsx_d3d12_pipelines_free(&draw->pipelines);
 		rsx_d3d12_bind_free(&draw->bind);
 		rsx_d3d12_heap_free(&draw->attributes);
@@ -2937,9 +3212,46 @@ bool D3D12GSRender::d3d12_set_targets()
 		break;
 	}
 
-	return rsx_d3d12_targets_set(&draw->targets, &draw->commands,
-		colour_address, get_zeta_surface_address(),
-		rsx::method_registers.surface_clip_width(), rsx::method_registers.surface_clip_height());
+	if (!rsx_d3d12_targets_set(&draw->targets, &draw->commands,
+			colour_address, get_zeta_surface_address(),
+			rsx::method_registers.surface_clip_width(), rsx::method_registers.surface_clip_height()))
+	{
+		return false;
+	}
+
+	d3d_watch_targets(*draw);
+	return true;
+}
+
+void D3D12GSRender::on_invalidate_memory_range(const utils::address_range32& range, rsx::invalidation_cause cause)
+{
+	auto* draw = m_d3d12.get();
+	if (!draw || !draw->textures.textures_slots || cause != rsx::invalidation_cause::unmap)
+	{
+		return;
+	}
+
+	d3d_invalidate_range(*draw, range);
+}
+
+void D3D12GSRender::d3d12_bind_textures()
+{
+	auto* draw = m_d3d12.get();
+
+	// A texture is in the register of its own number, and its sampler too
+	for (u32 i = 0; i < 16; ++i)
+	{
+		const auto* sampled = (current_fp_metadata.referenced_textures_mask & (1u << i))
+			? static_cast<const d3d12_sampled_texture*>(fs_sampler_state[i].get())
+			: nullptr;
+
+		const bool there = sampled && sampled->view.ptr;
+		draw->want_views[i] = there ? sampled->view : D3D12_CPU_DESCRIPTOR_HANDLE{};
+		draw->want_samplers[i] = there ? sampled->sampler : D3D12_CPU_DESCRIPTOR_HANDLE{};
+		draw->want_serials[i] = there ? sampled->serial : 0u;
+		draw->want_textures[i] = there ? sampled->texture : nullptr;
+		draw->want_surfaces[i] = there ? sampled->surface : nullptr;
+	}
 }
 
 void D3D12GSRender::clear_surface(u32 arg)
@@ -2956,6 +3268,11 @@ void D3D12GSRender::clear_surface(u32 arg)
 	if (!draw || !draw->ready || !draw->commands.commands_list || skip_current_frame)
 	{
 		return;
+	}
+
+	if (draw->watch_textures)
+	{
+		d3d_sync_texture_writes(*draw);
 	}
 
 	if (!d3d12_set_targets())
@@ -3024,7 +3341,16 @@ void D3D12GSRender::end()
 
 	analyse_current_rsx_pipeline();
 
+	// The targets before the textures: a texture can be a buffer the game
+	// drew to, and not the one this draw goes to
+	if (draw->watch_textures)
+	{
+		// What the game wrote to since the last draw, first
+		d3d_sync_texture_writes(*draw);
+	}
+
 	const bool have_targets = d3d12_set_targets();
+	d3d_load_textures(*draw);
 
 	draw->wide_mode = d3d_wide_mode();
 
@@ -3038,6 +3364,7 @@ void D3D12GSRender::end()
 
 	d3d_load_program_env(*draw);
 	d3d12_set_state();
+	d3d12_bind_textures();
 
 	u32 sub_index = 0;
 	draw_call.begin();
@@ -3101,6 +3428,7 @@ void D3D12GSRender::flip(const rsx::display_flip_info_t& info)
 				rsx_d3d12_targets_copy_out(&draw->targets, &draw->commands, shown, texture, state, width, height);
 				draw->run();
 				lr_d3d11_frames_publish();
+				draw->frame++;
 			}
 		}
 		else if (ID3D12Resource* texture = lr_d3d12_device_readback_target(static_cast<int>(width), static_cast<int>(height), &target))
@@ -3114,6 +3442,7 @@ void D3D12GSRender::flip(const rsx::display_flip_info_t& info)
 			rsx_d3d12_targets_copy_out(&draw->targets, &draw->commands, shown, texture, D3D12_RESOURCE_STATE_RENDER_TARGET, width, height);
 			draw->run();
 			lr_d3d12_device_readback_publish();
+			draw->frame++;
 		}
 	}
 

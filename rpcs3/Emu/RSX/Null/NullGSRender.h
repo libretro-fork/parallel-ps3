@@ -33,6 +33,19 @@ protected:
 	// (its RSX_SHADER_CONTROL_WIDE bits), or none
 	u32 d3d_wide_mode() const;
 
+	// A write to memory a texture or a draw target was made from: noted
+	// for the renderer by the thread that writes (any thread)
+	bool on_access_violation(u32 address, bool is_writing) override;
+
+	// The memory the buffers now drawn to stand for, watched for writes
+	template <typename Backend> void d3d_watch_targets(Backend& draw);
+	// What guest threads wrote to since the last draw, taken note of
+	template <typename Backend> void d3d_sync_texture_writes(Backend& draw);
+	// Memory that is unmapped: what was made from it is watched no more
+	template <typename Backend> void d3d_invalidate_range(Backend& draw, const utils::address_range32& range);
+	// The fragment program's textures: found or made from what the game
+	// has in memory, or a buffer the game drew to
+	template <typename Backend> void d3d_load_textures(Backend& draw);
 	template <typename Backend> bool d3d_load_programs(Backend& draw);
 	template <typename Backend> void d3d_load_program_env(Backend& draw);
 	template <typename Backend> void d3d_emit_geometry(Backend& draw, u32 sub_index);
@@ -68,14 +81,11 @@ private:
 	void on_init_thread() override;
 	void on_exit() override;
 	void clear_surface(u32 arg) override;
-	bool on_access_violation(u32 address, bool is_writing) override;
 	void on_invalidate_memory_range(const utils::address_range32& range, rsx::invalidation_cause cause) override;
 	void end() override;
 	void flip(const rsx::display_flip_info_t& info) override;
 
 	bool d3d11_set_targets();
-	void d3d11_sync_texture_writes();
-	void d3d11_load_textures();
 	void d3d11_bind_textures();
 	void d3d11_set_state();
 
@@ -89,8 +99,9 @@ private:
 // the frontend's device (libretro/libretro_d3d12_device.c) and command lists
 // (RSX/D3D12/d3d12_commands.c), runs the game's vertex and fragment programs
 // as DXIL (glsl_bytecode_dxil) in pipelines made of them and a draw's state
-// (RSX/D3D12/d3d12_pipeline.c), and draws its geometry - with no textures
-// yet - into a colour and a depth buffer for each place the game draws to
+// (RSX/D3D12/d3d12_pipeline.c), keeps textures of what the game has in
+// memory (RSX/D3D12/d3d12_texture.c), and draws its geometry into a colour
+// and a depth buffer for each place the game draws to
 // (RSX/D3D12/d3d12_target.c). The buffer the game flips to is copied into a
 // texture the frontend is handed.
 class D3D12GSRender : public D3DGSRender
@@ -112,7 +123,10 @@ private:
 	void end() override;
 	void flip(const rsx::display_flip_info_t& info) override;
 
+	void on_invalidate_memory_range(const utils::address_range32& range, rsx::invalidation_cause cause) override;
+
 	bool d3d12_set_targets();
+	void d3d12_bind_textures();
 	void d3d12_set_state();
 
 	std::unique_ptr<draw_state> m_d3d12;

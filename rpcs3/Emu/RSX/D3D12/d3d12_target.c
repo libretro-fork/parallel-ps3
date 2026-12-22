@@ -27,7 +27,9 @@ static bool rsx_d3d12_targets_views(ID3D12Device *device, D3D12_DESCRIPTOR_HEAP_
    D3D12_DESCRIPTOR_HEAP_DESC desc;
    memset(&desc, 0, sizeof(desc));
    desc.Type           = type;
-   desc.NumDescriptors = RSX_D3D12_TARGETS_MAX;
+   /* twice as many of the views buffers are read through: one heap for
+    * both kinds */
+   desc.NumDescriptors = type == D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV ? RSX_D3D12_TARGETS_MAX * 2 : RSX_D3D12_TARGETS_MAX;
    return SUCCEEDED(ID3D12Device_CreateDescriptorHeap(device, &desc, &IID_ID3D12DescriptorHeap, (void**)heap));
 }
 
@@ -52,7 +54,8 @@ bool rsx_d3d12_targets_make(struct rsx_d3d12_targets *targets, ID3D12Device *dev
       return false;
    targets->targets_device = device;
    if (     !rsx_d3d12_targets_views(device, D3D12_DESCRIPTOR_HEAP_TYPE_RTV, &targets->targets_colour_views)
-         || !rsx_d3d12_targets_views(device, D3D12_DESCRIPTOR_HEAP_TYPE_DSV, &targets->targets_depth_views))
+         || !rsx_d3d12_targets_views(device, D3D12_DESCRIPTOR_HEAP_TYPE_DSV, &targets->targets_depth_views)
+         || !rsx_d3d12_targets_views(device, D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV, &targets->targets_read_views))
    {
       rsx_d3d12_targets_free(targets, NULL);
       return false;
@@ -97,8 +100,12 @@ void rsx_d3d12_targets_free(struct rsx_d3d12_targets *targets, struct rsx_d3d12_
       else
          ID3D12DescriptorHeap_Release(targets->targets_depth_views);
    }
+   /* only copied from: no list reads it */
+   if (targets->targets_read_views)
+      ID3D12DescriptorHeap_Release(targets->targets_read_views);
    targets->targets_colour_views = NULL;
    targets->targets_depth_views  = NULL;
+   targets->targets_read_views   = NULL;
    targets->targets_now_colour   = NULL;
    targets->targets_now_depth    = NULL;
    targets->targets_now_width    = 0;
@@ -203,6 +210,18 @@ static struct rsx_d3d12_target *rsx_d3d12_target_get(struct rsx_d3d12_targets *t
       ID3D12Device_CreateRenderTargetView(targets->targets_device, found->target_texture, NULL, found->target_view);
       if (commands->commands_list)
          ID3D12GraphicsCommandList_ClearRenderTargetView(commands->commands_list, found->target_view, nothing, 0, NULL);
+   }
+
+   {
+      D3D12_SHADER_RESOURCE_VIEW_DESC read;
+      memset(&read, 0, sizeof(read));
+      read.Format                  = is_depth ? RSX_D3D12_TARGET_DEPTH_READ : RSX_D3D12_TARGET_COLOUR_FORMAT;
+      read.ViewDimension           = D3D12_SRV_DIMENSION_TEXTURE2D;
+      read.Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;
+      read.Texture2D.MipLevels     = 1;
+      found->target_read_view = rsx_d3d12_targets_view_at(targets->targets_device, targets->targets_read_views,
+            D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV, i + (is_depth ? RSX_D3D12_TARGETS_MAX : 0));
+      ID3D12Device_CreateShaderResourceView(targets->targets_device, found->target_texture, &read, found->target_read_view);
    }
 
    found->target_is_depth = is_depth;
