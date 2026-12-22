@@ -226,10 +226,22 @@ struct rsx_d3d11_texture *rsx_d3d11_textures_add(struct rsx_d3d11_textures *text
    uint32_t slot;
    HRESULT made;
 
-   if (!key->key_width || !key->key_height || !key->key_levels)
+   if (!key->key_width || !key->key_levels || (!key->key_height && key->key_kind != RSX_D3D11_TEXTURE_1D))
       return NULL;
 
-   if (key->key_kind == RSX_D3D11_TEXTURE_3D)
+   if (key->key_kind == RSX_D3D11_TEXTURE_1D)
+   {
+      D3D11_TEXTURE1D_DESC desc;
+      memset(&desc, 0, sizeof(desc));
+      desc.Width     = key->key_width;
+      desc.MipLevels = key->key_levels;
+      desc.ArraySize = 1;
+      desc.Format    = format;
+      desc.Usage     = D3D11_USAGE_DEFAULT;
+      desc.BindFlags = D3D11_BIND_SHADER_RESOURCE;
+      made = ID3D11Device_CreateTexture1D(device, &desc, NULL, (ID3D11Texture1D**)&resource);
+   }
+   else if (key->key_kind == RSX_D3D11_TEXTURE_3D)
    {
       D3D11_TEXTURE3D_DESC desc;
       memset(&desc, 0, sizeof(desc));
@@ -263,7 +275,12 @@ struct rsx_d3d11_texture *rsx_d3d11_textures_add(struct rsx_d3d11_textures *text
     * when the texture is read as another format than it is made as */
    memset(&view_desc, 0, sizeof(view_desc));
    view_desc.Format = view_format;
-   if (key->key_kind == RSX_D3D11_TEXTURE_3D)
+   if (key->key_kind == RSX_D3D11_TEXTURE_1D)
+   {
+      view_desc.ViewDimension       = D3D11_SRV_DIMENSION_TEXTURE1D;
+      view_desc.Texture1D.MipLevels = key->key_levels;
+   }
+   else if (key->key_kind == RSX_D3D11_TEXTURE_3D)
    {
       view_desc.ViewDimension       = D3D11_SRV_DIMENSION_TEXTURE3D;
       view_desc.Texture3D.MipLevels = key->key_levels;

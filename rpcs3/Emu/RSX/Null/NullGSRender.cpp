@@ -1048,6 +1048,19 @@ void D3DGSRender::d3d_sync_texture_writes(Backend& backend)
 	}
 }
 
+namespace
+{
+	// What a vertex program's texture has no setting for
+	bool d3d_texture_alpha_kill(const rsx::fragment_texture& tex) { return tex.alpha_kill_enabled(); }
+	bool d3d_texture_alpha_kill(const rsx::vertex_texture&) { return false; }
+	rsx::comparison_function d3d_texture_zfunc(const rsx::fragment_texture& tex) { return tex.zfunc(); }
+	rsx::comparison_function d3d_texture_zfunc(const rsx::vertex_texture&) { return rsx::comparison_function::never; }
+	rsx::texture_max_anisotropy d3d_texture_aniso(const rsx::fragment_texture& tex) { return tex.max_aniso(); }
+	rsx::texture_max_anisotropy d3d_texture_aniso(const rsx::vertex_texture&) { return rsx::texture_max_anisotropy::x1; }
+	void d3d_texture_format_ex(rsx::sampled_image_descriptor_base* sampled, const rsx::fragment_texture& tex) { sampled->format_ex = tex.format_ex(); }
+	void d3d_texture_format_ex(rsx::sampled_image_descriptor_base*, const rsx::vertex_texture&) {}
+}
+
 template <typename Backend>
 void D3DGSRender::d3d_load_textures(Backend& backend)
 {
@@ -1057,15 +1070,37 @@ void D3DGSRender::d3d_load_textures(Backend& backend)
 	// before it are then gone, and all are found again
 	for (u32 pass = 0, emptied = draw->textures.textures_emptied; pass < 2; ++pass, emptied = draw->textures.textures_emptied)
 	{
-	for (u32 textures_ref = current_fp_metadata.referenced_textures_mask, i = 0; textures_ref; textures_ref >>= 1, ++i)
-	{
-		if (!(textures_ref & 1))
+		for (u32 textures_ref = current_fp_metadata.referenced_textures_mask, i = 0; textures_ref; textures_ref >>= 1, ++i)
 		{
-			continue;
+			if (textures_ref & 1)
+			{
+				d3d_load_texture(backend, i, rsx::method_registers.fragment_textures[i],
+					static_cast<typename Backend::sampled_type*>(fs_sampler_state[i].get()), false);
+			}
 		}
 
-		auto* sampled = static_cast<typename Backend::sampled_type*>(fs_sampler_state[i].get());
-		const auto& tex = rsx::method_registers.fragment_textures[i];
+		for (u32 textures_ref = current_vp_metadata.referenced_textures_mask, i = 0; textures_ref; textures_ref >>= 1, ++i)
+		{
+			if ((textures_ref & 1) && i < vs_sampler_state.size())
+			{
+				d3d_load_texture(backend, i, rsx::method_registers.vertex_textures[i],
+					static_cast<typename Backend::sampled_type*>(vs_sampler_state[i].get()), true);
+			}
+		}
+
+		if (emptied == draw->textures.textures_emptied)
+		{
+			break;
+		}
+	}
+}
+
+template <typename Backend, typename Texture, typename Sampled>
+void D3DGSRender::d3d_load_texture(Backend& backend, u32 i, const Texture& tex, Sampled* sampled, bool vertex)
+{
+	auto* draw = &backend;
+
+	{
 		const auto had_class = sampled->format_class;
 		const auto had_type = sampled->image_type;
 
@@ -1093,8 +1128,10 @@ void D3DGSRender::d3d_load_textures(Backend& backend)
 		case rsx::texture_dimension_extended::texture_dimension_3d:
 			key.key_kind = RSX_D3D11_TEXTURE_3D;
 			break;
+		case rsx::texture_dimension_extended::texture_dimension_1d:
+			key.key_kind = RSX_D3D11_TEXTURE_1D;
+			break;
 		default:
-			// one-dimensional textures are not there yet
 			usable = false;
 			break;
 		}
@@ -1112,7 +1149,9 @@ void D3DGSRender::d3d_load_textures(Backend& backend)
 			const bool reads_colour = gcm_format == CELL_GCM_TEXTURE_A8R8G8B8 || gcm_format == CELL_GCM_TEXTURE_D8R8G8B8;
 			const bool reads_depth = gcm_format == CELL_GCM_TEXTURE_DEPTH24_D8 || gcm_format == CELL_GCM_TEXTURE_DEPTH16;
 
-			if (key.key_kind == RSX_D3D11_TEXTURE_2D && (reads_colour || reads_depth))
+			// (a vertex program is told nothing of how large the buffer
+			// is beside the texture: for it the game's memory is read)
+			if (!vertex && key.key_kind == RSX_D3D11_TEXTURE_2D && (reads_colour || reads_depth))
 			{
 				const u32 address = rsx::get_address(tex.offset(), tex.location());
 				auto* drawn = reads_colour
@@ -1161,7 +1200,7 @@ void D3DGSRender::d3d_load_textures(Backend& backend)
 			key.key_gcm_format = tex.format();
 			key.key_pitch = tex.pitch();
 			key.key_width = tex.width();
-			key.key_height = tex.height();
+			key.key_height = key.key_kind == RSX_D3D11_TEXTURE_1D ? u16{1} : tex.height();
 			key.key_depth = key.key_kind == RSX_D3D11_TEXTURE_3D ? tex.depth() : u16{1};
 			key.key_levels = static_cast<u8>(tex.get_exact_mipmap_count());
 
@@ -1276,7 +1315,7 @@ void D3DGSRender::d3d_load_textures(Backend& backend)
 		{
 			sampled->format_class = depth_as_colour ? rsx::RSX_FORMAT_CLASS_DEPTH24_UNORM_X8_PACK32 : rsx::classify_format(gcm_format);
 			sampled->image_type = dimension;
-			sampled->format_ex = tex.format_ex();
+			d3d_texture_format_ex(sampled, tex);
 			sampled->texcoord_xform.scale[0] = sampled->texcoord_xform.scale[1] = sampled->texcoord_xform.scale[2] = 1.f;
 
 			if (surface)
@@ -1308,23 +1347,25 @@ void D3DGSRender::d3d_load_textures(Backend& backend)
 				sampler.sampler_max_lod = tex.max_lod();
 			}
 
-			if (sampled->format_class != rsx::RSX_FORMAT_CLASS_COLOR && !tex.alpha_kill_enabled() &&
-				tex.zfunc() > rsx::comparison_function::never && tex.zfunc() < rsx::comparison_function::always)
+			const auto zfunc = d3d_texture_zfunc(tex);
+
+			if (sampled->format_class != rsx::RSX_FORMAT_CLASS_COLOR && !d3d_texture_alpha_kill(tex) &&
+				zfunc > rsx::comparison_function::never && zfunc < rsx::comparison_function::always)
 			{
 				// A shadow lookup: the texel is what the reference is held
 				// to, where the console's function has the reference held
 				// to the texel - the function turned about
-				switch (tex.zfunc())
+				switch (zfunc)
 				{
 				case rsx::comparison_function::less: sampler.sampler_compare = static_cast<u16>(rsx::comparison_function::greater); break;
 				case rsx::comparison_function::less_or_equal: sampler.sampler_compare = static_cast<u16>(rsx::comparison_function::greater_or_equal); break;
 				case rsx::comparison_function::greater: sampler.sampler_compare = static_cast<u16>(rsx::comparison_function::less); break;
 				case rsx::comparison_function::greater_or_equal: sampler.sampler_compare = static_cast<u16>(rsx::comparison_function::less_or_equal); break;
-				default: sampler.sampler_compare = static_cast<u16>(tex.zfunc()); break;
+				default: sampler.sampler_compare = static_cast<u16>(zfunc); break;
 				}
 			}
 
-			switch (tex.max_aniso())
+			switch (d3d_texture_aniso(tex))
 			{
 			case rsx::texture_max_anisotropy::x2: sampler.sampler_anisotropy = 2; break;
 			case rsx::texture_max_anisotropy::x4: sampler.sampler_anisotropy = 4; break;
@@ -1359,6 +1400,16 @@ void D3DGSRender::d3d_load_textures(Backend& backend)
 
 		sampled->swizzle_bits = swizzle_bits;
 
+		if (vertex)
+		{
+			if (had_class != sampled->format_class || had_type != sampled->image_type)
+			{
+				m_graphics_state |= rsx::pipeline_state::vertex_program_state_dirty;
+			}
+
+			return;
+		}
+
 		if (draw->swizzles[i] != swizzle_bits)
 		{
 			draw->swizzles[i] = swizzle_bits;
@@ -1369,12 +1420,6 @@ void D3DGSRender::d3d_load_textures(Backend& backend)
 		{
 			// The program is told of its textures from what is here
 			m_graphics_state |= rsx::pipeline_state::fragment_program_state_dirty;
-		}
-	}
-
-		if (emptied == draw->textures.textures_emptied)
-		{
-			break;
 		}
 	}
 }
@@ -1391,6 +1436,21 @@ void D3D11GSRender::d3d11_bind_textures()
 			const auto* sampled = static_cast<const d3d11_sampled_texture*>(fs_sampler_state[i].get());
 			draw->context->PSSetShaderResources(i, 1, &sampled->view);
 			draw->context->PSSetSamplers(i, 1, &sampled->sampler);
+		}
+	}
+
+	// The vertex program's, each in the register the program has it at
+	for (u32 textures_ref = current_vp_metadata.referenced_textures_mask, i = 0; textures_ref; textures_ref >>= 1, ++i)
+	{
+		if ((textures_ref & 1) && i < vs_sampler_state.size())
+		{
+			const u32 at = draw->vertex_program->binding_table.vtex_location[i];
+			if (at < D3D11_COMMONSHADER_SAMPLER_SLOT_COUNT)
+			{
+				const auto* sampled = static_cast<const d3d11_sampled_texture*>(vs_sampler_state[i].get());
+				draw->context->VSSetShaderResources(at, 1, &sampled->view);
+				draw->context->VSSetSamplers(at, 1, &sampled->sampler);
+			}
 		}
 	}
 }
@@ -2464,6 +2524,11 @@ struct D3D12GSRender::draw_state
 	u32 want_serials[16]{};
 	rsx_d3d12_texture* want_textures[16]{};
 	rsx_d3d12_target* want_surfaces[16]{};
+	// The vertex program's, by the register the program has each at
+	D3D12_CPU_DESCRIPTOR_HANDLE want_vertex_views[RSX_D3D12_BIND_VS_VIEWS]{};
+	D3D12_CPU_DESCRIPTOR_HANDLE want_vertex_samplers[RSX_D3D12_BIND_VS_SAMPLERS]{};
+	u32 want_vertex_serials[RSX_D3D12_BIND_VS_VIEWS]{};
+	rsx_d3d12_texture* want_vertex_textures[RSX_D3D12_BIND_VS_VIEWS]{};
 
 	// Constant buffers by the register the program reads them at: where
 	// each is for the GPU, 0 for none
@@ -2519,6 +2584,9 @@ struct D3D12GSRender::draw_state
 	D3D12_CPU_DESCRIPTOR_HANDLE tables_samplers[16]{};
 	u32 tables_serials[16]{};
 	u32 tables_samplers_epoch = umax;
+	D3D12_CPU_DESCRIPTOR_HANDLE tables_vertex_views[RSX_D3D12_BIND_VS_VIEWS]{};
+	D3D12_CPU_DESCRIPTOR_HANDLE tables_vertex_samplers[RSX_D3D12_BIND_VS_SAMPLERS]{};
+	u32 tables_vertex_serials[RSX_D3D12_BIND_VS_VIEWS]{};
 
 	// The open list to the queue, and the next one open with nothing told
 	UINT64 run()
@@ -2786,7 +2854,11 @@ struct D3D12GSRender::draw_state
 		const bool moved = !tables_valid || tables_epoch != bind.bind_epoch;
 
 		bool vertex_changed = moved ||
-			tables_attributes != attributes_page || tables_parameters != parameters_page || tables_streams != streams;
+			tables_attributes != attributes_page || tables_parameters != parameters_page || tables_streams != streams ||
+			tables_samplers_epoch != textures.textures_samplers_epoch ||
+			std::memcmp(tables_vertex_views, want_vertex_views, sizeof(tables_vertex_views)) ||
+			std::memcmp(tables_vertex_serials, want_vertex_serials, sizeof(tables_vertex_serials)) ||
+			std::memcmp(tables_vertex_samplers, want_vertex_samplers, sizeof(tables_vertex_samplers));
 
 		bool fragment_changed = moved ||
 			tables_stipple != stipple_page || tables_stipple_at != stipple_at ||
@@ -2851,7 +2923,8 @@ struct D3D12GSRender::draw_state
 					}
 					else
 					{
-						device->CopyDescriptorsSimple(1, at, textures.textures_no_view, D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV);
+						device->CopyDescriptorsSimple(1, at, want_vertex_views[i].ptr ? want_vertex_views[i] : textures.textures_no_view,
+							D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV);
 					}
 				}
 
@@ -2862,7 +2935,7 @@ struct D3D12GSRender::draw_state
 
 				for (u32 i = 0; i < RSX_D3D12_BIND_VS_SAMPLERS; ++i)
 				{
-					from[i] = textures.textures_no_sampler;
+					from[i] = want_vertex_samplers[i].ptr ? want_vertex_samplers[i] : textures.textures_no_sampler;
 				}
 
 				copy(cpu, RSX_D3D12_BIND_VS_SAMPLERS, D3D12_DESCRIPTOR_HEAP_TYPE_SAMPLER);
@@ -2920,6 +2993,9 @@ struct D3D12GSRender::draw_state
 		std::memcpy(tables_views, want_views, sizeof(tables_views));
 		std::memcpy(tables_serials, want_serials, sizeof(tables_serials));
 		std::memcpy(tables_samplers, want_samplers, sizeof(tables_samplers));
+		std::memcpy(tables_vertex_views, want_vertex_views, sizeof(tables_vertex_views));
+		std::memcpy(tables_vertex_serials, want_vertex_serials, sizeof(tables_vertex_serials));
+		std::memcpy(tables_vertex_samplers, want_vertex_samplers, sizeof(tables_vertex_samplers));
 		tables_valid = true;
 		set_tables = false;
 		return true;
@@ -3004,6 +3080,23 @@ struct D3D12GSRender::draw_state
 					want_textures[i] = nullptr;
 					want_views[i] = {};
 					want_serials[i] = 0;
+				}
+			}
+		}
+
+		for (u32 i = 0; i < RSX_D3D12_BIND_VS_VIEWS; ++i)
+		{
+			if (auto* texture = want_vertex_textures[i])
+			{
+				if (texture->texture_resource && texture->texture_made == want_vertex_serials[i])
+				{
+					rsx_d3d12_texture_read(&commands, texture);
+				}
+				else
+				{
+					want_vertex_textures[i] = nullptr;
+					want_vertex_views[i] = {};
+					want_vertex_serials[i] = 0;
 				}
 			}
 		}
@@ -3286,6 +3379,29 @@ void D3D12GSRender::d3d12_bind_textures()
 		draw->want_serials[i] = there ? sampled->serial : 0u;
 		draw->want_textures[i] = there ? sampled->texture : nullptr;
 		draw->want_surfaces[i] = there ? sampled->surface : nullptr;
+	}
+
+	// The vertex program's, each in the register the program has it at
+	std::memset(draw->want_vertex_views, 0, sizeof(draw->want_vertex_views));
+	std::memset(draw->want_vertex_samplers, 0, sizeof(draw->want_vertex_samplers));
+	std::memset(draw->want_vertex_serials, 0, sizeof(draw->want_vertex_serials));
+	std::memset(draw->want_vertex_textures, 0, sizeof(draw->want_vertex_textures));
+
+	for (u32 textures_ref = current_vp_metadata.referenced_textures_mask, i = 0; textures_ref; textures_ref >>= 1, ++i)
+	{
+		if ((textures_ref & 1) && i < vs_sampler_state.size())
+		{
+			const u32 at = draw->vertex_program->binding_table.vtex_location[i];
+			const auto* sampled = static_cast<const d3d12_sampled_texture*>(vs_sampler_state[i].get());
+
+			if (at < RSX_D3D12_BIND_VS_VIEWS && sampled->view.ptr)
+			{
+				draw->want_vertex_views[at] = sampled->view;
+				draw->want_vertex_samplers[at] = sampled->sampler;
+				draw->want_vertex_serials[at] = sampled->serial;
+				draw->want_vertex_textures[at] = sampled->texture;
+			}
+		}
 	}
 }
 

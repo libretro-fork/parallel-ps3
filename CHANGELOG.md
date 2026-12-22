@@ -4,6 +4,12 @@ What changed in the libretro core of this fork, newest first. Changes that come 
 
 ## Unreleased
 
+- **Both Direct3D renderers: the vertex program's textures, and textures of one row.** A vertex program that reads a texture (displacement, skinning from a texture) gets it, and a one-dimensional texture is one, for either program; until now both were of nothing. Not run on Windows, not yet run on a game, and **not gone through in the core here at all**: no test program at hand has a vertex program with a texture or a one-dimensional texture.
+  - The code that finds a fragment program's texture finds a vertex program's too (`D3DGSRender::d3d_load_texture`): from the game's memory only - a buffer the game drew to is not read by a vertex program - and with the texture's channels in Direct3D's order, as the vertex program has no reordering of them (the formats a vertex program can read have them in that order).
+  - Direct3D 11: the vertex stage's texture and sampler registers. Direct3D 12: the vertex stage's two tables, now ten places each (a vertex program's textures can come after its streams and blocks, up to the ninth), and a texture is put in the state both stages read it in.
+  - `d3d11_texture.c`, `d3d12_texture.c`: a kind of texture of one row.
+  - Tested under wine: the pictures of both renderers are as before; `tests/test_d3d12_texture.c` writes a one-row texture and reads it back.
+
 - **Both Direct3D renderers: several colour buffers in one draw.** A draw the game makes to two, three or four colour surfaces at once - as a deferred renderer does - goes to all of them, each from the fragment program's output of its number, with its own channel mask and its own blending on or off. Until now only the first was drawn to. Not run on Windows and not yet run on a game.
   - `d3d11_target.c` and `d3d12_target.c`: `rsx_d3d11_targets_set_many` / `rsx_d3d12_targets_set_many`, the buffers a draw writes kept in order (`targets_now_colours`), all bound and all cleared together. The blend key and the Direct3D 12 pipeline's formats are for as many as are drawn to.
   - A texture that is one of the buffers being drawn to is none, whichever of them it is; each of them is watched for the game writing to its memory.

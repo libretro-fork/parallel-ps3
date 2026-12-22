@@ -43,9 +43,13 @@ protected:
 	template <typename Backend> void d3d_sync_texture_writes(Backend& draw);
 	// Memory that is unmapped: what was made from it is watched no more
 	template <typename Backend> void d3d_invalidate_range(Backend& draw, const utils::address_range32& range);
-	// The fragment program's textures: found or made from what the game
-	// has in memory, or a buffer the game drew to
+	// The programs' textures: found or made from what the game has in
+	// memory, or (the fragment program's) a buffer the game drew to
 	template <typename Backend> void d3d_load_textures(Backend& draw);
+	// One of them: the fragment program's of a number, or the vertex
+	// program's
+	template <typename Backend, typename Texture, typename Sampled>
+	void d3d_load_texture(Backend& draw, u32 index, const Texture& tex, Sampled* sampled, bool vertex);
 	template <typename Backend> bool d3d_load_programs(Backend& draw);
 	template <typename Backend> void d3d_load_program_env(Backend& draw);
 	template <typename Backend> void d3d_emit_geometry(Backend& draw, u32 sub_index);

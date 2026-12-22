@@ -103,7 +103,7 @@ int main(void)
    heap.Type = D3D12_HEAP_TYPE_READBACK;
    memset(&desc, 0, sizeof(desc));
    desc.Dimension        = D3D12_RESOURCE_DIMENSION_BUFFER;
-   desc.Width            = big_at + 512 * PITCH;
+   desc.Width            = big_at + 513 * PITCH;
    desc.Height           = 1;
    desc.DepthOrArraySize = 1;
    desc.MipLevels        = 1;
@@ -145,7 +145,7 @@ int main(void)
             ((uint32_t*)((uint8_t*)texels + (size_t)y * row_pitch))[x] = texel_of(i, x, y);
       rsx_d3d12_texture_level_done(&textures, &c, texture);
       rsx_d3d12_texture_read(&c, texture);
-      TEST_CHECK(texture->texture_state == D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
+      TEST_CHECK(texture->texture_state == RSX_D3D12_TEXTURE_READ);
       copy_out(&c, texture, out, (UINT64)i * PITCH * SIDE, SIDE, SIDE, PITCH);
       if ((i % 16u) == 15u)
          rsx_d3d12_commands_run(&c);
@@ -197,6 +197,42 @@ int main(void)
       }
    }
 
+   /* a texture of one row */
+   key.key_address = 0x7800000u;
+   key.key_width   = 64;
+   key.key_height  = 0;
+   key.key_kind    = RSX_D3D11_TEXTURE_1D;
+   texture = rsx_d3d12_textures_add(&textures, &c, &key, DXGI_FORMAT_B8G8R8A8_UNORM, DXGI_FORMAT_UNKNOWN);
+   TEST_CHECK(texture != NULL);
+   if (texture)
+   {
+      texels = (uint32_t*)rsx_d3d12_texture_level(&textures, &c, texture, 0, 0, &row_pitch, &rows, &retry);
+      TEST_CHECK(texels && rows == 1);
+      if (texels)
+      {
+         D3D12_TEXTURE_COPY_LOCATION dst, src;
+         for (x = 0; x < 64; x++)
+            texels[x] = texel_of(77, x, 5);
+         rsx_d3d12_texture_level_done(&textures, &c, texture);
+         rsx_d3d12_commands_transition(&c, texture->texture_resource, texture->texture_state, D3D12_RESOURCE_STATE_COPY_SOURCE);
+         texture->texture_state = D3D12_RESOURCE_STATE_COPY_SOURCE;
+         memset(&dst, 0, sizeof(dst));
+         memset(&src, 0, sizeof(src));
+         src.pResource = texture->texture_resource;
+         src.Type      = D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX;
+         dst.pResource = out;
+         dst.Type      = D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT;
+         dst.PlacedFootprint.Offset             = big_at + (UINT64)512 * PITCH;
+         dst.PlacedFootprint.Footprint.Format   = DXGI_FORMAT_B8G8R8A8_UNORM;
+         dst.PlacedFootprint.Footprint.Width    = 64;
+         dst.PlacedFootprint.Footprint.Height   = 1;
+         dst.PlacedFootprint.Footprint.Depth    = 1;
+         dst.PlacedFootprint.Footprint.RowPitch = 256;
+         ID3D12GraphicsCommandList_CopyTextureRegion(c.commands_list, &dst, 0, 0, 0, &src, NULL);
+         rsx_d3d12_texture_read(&c, texture);
+      }
+   }
+
    /* the samplers: a kind is made once, until there are more kinds than
     * are kept */
    memset(&sampler, 0, sizeof(sampler));
@@ -233,10 +269,13 @@ int main(void)
          for (x = 0; x < 64; x++)
             if (((const uint32_t*)(read + big_at + (size_t)y * 512))[x] != texel_of(y * 33, BIG - 64 + x, 0))
                wrong++;
+      for (x = 0; x < 64; x++)
+         if (((const uint32_t*)(read + big_at + (size_t)512 * PITCH))[x] != texel_of(77, x, 5))
+            wrong++;
       TEST_CHECK(wrong == 0);
    }
 
-   printf("test_d3d12_texture: %d textures written and read back, the table emptied %u times with lists still to run (the queue waited for %u times for a page), one level through a buffer of its own, the samplers started over once: %u wrong: %s\n",
+   printf("test_d3d12_texture: %d textures written and read back, the table emptied %u times with lists still to run (the queue waited for %u times for a page), one level through a buffer of its own, one texture of a single row, the samplers started over once: %u wrong: %s\n",
          TEXTURES, (unsigned)textures.textures_emptied, (unsigned)waits, (unsigned)wrong, test_failures ? "FAIL" : "ok");
 
    rsx_d3d12_textures_free(&textures, NULL);

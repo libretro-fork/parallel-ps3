@@ -39,6 +39,10 @@ extern "C" {
 
 #define RSX_D3D12_TEXTURES_SLOTS  RSX_D3D11_TEXTURES_SLOTS
 #define RSX_D3D12_SAMPLERS_SLOTS  1024u
+/* The state a texture is read in: by a fragment program or a vertex
+ * program alike */
+#define RSX_D3D12_TEXTURE_READ \
+   (D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE | D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE)
 /* A page of the heap levels are uploaded through */
 #define RSX_D3D12_TEXTURES_UPLOAD 0x1000000u
 

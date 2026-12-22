@@ -10,8 +10,8 @@
  *    b2, each by its address (no descriptor: a draw's block is where the
  *    heap put it) - but the vertex stage's b1, the few words that differ
  *    with every draw, which are given in the list itself;
- *  - a vertex stage's textures and buffers t0 to t7 and a fragment stage's
- *    t0 to t32, a table each, and their samplers s0 to s7 and s0 to s15, a
+ *  - a vertex stage's textures and buffers t0 to t9 and a fragment stage's
+ *    t0 to t32, a table each, and their samplers s0 to s9 and s0 to s15, a
  *    table each.
  *
  * A table is descriptors in a row in a heap the GPU reads them from. Those
@@ -53,9 +53,9 @@ extern "C" {
 /* How long each table is */
 #define RSX_D3D12_BIND_VS_CONSTANTS 10
 #define RSX_D3D12_BIND_PS_CONSTANTS 3
-#define RSX_D3D12_BIND_VS_VIEWS     8
+#define RSX_D3D12_BIND_VS_VIEWS     10
 #define RSX_D3D12_BIND_PS_VIEWS     33
-#define RSX_D3D12_BIND_VS_SAMPLERS  8
+#define RSX_D3D12_BIND_VS_SAMPLERS  10
 #define RSX_D3D12_BIND_PS_SAMPLERS  16
 
 #define RSX_D3D12_BIND_PAGES        16

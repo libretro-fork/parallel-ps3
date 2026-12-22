@@ -180,16 +180,16 @@ struct rsx_d3d12_texture *rsx_d3d12_textures_add(struct rsx_d3d12_textures *text
    ID3D12Resource *resource = NULL;
    uint32_t slot;
 
-   if (!key->key_width || !key->key_height || !key->key_levels)
+   if (!key->key_width || !key->key_levels || (!key->key_height && key->key_kind != RSX_D3D11_TEXTURE_1D))
       return NULL;
 
    memset(&heap, 0, sizeof(heap));
    heap.Type = D3D12_HEAP_TYPE_DEFAULT;
    memset(&desc, 0, sizeof(desc));
-   desc.Dimension        = key->key_kind == RSX_D3D11_TEXTURE_3D
-      ? D3D12_RESOURCE_DIMENSION_TEXTURE3D : D3D12_RESOURCE_DIMENSION_TEXTURE2D;
+   desc.Dimension        = key->key_kind == RSX_D3D11_TEXTURE_3D ? D3D12_RESOURCE_DIMENSION_TEXTURE3D
+      : (key->key_kind == RSX_D3D11_TEXTURE_1D ? D3D12_RESOURCE_DIMENSION_TEXTURE1D : D3D12_RESOURCE_DIMENSION_TEXTURE2D);
    desc.Width            = key->key_width;
-   desc.Height           = key->key_height;
+   desc.Height           = key->key_kind == RSX_D3D11_TEXTURE_1D ? 1 : key->key_height;
    desc.DepthOrArraySize = key->key_kind == RSX_D3D11_TEXTURE_3D ? (key->key_depth ? key->key_depth : 1)
       : (key->key_kind == RSX_D3D11_TEXTURE_CUBE ? 6 : 1);
    desc.MipLevels        = key->key_levels;
@@ -223,7 +223,12 @@ struct rsx_d3d12_texture *rsx_d3d12_textures_add(struct rsx_d3d12_textures *text
    memset(&view, 0, sizeof(view));
    view.Format                  = view_format != DXGI_FORMAT_UNKNOWN ? view_format : format;
    view.Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;
-   if (key->key_kind == RSX_D3D11_TEXTURE_3D)
+   if (key->key_kind == RSX_D3D11_TEXTURE_1D)
+   {
+      view.ViewDimension       = D3D12_SRV_DIMENSION_TEXTURE1D;
+      view.Texture1D.MipLevels = key->key_levels;
+   }
+   else if (key->key_kind == RSX_D3D11_TEXTURE_3D)
    {
       view.ViewDimension       = D3D12_SRV_DIMENSION_TEXTURE3D;
       view.Texture3D.MipLevels = key->key_levels;
@@ -366,11 +371,11 @@ void rsx_d3d12_texture_level_done(struct rsx_d3d12_textures *textures, struct rs
 void rsx_d3d12_texture_read(struct rsx_d3d12_commands *commands, struct rsx_d3d12_texture *texture)
 {
    if (!texture || !texture->texture_resource || !commands->commands_list
-         || texture->texture_state == D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE)
+         || texture->texture_state == RSX_D3D12_TEXTURE_READ)
       return;
    rsx_d3d12_commands_transition(commands, texture->texture_resource, texture->texture_state,
-         D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
-   texture->texture_state = D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE;
+         RSX_D3D12_TEXTURE_READ);
+   texture->texture_state = RSX_D3D12_TEXTURE_READ;
 }
 
 D3D12_CPU_DESCRIPTOR_HANDLE rsx_d3d12_sampler(struct rsx_d3d12_textures *textures,

@@ -91,7 +91,8 @@ enum rsx_d3d11_texture_kind
 {
    RSX_D3D11_TEXTURE_2D = 0,
    RSX_D3D11_TEXTURE_CUBE,
-   RSX_D3D11_TEXTURE_3D
+   RSX_D3D11_TEXTURE_3D,
+   RSX_D3D11_TEXTURE_1D    /* one row: its height is not looked at */
 };
 
 /* What a texture is found by. Zeroed whole (memset) before it is filled:
