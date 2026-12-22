@@ -43,6 +43,12 @@ protected:
 	template <typename Backend> void d3d_sync_texture_writes(Backend& draw);
 	// Memory that is unmapped: what was made from it is watched no more
 	template <typename Backend> void d3d_invalidate_range(Backend& draw, const utils::address_range32& range);
+	// Whether the frame to show is one the game wrote into memory itself:
+	// nothing was drawn at its place here, or the game has written there
+	// since. address, pitch and size: the buffer flipped to
+	template <typename Backend> bool d3d_frame_in_memory(Backend& draw, u32 address, u32 pitch, u32 width, u32 height);
+	// That frame, into memory the GPU copies from
+	static void d3d_write_frame(void* to, u32 row_pitch, u32 address, u32 pitch, u32 width, u32 height, u8 format);
 	// The programs' textures: found or made from what the game has in
 	// memory, or (the fragment program's) a buffer the game drew to
 	template <typename Backend> void d3d_load_textures(Backend& draw);

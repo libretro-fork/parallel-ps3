@@ -53,6 +53,7 @@ struct rsx_d3d12_target
    uint32_t                    target_last;     /* to last, */
    bool                        target_watched;  /* whether writes there are being told of, */
    bool                        target_stale;    /* and whether the game has written there since it was drawn to */
+   bool                        target_unsure;   /* the user's: stale to be safe, not for a write that was seen */
    bool                        target_is_depth;
 };
 

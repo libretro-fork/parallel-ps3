@@ -142,6 +142,20 @@ void rsx_d3d12_texture_read(struct rsx_d3d12_commands *commands, struct rsx_d3d1
 D3D12_CPU_DESCRIPTOR_HANDLE rsx_d3d12_sampler(struct rsx_d3d12_textures *textures,
       const struct rsx_d3d11_sampler_key *key);
 
+/* Where to write a frame the game has made in memory itself, on the heap
+ * levels go through, in rows *row_pitch apart: memory the GPU copies from,
+ * to be written and not read. *offset is for rsx_d3d12_frame_end. NULL
+ * when there is none to be had: when there is once the queue is past the
+ * lists it has, *retry is set. */
+void *rsx_d3d12_frame_begin(struct rsx_d3d12_textures *textures, struct rsx_d3d12_commands *commands,
+      uint32_t width, uint32_t height, uint32_t *row_pitch, uint32_t *offset, bool *retry);
+
+/* Written: copied in the open list into to (DXGI_FORMAT_B8G8R8A8_UNORM, as
+ * large), which is in to_state and is left in it */
+void rsx_d3d12_frame_end(struct rsx_d3d12_textures *textures, struct rsx_d3d12_commands *commands,
+      uint32_t width, uint32_t height, uint32_t row_pitch, uint32_t offset,
+      ID3D12Resource *to, D3D12_RESOURCE_STATES to_state);
+
 #ifdef __cplusplus
 }
 #endif

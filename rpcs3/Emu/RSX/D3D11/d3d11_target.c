@@ -347,4 +347,61 @@ bool rsx_d3d11_targets_copy_out(const struct rsx_d3d11_targets *targets, ID3D11D
    return false;
 }
 
+void *rsx_d3d11_frame_begin(struct rsx_d3d11_frame_upload *upload, ID3D11Device *device,
+      ID3D11DeviceContext *context, uint32_t width, uint32_t height, uint32_t *row_pitch)
+{
+   D3D11_MAPPED_SUBRESOURCE mapped;
+
+   if (!device || !context || !width || !height)
+      return NULL;
+
+   if (!upload->upload_texture || upload->upload_width != width || upload->upload_height != height)
+   {
+      D3D11_TEXTURE2D_DESC desc;
+
+      rsx_d3d11_frame_free(upload);
+      memset(&desc, 0, sizeof(desc));
+      desc.Width            = width;
+      desc.Height           = height;
+      desc.MipLevels        = 1;
+      desc.ArraySize        = 1;
+      desc.Format           = DXGI_FORMAT_B8G8R8A8_UNORM;
+      desc.SampleDesc.Count = 1;
+      desc.Usage            = D3D11_USAGE_DYNAMIC;
+      desc.BindFlags        = D3D11_BIND_SHADER_RESOURCE;
+      desc.CPUAccessFlags   = D3D11_CPU_ACCESS_WRITE;
+      if (FAILED(ID3D11Device_CreateTexture2D(device, &desc, NULL, &upload->upload_texture)))
+      {
+         upload->upload_texture = NULL;
+         return NULL;
+      }
+      upload->upload_width  = width;
+      upload->upload_height = height;
+   }
+
+   /* the frame before may still be copied from: the driver gives other
+    * memory for this one */
+   memset(&mapped, 0, sizeof(mapped));
+   if (FAILED(ID3D11DeviceContext_Map(context, (ID3D11Resource*)upload->upload_texture, 0,
+               D3D11_MAP_WRITE_DISCARD, 0, &mapped)))
+      return NULL;
+   *row_pitch = mapped.RowPitch;
+   return mapped.pData;
+}
+
+void rsx_d3d11_frame_end(struct rsx_d3d11_frame_upload *upload, ID3D11DeviceContext *context, ID3D11Texture2D *to)
+{
+   ID3D11DeviceContext_Unmap(context, (ID3D11Resource*)upload->upload_texture, 0);
+   if (to)
+      ID3D11DeviceContext_CopySubresourceRegion(context, (ID3D11Resource*)to, 0, 0, 0, 0,
+            (ID3D11Resource*)upload->upload_texture, 0, NULL);
+}
+
+void rsx_d3d11_frame_free(struct rsx_d3d11_frame_upload *upload)
+{
+   if (upload->upload_texture)
+      ID3D11Texture2D_Release(upload->upload_texture);
+   memset(upload, 0, sizeof(*upload));
+}
+
 #endif

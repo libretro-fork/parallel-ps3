@@ -52,6 +52,7 @@ struct rsx_d3d11_target
    uint32_t         target_last;     /* to last, */
    bool             target_watched;  /* whether writes there are being told of, */
    bool             target_stale;    /* and whether the game has written there since it was drawn to */
+   bool             target_unsure;   /* the user's: stale to be safe, not for a write that was seen */
 };
 
 struct rsx_d3d11_targets
@@ -119,6 +120,26 @@ void rsx_d3d11_targets_clear(const struct rsx_d3d11_targets *targets, ID3D11Devi
  * False when no colour buffer is at that place. */
 bool rsx_d3d11_targets_copy_out(const struct rsx_d3d11_targets *targets, ID3D11DeviceContext *context,
       uint32_t address, ID3D11Texture2D *to, uint32_t to_width, uint32_t to_height);
+
+/* A frame the game has written into memory itself, on its way to the
+ * texture that is shown: one texture the CPU writes, made for the size
+ * shown at and kept. Zeroed before its first use. */
+struct rsx_d3d11_frame_upload
+{
+   ID3D11Texture2D *upload_texture;
+   uint32_t         upload_width;
+   uint32_t         upload_height;
+};
+
+/* Where to write the frame, in rows *row_pitch apart: DXGI_FORMAT_B8G8R8A8_UNORM,
+ * to be written whole and not read. NULL when there is no such texture. */
+void *rsx_d3d11_frame_begin(struct rsx_d3d11_frame_upload *upload, ID3D11Device *device,
+      ID3D11DeviceContext *context, uint32_t width, uint32_t height, uint32_t *row_pitch);
+
+/* Written: copied into to, which is as large */
+void rsx_d3d11_frame_end(struct rsx_d3d11_frame_upload *upload, ID3D11DeviceContext *context, ID3D11Texture2D *to);
+
+void rsx_d3d11_frame_free(struct rsx_d3d11_frame_upload *upload);
 
 #ifdef __cplusplus
 }

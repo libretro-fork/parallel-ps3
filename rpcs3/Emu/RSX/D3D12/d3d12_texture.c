@@ -432,4 +432,48 @@ D3D12_CPU_DESCRIPTOR_HANDLE rsx_d3d12_sampler(struct rsx_d3d12_textures *texture
    return handle;
 }
 
+void *rsx_d3d12_frame_begin(struct rsx_d3d12_textures *textures, struct rsx_d3d12_commands *commands,
+      uint32_t width, uint32_t height, uint32_t *row_pitch, uint32_t *offset, bool *retry)
+{
+   uint32_t pitch = (width * 4 + D3D12_TEXTURE_DATA_PITCH_ALIGNMENT - 1)
+                  & ~(uint32_t)(D3D12_TEXTURE_DATA_PITCH_ALIGNMENT - 1);
+   void *mapping;
+
+   *retry = false;
+   if (!commands->commands_list || !width || !height || width > 16384 || height > 16384
+         || (uint64_t)pitch * height > textures->textures_upload.heap_size)
+      return NULL;
+
+   mapping = rsx_d3d12_heap_alloc(&textures->textures_upload, commands, pitch * height,
+         D3D12_TEXTURE_DATA_PLACEMENT_ALIGNMENT, offset);
+   if (!mapping)
+      *retry = true;
+   *row_pitch = pitch;
+   return mapping;
+}
+
+void rsx_d3d12_frame_end(struct rsx_d3d12_textures *textures, struct rsx_d3d12_commands *commands,
+      uint32_t width, uint32_t height, uint32_t row_pitch, uint32_t offset,
+      ID3D12Resource *to, D3D12_RESOURCE_STATES to_state)
+{
+   D3D12_TEXTURE_COPY_LOCATION dst, src;
+
+   memset(&dst, 0, sizeof(dst));
+   memset(&src, 0, sizeof(src));
+   src.pResource = rsx_d3d12_heap_page(&textures->textures_upload);
+   src.Type      = D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT;
+   src.PlacedFootprint.Offset             = offset;
+   src.PlacedFootprint.Footprint.Format   = DXGI_FORMAT_B8G8R8A8_UNORM;
+   src.PlacedFootprint.Footprint.Width    = width;
+   src.PlacedFootprint.Footprint.Height   = height;
+   src.PlacedFootprint.Footprint.Depth    = 1;
+   src.PlacedFootprint.Footprint.RowPitch = row_pitch;
+   dst.pResource = to;
+   dst.Type      = D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX;
+
+   rsx_d3d12_commands_transition(commands, to, to_state, D3D12_RESOURCE_STATE_COPY_DEST);
+   ID3D12GraphicsCommandList_CopyTextureRegion(commands->commands_list, &dst, 0, 0, 0, &src, NULL);
+   rsx_d3d12_commands_transition(commands, to, D3D12_RESOURCE_STATE_COPY_DEST, to_state);
+}
+
 #endif /* _WIN32 */

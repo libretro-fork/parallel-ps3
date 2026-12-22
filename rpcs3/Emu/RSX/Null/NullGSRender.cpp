@@ -60,6 +60,7 @@ void NullGSRender::end()
 #include "libretro/libretro_upscaler.h"
 #include "libretro/rsx_fp_patch.h"
 #include "Emu/system_config.h"
+#include "Emu/Cell/Modules/cellVideoOut.h"
 #include "Emu/cache_utils.hpp"
 #include "Utilities/object_pack.h"
 #include "Utilities/File.h"
@@ -411,6 +412,7 @@ namespace
 		{
 			d3d11_memory_unwatch(target->target_first, target->target_last, &target->target_watched, unmapped);
 			target->target_stale = true;
+			target->target_unsure = false;
 		}
 	}
 
@@ -525,6 +527,8 @@ struct D3D11GSRender::draw_state
 	// A level's texels on their way from the console's memory to Direct3D;
 	// grown to the largest level seen and kept
 	std::vector<u8> texels;
+	// A frame the game wrote into memory itself, on its way to be shown
+	rsx_d3d11_frame_upload frame_upload{};
 
 	// A draw of points of a size or of lines of a width (wide_mode: one of
 	// the vertex program's RSX_SHADER_CONTROL_WIDE bits, or none), and room
@@ -826,6 +830,7 @@ struct D3D11GSRender::draw_state
 		rsx_d3d11_heap_free(&texture_params);
 		rsx_d3d11_heap_free(&draw_index);
 		rsx_d3d11_heap_free(&stipple);
+		rsx_d3d11_frame_free(&frame_upload);
 		rsx_d3d11_targets_free(&targets, context);
 		rsx_d3d11_textures_free(&textures);
 		rsx_d3d11_states_free(&states);
@@ -1018,6 +1023,7 @@ void D3DGSRender::d3d_watch_targets(Backend& backend)
 	{
 		auto* colour = draw->targets.targets_now_colours[i];
 		colour->target_stale = false;
+		colour->target_unsure = false;
 
 		if (!colour->target_watched && draw->watch_textures)
 		{
@@ -1175,9 +1181,10 @@ void D3DGSRender::d3d_sync_texture_writes(Backend& backend)
 		{
 			for (u32 i = 0; i < RSX_D3D11_TARGETS_MAX; ++i)
 			{
-				if (targets[i].target_texture)
+				if (targets[i].target_texture && targets[i].target_watched)
 				{
 					d3d11_target_unwatch(&targets[i], false);
+					targets[i].target_unsure = true;
 				}
 			}
 		}
@@ -1214,6 +1221,69 @@ void D3DGSRender::d3d_sync_texture_writes(Backend& backend)
 					d3d11_target_unwatch(&target, false);
 				}
 			}
+		}
+	}
+}
+
+template <typename Backend>
+bool D3DGSRender::d3d_frame_in_memory(Backend& backend, u32 address, u32 pitch, u32 width, u32 height)
+{
+	auto* draw = &backend;
+
+	if (draw->watch_textures)
+	{
+		// A game that shows frames of its own may draw nothing between
+		// them: what it wrote is taken note of here too
+		d3d_sync_texture_writes(backend);
+	}
+
+	if (auto* target = draw->target_colour_at(address))
+	{
+		if (!target->target_stale)
+		{
+			return false;
+		}
+
+		if (target->target_unsure)
+		{
+			// Some write was not told of, and it was most likely not to
+			// this buffer: what was drawn is shown, and the memory is
+			// watched again for one that is
+			if (!target->target_watched)
+			{
+				d3d11_memory_watch(&target->target_first, &target->target_last, &target->target_watched,
+					target->target_first, target->target_last);
+			}
+
+			return false;
+		}
+	}
+
+	const u64 size = u64{pitch} * (height - 1) + u64{width} * 4;
+	return address && pitch >= width * 4 && address + size <= 0x100000000ull &&
+		vm::check_addr(address, vm::page_readable, static_cast<u32>(size));
+}
+
+void D3DGSRender::d3d_write_frame(void* to, u32 row_pitch, u32 address, u32 pitch, u32 width, u32 height, u8 format)
+{
+	const u8* from = vm::_ptr<const u8>(address);
+	u8* row = static_cast<u8*>(to);
+
+	for (u32 y = 0; y < height; ++y, from += pitch, row += row_pitch)
+	{
+		if (format == CELL_VIDEO_OUT_BUFFER_COLOR_FORMAT_X8B8G8R8)
+		{
+			// Unused, blue, green, red in memory: red and blue change places
+			const auto* texels = reinterpret_cast<const be_t<u32>*>(from);
+			for (u32 x = 0; x < width; ++x)
+			{
+				const u32 texel = texels[x];
+				reinterpret_cast<u32*>(row)[x] = (texel & 0xFF00FF00u) | ((texel >> 16) & 0xFFu) | ((texel & 0xFFu) << 16);
+			}
+		}
+		else
+		{
+			copy_data_swap_u32(reinterpret_cast<u32*>(row), reinterpret_cast<const u32*>(from), width);
 		}
 	}
 }
@@ -2607,20 +2677,45 @@ void D3D11GSRender::flip(const rsx::display_flip_info_t& info)
 
 		if (target)
 		{
-			// The buffer the game shows, when it was drawn here; the
-			// colour of the game's last clear around it, and alone when
-			// it was not
-			context->ClearRenderTargetView(target, m_clear_color);
+			// The buffer the game shows: as it was drawn here, with the
+			// colour of the game's last clear around it; or as the game
+			// wrote it into memory itself (a video, a loading screen)
+			ID3D11Resource* shown = nullptr;
+			bool written = false;
+			u32 address = 0;
 
 			if (draw && info.buffer < display_buffers_count)
 			{
-				ID3D11Resource* shown = nullptr;
 				target->GetResource(&shown);
-				rsx_d3d11_targets_copy_out(&draw->targets, context,
-					rsx::get_address(display_buffers[info.buffer].offset, CELL_GCM_LOCATION_LOCAL),
-					static_cast<ID3D11Texture2D*>(shown), width, height);
-				if (shown) shown->Release();
+				address = rsx::get_address(display_buffers[info.buffer].offset, CELL_GCM_LOCATION_LOCAL);
+
+				const u32 pitch = display_buffers[info.buffer].pitch ? u32{display_buffers[info.buffer].pitch} : width * 4;
+				u32 row_pitch = 0;
+
+				if (avconfig.format != CELL_VIDEO_OUT_BUFFER_COLOR_FORMAT_R16G16B16X16_FLOAT &&
+					d3d_frame_in_memory(*draw, address, pitch, width, height))
+				{
+					if (void* to = rsx_d3d11_frame_begin(&draw->frame_upload, draw->device, context, width, height, &row_pitch))
+					{
+						d3d_write_frame(to, row_pitch, address, pitch, width, height, avconfig.format);
+						rsx_d3d11_frame_end(&draw->frame_upload, context, static_cast<ID3D11Texture2D*>(shown));
+						written = true;
+					}
+				}
 			}
+
+			if (!written)
+			{
+				context->ClearRenderTargetView(target, m_clear_color);
+
+				if (shown)
+				{
+					rsx_d3d11_targets_copy_out(&draw->targets, context, address,
+						static_cast<ID3D11Texture2D*>(shown), width, height);
+				}
+			}
+
+			if (shown) shown->Release();
 
 			if (shared)
 			{
@@ -3136,11 +3231,12 @@ struct D3D12GSRender::draw_state
 	// takes beside it is left with the slot, and the next frame is set up
 	// for what the frontend asks. True when the vertex programs' jitter is
 	// another from here on.
-	bool upscaler_flip(int slot, u32 width, u32 height)
+	// drawn: the picture is one that was drawn here
+	bool upscaler_flip(int slot, u32 width, u32 height, bool drawn)
 	{
 		bool handed = false;
 
-		if (upscaler_on && upscaler.upscaler_motion)
+		if (drawn && upscaler_on && upscaler.upscaler_motion)
 		{
 			ID3D12Resource* motion = nullptr;
 			ID3D12Resource* depth = nullptr;
@@ -3361,6 +3457,21 @@ struct D3D12GSRender::draw_state
 
 		rsx_d3d12_texture_level_done(&textures, &commands, texture);
 		level_mapping = nullptr;
+	}
+
+	// Where to write a frame the game made in memory itself (with
+	// rsx_d3d12_frame_end after it); nullptr for no room
+	void* frame_begin(u32 width, u32 height, u32* row_pitch, u32* offset)
+	{
+		bool retry = false;
+		void* to = rsx_d3d12_frame_begin(&textures, &commands, width, height, row_pitch, offset, &retry);
+		if (!to && retry)
+		{
+			rsx_d3d12_commands_wait(&commands, run());
+			to = rsx_d3d12_frame_begin(&textures, &commands, width, height, row_pitch, offset, &retry);
+		}
+
+		return to;
 	}
 
 	void texture_done(texture_type* texture)
@@ -4449,6 +4560,22 @@ void D3D12GSRender::flip(const rsx::display_flip_info_t& info)
 		const bool covered = rsx_d3d12_targets_size_at(&draw->targets, shown, &shown_width, &shown_height) &&
 			shown_width >= width && shown_height >= height;
 
+		// Or a frame the game wrote into memory itself (a video, a loading
+		// screen), which then is the whole of the picture
+		const u32 pitch = shown && display_buffers[info.buffer].pitch ? u32{display_buffers[info.buffer].pitch} : width * 4;
+		u32 row_pitch = 0;
+		u32 written_offset = 0;
+		void* written = nullptr;
+
+		if (avconfig.format != CELL_VIDEO_OUT_BUFFER_COLOR_FORMAT_R16G16B16X16_FLOAT &&
+			d3d_frame_in_memory(*draw, shown, pitch, width, height))
+		{
+			if ((written = draw->frame_begin(width, height, &row_pitch, &written_offset)))
+			{
+				d3d_write_frame(written, row_pitch, shown, pitch, width, height, avconfig.format);
+			}
+		}
+
 		auto* list = draw->commands.commands_list;
 		D3D12_CPU_DESCRIPTOR_HANDLE target{};
 
@@ -4461,7 +4588,7 @@ void D3D12GSRender::flip(const rsx::display_flip_info_t& info)
 			{
 				const auto state = lr_d3d12_device_frame_state();
 
-				if (!covered)
+				if (!covered && !written)
 				{
 					lr_d3d12_device_slot_target(slot, &target);
 					rsx_d3d12_commands_transition(&draw->commands, texture, state, D3D12_RESOURCE_STATE_RENDER_TARGET);
@@ -4469,9 +4596,16 @@ void D3D12GSRender::flip(const rsx::display_flip_info_t& info)
 					rsx_d3d12_commands_transition(&draw->commands, texture, D3D12_RESOURCE_STATE_RENDER_TARGET, state);
 				}
 
-				rsx_d3d12_targets_copy_out(&draw->targets, &draw->commands, shown, texture, state, width, height);
+				if (written)
+				{
+					rsx_d3d12_frame_end(&draw->textures, &draw->commands, width, height, row_pitch, written_offset, texture, state);
+				}
+				else
+				{
+					rsx_d3d12_targets_copy_out(&draw->targets, &draw->commands, shown, texture, state, width, height);
+				}
 
-				if (draw->upscaler_flip(slot, width, height))
+				if (draw->upscaler_flip(slot, width, height, !written))
 				{
 					m_graphics_state |= rsx::pipeline_state::vertex_state_dirty;
 				}
@@ -4484,12 +4618,20 @@ void D3D12GSRender::flip(const rsx::display_flip_info_t& info)
 		else if (ID3D12Resource* texture = lr_d3d12_device_readback_target(static_cast<int>(width), static_cast<int>(height), &target))
 		{
 			// No frontend to hand a texture to: read back into memory
-			if (!covered)
+			if (!covered && !written)
 			{
 				list->ClearRenderTargetView(target, m_clear_color, 0, nullptr);
 			}
 
-			rsx_d3d12_targets_copy_out(&draw->targets, &draw->commands, shown, texture, D3D12_RESOURCE_STATE_RENDER_TARGET, width, height);
+			if (written)
+			{
+				rsx_d3d12_frame_end(&draw->textures, &draw->commands, width, height, row_pitch, written_offset, texture, D3D12_RESOURCE_STATE_RENDER_TARGET);
+			}
+			else
+			{
+				rsx_d3d12_targets_copy_out(&draw->targets, &draw->commands, shown, texture, D3D12_RESOURCE_STATE_RENDER_TARGET, width, height);
+			}
+
 			draw->run();
 			lr_d3d12_device_readback_publish();
 			draw->frame++;
