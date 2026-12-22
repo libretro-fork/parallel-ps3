@@ -204,7 +204,7 @@ struct D3D11GSRender::draw_state
 
 	rsx_d3d11_heap_caps caps{};
 	rsx_d3d11_states states{};
-	rsx_d3d11_target target{};
+	rsx_d3d11_targets targets{};
 	bool ready = false;
 
 	// A draw's vertex data, read by the vertex program as texels
@@ -258,7 +258,7 @@ struct D3D11GSRender::draw_state
 		rsx_d3d11_heap_free(&texture_params);
 		rsx_d3d11_heap_free(&draw_index);
 		rsx_d3d11_heap_free(&stipple);
-		rsx_d3d11_target_free(&target);
+		rsx_d3d11_targets_free(&targets, context);
 		rsx_d3d11_states_free(&states);
 	}
 };
@@ -357,10 +357,7 @@ void D3D11GSRender::clear_surface(u32 arg)
 		return;
 	}
 
-	// The target there is, when the game has named no size yet
-	if (!rsx_d3d11_target_size(&draw->target, draw->device, draw->context,
-			rsx::method_registers.surface_clip_width(), rsx::method_registers.surface_clip_height()) &&
-		!draw->target.target_colour)
+	if (!d3d11_set_targets())
 	{
 		return;
 	}
@@ -374,12 +371,37 @@ void D3D11GSRender::clear_surface(u32 arg)
 	const u32 max_depth = rsx::method_registers.surface_depth_fmt() == rsx::surface_depth_format2::z16_uint ||
 		rsx::method_registers.surface_depth_fmt() == rsx::surface_depth_format2::z16_float ? 0xFFFFu : 0xFFFFFFu;
 
-	rsx_d3d11_target_clear(&draw->target, draw->context, draw->caps.caps_context1,
+	rsx_d3d11_targets_clear(&draw->targets, draw->context, draw->caps.caps_context1,
 		rsx::method_registers.scissor_origin_x(), rsx::method_registers.scissor_origin_y(),
 		rsx::method_registers.scissor_width(), rsx::method_registers.scissor_height(),
 		clear_color ? m_clear_color : nullptr,
 		clear_depth, static_cast<f32>(rsx::method_registers.z_clear_value(max_depth == 0xFFFFFFu)) / static_cast<f32>(max_depth),
 		clear_stencil, rsx::method_registers.stencil_clear_value());
+}
+
+bool D3D11GSRender::d3d11_set_targets()
+{
+	auto* draw = m_d3d11.get();
+
+	// The first of the colour buffers the game draws to: a draw goes to no
+	// other yet
+	u32 colour_address = 0;
+	const auto colour_addresses = get_color_surface_addresses();
+	switch (rsx::method_registers.surface_color_target())
+	{
+	case rsx::surface_target::none:
+		break;
+	case rsx::surface_target::surface_b:
+		colour_address = colour_addresses[1];
+		break;
+	default:
+		colour_address = colour_addresses[0];
+		break;
+	}
+
+	return rsx_d3d11_targets_set(&draw->targets, draw->device, draw->context,
+		colour_address, get_zeta_surface_address(),
+		rsx::method_registers.surface_clip_width(), rsx::method_registers.surface_clip_height());
 }
 
 bool D3D11GSRender::d3d11_load_programs()
@@ -569,23 +591,14 @@ void D3D11GSRender::d3d11_set_state()
 	auto* context = draw->context;
 	const auto& regs = rsx::method_registers;
 
-	// The target, and the part of it that is drawn to
-	context->OMSetRenderTargets(1, &draw->target.target_colour_view, draw->target.target_depth_view);
-
-	D3D11_VIEWPORT viewport;
-	viewport.TopLeftX = 0.f;
-	viewport.TopLeftY = 0.f;
-	viewport.Width = static_cast<f32>(draw->target.target_width);
-	viewport.Height = static_cast<f32>(draw->target.target_height);
-	viewport.MinDepth = 0.f;
-	viewport.MaxDepth = 1.f;
-	context->RSSetViewports(1, &viewport);
+	// What is drawn to, and the part of it that is
+	rsx_d3d11_targets_bind(&draw->targets, context);
 
 	D3D11_RECT scissor;
 	scissor.left = regs.scissor_origin_x();
 	scissor.top = regs.scissor_origin_y();
-	scissor.right = std::min<LONG>(scissor.left + regs.scissor_width(), draw->target.target_width);
-	scissor.bottom = std::min<LONG>(scissor.top + regs.scissor_height(), draw->target.target_height);
+	scissor.right = std::min<LONG>(scissor.left + regs.scissor_width(), draw->targets.targets_now_width);
+	scissor.bottom = std::min<LONG>(scissor.top + regs.scissor_height(), draw->targets.targets_now_height);
 	context->RSSetScissorRects(1, &scissor);
 
 	// Blending and the channels written
@@ -1013,8 +1026,7 @@ void D3D11GSRender::end()
 	analyse_current_rsx_pipeline();
 
 	if (!d3d11_load_programs() ||
-		!rsx_d3d11_target_size(&draw->target, draw->device, draw->context,
-			rsx::method_registers.surface_clip_width(), rsx::method_registers.surface_clip_height()))
+		!d3d11_set_targets())
 	{
 		// A program Direct3D did not take, or no target: not drawn
 		execute_nop_draw();
@@ -1058,15 +1070,18 @@ void D3D11GSRender::flip(const rsx::display_flip_info_t& info)
 			auto* context = lr_d3d11_device_context();
 			auto* draw = m_d3d11.get();
 
-			// What was drawn, where anything was; the colour of the game's
-			// last clear around it and where nothing was
+			// The buffer the game shows, when it was drawn here; the
+			// colour of the game's last clear around it, and alone when
+			// it was not
 			context->ClearRenderTargetView(target, m_clear_color);
 
-			if (draw && draw->target.target_colour)
+			if (draw && info.buffer < display_buffers_count)
 			{
 				ID3D11Resource* shown = nullptr;
 				target->GetResource(&shown);
-				rsx_d3d11_target_copy_out(&draw->target, context, static_cast<ID3D11Texture2D*>(shown), width, height);
+				rsx_d3d11_targets_copy_out(&draw->targets, context,
+					rsx::get_address(display_buffers[info.buffer].offset, CELL_GCM_LOCATION_LOCAL),
+					static_cast<ID3D11Texture2D*>(shown), width, height);
 				if (shown) shown->Release();
 			}
 

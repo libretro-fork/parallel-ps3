@@ -1,5 +1,5 @@
-/* The Direct3D 11 renderer's draw target: see d3d11_target.h. Windows only.
- * C89. */
+/* The Direct3D 11 renderer's draw targets: see d3d11_target.h. Windows
+ * only. C89. */
 
 #ifdef _WIN32
 
@@ -13,108 +13,207 @@
 
 #include "d3d11_target.h"
 
-void rsx_d3d11_target_free(struct rsx_d3d11_target *target)
+static void rsx_d3d11_target_release(struct rsx_d3d11_target *target)
 {
-   if (target->target_depth_view)
-      ID3D11DepthStencilView_Release(target->target_depth_view);
-   if (target->target_depth)
-      ID3D11Texture2D_Release(target->target_depth);
-   if (target->target_colour_view)
-      ID3D11RenderTargetView_Release(target->target_colour_view);
-   if (target->target_colour)
-      ID3D11Texture2D_Release(target->target_colour);
+   if (target->target_view)
+      ID3D11View_Release(target->target_view);
+   if (target->target_texture)
+      ID3D11Texture2D_Release(target->target_texture);
    memset(target, 0, sizeof(*target));
 }
 
-bool rsx_d3d11_target_size(struct rsx_d3d11_target *target, ID3D11Device *device,
-      ID3D11DeviceContext *context, uint32_t width, uint32_t height)
+/* The buffer of a kind at address and of that size: found, or made in the
+ * place of the one unused longest. NULL when it cannot be made. */
+static struct rsx_d3d11_target *rsx_d3d11_target_get(struct rsx_d3d11_targets *targets,
+      struct rsx_d3d11_target *of_kind, bool is_depth, ID3D11Device *device, ID3D11DeviceContext *context,
+      uint32_t address, uint32_t width, uint32_t height)
 {
-   static const float black[4] = { 0.0f, 0.0f, 0.0f, 0.0f };
+   static const float nothing[4] = { 0.0f, 0.0f, 0.0f, 0.0f };
+   struct rsx_d3d11_target *found = NULL;
+   struct rsx_d3d11_target *oldest = &of_kind[0];
    D3D11_TEXTURE2D_DESC desc;
+   HRESULT made;
+   unsigned i;
 
-   if (target->target_colour && target->target_width == width && target->target_height == height)
-      return true;
+   for (i = 0; i < RSX_D3D11_TARGETS_MAX; i++)
+   {
+      struct rsx_d3d11_target *target = &of_kind[i];
+      if (target->target_texture && target->target_address == address)
+      {
+         found = target;
+         break;
+      }
+      /* an empty one first, then the one unused longest (the clock's
+       * distance, so that it may wrap) */
+      if (oldest->target_texture && (!target->target_texture
+               || targets->targets_clock - target->target_used > targets->targets_clock - oldest->target_used))
+         oldest = target;
+   }
 
-   /* No such size: the one there is stays as it is, and is not drawn to */
-   if (!width || !height || width > D3D11_REQ_TEXTURE2D_U_OR_V_DIMENSION
-         || height > D3D11_REQ_TEXTURE2D_U_OR_V_DIMENSION)
-      return false;
+   if (found && found->target_width == width && found->target_height == height)
+   {
+      found->target_used = targets->targets_clock;
+      return found;
+   }
 
-   /* Nothing of the old one stays bound */
-   ID3D11DeviceContext_OMSetRenderTargets(context, 0, NULL, NULL);
-   rsx_d3d11_target_free(target);
+   /* Another size at the same place: the game draws something else there */
+   if (!found)
+      found = oldest;
+   if (found == targets->targets_now_colour || found == targets->targets_now_depth)
+   {
+      /* nothing of what goes stays bound */
+      ID3D11DeviceContext_OMSetRenderTargets(context, 0, NULL, NULL);
+      if (found == targets->targets_now_colour)
+         targets->targets_now_colour = NULL;
+      else
+         targets->targets_now_depth = NULL;
+   }
+   rsx_d3d11_target_release(found);
 
    memset(&desc, 0, sizeof(desc));
    desc.Width            = width;
    desc.Height           = height;
    desc.MipLevels        = 1;
    desc.ArraySize        = 1;
-   desc.Format           = DXGI_FORMAT_B8G8R8A8_UNORM;
+   desc.Format           = is_depth ? DXGI_FORMAT_D24_UNORM_S8_UINT : DXGI_FORMAT_B8G8R8A8_UNORM;
    desc.SampleDesc.Count = 1;
    desc.Usage            = D3D11_USAGE_DEFAULT;
-   desc.BindFlags        = D3D11_BIND_RENDER_TARGET | D3D11_BIND_SHADER_RESOURCE;
-   if (FAILED(ID3D11Device_CreateTexture2D(device, &desc, NULL, &target->target_colour))
-         || FAILED(ID3D11Device_CreateRenderTargetView(device, (ID3D11Resource*)target->target_colour,
-               NULL, &target->target_colour_view)))
+   desc.BindFlags        = is_depth ? D3D11_BIND_DEPTH_STENCIL : (D3D11_BIND_RENDER_TARGET | D3D11_BIND_SHADER_RESOURCE);
+   if (FAILED(ID3D11Device_CreateTexture2D(device, &desc, NULL, &found->target_texture)))
+      return NULL;
+
+   if (is_depth)
+      made = ID3D11Device_CreateDepthStencilView(device, (ID3D11Resource*)found->target_texture, NULL,
+            (ID3D11DepthStencilView**)&found->target_view);
+   else
+      made = ID3D11Device_CreateRenderTargetView(device, (ID3D11Resource*)found->target_texture, NULL,
+            (ID3D11RenderTargetView**)&found->target_view);
+   if (FAILED(made))
    {
-      rsx_d3d11_target_free(target);
-      return false;
+      rsx_d3d11_target_release(found);
+      return NULL;
    }
 
-   desc.Format    = DXGI_FORMAT_D24_UNORM_S8_UINT;
-   desc.BindFlags = D3D11_BIND_DEPTH_STENCIL;
-   if (FAILED(ID3D11Device_CreateTexture2D(device, &desc, NULL, &target->target_depth))
-         || FAILED(ID3D11Device_CreateDepthStencilView(device, (ID3D11Resource*)target->target_depth,
-               NULL, &target->target_depth_view)))
-   {
-      rsx_d3d11_target_free(target);
-      return false;
-   }
+   if (is_depth)
+      ID3D11DeviceContext_ClearDepthStencilView(context, (ID3D11DepthStencilView*)found->target_view,
+            D3D11_CLEAR_DEPTH | D3D11_CLEAR_STENCIL, 1.0f, 0);
+   else
+      ID3D11DeviceContext_ClearRenderTargetView(context, (ID3D11RenderTargetView*)found->target_view, nothing);
 
-   target->target_width  = width;
-   target->target_height = height;
-   ID3D11DeviceContext_ClearRenderTargetView(context, target->target_colour_view, black);
-   ID3D11DeviceContext_ClearDepthStencilView(context, target->target_depth_view,
-         D3D11_CLEAR_DEPTH | D3D11_CLEAR_STENCIL, 1.0f, 0);
+   found->target_address = address;
+   found->target_width   = width;
+   found->target_height  = height;
+   found->target_used    = targets->targets_clock;
+   targets->targets_made++;
+   return found;
+}
+
+bool rsx_d3d11_targets_set(struct rsx_d3d11_targets *targets, ID3D11Device *device,
+      ID3D11DeviceContext *context, uint32_t colour_address, uint32_t depth_address,
+      uint32_t width, uint32_t height)
+{
+   struct rsx_d3d11_target *colour = targets->targets_now_colour;
+   struct rsx_d3d11_target *depth  = targets->targets_now_depth;
+
+   if (!width || !height || width > D3D11_REQ_TEXTURE2D_U_OR_V_DIMENSION
+         || height > D3D11_REQ_TEXTURE2D_U_OR_V_DIMENSION || (!colour_address && !depth_address))
+      return false;
+
+   /* Most draws go where the last went */
+   if (     targets->targets_now_width == width && targets->targets_now_height == height
+         && (colour ? colour->target_address : 0) == colour_address
+         && (depth  ? depth->target_address  : 0) == depth_address)
+      return true;
+
+   targets->targets_clock++;
+   targets->targets_now_colour = NULL;
+   targets->targets_now_depth  = NULL;
+   targets->targets_now_width  = 0;
+   targets->targets_now_height = 0;
+
+   colour = NULL;
+   depth  = NULL;
+   if (colour_address && !(colour = rsx_d3d11_target_get(targets, targets->targets_colour, false,
+               device, context, colour_address, width, height)))
+      return false;
+   if (depth_address && !(depth = rsx_d3d11_target_get(targets, targets->targets_depth, true,
+               device, context, depth_address, width, height)))
+      return false;
+
+   targets->targets_now_colour = colour;
+   targets->targets_now_depth  = depth;
+   targets->targets_now_width  = width;
+   targets->targets_now_height = height;
    return true;
 }
 
-void rsx_d3d11_target_clear(const struct rsx_d3d11_target *target, ID3D11DeviceContext *context,
+void rsx_d3d11_targets_bind(const struct rsx_d3d11_targets *targets, ID3D11DeviceContext *context)
+{
+   ID3D11RenderTargetView *colour = targets->targets_now_colour
+      ? (ID3D11RenderTargetView*)targets->targets_now_colour->target_view : NULL;
+   ID3D11DepthStencilView *depth = targets->targets_now_depth
+      ? (ID3D11DepthStencilView*)targets->targets_now_depth->target_view : NULL;
+   D3D11_VIEWPORT viewport;
+
+   ID3D11DeviceContext_OMSetRenderTargets(context, colour ? 1 : 0, colour ? &colour : NULL, depth);
+
+   viewport.TopLeftX = 0.0f;
+   viewport.TopLeftY = 0.0f;
+   viewport.Width    = (FLOAT)targets->targets_now_width;
+   viewport.Height   = (FLOAT)targets->targets_now_height;
+   viewport.MinDepth = 0.0f;
+   viewport.MaxDepth = 1.0f;
+   ID3D11DeviceContext_RSSetViewports(context, 1, &viewport);
+}
+
+void rsx_d3d11_targets_free(struct rsx_d3d11_targets *targets, ID3D11DeviceContext *context)
+{
+   unsigned i;
+   if (context)
+      ID3D11DeviceContext_OMSetRenderTargets(context, 0, NULL, NULL);
+   for (i = 0; i < RSX_D3D11_TARGETS_MAX; i++)
+   {
+      rsx_d3d11_target_release(&targets->targets_colour[i]);
+      rsx_d3d11_target_release(&targets->targets_depth[i]);
+   }
+   memset(targets, 0, sizeof(*targets));
+}
+
+void rsx_d3d11_targets_clear(const struct rsx_d3d11_targets *targets, ID3D11DeviceContext *context,
       ID3D11DeviceContext1 *context1, int32_t x, int32_t y, int32_t width, int32_t height,
       const float *colour, bool clear_depth, float depth, bool clear_stencil, uint8_t stencil)
 {
    D3D11_RECT rect;
    bool       whole;
 
-   if (!target->target_colour)
-      return;
-
    rect.left   = x < 0 ? 0 : x;
    rect.top    = y < 0 ? 0 : y;
    rect.right  = x + width;
    rect.bottom = y + height;
-   if (rect.right > (LONG)target->target_width)
-      rect.right = (LONG)target->target_width;
-   if (rect.bottom > (LONG)target->target_height)
-      rect.bottom = (LONG)target->target_height;
+   if (rect.right > (LONG)targets->targets_now_width)
+      rect.right = (LONG)targets->targets_now_width;
+   if (rect.bottom > (LONG)targets->targets_now_height)
+      rect.bottom = (LONG)targets->targets_now_height;
    if (rect.right <= rect.left || rect.bottom <= rect.top)
       return;
 
-   whole = rect.left == 0 && rect.top == 0 && rect.right == (LONG)target->target_width
-      && rect.bottom == (LONG)target->target_height;
+   whole = rect.left == 0 && rect.top == 0 && rect.right == (LONG)targets->targets_now_width
+      && rect.bottom == (LONG)targets->targets_now_height;
 
-   if (colour)
+   if (colour && targets->targets_now_colour)
    {
       if (whole)
-         ID3D11DeviceContext_ClearRenderTargetView(context, target->target_colour_view, colour);
+         ID3D11DeviceContext_ClearRenderTargetView(context,
+               (ID3D11RenderTargetView*)targets->targets_now_colour->target_view, colour);
       else if (context1)
-         ID3D11DeviceContext1_ClearView(context1, (ID3D11View*)target->target_colour_view, colour, &rect, 1);
+         ID3D11DeviceContext1_ClearView(context1, targets->targets_now_colour->target_view, colour, &rect, 1);
    }
 
-   if (clear_depth || clear_stencil)
+   if ((clear_depth || clear_stencil) && targets->targets_now_depth)
    {
       if (whole)
-         ID3D11DeviceContext_ClearDepthStencilView(context, target->target_depth_view,
+         ID3D11DeviceContext_ClearDepthStencilView(context,
+               (ID3D11DepthStencilView*)targets->targets_now_depth->target_view,
                (clear_depth ? D3D11_CLEAR_DEPTH : 0) | (clear_stencil ? D3D11_CLEAR_STENCIL : 0),
                depth, stencil);
       else if (context1 && clear_depth)
@@ -124,27 +223,37 @@ void rsx_d3d11_target_clear(const struct rsx_d3d11_target *target, ID3D11DeviceC
          float value[4];
          value[0] = depth;
          value[1] = value[2] = value[3] = 0.0f;
-         ID3D11DeviceContext1_ClearView(context1, (ID3D11View*)target->target_depth_view, value, &rect, 1);
+         ID3D11DeviceContext1_ClearView(context1, targets->targets_now_depth->target_view, value, &rect, 1);
       }
    }
 }
 
-void rsx_d3d11_target_copy_out(const struct rsx_d3d11_target *target, ID3D11DeviceContext *context,
-      ID3D11Texture2D *to, uint32_t to_width, uint32_t to_height)
+bool rsx_d3d11_targets_copy_out(const struct rsx_d3d11_targets *targets, ID3D11DeviceContext *context,
+      uint32_t address, ID3D11Texture2D *to, uint32_t to_width, uint32_t to_height)
 {
-   D3D11_BOX box;
+   unsigned i;
 
-   if (!target->target_colour || !to)
-      return;
+   if (!to || !address)
+      return false;
 
-   box.left   = 0;
-   box.top    = 0;
-   box.front  = 0;
-   box.back   = 1;
-   box.right  = to_width  < target->target_width  ? to_width  : target->target_width;
-   box.bottom = to_height < target->target_height ? to_height : target->target_height;
-   ID3D11DeviceContext_CopySubresourceRegion(context, (ID3D11Resource*)to, 0, 0, 0, 0,
-         (ID3D11Resource*)target->target_colour, 0, &box);
+   for (i = 0; i < RSX_D3D11_TARGETS_MAX; i++)
+   {
+      const struct rsx_d3d11_target *target = &targets->targets_colour[i];
+      if (target->target_texture && target->target_address == address)
+      {
+         D3D11_BOX box;
+         box.left   = 0;
+         box.top    = 0;
+         box.front  = 0;
+         box.back   = 1;
+         box.right  = to_width  < target->target_width  ? to_width  : target->target_width;
+         box.bottom = to_height < target->target_height ? to_height : target->target_height;
+         ID3D11DeviceContext_CopySubresourceRegion(context, (ID3D11Resource*)to, 0, 0, 0, 0,
+               (ID3D11Resource*)target->target_texture, 0, &box);
+         return true;
+      }
+   }
+   return false;
 }
 
 #endif

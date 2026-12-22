@@ -1,7 +1,13 @@
-/* The Direct3D 11 renderer's draw target, as far as it goes: one colour
- * buffer and one depth and stencil buffer of the size the game draws at,
- * which every draw goes to whatever surface the game named. The game's
- * surfaces, each kept apart and read back as textures, come after.
+/* The Direct3D 11 renderer's draw targets, as far as they go: a colour
+ * buffer for each place in the console's memory the game draws colour to,
+ * and a depth and stencil buffer for each place it draws depth to, found
+ * again by that place and the size drawn at. A game draws to one buffer
+ * while another is shown, so the buffer a flip shows is found by its place
+ * too.
+ *
+ * What they are not yet: read back as textures, written to the console's
+ * memory, of any format but 8-bit colour and 24-bit depth, multisampled, or
+ * more than one colour buffer to a draw.
  *
  * The renderer's thread alone. Windows only. C89. */
 
@@ -21,39 +27,64 @@
 extern "C" {
 #endif
 
+/* How many buffers of each kind are kept; the one unused longest gives way
+ * to a new one */
+#define RSX_D3D11_TARGETS_MAX 16
+
 struct rsx_d3d11_target
 {
-   ID3D11Texture2D        *target_colour;
-   ID3D11RenderTargetView *target_colour_view;
-   ID3D11Texture2D        *target_depth;
-   ID3D11DepthStencilView *target_depth_view;
-   uint32_t                target_width;
-   uint32_t                target_height;
+   ID3D11Texture2D *target_texture;
+   ID3D11View      *target_view;     /* a render target view, or a depth and stencil view */
+   uint32_t         target_address;  /* where the buffer is in the console's memory */
+   uint32_t         target_width;
+   uint32_t         target_height;
+   uint32_t         target_used;     /* targets_clock when it was last drawn to */
 };
 
-/* The target at width by height: made, or made again when the size is
- * another (what it held is then gone, and it is cleared to black and the
- * farthest depth). False for a size no target has, which leaves the one
- * there as it is, and when it cannot be made; there is then none. */
-bool rsx_d3d11_target_size(struct rsx_d3d11_target *target, ID3D11Device *device,
-      ID3D11DeviceContext *context, uint32_t width, uint32_t height);
+struct rsx_d3d11_targets
+{
+   struct rsx_d3d11_target targets_colour[RSX_D3D11_TARGETS_MAX];
+   struct rsx_d3d11_target targets_depth[RSX_D3D11_TARGETS_MAX];
+   /* What is drawn to now: NULL for none */
+   struct rsx_d3d11_target *targets_now_colour;
+   struct rsx_d3d11_target *targets_now_depth;
+   uint32_t targets_now_width;
+   uint32_t targets_now_height;
+   uint32_t targets_clock;
+   /* how many buffers were made */
+   uint32_t targets_made;
+};
 
-void rsx_d3d11_target_free(struct rsx_d3d11_target *target);
+/* What a draw or a clear goes to from here on: the colour buffer at
+ * colour_address and the depth buffer at depth_address (0 for none of that
+ * kind), width by height. One there is at that place and of that size is
+ * found; else it is made, cleared to nothing and the farthest depth, in the
+ * place of the one unused longest. False for no size or no buffer at all,
+ * or when one cannot be made: nothing is then to be drawn. */
+bool rsx_d3d11_targets_set(struct rsx_d3d11_targets *targets, ID3D11Device *device,
+      ID3D11DeviceContext *context, uint32_t colour_address, uint32_t depth_address,
+      uint32_t width, uint32_t height);
 
-/* Clears the rectangle x, y, width, height (clipped to the target). colour
- * is red, green, blue, alpha, or NULL to leave the colour buffer; depth and
- * stencil are cleared when their flag is set. A rectangle short of the whole
- * target needs Direct3D 11.1 (context1) for colour and for depth alone;
- * stencil is then left as it is, as is everything without 11.1. */
-void rsx_d3d11_target_clear(const struct rsx_d3d11_target *target, ID3D11DeviceContext *context,
+/* Binds what was set as the output, with a viewport over the whole of it */
+void rsx_d3d11_targets_bind(const struct rsx_d3d11_targets *targets, ID3D11DeviceContext *context);
+
+void rsx_d3d11_targets_free(struct rsx_d3d11_targets *targets, ID3D11DeviceContext *context);
+
+/* Clears the rectangle x, y, width, height (clipped) of what was set.
+ * colour is red, green, blue, alpha, or NULL to leave the colour buffer;
+ * depth and stencil are cleared when their flag is set. A rectangle short
+ * of the whole buffer needs Direct3D 11.1 (context1) for colour and for
+ * depth alone; stencil is then left as it is, as is everything without
+ * 11.1. */
+void rsx_d3d11_targets_clear(const struct rsx_d3d11_targets *targets, ID3D11DeviceContext *context,
       ID3D11DeviceContext1 *context1, int32_t x, int32_t y, int32_t width, int32_t height,
       const float *colour, bool clear_depth, float depth, bool clear_stencil, uint8_t stencil);
 
-/* Copies the colour buffer's top left corner into another texture of the
- * colour buffer's format (DXGI_FORMAT_B8G8R8A8_UNORM), as much as both
- * hold */
-void rsx_d3d11_target_copy_out(const struct rsx_d3d11_target *target, ID3D11DeviceContext *context,
-      ID3D11Texture2D *to, uint32_t to_width, uint32_t to_height);
+/* Copies the top left corner of the colour buffer at address into another
+ * texture of its format (DXGI_FORMAT_B8G8R8A8_UNORM), as much as both hold.
+ * False when no colour buffer is at that place. */
+bool rsx_d3d11_targets_copy_out(const struct rsx_d3d11_targets *targets, ID3D11DeviceContext *context,
+      uint32_t address, ID3D11Texture2D *to, uint32_t to_width, uint32_t to_height);
 
 #ifdef __cplusplus
 }

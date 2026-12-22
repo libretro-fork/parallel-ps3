@@ -4,6 +4,11 @@ What changed in the libretro core of this fork, newest first. Changes that come 
 
 ## Unreleased
 
+- **Direct3D 11 renderer, ninth step: a buffer for each place the game draws to.** Nothing changes for any renderer in use. Not run on a Windows driver, and not yet run on a game.
+  - A game draws into one buffer while another is shown. The eighth step drew everything into one target, so a flip that came between a clear and the draw after it showed the cleared buffer: that, and not loops, is why two of RPCS3's tests showed nothing (what the eighth step's entry says of loops is wrong; a test made for it showed loops of any length run right).
+  - `Emu/RSX/D3D11/d3d11_target.c` now keeps a colour buffer for each place in the console's memory the game draws colour to and a depth buffer for each place it draws depth to, sixteen of each, the one unused longest giving way to a new one. A flip shows the buffer at the place the game flips to. Still one colour buffer to a draw, 8-bit colour and 24-bit depth, and not yet read back as textures.
+  - Tested under wine (DXVK on a software Vulkan) against the Vulkan renderer's pictures: `rsx_fp_static_test1`, `test2` and `test5` are the same picture; `test3` is the same but for single pixels along edges its 90-round fragment program finds a hair apart; `primitives` as before.
+
 - **Direct3D 11 renderer, eighth step: it draws.** Geometry only, without textures; nothing changes for any renderer in use. Not run on a Windows driver, and not yet run on a game.
   - The game's vertex and fragment programs are written by the Vulkan renderer's decompilers for Direct3D bytecode, compiled to it by the core's own compiler and made shader objects of, once each, kept in the program cache the other renderers use. A program Direct3D does not take is not drawn with.
   - A draw's vertex data, indices, parameters and the blocks its programs read go onto the heaps of the sixth step, each block written again only when it changed or its heap was started over; its blend, depth, stencil and rasterizer state come from the seventh step's tables. Primitives Direct3D has none of (fans, quads, polygons, closed lines) are drawn through indices, as on the other renderers. The polygon stipple pattern is there.

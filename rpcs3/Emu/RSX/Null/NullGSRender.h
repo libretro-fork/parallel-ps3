@@ -17,8 +17,8 @@ private:
 // The Direct3D 11 renderer, as far as it goes: it has a device of its own
 // (libretro/libretro_d3d11_device.c), runs the game's vertex and fragment
 // programs as Direct3D bytecode and draws its geometry, without textures yet,
-// into one colour and depth target (RSX/D3D11/d3d11_target.c) whatever
-// surface the game names, and shows that target at every flip.
+// into a colour and a depth buffer for each place the game draws to
+// (RSX/D3D11/d3d11_target.c), and shows the one the game flips to.
 //
 // What is new of it is in C89 modules; this class is what joins them to the
 // RSX thread, and it is here, beside the renderer that draws nothing, because
@@ -43,6 +43,7 @@ private:
 	void end() override;
 	void flip(const rsx::display_flip_info_t& info) override;
 
+	bool d3d11_set_targets();
 	bool d3d11_load_programs();
 	void d3d11_load_program_env();
 	void d3d11_set_state();
