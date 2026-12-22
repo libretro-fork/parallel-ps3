@@ -71,6 +71,7 @@ add_library(libretro_common STATIC
     ${LIBRETRO_COMMON_DIR}/gfx/scaler/scaler_filter.c
     ${LIBRETRO_COMMON_DIR}/gfx/scaler/scaler_int.c
     ${LIBRETRO_COMMON_DIR}/gfx/shaders/rslc_dxbc.c
+    ${LIBRETRO_COMMON_DIR}/gfx/shaders/rslc_dxil.c
     ${LIBRETRO_COMMON_DIR}/gfx/shaders/rslc_front.c
     ${LIBRETRO_COMMON_DIR}/gfx/shaders/rslc_ir.c
     ${LIBRETRO_COMMON_DIR}/hash/lrc_hash.c

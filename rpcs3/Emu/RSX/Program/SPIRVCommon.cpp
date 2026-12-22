@@ -127,9 +127,9 @@ namespace spirv
 			return false;
 
 		rslc_opts& opts = prepare();
-		if (bytecode == ::glsl::glsl_bytecode_dxbc)
+		if (bytecode == ::glsl::glsl_bytecode_dxbc || bytecode == ::glsl::glsl_bytecode_dxil)
 		{
-			opts.dst = RSLC_DST_DXBC;
+			opts.dst = bytecode == ::glsl::glsl_bytecode_dxil ? RSLC_DST_DXIL : RSLC_DST_DXBC;
 			opts.version = 50;
 			// A vertex and a fragment program are made apart and do not
 			// declare the same varyings: Direct3D joins them register to

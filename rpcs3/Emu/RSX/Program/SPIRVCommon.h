@@ -17,8 +17,9 @@ namespace spirv
 	bool compile_glsl_lent(const u32*& words, usz& count, std::string& shader, ::glsl::program_domain domain, ::glsl::glsl_rules rules);
 
 	// The same source as another bytecode than SPIR-V (glsl_bytecode_dxbc: a
-	// Direct3D bytecode container, as ID3D11Device::Create*Shader takes it),
-	// lent the same way. With no HLSL made on the way, and no compiler but
+	// Direct3D bytecode container, as ID3D11Device::Create*Shader takes it;
+	// glsl_bytecode_dxil: the same stage as a DXIL container, as a Direct3D
+	// 12 pipeline takes it), lent the same way. With no HLSL made on the way, and no compiler but
 	// the core's own.
 	bool compile_glsl_bytecode_lent(const u8*& bytes, usz& size, std::string& shader, ::glsl::program_domain domain, ::glsl::glsl_bytecode bytecode);
 

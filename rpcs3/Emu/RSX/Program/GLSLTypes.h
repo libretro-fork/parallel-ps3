@@ -24,7 +24,8 @@ namespace glsl
 	enum glsl_bytecode : unsigned char
 	{
 		glsl_bytecode_spirv,
-		glsl_bytecode_dxbc   // shader model 5.0, for Direct3D 11
+		glsl_bytecode_dxbc,  // shader model 5.0, for Direct3D 11
+		glsl_bytecode_dxil   // shader model 6.0, for Direct3D 12: the same stage as the bytecode above, register for register
 	};
 
 	// Set by the renderer where it starts, before any program is made, and

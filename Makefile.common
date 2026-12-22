@@ -75,6 +75,7 @@ SOURCES_LRC := \
 	$(CORE_DIR)/rpcs3/libretro/libretro-common/gfx/scaler/scaler_filter.c \
 	$(CORE_DIR)/rpcs3/libretro/libretro-common/gfx/scaler/scaler_int.c \
 	$(CORE_DIR)/rpcs3/libretro/libretro-common/gfx/shaders/rslc_dxbc.c \
+	$(CORE_DIR)/rpcs3/libretro/libretro-common/gfx/shaders/rslc_dxil.c \
 	$(CORE_DIR)/rpcs3/libretro/libretro-common/gfx/shaders/rslc_front.c \
 	$(CORE_DIR)/rpcs3/libretro/libretro-common/gfx/shaders/rslc_ir.c \
 	$(CORE_DIR)/rpcs3/libretro/libretro-common/hash/lrc_hash.c \

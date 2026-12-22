@@ -460,6 +460,26 @@ test_d3d11_device: test_d3d11_device.c test_common.h ../libretro_d3d11_device.c 
 shader_runner_d3d11: shader_runner_d3d11.c shader_run_case.h
 	$(CC) $(CFLAGS) $(TEST_STD) -Wno-long-long -o $@ shader_runner_d3d11.c $(LDFLAGS) -ld3d11
 
+# Draws the same cases' fragment stages on Direct3D 12, each stage made DXIL
+# of its bytecode here. Windows only, and not part of `check`:
+#   make shader_runner_d3d12 && ./shader_runner_d3d12.exe <the cases' directory>
+SHADER_RUNNER_RSLC := $(LRC)/gfx/shaders/rslc_front.c $(LRC)/gfx/shaders/rslc_ir.c \
+	$(LRC)/gfx/shaders/rslc_dxbc.c $(LRC)/gfx/shaders/rslc_dxil.c
+shader_runner_d3d12: shader_runner_d3d12.c shader_run_case.h $(SHADER_RUNNER_RSLC)
+	$(CC) $(CFLAGS) -O1 -w -DRSLC_EXTENDED -DRSLC_NO_TEXT -I$(LRC)/gfx/shaders -o $@ shader_runner_d3d12.c \
+		$(SHADER_RUNNER_RSLC) $(LDFLAGS) -ld3d12 -ldxguid
+
+# Runs the cases' vertex stages as DXIL on the CPU, with the calls DXIL makes
+# written out in C (shader_runner_dxil_cpu.c), and holds what they write to
+# what Vulkan captured. Wants clang and llvm-dis; not part of `check`:
+#   make dxil-cpu-cases D3D11_CASES=<the cases' directory>
+dxil_bitcode: dxil_bitcode.c $(SHADER_RUNNER_RSLC)
+	$(CC) $(CFLAGS) -O1 -w -DRSLC_EXTENDED -DRSLC_NO_TEXT '-DRSLC_DXIL_DATALAYOUT="e-p:32:32"' \
+		-I$(LRC)/gfx/shaders -o $@ dxil_bitcode.c $(SHADER_RUNNER_RSLC) -lm
+.PHONY: dxil-cpu-cases
+dxil-cpu-cases: dxil_bitcode
+	python3 shader_runner_dxil_cpu.py $(D3D11_CASES)
+
 # The Direct3D 11 renderer's heaps on a Direct3D 11 driver, with stages rslc
 # compiles here. Windows only, and not part of `check`:
 #   make test_d3d11_heap && ./test_d3d11_heap.exe
