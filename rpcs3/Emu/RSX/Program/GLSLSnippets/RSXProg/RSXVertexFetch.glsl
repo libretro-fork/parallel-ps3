@@ -28,10 +28,15 @@ uint ref(const in uvec4 vector, const in int index)
 #define ref(v, i) v[i]
 #endif
 
+#ifdef _DIRECT3D_WIDE_PRIMITIVES
+// The vertex a corner of a wide point's or line's quad stands for
+#define _gl_VertexID _wide_vertex_id
+#else
 #ifdef VULKAN
 #define _gl_VertexID gl_VertexIndex
 #else
 #define _gl_VertexID gl_VertexID
+#endif
 #endif
 
 struct attribute_desc

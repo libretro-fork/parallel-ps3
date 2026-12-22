@@ -321,6 +321,13 @@ struct D3D11GSRender::draw_state
 	// A level's texels on their way from the console's memory to Direct3D;
 	// grown to the largest level seen and kept
 	std::vector<u8> texels;
+
+	// A draw of points of a size or of lines of a width (wide_mode: one of
+	// the vertex program's RSX_SHADER_CONTROL_WIDE bits, or none), and room
+	// to work out its list of vertices in
+	u32 wide_mode = 0;
+	std::vector<u32> wide_stream;
+	std::vector<u32> wide_list;
 	// Writes to a texture's memory are told of (the host's pages are the
 	// size the page table is kept by); else its contents are looked at
 	// once between two flips, of which this is the count
@@ -1052,6 +1059,8 @@ bool D3D11GSRender::d3d11_load_programs()
 {
 	auto* draw = m_d3d11.get();
 
+	bool looked_up = true;
+
 	if (m_graphics_state & rsx::pipeline_state::invalidate_pipeline_bits)
 	{
 		get_current_fragment_program(fs_sampler_state);
@@ -1061,7 +1070,23 @@ bool D3D11GSRender::d3d11_load_programs()
 
 		m_graphics_state.clear(rsx::pipeline_state::invalidate_pipeline_bits);
 	}
-	else if (draw->vertex_program && draw->fragment_program)
+	else
+	{
+		looked_up = false;
+	}
+
+	constexpr u32 wide_bits = RSX_SHADER_CONTROL_WIDE_POINTS | RSX_SHADER_CONTROL_WIDE_LINES;
+
+	if ((current_vertex_program.ctrl & wide_bits) != draw->wide_mode)
+	{
+		// The vertex program that makes quads of wide points or lines is
+		// another program than the one that does not
+		current_vertex_program.ctrl = (current_vertex_program.ctrl & ~wide_bits) | draw->wide_mode;
+		m_program_cache_hint.invalidate_vertex_program(current_vertex_program);
+		looked_up = true;
+	}
+
+	if (!looked_up && draw->vertex_program && draw->fragment_program)
 	{
 		return draw->vertex_program->d3d_handle && draw->fragment_program->d3d_handle;
 	}
@@ -1347,6 +1372,14 @@ void D3D11GSRender::d3d11_set_state()
 	std::memset(&raster, 0, sizeof(raster));
 	raster.raster_front_ccw = regs.front_face_mode() == rsx::front_face::ccw ? 1 : 0;
 	raster.raster_cull = regs.cull_face_enabled() ? static_cast<u16>(regs.cull_face_mode()) : u16{0};
+
+	if (draw->wide_mode)
+	{
+		// The quads of wide points and lines wind counter-clockwise, and
+		// are no more culled than the points and lines they stand for
+		raster.raster_front_ccw = 1;
+		raster.raster_cull = 0;
+	}
 	raster.raster_depth_clip = (regs.depth_clamp_enabled() || !regs.depth_clip_enabled()) ? 0 : 1;
 
 	if (regs.poly_offset_fill_enabled())
@@ -1423,10 +1456,31 @@ void D3D11GSRender::d3d11_emit_geometry(u32 sub_index)
 	u32 max_index = 0;
 	u32 vertex_index_offset = 0;
 
+	// A wide draw's indices are not drawn with: they are read here, for
+	// the list of vertices its quads stand for
+	const u32 wide = draw->wide_mode;
+	const void* wide_indices = nullptr;
+
+	const auto indices_alloc = [&](u32 bytes) -> void*
+	{
+		if (!wide)
+		{
+			return rsx_d3d11_heap_alloc(&draw->indices, context, bytes, 256, &index_offset);
+		}
+
+		if (draw->wide_stream.size() * 4u < bytes)
+		{
+			draw->wide_stream.resize((bytes + 3u) / 4u);
+		}
+
+		wide_indices = draw->wide_stream.data();
+		return draw->wide_stream.data();
+	};
+
 	const auto emulate_indices = [&](u32 vertex_count)
 	{
 		index_count = get_index_count(primitive, vertex_count);
-		if (void* buf = rsx_d3d11_heap_alloc(&draw->indices, context, index_count * 4u, 256, &index_offset))
+		if (void* buf = indices_alloc(index_count * 4u))
 		{
 			g_fxo->get<rsx::dma_manager>().emulate_as_indexed(buf, primitive, vertex_count);
 			indexed = true;
@@ -1450,7 +1504,7 @@ void D3D11GSRender::d3d11_emit_geometry(u32 sub_index)
 		{
 			emulate_indices(vertex_count);
 		}
-		else if (!draw_call.is_single_draw())
+		else if (!draw_call.is_single_draw() && !wide)
 		{
 			// Several ranges of one run of vertices: drawn through indices
 			// that count them, so that each range's first vertex is the
@@ -1485,7 +1539,7 @@ void D3D11GSRender::d3d11_emit_geometry(u32 sub_index)
 		}
 
 		const u32 upload_size = index_count * type_size;
-		if (auto buf = static_cast<std::byte*>(rsx_d3d11_heap_alloc(&draw->indices, context, upload_size, 256, &index_offset)))
+		if (auto buf = static_cast<std::byte*>(indices_alloc(upload_size)))
 		{
 			// The restart index is written as all ones, which is the one
 			// Direct3D restarts a strip at
@@ -1532,6 +1586,98 @@ void D3D11GSRender::d3d11_emit_geometry(u32 sub_index)
 		return;
 	}
 
+	// A wide draw's list: for each point its vertex, for each line its two
+	u32 wide_primitives = 0;
+
+	if (wide)
+	{
+		const bool is_points = primitive == rsx::primitive_type::points;
+		const bool is_strip = primitive == rsx::primitive_type::line_strip || primitive == rsx::primitive_type::line_loop;
+		const bool is_short = wide_indices && index_format == DXGI_FORMAT_R16_UINT;
+		const u32 list_most = is_points ? index_count : index_count * 2u;
+
+		if (draw->wide_list.size() < list_most)
+		{
+			draw->wide_list.resize(list_most);
+		}
+
+		u32* list = draw->wide_list.data();
+		u32 list_count = 0;
+
+		// The index at a place of the draw, the restart index as all ones
+		const auto index_at = [&](u32 at) -> u32
+		{
+			if (!wide_indices)
+			{
+				return at;
+			}
+
+			if (is_short)
+			{
+				const u16 index = static_cast<const u16*>(wide_indices)[at];
+				return index == 0xFFFFu ? 0xFFFFFFFFu : index;
+			}
+
+			return static_cast<const u32*>(wide_indices)[at];
+		};
+
+		const auto add_range = [&](u32 first, u32 count)
+		{
+			if (is_points)
+			{
+				for (u32 i = 0; i < count; ++i)
+				{
+					if (const u32 index = index_at(first + i); index != 0xFFFFFFFFu)
+					{
+						list[list_count++] = index;
+					}
+				}
+
+				return;
+			}
+
+			for (u32 i = 0; i + 1 < count; i += is_strip ? 1u : 2u)
+			{
+				const u32 from = index_at(first + i);
+				const u32 to = index_at(first + i + 1);
+
+				if (from != 0xFFFFFFFFu && to != 0xFFFFFFFFu)
+				{
+					list[list_count++] = from;
+					list[list_count++] = to;
+				}
+			}
+		};
+
+		if (draw_call.is_single_draw())
+		{
+			add_range(0, index_count);
+		}
+		else
+		{
+			u32 first = 0;
+			for (const auto& range : draw_call.get_subranges())
+			{
+				const u32 count = get_index_count(primitive, range.count);
+				add_range(first, std::min(count, index_count - std::min(first, index_count)));
+				first += count;
+			}
+		}
+
+		wide_primitives = list_count / (is_points ? 1u : 2u);
+
+		if (!wide_primitives)
+		{
+			return;
+		}
+
+		indexed = false;
+	}
+
+	const u32 wide_list_size = wide_primitives * (wide == RSX_SHADER_CONTROL_WIDE_POINTS ? 4u : 8u);
+	u32 wide_list_offset = 0;
+	void* wide_list_mapping = nullptr;
+
 	const u32 vertex_count = (max_index - min_index) + 1;
 	u32 vertex_base = min_index;
 	u32 index_base = 0;
@@ -1561,6 +1707,10 @@ void D3D11GSRender::d3d11_emit_geometry(u32 sub_index)
 			? rsx_d3d11_heap_alloc(&draw->attributes, context, required.second, 256, &volatile_offset)
 			: nullptr;
 
+		wide_list_mapping = wide_list_size
+			? rsx_d3d11_heap_alloc(&draw->attributes, context, wide_list_size, 256, &wide_list_offset)
+			: nullptr;
+
 		if (epoch == draw->attributes.heap_epoch)
 		{
 			break;
@@ -1570,9 +1720,15 @@ void D3D11GSRender::d3d11_emit_geometry(u32 sub_index)
 		// went with it: both again, on the new one
 	}
 
-	if ((required.first && !persistent_mapping) || (required.second && !volatile_mapping))
+	if ((required.first && !persistent_mapping) || (required.second && !volatile_mapping) ||
+		(wide_list_size && !wide_list_mapping))
 	{
 		return;
+	}
+
+	if (wide_list_size)
+	{
+		std::memcpy(wide_list_mapping, draw->wide_list.data(), wide_list_size);
 	}
 
 	m_draw_processor.write_vertex_data_to_memory(layout, vertex_base, vertex_count, persistent_mapping, volatile_mapping);
@@ -1614,6 +1770,22 @@ void D3D11GSRender::d3d11_emit_geometry(u32 sub_index)
 	{
 		buf[0] = draw->parameters_offset / 168u;
 		buf[1] = buf[2] = buf[3] = 0;
+
+		if (wide)
+		{
+			// Where the list is, and a pixel of a point's size (which the
+			// program has) or the line's width in clip space, whose width
+			// and height of two are the target's
+			const f32 extent = wide == RSX_SHADER_CONTROL_WIDE_POINTS ? 1.f : rsx::method_registers.line_width();
+			const f32 extents[2] =
+			{
+				extent / static_cast<f32>(std::max<u32>(draw->targets.targets_now_width, 1u)),
+				extent / static_cast<f32>(std::max<u32>(draw->targets.targets_now_height, 1u))
+			};
+
+			buf[1] = wide_list_offset;
+			std::memcpy(&buf[2], extents, 8);
+		}
 	}
 	else
 	{
@@ -1636,6 +1808,13 @@ void D3D11GSRender::d3d11_emit_geometry(u32 sub_index)
 	};
 	context->VSSetShaderResources(streams, 3, views);
 	rsx_d3d11_heap_bind_window(&draw->draw_index, &draw->caps, context, 0, 1, draw_index_offset, 16);
+
+	if (wide)
+	{
+		context->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+		context->Draw(wide_primitives * 6u, 0);
+		return;
+	}
 
 	context->IASetPrimitiveTopology(d3d11_topology(primitive));
 
@@ -1690,6 +1869,31 @@ void D3D11GSRender::end()
 
 	const bool have_targets = d3d11_set_targets();
 	d3d11_load_textures();
+
+	// Direct3D draws a point as one pixel and a line one pixel wide: any
+	// other are drawn as quads, by a vertex program made for that
+	draw->wide_mode = 0;
+
+	switch (draw_call.primitive)
+	{
+	case rsx::primitive_type::points:
+		if (rsx::method_registers.point_sprite_enabled() || rsx::method_registers.point_size() != 1.f ||
+			(rsx::method_registers.vertex_attrib_output_mask() & CELL_GCM_ATTRIB_OUTPUT_MASK_POINTSIZE))
+		{
+			draw->wide_mode = RSX_SHADER_CONTROL_WIDE_POINTS;
+		}
+		break;
+	case rsx::primitive_type::lines:
+	case rsx::primitive_type::line_loop:
+	case rsx::primitive_type::line_strip:
+		if (rsx::method_registers.line_width() > 1.f)
+		{
+			draw->wide_mode = RSX_SHADER_CONTROL_WIDE_LINES;
+		}
+		break;
+	default:
+		break;
+	}
 
 	if (!d3d11_load_programs() || !have_targets)
 	{

@@ -144,7 +144,20 @@ void VKVertexDecompilerThread::insertHeader(fmt::text_writer& OS)
 	OS <<
 		"layout(push_constant) uniform push_constants_block\n"
 		"{\n"
-		"	uint draw_parameters_offset;\n"
+		"	uint draw_parameters_offset;\n";
+
+	if (wide_primitives())
+	{
+		// Where the draw's list of vertices is in the persistent stream,
+		// and what a pixel of a point's size or the line's width is in
+		// clip space
+		OS <<
+			"	uint wide_list_offset;\n"
+			"	float wide_extent_x;\n"
+			"	float wide_extent_y;\n";
+	}
+
+	OS <<
 		"};\n\n";
 
 	vk::glsl::program_input push_constants
@@ -321,6 +334,24 @@ void VKVertexDecompilerThread::insertOutputs(fmt::text_writer& OS, const std::ve
 	{
 		OS << "layout(location=" << vk::get_varying_register_location("usr") << ") out flat uvec4 draw_params_payload;\n";
 	}
+
+	if (wide_primitives() & RSX_SHADER_CONTROL_WIDE_POINTS)
+	{
+		// Where in the point a fragment is, which Direct3D does not say
+		OS << "layout(location=" << vk::point_coord_location_direct3d << ") out vec2 point_coord_out;\n";
+	}
+}
+
+u32 VKVertexDecompilerThread::wide_primitives() const
+{
+	// Direct3D rasterizes a point as one pixel and a line one pixel wide.
+	// A point of a size and a line of a width are drawn as quads, six
+	// vertices each, by a program made for it: it looks up which of the
+	// game's vertices a corner stands for, runs for that vertex, and moves
+	// the result out to the corner.
+	return glsl::g_glsl_bytecode == glsl::glsl_bytecode_spirv
+		? 0u
+		: (m_prog.ctrl & (RSX_SHADER_CONTROL_WIDE_POINTS | RSX_SHADER_CONTROL_WIDE_LINES));
 }
 
 void VKVertexDecompilerThread::insertFSExport(fmt::text_writer& OS)
@@ -354,7 +385,28 @@ void VKVertexDecompilerThread::insertMainStart(fmt::text_writer& OS)
 	properties2.require_instanced_render = !!(m_prog.ctrl & RSX_SHADER_CONTROL_INSTANCED_CONSTANTS);
 
 	glsl::insert_glsl_legacy_function(OS, properties2);
+
+	if (wide_primitives())
+	{
+		OS <<
+			"#define _DIRECT3D_WIDE_PRIMITIVES\n"
+			"int _wide_vertex_id;\n"
+			"float _wide_point_size;\n\n";
+	}
+
 	glsl::insert_vertex_input_fetch(OS, glsl::glsl_rules_vulkan);
+
+	if (wide_primitives())
+	{
+		OS <<
+			"uint _wide_word(const in int at)\n"
+			"{\n"
+			"	return texelFetch(persistent_input_stream, at).x |\n"
+			"		(texelFetch(persistent_input_stream, at + 1).x << 8) |\n"
+			"		(texelFetch(persistent_input_stream, at + 2).x << 16) |\n"
+			"		(texelFetch(persistent_input_stream, at + 3).x << 24);\n"
+			"}\n\n";
+	}
 
 	insertFSExport(OS);
 
@@ -385,6 +437,26 @@ void VKVertexDecompilerThread::insertMainStart(fmt::text_writer& OS)
 	if (!registers.empty())
 	{
 		OS << registers << ";\n";
+	}
+
+	if (wide_primitives() & RSX_SHADER_CONTROL_WIDE_LINES)
+	{
+		// A line's program runs for both of its ends: the registers as
+		// they start out, for the second run
+		OS << "\nvoid _wide_reset_registers()\n{\n";
+
+		if (ParamType *vec4Types = m_parr.SearchParam(PF_PARAM_OUT, "vec4"))
+		{
+			for (auto &PI : vec4Types->items)
+			{
+				if (!PI.value.empty())
+				{
+					OS << "	" << PI.name << " = " << PI.value << ";\n";
+				}
+			}
+		}
+
+		OS << "}\n\n";
 	}
 
 	// Expand indexed uniform structs here. We don't need to commit registers - these are very rarely consumed anyway.
@@ -441,6 +513,44 @@ void VKVertexDecompilerThread::insertMainEnd(fmt::text_writer& OS)
 		OS << "}\n\n";
 	}
 
+	const u32 wide = wide_primitives();
+	const bool wide_lines = (wide & RSX_SHADER_CONTROL_WIDE_LINES) && m_parr.HasParam(PF_PARAM_OUT, "vec4", "dst_reg0");
+
+	if (wide)
+	{
+		// Six vertices a quad, as two triangles: corners 0 1 2, 2 1 3
+		OS <<
+			"	int wide_corner = gl_VertexIndex % 6;\n"
+			"	int wide_primitive = gl_VertexIndex / 6;\n"
+			"	if (wide_corner > 2) wide_corner = (wide_corner == 5) ? 3 : (5 - wide_corner);\n";
+
+		if (wide & RSX_SHADER_CONTROL_WIDE_POINTS)
+		{
+			OS <<
+				"	_wide_point_size = point_size;\n"
+				"	_wide_vertex_id = int(_wide_word(int(wide_list_offset) + wide_primitive * 4));\n";
+		}
+		else
+		{
+			OS <<
+				"	int wide_end = wide_corner >> 1;\n"
+				"	int wide_list = int(wide_list_offset) + wide_primitive * 8;\n";
+
+			if (wide_lines)
+			{
+				// The other end first: where it lands is all that is
+				// wanted of it
+				OS <<
+					"	_wide_vertex_id = int(_wide_word(wide_list + (1 - wide_end) * 4));\n"
+					"	vs_main();\n"
+					"	vec4 wide_other = dst_reg0 * scale_offset_mat;\n"
+					"	_wide_reset_registers();\n";
+			}
+
+			OS << "	_wide_vertex_id = int(_wide_word(wide_list + wide_end * 4));\n";
+		}
+	}
+
 	OS << "	vs_main();\n\n";
 
 	// FS payload
@@ -457,7 +567,8 @@ void VKVertexDecompilerThread::insertMainEnd(fmt::text_writer& OS)
 				if (condition.empty() || i.default_val.empty())
 				{
 					if (!condition.empty()) condition = "if " + condition;
-					OS << "	" << condition << i.name << " = " << i.src_reg << i.src_reg_mask << ";\n";
+					OS << "	" << condition << ((wide && i.check_mask_value == CELL_GCM_ATTRIB_OUTPUT_MASK_POINTSIZE) ? "_wide_point_size"sv : std::string_view(i.name))
+						<< " = " << i.src_reg << i.src_reg_mask << ";\n";
 				}
 				else
 				{
@@ -478,12 +589,36 @@ void VKVertexDecompilerThread::insertMainEnd(fmt::text_writer& OS)
 		else if (i.check_mask_value == CELL_GCM_ATTRIB_OUTPUT_MASK_POINTSIZE)
 		{
 			// Default point size if none was generated by the program
-			OS << "	gl_PointSize = point_size;\n";
+			OS << (wide ? "	_wide_point_size = point_size;\n" : "	gl_PointSize = point_size;\n");
 		}
 	}
 
 	OS << "	gl_Position = gl_Position * scale_offset_mat;\n";
 	OS << "	gl_Position = apply_zclip_xform(gl_Position, z_near, z_far);\n";
+
+	if (wide & RSX_SHADER_CONTROL_WIDE_POINTS)
+	{
+		OS <<
+			"	vec2 wide_at = vec2(float(wide_corner & 1), float(wide_corner >> 1));\n"
+			"	gl_Position.xy += (wide_at * 2. - 1.) * _wide_point_size * vec2(wide_extent_x, wide_extent_y) * gl_Position.w;\n"
+			"	point_coord_out = vec2(wide_at.x, 1. - wide_at.y);\n";
+	}
+	else if (wide_lines)
+	{
+		// Across the line as it lies on the screen, half the width to
+		// each side. Seen from the second end the line runs the other way,
+		// and so would its sides.
+		OS <<
+			"	vec2 wide_along = (wide_other.xy * gl_Position.w - gl_Position.xy * wide_other.w) / vec2(wide_extent_x, wide_extent_y);\n"
+			"	float wide_length = length(wide_along);\n"
+			"	if (wide_length > 0.)\n"
+			"	{\n"
+			"		vec2 wide_across = vec2(-wide_along.y, wide_along.x) / wide_length;\n"
+			"		float wide_side = (1. - 2. * float(wide_corner & 1)) * (1. - 2. * float(wide_end));\n"
+			"		gl_Position.xy += wide_across * wide_side * vec2(wide_extent_x, wide_extent_y) * gl_Position.w;\n"
+			"	}\n";
+	}
+
 	OS << "}\n";
 }
 

@@ -51,6 +51,7 @@ public:
 	const std::vector<vk::glsl::program_input>& get_inputs() { return inputs; }
 
 	void insertFSExport(fmt::text_writer& OS);
+	u32 wide_primitives() const;
 };
 
 class VKVertexProgram : public rsx::VertexProgramBase

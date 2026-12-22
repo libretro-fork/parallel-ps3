@@ -4,6 +4,13 @@ What changed in the libretro core of this fork, newest first. Changes that come 
 
 ## Unreleased
 
+- **Direct3D 11 renderer, fifteenth step: points of a size and lines of a width.** Nothing changes for any renderer in use. Not run on a Windows driver, and not yet run on a game.
+  - Direct3D draws a point as one pixel and a line one pixel wide. A point of another size (or a point sprite) and a line wider than a pixel are now drawn as quads, two triangles each, by a variant of the game's vertex program made for it: a corner looks up which of the game's vertices it stands for in a list that goes with the draw's vertex data, the program runs for that vertex, and the result is moved out to the corner. A line's program runs for both ends, to know which way the line lies on the screen. No vertex is worked out on the CPU, and the game's indices are only read to make the list.
+  - The variant is a program of its own in the cache (two new bits in the vertex program's control word, which only this renderer sets), so the programs of everything else are what they were, and the Vulkan and OpenGL renderers' programs are unchanged.
+  - A point's fragments are given their place in the point, for point sprites.
+  - Not there: line ends are square and lines are not joined, flat shading takes a line's colour from the end Direct3D takes it from, and a point's size is not clamped.
+  - Tested under wine (DXVK on a software Vulkan): `primitives`, whose sized points and wide line strip were what differed from the Vulkan renderer's picture (1763 pixels), now differs from it in 4 pixels, by 2 at most. A test build that makes every line five pixels wide shows the line list, strip and loop of that test so. No test here has point sprites, indexed points or lines, or restart indices in them: those are not run. `texture_formats` and `rsx_fp_static_test1` as before.
+
 - **Direct3D 11 renderer, fourteenth step: depth as a texture.** Nothing changes for any renderer in use. Not run on a Windows driver, and not yet run on a game.
   - The console's depth texture formats (24-bit depth with stencil, 16-bit depth, 16-bit float depth) are textures now, read from memory like the colour formats. The 24-bit float one is not there yet.
   - A shadow lookup compares in the sampler, as on the console: the texture's depth function goes into a comparison sampler, turned about the way the other renderers turn it.
