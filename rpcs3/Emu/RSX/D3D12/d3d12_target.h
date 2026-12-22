@@ -51,6 +51,7 @@ struct rsx_d3d12_target
    uint32_t                    target_made;     /* which of all the buffers made it is: another buffer, another number */
    uint32_t                    target_first;    /* the user's: the memory it stands for, first byte */
    uint32_t                    target_last;     /* to last, */
+   uint32_t                    target_pitch;    /* the user's: bytes from one row to the next there, 0 when it is not known */
    bool                        target_watched;  /* whether writes there are being told of, */
    bool                        target_stale;    /* and whether the game has written there since it was drawn to */
    bool                        target_unsure;   /* the user's: stale to be safe, not for a write that was seen */
@@ -109,6 +110,21 @@ bool rsx_d3d12_targets_set_many(struct rsx_d3d12_targets *targets, struct rsx_d3
 
 struct rsx_d3d12_target *rsx_d3d12_targets_depth_at(struct rsx_d3d12_targets *targets, uint32_t address);
 struct rsx_d3d12_target *rsx_d3d12_targets_colour_at(struct rsx_d3d12_targets *targets, uint32_t address);
+
+/* The colour buffer at address, of that size, for something other than a
+ * draw to fill: one that is there, or one made (cleared to nothing) in the
+ * place of whatever was at address or of the one unused longest - which is
+ * not keep. What was set to be drawn to no longer is. NULL when it cannot
+ * be made. */
+struct rsx_d3d12_target *rsx_d3d12_targets_colour_make(struct rsx_d3d12_targets *targets,
+      struct rsx_d3d12_commands *commands, uint32_t address, uint32_t width, uint32_t height,
+      struct rsx_d3d12_target *keep);
+
+/* width by height texels of from, at from_x, from_y, to to_x, to_y of to,
+ * another buffer; within both. Each is left in the state it was in. */
+void rsx_d3d12_targets_copy(struct rsx_d3d12_commands *commands, struct rsx_d3d12_target *from,
+      uint32_t from_x, uint32_t from_y, struct rsx_d3d12_target *to, uint32_t to_x, uint32_t to_y,
+      uint32_t width, uint32_t height);
 
 /* The buffer in state from here on in the open list */
 void rsx_d3d12_target_state(struct rsx_d3d12_commands *commands, struct rsx_d3d12_target *target,

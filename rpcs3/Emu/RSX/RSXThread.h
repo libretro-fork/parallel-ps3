@@ -522,6 +522,12 @@ namespace rsx
 		 */
 		virtual bool scaled_image_from_memory(const blit_src_info& /*src_info*/, const blit_dst_info& /*dst_info*/, bool /*interpolate*/) { return false; }
 
+		/**
+		 * Copy line_count lines of line_length bytes, each side's lines a pitch apart.
+		 * Returns false to have the copy made in memory.
+		 */
+		virtual bool buffer_from_memory(u32 /*src_address*/, u32 /*src_pitch*/, u32 /*dst_address*/, u32 /*dst_pitch*/, u32 /*line_length*/, u32 /*line_count*/) { return false; }
+
 
 		// Program public "get" handlers
 

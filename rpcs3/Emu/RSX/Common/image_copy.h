@@ -1,0 +1,71 @@
+/* A copy by the console's 2D unit, worked out for a GPU that has the
+ * source as a buffer it drew: which of the source's texels land on which
+ * of the destination's.
+ *
+ * The unit takes an image (a width and a height of texels, from one of
+ * them on), makes it larger or smaller, and writes a clipped part of the
+ * result. An image can be taken mirrored: to the left within its width, or
+ * upwards from its first row.
+ *
+ * Nothing but arithmetic: any thread. C89. */
+
+#ifndef RSX_IMAGE_COPY_H
+#define RSX_IMAGE_COPY_H
+
+#include <stdint.h>
+
+#include <boolean.h>
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+struct rsx_image_copy
+{
+   uint32_t copy_width;          /* the image as it is read */
+   uint32_t copy_height;
+   uint32_t copy_scaled_width;   /* and as large as it is made */
+   uint32_t copy_scaled_height;
+   uint32_t copy_clip_x;         /* the part of that which is written, */
+   uint32_t copy_clip_y;         /* to the destination's first texel on */
+   uint32_t copy_clip_width;
+   uint32_t copy_clip_height;
+   bool     copy_mirror_x;
+   bool     copy_mirror_y;
+};
+
+struct rsx_image_region
+{
+   /* What is written, in texels */
+   uint32_t region_width;
+   uint32_t region_height;
+   /* Texel for texel and not mirrored: from this one of the source's on */
+   bool     region_exact;
+   uint32_t region_x;
+   uint32_t region_y;
+   /* In any case: the source's edges, in its texels, that the written
+    * part's left, top, right and bottom edges are at. Mirrored, left is
+    * more than right or top more than bottom. */
+   float    region_left;
+   float    region_top;
+   float    region_right;
+   float    region_bottom;
+};
+
+/* Which texel of a buffer (its first texel at base in memory, its rows
+ * pitch bytes apart, four bytes a texel) is at address. False when none
+ * of its width by height texels is. */
+bool rsx_image_texel_at(uint32_t address, uint32_t base, uint32_t pitch,
+      uint32_t width, uint32_t height, uint32_t *x, uint32_t *y);
+
+/* The copy from a buffer of width by height whose texel x, y is where the
+ * image is read from. False when nothing of it is in the buffer. A part of
+ * an exact copy that would read past the buffer is left out. */
+bool rsx_image_region_of(const struct rsx_image_copy *copy, uint32_t x, uint32_t y,
+      uint32_t width, uint32_t height, struct rsx_image_region *region);
+
+#ifdef __cplusplus
+}
+#endif
+
+#endif

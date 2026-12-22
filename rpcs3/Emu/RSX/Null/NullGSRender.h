@@ -17,6 +17,7 @@ private:
 struct rsx_d3d11_blend_key;
 struct rsx_d3d11_depth_key;
 struct rsx_d3d11_raster_key;
+struct rsx_image_copy;
 
 // What the two Direct3D renderers do alike, each with its own draw_state as
 // Backend (NullGSRender.cpp): the game's programs looked up, the blocks they
@@ -49,6 +50,13 @@ protected:
 	template <typename Backend> bool d3d_frame_in_memory(Backend& draw, u32 address, u32 pitch, u32 width, u32 height);
 	// That frame, into memory the GPU copies from
 	static void d3d_write_frame(void* to, u32 row_pitch, u32 address, u32 pitch, u32 width, u32 height, u8 format);
+	// A copy made by the console's 2D units, of a picture that was drawn
+	// here: made on the GPU, into a buffer of the destination's place in
+	// memory. False when it is not such a one: it is made in memory.
+	template <typename Backend> bool d3d_copy_image(Backend& draw, u32 src_address, u32 src_pitch,
+		u32 dst_address, u32 dst_pitch, rsx_image_copy& copy, bool interpolate);
+	template <typename Backend> bool d3d_scaled_image(Backend& draw, const rsx::blit_src_info& src, const rsx::blit_dst_info& dst, bool interpolate);
+	template <typename Backend> bool d3d_buffer(Backend& draw, u32 src_address, u32 src_pitch, u32 dst_address, u32 dst_pitch, u32 line_length, u32 line_count);
 	// The programs' textures: found or made from what the game has in
 	// memory, or (the fragment program's) a buffer the game drew to
 	template <typename Backend> void d3d_load_textures(Backend& draw);
@@ -99,6 +107,8 @@ private:
 	void on_invalidate_memory_range(const utils::address_range32& range, rsx::invalidation_cause cause) override;
 	void end() override;
 	void flip(const rsx::display_flip_info_t& info) override;
+	bool scaled_image_from_memory(const rsx::blit_src_info& src, const rsx::blit_dst_info& dst, bool interpolate) override;
+	bool buffer_from_memory(u32 src_address, u32 src_pitch, u32 dst_address, u32 dst_pitch, u32 line_length, u32 line_count) override;
 
 	bool d3d11_set_targets();
 	void d3d11_bind_textures();
@@ -137,6 +147,8 @@ private:
 	void clear_surface(u32 arg) override;
 	void end() override;
 	void flip(const rsx::display_flip_info_t& info) override;
+	bool scaled_image_from_memory(const rsx::blit_src_info& src, const rsx::blit_dst_info& dst, bool interpolate) override;
+	bool buffer_from_memory(u32 src_address, u32 src_pitch, u32 dst_address, u32 dst_pitch, u32 line_length, u32 line_count) override;
 
 	void on_invalidate_memory_range(const utils::address_range32& range, rsx::invalidation_cause cause) override;
 

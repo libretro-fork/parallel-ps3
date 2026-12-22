@@ -57,6 +57,7 @@ void NullGSRender::end()
 #include "Emu/RSX/D3D12/d3d12_texture.h"
 #include "Emu/RSX/D3D12/d3d12_upscaler.h"
 #include "Emu/RSX/Common/draw_history.h"
+#include "Emu/RSX/Common/image_copy.h"
 #include "libretro/libretro_upscaler.h"
 #include "libretro/rsx_fp_patch.h"
 #include "Emu/system_config.h"
@@ -214,6 +215,58 @@ namespace
 		}
 
 		return true;
+	}
+
+	// The program that makes a scaled copy of a picture: a rectangle over
+	// the viewport, each of its pixels a texel of the picture, whose part
+	// it takes comes as four numbers in the push block's place
+	const char* const s_image_vertex_text =
+		"#version 450\n"
+		"layout(push_constant) uniform image_block\n"
+		"{\n"
+		"	float image_left;\n"
+		"	float image_top;\n"
+		"	float image_across;\n"
+		"	float image_down;\n"
+		"};\n"
+		"layout(location=0) out vec2 image_at;\n"
+		"void main()\n"
+		"{\n"
+		"	vec2 at = vec2(float((gl_VertexIndex << 1) & 2), float(gl_VertexIndex & 2));\n"
+		"	image_at = vec2(image_left + at.x * image_across, image_top + at.y * image_down);\n"
+		"	gl_Position = vec4(at.x * 2. - 1., 1. - at.y * 2., 0., 1.);\n"
+		"}\n";
+	const char* const s_image_fragment_text =
+		"#version 450\n"
+		"layout(set=1, binding=0) uniform sampler2D image_from;\n"
+		"layout(location=0) in vec2 image_at;\n"
+		"layout(location=0) out vec4 image_to;\n"
+		"void main()\n"
+		"{\n"
+		"	image_to = textureLod(image_from, image_at, 0.);\n"
+		"}\n";
+
+	// The part of a picture a copy takes, as that program is told it
+	void d3d_image_words(const rsx_image_region& region, u32 width, u32 height, f32* words)
+	{
+		words[0] = region.region_left / static_cast<f32>(width);
+		words[1] = region.region_top / static_cast<f32>(height);
+		words[2] = (region.region_right - region.region_left) / static_cast<f32>(width);
+		words[3] = (region.region_bottom - region.region_top) / static_cast<f32>(height);
+	}
+
+	// Its sampler: the nearest texel or a mixture, and none past the edge
+	rsx_d3d11_sampler_key d3d_image_sampler(bool interpolate)
+	{
+		rsx_d3d11_sampler_key key;
+		std::memset(&key, 0, sizeof(key));
+		key.sampler_min = interpolate ? 2 : 1;  // CELL_GCM_TEXTURE_LINEAR, NEAREST
+		key.sampler_mag = interpolate ? 2 : 1;
+		key.sampler_wrap_s = 3;                 // CELL_GCM_TEXTURE_CLAMP_TO_EDGE
+		key.sampler_wrap_t = 3;
+		key.sampler_wrap_r = 3;
+		key.sampler_anisotropy = 1;
+		return key;
 	}
 
 	struct d3d11_vertex_program : VKVertexProgram
@@ -762,6 +815,103 @@ struct D3D11GSRender::draw_state
 		return static_cast<u32*>(rsx_d3d11_heap_alloc(&draw_index, context, 16, RSX_D3D11_HEAP_WINDOW_ALIGN, &draw_index_offset));
 	}
 
+	// ---- copies of pictures (D3DGSRender::d3d_copy_image) ----
+
+	ID3D11VertexShader* image_vertex = nullptr;
+	ID3D11PixelShader* image_fragment = nullptr;
+
+	bool image_ready() const { return image_vertex && image_fragment; }
+
+	void image_init()
+	{
+		const u8* bytes = nullptr;
+		usz size = 0;
+		u64 hash = 0;
+		bool lent = false;
+
+		if (!d3d_bytecode('v', s_image_vertex_text, ::glsl::glsl_vertex_program, ::glsl::glsl_bytecode_dxbc, bytes, size, hash, lent) ||
+			FAILED(device->CreateVertexShader(bytes, size, nullptr, &image_vertex)))
+		{
+			image_vertex = nullptr;
+		}
+
+		if (!d3d_bytecode('f', s_image_fragment_text, ::glsl::glsl_fragment_program, ::glsl::glsl_bytecode_dxbc, bytes, size, hash, lent) ||
+			FAILED(device->CreatePixelShader(bytes, size, nullptr, &image_fragment)))
+		{
+			image_fragment = nullptr;
+		}
+
+		if (!image_ready())
+		{
+			rsx_log.warning("Direct3D 11: the program for scaled copies could not be made; they are made in memory");
+		}
+	}
+
+	target_type* image_make(u32 address, u32 width, u32 height, target_type* keep)
+	{
+		return rsx_d3d11_targets_colour_make(&targets, device, context, address, width, height, keep);
+	}
+
+	void image_clear(target_type* to)
+	{
+		const f32 nothing[4]{};
+		context->ClearRenderTargetView(static_cast<ID3D11RenderTargetView*>(to->target_view), nothing);
+	}
+
+	void image_copy(target_type* from, target_type* to, u32 to_x, u32 to_y, const rsx_image_region& region)
+	{
+		rsx_d3d11_targets_copy(context, from, region.region_x, region.region_y, to, to_x, to_y, region.region_width, region.region_height);
+	}
+
+	// Every draw of the game's sets all of this again
+	void image_draw(target_type* from, target_type* to, u32 to_x, u32 to_y, const rsx_image_region& region, bool interpolate)
+	{
+		u32 words_at = 0;
+		void* words = rsx_d3d11_heap_alloc(&draw_index, context, 16, RSX_D3D11_HEAP_WINDOW_ALIGN, &words_at);
+		if (!words)
+		{
+			return;
+		}
+
+		d3d_image_words(region, from->target_width, from->target_height, static_cast<f32*>(words));
+		rsx_d3d11_heap_flush(&draw_index, context);
+
+		auto* target = static_cast<ID3D11RenderTargetView*>(to->target_view);
+		const D3D11_VIEWPORT viewport{ static_cast<f32>(to_x), static_cast<f32>(to_y),
+			static_cast<f32>(region.region_width), static_cast<f32>(region.region_height), 0.f, 1.f };
+		const D3D11_RECT scissor{ static_cast<LONG>(to_x), static_cast<LONG>(to_y),
+			static_cast<LONG>(to_x + region.region_width), static_cast<LONG>(to_y + region.region_height) };
+		const rsx_d3d11_sampler_key sampler_key = d3d_image_sampler(interpolate);
+		ID3D11SamplerState* sampler = rsx_d3d11_state_sampler(&states, &sampler_key);
+		const f32 factor[4]{};
+		rsx_d3d11_blend_key blend;
+		rsx_d3d11_depth_key depth;
+		rsx_d3d11_raster_key raster;
+		std::memset(&blend, 0, sizeof(blend));
+		std::memset(&depth, 0, sizeof(depth));
+		std::memset(&raster, 0, sizeof(raster));
+		blend.blend_targets = 1;
+		blend.blend_write[0] = 15;
+
+		context->OMSetRenderTargets(1, &target, nullptr);
+		context->RSSetViewports(1, &viewport);
+		context->RSSetScissorRects(1, &scissor);
+		context->OMSetBlendState(rsx_d3d11_state_blend(&states, &blend), factor, 0xFFFFFFFFu);
+		context->OMSetDepthStencilState(rsx_d3d11_state_depth(&states, &depth), 0);
+		context->RSSetState(rsx_d3d11_state_raster(&states, &raster));
+		context->VSSetShader(image_vertex, nullptr, 0);
+		context->PSSetShader(image_fragment, nullptr, 0);
+		rsx_d3d11_heap_bind_window(&draw_index, &caps, context, 0, 1, words_at, 16);
+		context->PSSetShaderResources(0, 1, &from->target_resource_view);
+		context->PSSetSamplers(0, 1, &sampler);
+		context->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+		context->Draw(3, 0);
+
+		// The game may draw to the picture next
+		ID3D11ShaderResourceView* const none = nullptr;
+		context->PSSetShaderResources(0, 1, &none);
+	}
+
 	void submit(const d3d_geometry& geometry, rsx::draw_clause& draw_call)
 	{
 		rsx_d3d11_heap_flush(&attributes, context);
@@ -831,6 +981,8 @@ struct D3D11GSRender::draw_state
 		rsx_d3d11_heap_free(&draw_index);
 		rsx_d3d11_heap_free(&stipple);
 		rsx_d3d11_frame_free(&frame_upload);
+		if (image_vertex) image_vertex->Release();
+		if (image_fragment) image_fragment->Release();
 		rsx_d3d11_targets_free(&targets, context);
 		rsx_d3d11_textures_free(&textures);
 		rsx_d3d11_states_free(&states);
@@ -901,6 +1053,11 @@ void D3D11GSRender::on_init_thread()
 			rsx_d3d11_heap_make(&draw->texture_params, draw->device, &draw->caps, RSX_D3D11_HEAP_CONSTANTS, constants_size) &&
 			rsx_d3d11_heap_make(&draw->draw_index, draw->device, &draw->caps, RSX_D3D11_HEAP_CONSTANTS, constants_size) &&
 			rsx_d3d11_heap_make(&draw->stipple, draw->device, &draw->caps, RSX_D3D11_HEAP_RAW, 0x10000u);
+	}
+
+	if (draw->ready)
+	{
+		draw->image_init();
 	}
 
 	draw->textures.textures_release = &d3d11_texture_release;
@@ -1025,10 +1182,12 @@ void D3DGSRender::d3d_watch_targets(Backend& backend)
 		colour->target_stale = false;
 		colour->target_unsure = false;
 
+		const u32 index = i < surfaces_count ? u32{surfaces[i]} : 0u;
+		const u32 pitch = std::max<u32>(rsx::method_registers.surface_pitch(index), colour->target_width * 4u);
+		colour->target_pitch = pitch;
+
 		if (!colour->target_watched && draw->watch_textures)
 		{
-			const u32 index = i < surfaces_count ? u32{surfaces[i]} : 0u;
-			const u32 pitch = std::max<u32>(rsx::method_registers.surface_pitch(index), colour->target_width * 4u);
 			const u64 last = u64{colour->target_address} + u64{pitch} * colour->target_height - 1;
 
 			if (last <= 0xFFFFFFFFull && vm::check_addr(colour->target_address, vm::page_readable, static_cast<u32>(last - colour->target_address + 1)))
@@ -1286,6 +1445,218 @@ void D3DGSRender::d3d_write_frame(void* to, u32 row_pitch, u32 address, u32 pitc
 			copy_data_swap_u32(reinterpret_cast<u32*>(row), reinterpret_cast<const u32*>(from), width);
 		}
 	}
+}
+
+template <typename Backend>
+bool D3DGSRender::d3d_copy_image(Backend& backend, u32 src_address, u32 src_pitch, u32 dst_address, u32 dst_pitch, rsx_image_copy& copy, bool interpolate)
+{
+	auto* draw = &backend;
+
+	if (draw->watch_textures)
+	{
+		d3d_sync_texture_writes(backend);
+	}
+
+	// The picture copied: one that was drawn here, and is what the game
+	// would find in that memory
+	typename Backend::target_type* from = nullptr;
+	typename Backend::target_type* to = nullptr;
+	rsx_image_region region{};
+
+	for (auto& target : draw->targets.targets_colour)
+	{
+		u32 x = 0;
+		u32 y = 0;
+		if (target.target_texture && !target.target_stale && target.target_pitch == src_pitch &&
+			rsx_image_texel_at(src_address, target.target_address, src_pitch, target.target_width, target.target_height, &x, &y) &&
+			rsx_image_region_of(&copy, x, y, target.target_width, target.target_height, &region))
+		{
+			from = &target;
+			break;
+		}
+	}
+
+	if (!from || (!region.region_exact && !draw->image_ready()))
+	{
+		return false;
+	}
+
+	// Where it goes: into a buffer that is there and holds the place, or
+	// one made for it - all of a buffer the game shows, though this copy
+	// may be a part of it
+	u32 to_x = 0;
+	u32 to_y = 0;
+
+	for (auto& target : draw->targets.targets_colour)
+	{
+		if (target.target_texture && !target.target_stale && target.target_pitch == dst_pitch &&
+			rsx_image_texel_at(dst_address, target.target_address, dst_pitch, target.target_width, target.target_height, &to_x, &to_y) &&
+			region.region_width <= target.target_width - to_x && region.region_height <= target.target_height - to_y)
+		{
+			to = &target;
+			break;
+		}
+	}
+
+	if (!to)
+	{
+		u32 address = dst_address;
+		u32 width = region.region_width;
+		u32 height = region.region_height;
+		to_x = to_y = 0;
+
+		if (region.region_exact && !region.region_x && !region.region_y && width == 1024 &&
+			from->target_width > 1024 && from->target_width * 4 <= dst_pitch)
+		{
+			// The unit's copies are made 1024 texels wide at the most by
+			// the console's library: the first of several
+			width = from->target_width;
+			height = from->target_height;
+		}
+
+		for (u32 i = 0; i < display_buffers_count; ++i)
+		{
+			const u32 shown_width = display_buffers[i].width;
+			const u32 shown_height = display_buffers[i].height;
+			const u32 shown = rsx::get_address(display_buffers[i].offset, CELL_GCM_LOCATION_LOCAL);
+			u32 x = 0;
+			u32 y = 0;
+
+			if (display_buffers[i].pitch == dst_pitch &&
+				rsx_image_texel_at(dst_address, shown, dst_pitch, shown_width, shown_height, &x, &y) &&
+				region.region_width <= shown_width - x && region.region_height <= shown_height - y)
+			{
+				address = shown;
+				width = shown_width;
+				height = shown_height;
+				to_x = x;
+				to_y = y;
+				break;
+			}
+		}
+
+		if (address == from->target_address)
+		{
+			// Over itself, at another size: not made. In memory it would
+			// be made of what is not there, over what was drawn.
+			return true;
+		}
+
+		to = draw->image_make(address, width, height, from);
+		if (!to)
+		{
+			return false;
+		}
+
+		if (region.region_width < to->target_width || region.region_height < to->target_height)
+		{
+			// Nothing of what was drawn there before shows beside it
+			draw->image_clear(to);
+		}
+	}
+
+	if (to == from)
+	{
+		// Within one buffer, which Direct3D copies no part of over another:
+		// not made, and what was drawn is left
+		return true;
+	}
+
+	if (region.region_exact)
+	{
+		draw->image_copy(from, to, to_x, to_y, region);
+	}
+	else
+	{
+		draw->image_draw(from, to, to_x, to_y, region, interpolate);
+	}
+
+	// What is there now is this, until the game writes there itself
+	to->target_stale = false;
+	to->target_unsure = false;
+	to->target_pitch = dst_pitch;
+
+	if (!to->target_watched && draw->watch_textures)
+	{
+		const u64 last = u64{to->target_address} + u64{dst_pitch} * (to->target_height - 1) + u64{to->target_width} * 4 - 1;
+
+		if (last <= 0xFFFFFFFFull && vm::check_addr(to->target_address, vm::page_readable, static_cast<u32>(last - to->target_address + 1)))
+		{
+			d3d11_memory_watch(&to->target_first, &to->target_last, &to->target_watched, to->target_address, static_cast<u32>(last));
+		}
+	}
+
+	return true;
+}
+
+template <typename Backend>
+bool D3DGSRender::d3d_scaled_image(Backend& backend, const rsx::blit_src_info& src, const rsx::blit_dst_info& dst, bool interpolate)
+{
+	// Of 32-bit texels both, and not in the swizzled order of a texture
+	if (src.bpp != 4 || dst.bpp != 4 || dst.swizzled)
+	{
+		return false;
+	}
+
+	rsx_image_copy copy{};
+	copy.copy_width = src.width;
+	copy.copy_height = src.height;
+	copy.copy_scaled_width = dst.width;
+	copy.copy_scaled_height = dst.height;
+	copy.copy_clip_x = dst.clip_x;
+	copy.copy_clip_y = dst.clip_y;
+	copy.copy_clip_width = dst.clip_width;
+	copy.copy_clip_height = dst.clip_height;
+	copy.copy_mirror_x = dst.scale_x < 0.f;
+	copy.copy_mirror_y = dst.scale_y < 0.f;
+
+	return d3d_copy_image(backend,
+		src.rsx_address + src.offset_y * src.pitch + src.offset_x * 4u, src.pitch,
+		dst.rsx_address + dst.offset_y * dst.pitch + dst.offset_x * 4u, dst.pitch, copy, interpolate);
+}
+
+template <typename Backend>
+bool D3DGSRender::d3d_buffer(Backend& backend, u32 src_address, u32 src_pitch, u32 dst_address, u32 dst_pitch, u32 line_length, u32 line_count)
+{
+	rsx_image_copy copy{};
+
+	if (line_count == 1 || (src_pitch == line_length && dst_pitch == line_length))
+	{
+		// Memory in one piece: a picture when it is one, from its start
+		const auto* target = backend.target_colour_at(src_address);
+		if (!target || !target->target_pitch)
+		{
+			return false;
+		}
+
+		src_pitch = dst_pitch = target->target_pitch;
+		copy.copy_width = target->target_width;
+		copy.copy_height = static_cast<u32>(std::min<u64>((u64{line_length} * line_count + src_pitch - target->target_width * 4) / src_pitch, target->target_height));
+	}
+	else
+	{
+		if (line_length % 4)
+		{
+			return false;
+		}
+
+		copy.copy_width = line_length / 4;
+		copy.copy_height = line_count;
+	}
+
+	copy.copy_scaled_width = copy.copy_clip_width = copy.copy_width;
+	copy.copy_scaled_height = copy.copy_clip_height = copy.copy_height;
+	return d3d_copy_image(backend, src_address, src_pitch, dst_address, dst_pitch, copy, false);
+}
+
+bool D3D11GSRender::scaled_image_from_memory(const rsx::blit_src_info& src, const rsx::blit_dst_info& dst, bool interpolate)
+{
+	return m_d3d11 && m_d3d11->ready && d3d_scaled_image(*m_d3d11, src, dst, interpolate);
+}
+
+bool D3D11GSRender::buffer_from_memory(u32 src_address, u32 src_pitch, u32 dst_address, u32 dst_pitch, u32 line_length, u32 line_count)
+{
+	return m_d3d11 && m_d3d11->ready && d3d_buffer(*m_d3d11, src_address, src_pitch, dst_address, dst_pitch, line_length, line_count);
 }
 
 namespace
@@ -3148,6 +3519,150 @@ struct D3D12GSRender::draw_state
 	D3D12_CPU_DESCRIPTOR_HANDLE tables_vertex_samplers[RSX_D3D12_BIND_VS_SAMPLERS]{};
 	u32 tables_vertex_serials[RSX_D3D12_BIND_VS_VIEWS]{};
 
+	// A rectangle over all of the viewport drawn with a program of the
+	// renderer's own, that reads count textures (at most two) through one
+	// sampler: what is drawn to is the open list's already
+	bool own_draw(ID3D12PipelineState* pipeline, u32 count, const D3D12_CPU_DESCRIPTOR_HANDLE* from, const rsx_d3d11_sampler_key& sampler_key, const f32* words)
+	{
+		auto* list = commands.commands_list;
+
+		if (fresh)
+		{
+			rsx_d3d12_bind_begin(&bind, list);
+			std::memset(set_vs_constants, 0, sizeof(set_vs_constants));
+			std::memset(set_ps_constants, 0, sizeof(set_ps_constants));
+			fresh = false;
+		}
+
+		D3D12_CPU_DESCRIPTOR_HANDLE views{};
+		D3D12_GPU_DESCRIPTOR_HANDLE views_table{};
+		D3D12_CPU_DESCRIPTOR_HANDLE samplers{};
+		D3D12_GPU_DESCRIPTOR_HANDLE samplers_table{};
+		bool drawn = false;
+
+		for (u32 tries = 0; tries < 2 && !drawn; ++tries)
+		{
+			// A table that goes on in another page takes the list to
+			// other heaps: both are then made again
+			const u32 epoch = bind.bind_epoch;
+
+			if (!rsx_d3d12_bind_views(&bind, &commands, count, &views, &views_table) ||
+				!rsx_d3d12_bind_samplers(&bind, &commands, count, &samplers, &samplers_table))
+			{
+				break;
+			}
+
+			drawn = epoch == bind.bind_epoch || tries;
+		}
+
+		if (drawn)
+		{
+			const D3D12_CPU_DESCRIPTOR_HANDLE sampler = rsx_d3d12_sampler(&textures, &sampler_key);
+			const D3D12_CPU_DESCRIPTOR_HANDLE sampler_sources[2] = { sampler, sampler };
+			const UINT ones[2] = { 1, 1 };
+			const UINT all = count;
+			device->CopyDescriptors(1, &views, &all, count, from, ones, D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV);
+			device->CopyDescriptors(1, &samplers, &all, count, sampler_sources, ones, D3D12_DESCRIPTOR_HEAP_TYPE_SAMPLER);
+
+			list->SetGraphicsRootDescriptorTable(RSX_D3D12_ROOT_PS_VIEWS, views_table);
+			list->SetGraphicsRootDescriptorTable(RSX_D3D12_ROOT_PS_SAMPLERS, samplers_table);
+			if (words)
+			{
+				list->SetGraphicsRoot32BitConstants(RSX_D3D12_ROOT_VS_DRAW, 4, words, 0);
+			}
+
+			list->SetPipelineState(pipeline);
+			list->IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+			list->DrawInstanced(3, 1, 0, 0);
+		}
+
+		// What the list was told for the game's draws no longer holds
+		set_targets_valid = false;
+		set_state_valid = false;
+		set_tables = false;
+		fresh_pipeline = true;
+		return drawn;
+	}
+
+	// ---- copies of pictures (D3DGSRender::d3d_copy_image) ----
+
+	ID3D12PipelineState* image_pipeline = nullptr;
+
+	bool image_ready() const { return !!image_pipeline; }
+
+	void image_init()
+	{
+		rsx_d3d12_pipeline_key key;
+		std::memset(&key, 0, sizeof(key));
+		const u8* bytes = nullptr;
+		usz size = 0;
+		bool lent = false;
+		std::vector<u8> vertex;
+
+		if (d3d_bytecode('V', s_image_vertex_text, ::glsl::glsl_vertex_program, ::glsl::glsl_bytecode_dxil, bytes, size, key.pipeline_vertex, lent))
+		{
+			// the compiler's until it compiles again
+			vertex.assign(bytes, bytes + size);
+		}
+
+		if (!vertex.empty() &&
+			d3d_bytecode('F', s_image_fragment_text, ::glsl::glsl_fragment_program, ::glsl::glsl_bytecode_dxil, bytes, size, key.pipeline_fragment, lent))
+		{
+			key.pipeline_blend.blend_targets = 1;
+			key.pipeline_blend.blend_write[0] = 15;
+			key.pipeline_formats[0] = u32{RSX_D3D12_TARGET_COLOUR_FORMAT};
+			key.pipeline_depth_format = u32{DXGI_FORMAT_UNKNOWN};
+			key.pipeline_topology = D3D12_PRIMITIVE_TOPOLOGY_TYPE_TRIANGLE;
+			key.pipeline_samples = 1;
+			image_pipeline = rsx_d3d12_pipeline(&pipelines, &key, vertex.data(), vertex.size(), bytes, size);
+		}
+
+		if (!image_pipeline)
+		{
+			rsx_log.warning("Direct3D 12: the program for scaled copies could not be made; they are made in memory");
+		}
+	}
+
+	rsx_d3d12_target* image_make(u32 address, u32 width, u32 height, rsx_d3d12_target* keep)
+	{
+		set_targets_valid = false;
+		return rsx_d3d12_targets_colour_make(&targets, &commands, address, width, height, keep);
+	}
+
+	void image_clear(rsx_d3d12_target* to)
+	{
+		const f32 nothing[4]{};
+		rsx_d3d12_target_state(&commands, to, D3D12_RESOURCE_STATE_RENDER_TARGET);
+		commands.commands_list->ClearRenderTargetView(to->target_view, nothing, 0, nullptr);
+	}
+
+	void image_copy(rsx_d3d12_target* from, rsx_d3d12_target* to, u32 to_x, u32 to_y, const rsx_image_region& region)
+	{
+		rsx_d3d12_targets_copy(&commands, from, region.region_x, region.region_y, to, to_x, to_y, region.region_width, region.region_height);
+	}
+
+	void image_draw(rsx_d3d12_target* from, rsx_d3d12_target* to, u32 to_x, u32 to_y, const rsx_image_region& region, bool interpolate)
+	{
+		auto* list = commands.commands_list;
+		const D3D12_RESOURCE_STATES from_was = from->target_state;
+		const D3D12_RESOURCE_STATES to_was = to->target_state;
+		const D3D12_VIEWPORT viewport{ static_cast<f32>(to_x), static_cast<f32>(to_y),
+			static_cast<f32>(region.region_width), static_cast<f32>(region.region_height), 0.f, 1.f };
+		const D3D12_RECT scissor{ static_cast<LONG>(to_x), static_cast<LONG>(to_y),
+			static_cast<LONG>(to_x + region.region_width), static_cast<LONG>(to_y + region.region_height) };
+		f32 words[4];
+		d3d_image_words(region, from->target_width, from->target_height, words);
+
+		rsx_d3d12_target_state(&commands, from, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
+		rsx_d3d12_target_state(&commands, to, D3D12_RESOURCE_STATE_RENDER_TARGET);
+		list->OMSetRenderTargets(1, &to->target_view, FALSE, nullptr);
+		list->RSSetViewports(1, &viewport);
+		list->RSSetScissorRects(1, &scissor);
+		own_draw(image_pipeline, 1, &from->target_read_view, d3d_image_sampler(interpolate), words);
+		rsx_d3d12_target_state(&commands, from, from_was);
+		rsx_d3d12_target_state(&commands, to, to_was);
+	}
+
 	// The copies of a frame whose scene is of another size than its
 	// picture: drawn, each pixel of the picture from the scene's pixel it
 	// is over
@@ -3163,65 +3678,10 @@ struct D3D12GSRender::draw_state
 			return false;
 		}
 
-		if (fresh)
-		{
-			rsx_d3d12_bind_begin(&bind, list);
-			std::memset(set_vs_constants, 0, sizeof(set_vs_constants));
-			std::memset(set_ps_constants, 0, sizeof(set_ps_constants));
-			fresh = false;
-		}
-
 		// Its two textures, and for each the sampler that takes the nearest
 		// texel and none past the edge
-		D3D12_CPU_DESCRIPTOR_HANDLE views{};
-		D3D12_GPU_DESCRIPTOR_HANDLE views_table{};
-		D3D12_CPU_DESCRIPTOR_HANDLE samplers{};
-		D3D12_GPU_DESCRIPTOR_HANDLE samplers_table{};
-		bool drawn = false;
-
-		for (u32 tries = 0; tries < 2 && !drawn; ++tries)
-		{
-			// A table that goes on in another page takes the list to
-			// other heaps: both are then made again
-			const u32 epoch = bind.bind_epoch;
-
-			if (!rsx_d3d12_bind_views(&bind, &commands, 2, &views, &views_table) ||
-				!rsx_d3d12_bind_samplers(&bind, &commands, 2, &samplers, &samplers_table))
-			{
-				break;
-			}
-
-			drawn = epoch == bind.bind_epoch || tries;
-		}
-
-		if (drawn)
-		{
-			rsx_d3d11_sampler_key nearest{};
-			nearest.sampler_min = 1;     // CELL_GCM_TEXTURE_NEAREST
-			nearest.sampler_mag = 1;
-			nearest.sampler_wrap_s = 3;  // CELL_GCM_TEXTURE_CLAMP_TO_EDGE
-			nearest.sampler_wrap_t = 3;
-			nearest.sampler_wrap_r = 3;
-			nearest.sampler_anisotropy = 1;
-			const D3D12_CPU_DESCRIPTOR_HANDLE sampler = rsx_d3d12_sampler(&textures, &nearest);
-			const D3D12_CPU_DESCRIPTOR_HANDLE view_sources[2] = { motion_read, depth->target_read_view };
-			const D3D12_CPU_DESCRIPTOR_HANDLE sampler_sources[2] = { sampler, sampler };
-			UINT count = 2;
-			device->CopyDescriptors(1, &views, &count, 2, view_sources, nullptr, D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV);
-			device->CopyDescriptors(1, &samplers, &count, 2, sampler_sources, nullptr, D3D12_DESCRIPTOR_HEAP_TYPE_SAMPLER);
-
-			list->SetGraphicsRootDescriptorTable(RSX_D3D12_ROOT_PS_VIEWS, views_table);
-			list->SetGraphicsRootDescriptorTable(RSX_D3D12_ROOT_PS_SAMPLERS, samplers_table);
-			list->SetPipelineState(upscaler_scale_pipeline);
-			list->IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
-			list->DrawInstanced(3, 1, 0, 0);
-		}
-
-		// What the list was told for the game's draws no longer holds
-		set_targets_valid = false;
-		set_state_valid = false;
-		set_tables = false;
-		fresh_pipeline = true;
+		const D3D12_CPU_DESCRIPTOR_HANDLE views[2] = { motion_read, depth->target_read_view };
+		const bool drawn = own_draw(upscaler_scale_pipeline, 2, views, d3d_image_sampler(false), nullptr);
 
 		rsx_d3d12_upscaler_scaled_end(&upscaler, &commands, static_cast<unsigned>(slot), depth, was, motion_out, depth_out);
 		return drawn;
@@ -4129,6 +4589,11 @@ void D3D12GSRender::on_init_thread()
 	draw->pack.open("d3d12");
 	s_d3d_pack = &draw->pack;
 
+	if (draw->ready)
+	{
+		draw->image_init();
+	}
+
 	if (draw->upscaler_ready)
 	{
 		// The program that draws the motion and the depth a temporal
@@ -4530,6 +4995,17 @@ void D3D12GSRender::end()
 	while (draw_call.next());
 
 	rsx::thread::end();
+}
+
+bool D3D12GSRender::scaled_image_from_memory(const rsx::blit_src_info& src, const rsx::blit_dst_info& dst, bool interpolate)
+{
+	return m_d3d12 && m_d3d12->ready && m_d3d12->commands.commands_list && d3d_scaled_image(*m_d3d12, src, dst, interpolate);
+}
+
+bool D3D12GSRender::buffer_from_memory(u32 src_address, u32 src_pitch, u32 dst_address, u32 dst_pitch, u32 line_length, u32 line_count)
+{
+	return m_d3d12 && m_d3d12->ready && m_d3d12->commands.commands_list &&
+		d3d_buffer(*m_d3d12, src_address, src_pitch, dst_address, dst_pitch, line_length, line_count);
 }
 
 void D3D12GSRender::flip(const rsx::display_flip_info_t& info)

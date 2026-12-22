@@ -122,6 +122,13 @@ namespace rsx
 
 			auto res = ::rsx::reservation_lock<true>(write_address, write_length, read_address, read_length);
 
+			if (in_format == 1 && out_format == 1 && in_pitch >= 0 && out_pitch >= 0 && !g_cfg.video.force_cpu_blit_processing &&
+				RSX(ctx)->buffer_from_memory(read_address, in_pitch, write_address, out_pitch, line_length, line_count))
+			{
+				// The renderer has what is copied, and made the copy
+				return;
+			}
+
 			u8* dst = vm::_ptr<u8>(write_address);
 			const u8* src = vm::_ptr<u8>(read_address);
 

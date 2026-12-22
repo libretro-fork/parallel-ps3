@@ -230,6 +230,45 @@ struct rsx_d3d11_target *rsx_d3d11_targets_colour_at(struct rsx_d3d11_targets *t
    return NULL;
 }
 
+struct rsx_d3d11_target *rsx_d3d11_targets_colour_make(struct rsx_d3d11_targets *targets, ID3D11Device *device,
+      ID3D11DeviceContext *context, uint32_t address, uint32_t width, uint32_t height,
+      struct rsx_d3d11_target *keep)
+{
+   if (!address || !width || !height || width > D3D11_REQ_TEXTURE2D_U_OR_V_DIMENSION
+         || height > D3D11_REQ_TEXTURE2D_U_OR_V_DIMENSION || (keep && keep->target_address == address))
+      return NULL;
+
+   /* the next draw sets what it draws to again: one of those may be what
+    * goes */
+   ID3D11DeviceContext_OMSetRenderTargets(context, 0, NULL, NULL);
+   targets->targets_now_colour         = NULL;
+   targets->targets_now_colours_count  = 0;
+   targets->targets_now_depth          = NULL;
+   targets->targets_now_width          = 0;
+   targets->targets_now_height         = 0;
+   memset(targets->targets_now_colours, 0, sizeof(targets->targets_now_colours));
+
+   targets->targets_clock++;
+   if (keep)
+      keep->target_used = targets->targets_clock;
+   return rsx_d3d11_target_get(targets, targets->targets_colour, false, device, context, address, width, height);
+}
+
+void rsx_d3d11_targets_copy(ID3D11DeviceContext *context, const struct rsx_d3d11_target *from,
+      uint32_t from_x, uint32_t from_y, const struct rsx_d3d11_target *to, uint32_t to_x, uint32_t to_y,
+      uint32_t width, uint32_t height)
+{
+   D3D11_BOX box;
+   box.left   = from_x;
+   box.top    = from_y;
+   box.front  = 0;
+   box.right  = from_x + width;
+   box.bottom = from_y + height;
+   box.back   = 1;
+   ID3D11DeviceContext_CopySubresourceRegion(context, (ID3D11Resource*)to->target_texture, 0, to_x, to_y, 0,
+         (ID3D11Resource*)from->target_texture, 0, &box);
+}
+
 void rsx_d3d11_targets_bind(const struct rsx_d3d11_targets *targets, ID3D11DeviceContext *context)
 {
    ID3D11RenderTargetView *colours[RSX_D3D11_TARGETS_DRAWN];

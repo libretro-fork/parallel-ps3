@@ -412,6 +412,61 @@ void rsx_d3d12_targets_clear(struct rsx_d3d12_targets *targets, struct rsx_d3d12
    }
 }
 
+struct rsx_d3d12_target *rsx_d3d12_targets_colour_make(struct rsx_d3d12_targets *targets,
+      struct rsx_d3d12_commands *commands, uint32_t address, uint32_t width, uint32_t height,
+      struct rsx_d3d12_target *keep)
+{
+   if (!targets->targets_device || !commands->commands_list || !address || !width || !height
+         || width > D3D12_REQ_TEXTURE2D_U_OR_V_DIMENSION || height > D3D12_REQ_TEXTURE2D_U_OR_V_DIMENSION
+         || (keep && keep->target_address == address))
+      return NULL;
+
+   /* the next draw sets what it draws to again: one of those may be what
+    * goes */
+   targets->targets_now_colour         = NULL;
+   targets->targets_now_colours_count  = 0;
+   targets->targets_now_depth          = NULL;
+   targets->targets_now_width          = 0;
+   targets->targets_now_height         = 0;
+   memset(targets->targets_now_colours, 0, sizeof(targets->targets_now_colours));
+
+   targets->targets_clock++;
+   if (keep)
+      keep->target_used = targets->targets_clock;
+   return rsx_d3d12_target_get(targets, targets->targets_colour, false, commands, address, width, height);
+}
+
+void rsx_d3d12_targets_copy(struct rsx_d3d12_commands *commands, struct rsx_d3d12_target *from,
+      uint32_t from_x, uint32_t from_y, struct rsx_d3d12_target *to, uint32_t to_x, uint32_t to_y,
+      uint32_t width, uint32_t height)
+{
+   const D3D12_RESOURCE_STATES from_was = from->target_state;
+   const D3D12_RESOURCE_STATES to_was   = to->target_state;
+   D3D12_TEXTURE_COPY_LOCATION dst, src;
+   D3D12_BOX box;
+
+   if (!commands->commands_list)
+      return;
+   memset(&dst, 0, sizeof(dst));
+   memset(&src, 0, sizeof(src));
+   src.pResource = from->target_texture;
+   src.Type      = D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX;
+   dst.pResource = to->target_texture;
+   dst.Type      = D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX;
+   box.left   = from_x;
+   box.top    = from_y;
+   box.front  = 0;
+   box.right  = from_x + width;
+   box.bottom = from_y + height;
+   box.back   = 1;
+
+   rsx_d3d12_target_state(commands, from, D3D12_RESOURCE_STATE_COPY_SOURCE);
+   rsx_d3d12_target_state(commands, to, D3D12_RESOURCE_STATE_COPY_DEST);
+   ID3D12GraphicsCommandList_CopyTextureRegion(commands->commands_list, &dst, to_x, to_y, 0, &src, &box);
+   rsx_d3d12_target_state(commands, from, from_was);
+   rsx_d3d12_target_state(commands, to, to_was);
+}
+
 int rsx_d3d12_targets_copy_out(struct rsx_d3d12_targets *targets, struct rsx_d3d12_commands *commands,
       uint32_t address, ID3D12Resource *to, D3D12_RESOURCE_STATES to_state,
       uint32_t to_width, uint32_t to_height)

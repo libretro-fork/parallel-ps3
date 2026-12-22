@@ -50,6 +50,7 @@ struct rsx_d3d11_target
    uint32_t         target_used;     /* targets_clock when it was last drawn to */
    uint32_t         target_first;    /* the user's: the memory it stands for, first byte */
    uint32_t         target_last;     /* to last, */
+   uint32_t         target_pitch;    /* the user's: bytes from one row to the next there, 0 when it is not known */
    bool             target_watched;  /* whether writes there are being told of, */
    bool             target_stale;    /* and whether the game has written there since it was drawn to */
    bool             target_unsure;   /* the user's: stale to be safe, not for a write that was seen */
@@ -99,6 +100,21 @@ struct rsx_d3d11_target *rsx_d3d11_targets_depth_at(struct rsx_d3d11_targets *ta
 
 /* The colour buffer at address, or NULL */
 struct rsx_d3d11_target *rsx_d3d11_targets_colour_at(struct rsx_d3d11_targets *targets, uint32_t address);
+
+/* The colour buffer at address, of that size, for something other than a
+ * draw to fill: one that is there, or one made (cleared to nothing) in the
+ * place of whatever was at address or of the one unused longest - which is
+ * not keep. What was set to be drawn to no longer is. NULL when it cannot
+ * be made. */
+struct rsx_d3d11_target *rsx_d3d11_targets_colour_make(struct rsx_d3d11_targets *targets, ID3D11Device *device,
+      ID3D11DeviceContext *context, uint32_t address, uint32_t width, uint32_t height,
+      struct rsx_d3d11_target *keep);
+
+/* width by height texels of from, at from_x, from_y, to to_x, to_y of to,
+ * another buffer; within both */
+void rsx_d3d11_targets_copy(ID3D11DeviceContext *context, const struct rsx_d3d11_target *from,
+      uint32_t from_x, uint32_t from_y, const struct rsx_d3d11_target *to, uint32_t to_x, uint32_t to_y,
+      uint32_t width, uint32_t height);
 
 /* Binds what was set as the output, with a viewport over the whole of it */
 void rsx_d3d11_targets_bind(const struct rsx_d3d11_targets *targets, ID3D11DeviceContext *context);

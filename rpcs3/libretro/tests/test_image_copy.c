@@ -1,0 +1,103 @@
+/* The 2D unit's copies (Emu/RSX/Common/image_copy.c) against a copy made
+ * texel by texel the way the core makes them in memory: mirrored first,
+ * then scaled (the nearest texel), then clipped. */
+
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+#include "test_common.h"
+#include "../../Emu/RSX/Common/image_copy.h"
+
+#define BUFFER_W 96
+#define BUFFER_H 72
+
+static uint32_t next(uint32_t *seed)
+{
+   *seed = *seed * 1664525u + 1013904223u;
+   return *seed >> 8;
+}
+
+int main(void)
+{
+   uint32_t seed = 1, i, x, y, at_x, at_y;
+   unsigned exact = 0, scaled = 0, mirrored = 0, none = 0, wrong = 0;
+
+   for (i = 0; i < 200000; i++)
+   {
+      struct rsx_image_copy copy;
+      struct rsx_image_region region;
+      uint32_t from_x = next(&seed) % BUFFER_W, from_y = next(&seed) % BUFFER_H;
+      bool found;
+
+      memset(&copy, 0, sizeof(copy));
+      copy.copy_width         = 1 + next(&seed) % BUFFER_W;
+      copy.copy_height        = 1 + next(&seed) % BUFFER_H;
+      copy.copy_scaled_width  = copy.copy_width;
+      copy.copy_scaled_height = copy.copy_height;
+      if (next(&seed) & 1)
+      {
+         copy.copy_scaled_width  = 1 + next(&seed) % (2 * BUFFER_W);
+         copy.copy_scaled_height = 1 + next(&seed) % (2 * BUFFER_H);
+      }
+      copy.copy_mirror_x    = !(next(&seed) % 4);
+      copy.copy_mirror_y    = !(next(&seed) % 4);
+      copy.copy_clip_x      = (next(&seed) & 1) ? next(&seed) % BUFFER_W : 0;
+      copy.copy_clip_y      = (next(&seed) & 1) ? next(&seed) % BUFFER_H : 0;
+      copy.copy_clip_width  = 1 + next(&seed) % (2 * BUFFER_W);
+      copy.copy_clip_height = 1 + next(&seed) % (2 * BUFFER_H);
+
+      found = rsx_image_region_of(&copy, from_x, from_y, BUFFER_W, BUFFER_H, &region);
+      if (!found)
+      {
+         none++;
+         /* only when there is nothing: the clip past the image, or an
+          * exact copy that starts past the buffer */
+         if (     copy.copy_clip_x < copy.copy_scaled_width && copy.copy_clip_y < copy.copy_scaled_height
+               && from_x + copy.copy_clip_x < BUFFER_W && from_y + copy.copy_clip_y < BUFFER_H)
+            wrong++;
+         continue;
+      }
+      if (region.region_exact)
+         exact++;
+      else
+         scaled++;
+      if (copy.copy_mirror_x || copy.copy_mirror_y)
+         mirrored++;
+      if (     region.region_width > copy.copy_clip_width || region.region_height > copy.copy_clip_height
+            || copy.copy_clip_x + region.region_width > copy.copy_scaled_width
+            || copy.copy_clip_y + region.region_height > copy.copy_scaled_height)
+         wrong++;
+
+      for (y = 0; y < region.region_height; y += 5)
+         for (x = 0; x < region.region_width; x += 5)
+         {
+            /* the texel in memory's order */
+            double along  = (x + copy.copy_clip_x + 0.5) * copy.copy_width  / copy.copy_scaled_width;
+            double down   = (y + copy.copy_clip_y + 0.5) * copy.copy_height / copy.copy_scaled_height;
+            double want_x = from_x + (copy.copy_mirror_x ? copy.copy_width - along : along);
+            double want_y = from_y + (copy.copy_mirror_y ? 1.0 - down : down);
+            /* and what a rectangle drawn with those edges reads there */
+            double got_x  = region.region_left + (region.region_right  - region.region_left) * (x + 0.5) / region.region_width;
+            double got_y  = region.region_top  + (region.region_bottom - region.region_top)  * (y + 0.5) / region.region_height;
+            if (got_x - want_x > 0.001 || want_x - got_x > 0.001 || got_y - want_y > 0.001 || want_y - got_y > 0.001)
+               wrong++;
+            if (region.region_exact && (region.region_x + x + 0.5 != want_x || region.region_y + y + 0.5 != want_y
+                     || region.region_x + x >= BUFFER_W || region.region_y + y >= BUFFER_H))
+               wrong++;
+         }
+   }
+   TEST_CHECK(wrong == 0);
+   TEST_CHECK(exact > 1000 && scaled > 1000 && mirrored > 1000 && none > 0);
+
+   TEST_CHECK(rsx_image_texel_at(0xC0000000u, 0xC0000000u, 5120, 1280, 720, &at_x, &at_y) && at_x == 0 && at_y == 0);
+   TEST_CHECK(rsx_image_texel_at(0xC0000000u + 60 * 5120 + 1024 * 4, 0xC0000000u, 5120, 1280, 720, &at_x, &at_y) && at_x == 1024 && at_y == 60);
+   TEST_CHECK(!rsx_image_texel_at(0xC0000000u + 720 * 5120, 0xC0000000u, 5120, 1280, 720, &at_x, &at_y));
+   TEST_CHECK(!rsx_image_texel_at(0xC0000000u + 1280 * 4, 0xC0000000u, 8192, 1280, 720, &at_x, &at_y));
+   TEST_CHECK(!rsx_image_texel_at(0xC0000002u, 0xC0000000u, 5120, 1280, 720, &at_x, &at_y));
+   TEST_CHECK(!rsx_image_texel_at(0xBFFFFFFCu, 0xC0000000u, 5120, 1280, 720, &at_x, &at_y));
+
+   printf("test_image_copy: %u exact, %u scaled, %u mirrored, %u of nothing, %u wrong: %s\n",
+         exact, scaled, mirrored, none, wrong, test_failures ? "FAIL" : "ok");
+   return test_failures ? 1 : 0;
+}
