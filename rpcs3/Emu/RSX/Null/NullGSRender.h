@@ -54,7 +54,7 @@ protected:
 	// here: made on the GPU, into a buffer of the destination's place in
 	// memory. False when it is not such a one: it is made in memory.
 	template <typename Backend> bool d3d_copy_image(Backend& draw, u32 src_address, u32 src_pitch,
-		u32 dst_address, u32 dst_pitch, rsx_image_copy& copy, u32 unit, bool interpolate);
+		u32 dst_address, u32 dst_pitch, rsx_image_copy& copy, u32 unit, u32 to_unit, bool interpolate);
 	template <typename Backend> bool d3d_scaled_image(Backend& draw, const rsx::blit_src_info& src, const rsx::blit_dst_info& dst, bool interpolate);
 	template <typename Backend> bool d3d_buffer(Backend& draw, u32 src_address, u32 src_pitch, u32 dst_address, u32 dst_pitch, u32 line_length, u32 line_count);
 	// The programs' textures: found or made from what the game has in

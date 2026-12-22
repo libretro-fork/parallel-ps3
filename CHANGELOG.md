@@ -4,6 +4,11 @@ What changed in the libretro core of this fork, newest first. Changes that come 
 
 ## Unreleased
 
+- **Direct3D 11 and 12 renderers: 2D copies within one buffer, and between 16-bit and 32-bit pixels, on the GPU.** The first were skipped, the second were made in the console's memory, where what the GPU drew is not. Not run on Windows and not yet run on a game.
+  - A copy from one place of a buffer to another, also over itself, and one that puts a picture of another size where it was made from. They go through a buffer on the side, which is made at the first of them and kept.
+  - R5G6B5 to A8R8G8B8 and back, at any size. The other 16-bit formats, which this unit of the console does not know, stay in memory.
+  - Tested under wine on both renderers, for colour and for depth: a part moved over itself, half size beside the original, half size in its own place and back, and to the other pixel size and back. All the pictures are what they have to be.
+
 - **Direct3D 11 and 12 renderers: 2D copies of depth, of 16-bit and 8-bit buffers, and into swizzled textures, on the GPU.** Only copies of buffers of four bytes a pixel and more were; the others were made in the console's memory, where what the GPU drew is not, so the copy was of something old. Not run on Windows and not yet run on a game.
   - **Depth**: a game that copies its depth buffer and reads the copy - for soft particles, fog, depth of field - gets what was drawn. A whole buffer is copied with its stencil. Direct3D copies no part of a depth buffer, so a part, or a copy of another size, is drawn: its stencil stays behind, and of several depths the nearest is taken, never a mixture.
   - **Buffers of two bytes and one byte a pixel**, and buffers copied as texels of another size than their own, as the console's library does when it moves four bytes as two times two.

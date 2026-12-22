@@ -1837,7 +1837,7 @@ void D3DGSRender::d3d_write_frame(void* to, u32 row_pitch, u32 address, u32 pitc
 }
 
 template <typename Backend>
-bool D3DGSRender::d3d_copy_image(Backend& backend, u32 src_address, u32 src_pitch, u32 dst_address, u32 dst_pitch, rsx_image_copy& copy, u32 unit, bool interpolate)
+bool D3DGSRender::d3d_copy_image(Backend& backend, u32 src_address, u32 src_pitch, u32 dst_address, u32 dst_pitch, rsx_image_copy& copy, u32 unit, u32 to_unit, bool interpolate)
 {
 	auto* draw = &backend;
 
@@ -1859,6 +1859,9 @@ bool D3DGSRender::d3d_copy_image(Backend& backend, u32 src_address, u32 src_pitc
 		return !than || now - target.target_used < now - than->target_used;
 	};
 
+	// From texels of one size to the other: between R5G6B5 and the common
+	// format, which are both drawn as the latter
+	const bool converts = unit != to_unit;
 	const bool scaled = copy.copy_mirror_x || copy.copy_mirror_y || copy.copy_scaled_width != copy.copy_width || copy.copy_scaled_height != copy.copy_height;
 
 	for (auto* targets : { draw->targets.targets_colour, draw->targets.targets_depth })
@@ -1871,6 +1874,12 @@ bool D3DGSRender::d3d_copy_image(Backend& backend, u32 src_address, u32 src_pitc
 			u32 y = 0;
 			if (!target.target_texture || !newer(target, from) || target.target_stale || target.target_pitch != src_pitch ||
 				!rsx_image_texel_at(src_address, target.target_address, src_pitch, texel, target.target_width, target.target_height, &x, &y))
+			{
+				continue;
+			}
+
+			if (converts && (texel != unit || target.target_format != DXGI_FORMAT_B8G8R8A8_UNORM ||
+				(unit == 2 && target.target_surface != static_cast<u8>(rsx::surface_color_format::r5g6b5))))
 			{
 				continue;
 			}
@@ -1912,6 +1921,7 @@ bool D3DGSRender::d3d_copy_image(Backend& backend, u32 src_address, u32 src_pitc
 	// may be a part of it
 	const bool is_depth = from >= draw->targets.targets_depth && from < draw->targets.targets_depth + RSX_D3D11_TARGETS_MAX;
 	const u32 texel = from->target_texel;
+	const u32 to_texel = converts ? to_unit : texel;
 	u32 to_x = 0;
 	u32 to_y = 0;
 
@@ -1928,8 +1938,9 @@ bool D3DGSRender::d3d_copy_image(Backend& backend, u32 src_address, u32 src_pitc
 		u32 x = 0;
 		u32 y = 0;
 		if (target.target_texture && newer(target, to) && !target.target_stale && target.target_pitch == dst_pitch &&
-			target.target_format == from->target_format && target.target_texel == texel &&
-			rsx_image_texel_at(dst_address, target.target_address, dst_pitch, texel, target.target_width, target.target_height, &x, &y) &&
+			target.target_format == from->target_format && target.target_texel == to_texel &&
+			(!converts || to_unit != 2 || target.target_surface == static_cast<u8>(rsx::surface_color_format::r5g6b5)) &&
+			rsx_image_texel_at(dst_address, target.target_address, dst_pitch, to_texel, target.target_width, target.target_height, &x, &y) &&
 			region.region_width <= target.target_width - x && region.region_height <= target.target_height - y)
 		{
 			to = &target;
@@ -1937,6 +1948,55 @@ bool D3DGSRender::d3d_copy_image(Backend& backend, u32 src_address, u32 src_pitc
 			to_y = y;
 		}
 	}
+
+	// A copy within one buffer, or one that takes the place of what it is
+	// made from, goes through a buffer that is at no place of the console's:
+	// what is copied is there first, as it will be
+	constexpr u32 aside_address = 1;
+	const auto aside = [&]() -> bool
+	{
+		if (is_depth && !draw->image_depth_ready())
+		{
+			return false;
+		}
+
+		// As large as it has been: one is made once
+		auto* through = is_depth ? draw->target_depth_at(aside_address) : draw->target_colour_at(aside_address);
+		const u32 width = std::max({ from->target_width, region.region_width, through ? through->target_width : 0u });
+		const u32 height = std::max({ from->target_height, region.region_height, through ? through->target_height : 0u });
+		through = is_depth
+			? draw->image_make_depth(aside_address, width, height, from)
+			: draw->image_make(aside_address, width, height, from->target_format, from);
+		if (!through)
+		{
+			return false;
+		}
+
+		if (is_depth)
+		{
+			draw->image_draw_depth(from, through, 0, 0, region);
+		}
+		else if (region.region_exact)
+		{
+			draw->image_copy(from, through, 0, 0, region);
+		}
+		else
+		{
+			draw->image_draw(from, through, 0, 0, region, interpolate);
+		}
+
+		// No copy or texture finds it
+		through->target_stale = true;
+		through->target_pitch = 0;
+		through->target_texel = from->target_texel;
+		through->target_surface = from->target_surface;
+
+		rsx_image_copy rest{};
+		rest.copy_width = rest.copy_scaled_width = rest.copy_clip_width = region.region_width;
+		rest.copy_height = rest.copy_scaled_height = rest.copy_clip_height = region.region_height;
+		from = through;
+		return rsx_image_region_of(&rest, 0, 0, through->target_width, through->target_height, &region);
+	};
 
 	// Whether a depth buffer can be copied to one of that size: whole
 	const auto whole_depth = [&](u32 width, u32 height) -> bool
@@ -1953,7 +2013,7 @@ bool D3DGSRender::d3d_copy_image(Backend& backend, u32 src_address, u32 src_pitc
 		to_x = to_y = 0;
 
 		if (region.region_exact && !region.region_x && !region.region_y && unit > 1 && width * texel == 1024 * unit &&
-			from->target_width > width && from->target_width * texel <= dst_pitch)
+			from->target_width > width && from->target_width * to_texel <= dst_pitch)
 		{
 			// The unit's copies are made 1024 texels wide at the most by
 			// the console's library: the first of several
@@ -1969,7 +2029,7 @@ bool D3DGSRender::d3d_copy_image(Backend& backend, u32 src_address, u32 src_pitc
 			u32 x = 0;
 			u32 y = 0;
 
-			if (!is_depth && texel == 4 && display_buffers[i].pitch == dst_pitch &&
+			if (!is_depth && to_texel == 4 && from->target_format == DXGI_FORMAT_B8G8R8A8_UNORM && display_buffers[i].pitch == dst_pitch &&
 				rsx_image_texel_at(dst_address, shown, dst_pitch, 4, shown_width, shown_height, &x, &y) &&
 				region.region_width <= shown_width - x && region.region_height <= shown_height - y)
 			{
@@ -1984,9 +2044,11 @@ bool D3DGSRender::d3d_copy_image(Backend& backend, u32 src_address, u32 src_pitc
 
 		if (address == from->target_address)
 		{
-			// Over itself, at another size: not made. In memory it would
-			// be made of what is not there, over what was drawn.
-			return true;
+			// Over itself, at another size
+			if (!aside())
+			{
+				return true;
+			}
 		}
 
 		if (is_depth && !whole_depth(width, height) && !draw->image_depth_ready())
@@ -2016,9 +2078,18 @@ bool D3DGSRender::d3d_copy_image(Backend& backend, u32 src_address, u32 src_pitc
 
 	if (to == from)
 	{
-		// Within one buffer, which Direct3D copies no part of over another:
-		// not made, and what was drawn is left
-		return true;
+		if (region.region_exact && region.region_x == to_x && region.region_y == to_y)
+		{
+			// Onto itself
+			return true;
+		}
+
+		// Within one buffer, which Direct3D copies no part of over another.
+		// In memory it would be made of what is not there.
+		if (!aside())
+		{
+			return true;
+		}
 	}
 
 	if (is_depth && !whole_depth(to->target_width, to->target_height))
@@ -2050,8 +2121,17 @@ bool D3DGSRender::d3d_copy_image(Backend& backend, u32 src_address, u32 src_pitc
 	to->target_stale = false;
 	to->target_unsure = false;
 	to->target_pitch = dst_pitch;
-	to->target_texel = from->target_texel;
-	to->target_surface = from->target_surface;
+	if (!converts)
+	{
+		to->target_surface = from->target_surface;
+	}
+	else if (to->target_texel != to_texel || (region.region_width == to->target_width && region.region_height == to->target_height))
+	{
+		// R5G6B5 has no alpha to give; beside what is there already, that
+		// is left
+		to->target_surface = static_cast<u8>(to_unit == 2 ? rsx::surface_color_format::r5g6b5 : rsx::surface_color_format::x8r8g8b8_o8r8g8b8);
+	}
+	to->target_texel = to_texel;
 
 	if (!to->target_watched && draw->watch_textures)
 	{
@@ -2069,12 +2149,6 @@ bool D3DGSRender::d3d_copy_image(Backend& backend, u32 src_address, u32 src_pitc
 template <typename Backend>
 bool D3DGSRender::d3d_scaled_image(Backend& backend, const rsx::blit_src_info& src, const rsx::blit_dst_info& dst, bool interpolate)
 {
-	// Not from one size of texels to the other
-	if (src.bpp != dst.bpp)
-	{
-		return false;
-	}
-
 	if (dst.swizzled)
 	{
 		// In the swizzled order of a texture: all of one, which is then
@@ -2100,7 +2174,7 @@ bool D3DGSRender::d3d_scaled_image(Backend& backend, const rsx::blit_src_info& s
 
 	return d3d_copy_image(backend,
 		src.rsx_address + src.offset_y * src.pitch + src.offset_x * u32{src.bpp}, src.pitch,
-		dst.rsx_address + dst.offset_y * dst.pitch + dst.offset_x * u32{dst.bpp}, dst.pitch, copy, u32{src.bpp}, interpolate);
+		dst.rsx_address + dst.offset_y * dst.pitch + dst.offset_x * u32{dst.bpp}, dst.pitch, copy, u32{src.bpp}, u32{dst.bpp}, interpolate);
 }
 
 template <typename Backend>
@@ -2135,7 +2209,7 @@ bool D3DGSRender::d3d_buffer(Backend& backend, u32 src_address, u32 src_pitch, u
 
 	copy.copy_scaled_width = copy.copy_clip_width = copy.copy_width;
 	copy.copy_scaled_height = copy.copy_clip_height = copy.copy_height;
-	return d3d_copy_image(backend, src_address, src_pitch, dst_address, dst_pitch, copy, 1, false);
+	return d3d_copy_image(backend, src_address, src_pitch, dst_address, dst_pitch, copy, 1, 1, false);
 }
 
 bool D3D11GSRender::scaled_image_from_memory(const rsx::blit_src_info& src, const rsx::blit_dst_info& dst, bool interpolate)
