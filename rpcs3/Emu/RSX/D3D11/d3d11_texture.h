@@ -81,11 +81,17 @@ bool rsx_d3d11_texture_format_of(uint32_t gcm_format, struct rsx_d3d11_texture_f
  * green, blue. */
 uint32_t rsx_d3d11_swizzle_bits(const uint8_t swizzle[4]);
 
-/* Turns 16-bit words by one bit in place (RSX_D3D11_TEXEL_FIX_RGBA5551) */
-void rsx_d3d11_texel_fix_rgba5551(uint16_t *words, size_t count);
+/* Copies 16-bit words turned by one bit (RSX_D3D11_TEXEL_FIX_RGBA5551). to
+ * is only written, and may be from. */
+void rsx_d3d11_texel_fix_rgba5551(uint16_t *to, const uint16_t *from, size_t count);
 
-/* Turns 32-bit words by a byte in place (RSX_D3D11_TEXEL_FIX_D24S8) */
-void rsx_d3d11_texel_fix_d24s8(uint32_t *words, size_t count);
+/* Copies 32-bit words turned by a byte (RSX_D3D11_TEXEL_FIX_D24S8), the
+ * same way */
+void rsx_d3d11_texel_fix_d24s8(uint32_t *to, const uint32_t *from, size_t count);
+
+/* size bytes of texels copied with an enum rsx_d3d11_texel_fix made; with
+ * none, and to being from, nothing is done */
+void rsx_d3d11_texel_copy(void *to, const void *from, size_t size, unsigned fix);
 
 enum rsx_d3d11_texture_kind
 {

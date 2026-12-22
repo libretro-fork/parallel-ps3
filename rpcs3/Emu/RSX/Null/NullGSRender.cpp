@@ -58,6 +58,7 @@ void NullGSRender::end()
 #include "Emu/RSX/D3D12/d3d12_upscaler.h"
 #include "Emu/RSX/Common/draw_history.h"
 #include "Emu/RSX/Common/image_copy.h"
+#include "Emu/RSX/Common/vertex_ranges.h"
 #include "libretro/libretro_upscaler.h"
 #include "libretro/rsx_fp_patch.h"
 #include "Emu/system_config.h"
@@ -203,8 +204,7 @@ namespace
 			}
 		}
 
-		std::string text = source;
-		if (!spirv::compile_glsl_bytecode_lent(bytes, size, text, domain, bytecode))
+		if (!spirv::compile_glsl_bytecode_lent(bytes, size, source, domain, bytecode))
 		{
 			return false;
 		}
@@ -588,7 +588,10 @@ struct D3D11GSRender::draw_state
 	// to work out its list of vertices in
 	u32 wide_mode = 0;
 	std::vector<u32> wide_stream;
-	std::vector<u32> wide_list;
+	// The levels of the texture being made
+	std::vector<rsx::subresource_layout> layouts;
+	// The vertex data of this frame that is on the heap already
+	rsx_vertex_ranges vertex_ranges{};
 	// Writes to a texture's memory are told of (the host's pages are the
 	// size the page table is kept by); else its contents are looked at
 	// once between two flips, of which this is the count
@@ -666,8 +669,16 @@ struct D3D11GSRender::draw_state
 		return texels.data();
 	}
 
-	void texture_level_end(texture_type* texture, u32 level, u32 layer, void* data, u32 row_pitch, u32 rows, u32)
+	// A level that needs nothing done to it, copied by Direct3D from where
+	// the game has it
+	void texture_level_lent(texture_type* texture, u32 level, u32 layer, const void* data, u32 row_pitch, u32 rows)
 	{
+		rsx_d3d11_texture_write(texture, context, level, layer, data, row_pitch, row_pitch * rows);
+	}
+
+	void texture_level_end(texture_type* texture, u32 level, u32 layer, void* data, u32 row_pitch, u32 rows, u32 depth, u8 fix)
+	{
+		rsx_d3d11_texel_copy(data, data, usz{row_pitch} * rows * depth, fix);
 		rsx_d3d11_texture_write(texture, context, level, layer, data, row_pitch, row_pitch * rows);
 	}
 
@@ -981,6 +992,7 @@ struct D3D11GSRender::draw_state
 		rsx_d3d11_heap_free(&draw_index);
 		rsx_d3d11_heap_free(&stipple);
 		rsx_d3d11_frame_free(&frame_upload);
+		rsx_vertex_ranges_free(&vertex_ranges);
 		if (image_vertex) image_vertex->Release();
 		if (image_fragment) image_fragment->Release();
 		rsx_d3d11_targets_free(&targets, context);
@@ -1058,6 +1070,11 @@ void D3D11GSRender::on_init_thread()
 	if (draw->ready)
 	{
 		draw->image_init();
+	}
+
+	if (!g_cfg.video.disable_vertex_cache)
+	{
+		rsx_vertex_ranges_make(&draw->vertex_ranges);
 	}
 
 	draw->textures.textures_release = &d3d11_texture_release;
@@ -1826,7 +1843,8 @@ void D3DGSRender::d3d_load_texture(Backend& backend, u32 i, const Texture& tex, 
 				// is told of, so it is read again only after one; where
 				// that cannot be, it is looked at once a frame, by
 				// reading it all.
-				const auto layouts = rsx::get_subresources_layout(tex);
+				auto& layouts = draw->layouts;
+				rsx::get_subresources_layout(layouts, tex);
 
 				if (!texture)
 				{
@@ -1880,6 +1898,16 @@ void D3DGSRender::d3d_load_texture(Backend& backend, u32 i, const Texture& tex, 
 						const u32 rows = format.format_compressed ? layout.height_in_block : layout.height_in_texel;
 						const bool fixed = format.format_fix != RSX_D3D11_TEXEL_FIX_NONE;
 
+						if constexpr (requires { draw->texture_level_lent(texture, 0u, 0u, nullptr, 0u, 0u); })
+						{
+							u32 lent_pitch = 0;
+							if (const auto* lent = fixed ? nullptr : rsx::get_unconverted_subresource(layout, gcm_format, is_swizzled, caps, &lent_pitch))
+							{
+								draw->texture_level_lent(texture, layout.level, layout.layer, lent, lent_pitch, rows);
+								continue;
+							}
+						}
+
 						// Where the renderer has the level decoded to, and
 						// how far apart it wants the rows
 						void* texels = draw->texture_level_begin(texture, layout.level, layout.layer, row_pitch, rows, layout.depth, fixed, &row_pitch);
@@ -1899,16 +1927,7 @@ void D3DGSRender::d3d_load_texture(Backend& backend, u32 i, const Texture& tex, 
 						auto io_buf = rsx::io_buffer(allocator);
 						rsx::upload_texture_subresource(io_buf, layout, gcm_format, is_swizzled, caps);
 
-						if (format.format_fix == RSX_D3D11_TEXEL_FIX_RGBA5551)
-						{
-							rsx_d3d11_texel_fix_rgba5551(static_cast<u16*>(texels), level_size / 2);
-						}
-						else if (format.format_fix == RSX_D3D11_TEXEL_FIX_D24S8)
-						{
-							rsx_d3d11_texel_fix_d24s8(static_cast<u32*>(texels), level_size / 4);
-						}
-
-						draw->texture_level_end(texture, layout.level, layout.layer, texels, row_pitch, rows, layout.depth);
+						draw->texture_level_end(texture, layout.level, layout.layer, texels, row_pitch, rows, layout.depth, format.format_fix);
 					}
 
 					draw->texture_done(texture);
@@ -2747,22 +2766,26 @@ void D3DGSRender::d3d_emit_geometry(Backend& backend, u32 sub_index)
 	}
 
 	// A wide draw's list: for each point its vertex, for each line its two
+	// - into the heap, after the vertex data has its place there
 	u32 wide_primitives = 0;
+	u32 wide_list_offset = 0;
 
-	if (wide)
+	const auto write_wide_list = [&]() -> bool
 	{
 		const bool is_points = primitive == rsx::primitive_type::points;
 		const bool is_strip = primitive == rsx::primitive_type::line_strip || primitive == rsx::primitive_type::line_loop;
 		const bool is_short = wide_indices && index_short;
 		const u32 list_most = is_points ? index_count : index_count * 2u;
 
-		if (draw->wide_list.size() < list_most)
-		{
-			draw->wide_list.resize(list_most);
-		}
-
-		u32* list = draw->wide_list.data();
+		// Written where the vertex program reads it: room for the most it
+		// can be, as how many the restart index leaves is known after
+		u32* list = static_cast<u32*>(draw->attributes_alloc(list_most * 4u, &wide_list_offset));
 		u32 list_count = 0;
+
+		if (!list)
+		{
+			return false;
+		}
 
 		// The index at a place of the draw, the restart index as all ones
 		const auto index_at = [&](u32 at) -> u32
@@ -2825,18 +2848,8 @@ void D3DGSRender::d3d_emit_geometry(Backend& backend, u32 sub_index)
 		}
 
 		wide_primitives = list_count / (is_points ? 1u : 2u);
-
-		if (!wide_primitives)
-		{
-			return;
-		}
-
-		indexed = false;
-	}
-
-	const u32 wide_list_size = wide_primitives * (wide == RSX_SHADER_CONTROL_WIDE_POINTS ? 4u : 8u);
-	u32 wide_list_offset = 0;
-	void* wide_list_mapping = nullptr;
+		return true;
+	};
 
 	const u32 vertex_count = (max_index - min_index) + 1;
 	u32 vertex_base = min_index;
@@ -2855,11 +2868,32 @@ void D3DGSRender::d3d_emit_geometry(Backend& backend, u32 sub_index)
 	void* persistent_mapping = nullptr;
 	void* volatile_mapping = nullptr;
 
+	// One block of the game's own memory: a draw of the same vertices this
+	// frame may have put it there already
+	u32 range_address = 0;
+	const void* range_data = nullptr;
+
+	if (required.first && layout.interleaved_blocks.size() == 1 && draw_call.command != rsx::draw_command::inlined_array)
+	{
+		const auto& block = *layout.interleaved_blocks[0];
+		range_address = block.real_offset_address + vertex_base * block.attribute_stride;
+		range_data = vm::get_super_ptr<const char>(range_address);
+	}
+
 	for (int attempt = 0; attempt < 2; ++attempt)
 	{
-		persistent_mapping = required.first
-			? draw->attributes_alloc(required.first, &persistent_offset)
-			: nullptr;
+		persistent_mapping = nullptr;
+
+		if (required.first && !(range_data &&
+			rsx_vertex_ranges_find(&draw->vertex_ranges, range_address, required.first, range_data, draw->attributes_epoch(), &persistent_offset)))
+		{
+			persistent_mapping = draw->attributes_alloc(required.first, &persistent_offset);
+
+			if (!persistent_mapping)
+			{
+				return;
+			}
+		}
 
 		const u32 epoch = draw->attributes_epoch();
 
@@ -2867,28 +2901,33 @@ void D3DGSRender::d3d_emit_geometry(Backend& backend, u32 sub_index)
 			? draw->attributes_alloc(required.second, &volatile_offset)
 			: nullptr;
 
-		wide_list_mapping = wide_list_size
-			? draw->attributes_alloc(wide_list_size, &wide_list_offset)
-			: nullptr;
+		if ((required.second && !volatile_mapping) || (wide && !write_wide_list()))
+		{
+			return;
+		}
 
 		if (epoch == draw->attributes_epoch())
 		{
 			break;
 		}
 
-		// The heap was started over for the second block, and the first
-		// went with it: both again, on the new one
+		// The heap was started over for a later block, and the first went
+		// with it: all again, on the new one
 	}
 
-	if ((required.first && !persistent_mapping) || (required.second && !volatile_mapping) ||
-		(wide_list_size && !wide_list_mapping))
+	if (wide)
 	{
-		return;
+		if (!wide_primitives)
+		{
+			return;
+		}
+
+		indexed = false;
 	}
 
-	if (wide_list_size)
+	if (persistent_mapping && range_data)
 	{
-		std::memcpy(wide_list_mapping, draw->wide_list.data(), wide_list_size);
+		rsx_vertex_ranges_keep(&draw->vertex_ranges, range_address, required.first, range_data, draw->attributes_epoch(), persistent_offset);
 	}
 
 	m_draw_processor.write_vertex_data_to_memory(layout, vertex_base, vertex_count, persistent_mapping, volatile_mapping);
@@ -3021,6 +3060,11 @@ void D3D11GSRender::end()
 
 void D3D11GSRender::flip(const rsx::display_flip_info_t& info)
 {
+	if (m_d3d11)
+	{
+		rsx_vertex_ranges_next(&m_d3d11->vertex_ranges);
+	}
+
 	if (!info.skip_frame)
 	{
 		// The size the game shows at
@@ -3167,11 +3211,10 @@ namespace
 		static void compile_given(void* arg)
 		{
 			d3d12_bytecode* program = static_cast<d3d12_bytecode*>(arg);
-			std::string text = *program->dxil_text;
 			const u8* bytes = nullptr;
 			usz size = 0;
 
-			if (spirv::compile_glsl_bytecode_lent(bytes, size, text, program->dxil_domain, ::glsl::glsl_bytecode_dxil) && size)
+			if (spirv::compile_glsl_bytecode_lent(bytes, size, *program->dxil_text, program->dxil_domain, ::glsl::glsl_bytecode_dxil) && size)
 			{
 				program->dxil_own.assign(bytes, bytes + size);
 				program->dxil = program->dxil_own.data();
@@ -3356,7 +3399,10 @@ struct D3D12GSRender::draw_state
 
 	u32 wide_mode = 0;
 	std::vector<u32> wide_stream;
-	std::vector<u32> wide_list;
+	// The levels of the texture being made
+	std::vector<rsx::subresource_layout> layouts;
+	// The vertex data of this frame that is on the heap already
+	rsx_vertex_ranges vertex_ranges{};
 	// Writes to a texture's memory are told of (the host's pages are the
 	// size the page table is kept by); else its contents are looked at
 	// once between two flips, of which this is the count
@@ -3908,11 +3954,12 @@ struct D3D12GSRender::draw_state
 		return level_mapping;
 	}
 
-	void texture_level_end(texture_type* texture, u32, u32, void* data, u32 row_pitch, u32 rows, u32 depth)
+	void texture_level_end(texture_type* texture, u32, u32, void* data, u32 row_pitch, u32 rows, u32 depth, u8 fix)
 	{
 		if (data != level_mapping)
 		{
-			std::memcpy(level_mapping, data, usz{row_pitch} * rows * depth);
+			// The one copy, with what the format has done to its texels
+			rsx_d3d11_texel_copy(level_mapping, data, usz{row_pitch} * rows * depth, fix);
 		}
 
 		rsx_d3d12_texture_level_done(&textures, &commands, texture);
@@ -4594,6 +4641,11 @@ void D3D12GSRender::on_init_thread()
 		draw->image_init();
 	}
 
+	if (!g_cfg.video.disable_vertex_cache)
+	{
+		rsx_vertex_ranges_make(&draw->vertex_ranges);
+	}
+
 	if (draw->upscaler_ready)
 	{
 		// The program that draws the motion and the depth a temporal
@@ -4717,6 +4769,7 @@ void D3D12GSRender::on_exit()
 		rsx_d3d12_commands_wait(&draw->commands, draw->commands.commands_value);
 		rsx_d3d12_upscaler_free(&draw->upscaler, nullptr);
 		rsx_draw_history_free(&draw->history);
+		rsx_vertex_ranges_free(&draw->vertex_ranges);
 		draw->upscaler_ready = false;
 		rsx_d3d12_targets_free(&draw->targets, nullptr);
 		rsx_d3d12_textures_free(&draw->textures, nullptr);
@@ -5011,6 +5064,11 @@ bool D3D12GSRender::buffer_from_memory(u32 src_address, u32 src_pitch, u32 dst_a
 void D3D12GSRender::flip(const rsx::display_flip_info_t& info)
 {
 	auto* draw = m_d3d12.get();
+
+	if (draw)
+	{
+		rsx_vertex_ranges_next(&draw->vertex_ranges);
+	}
 
 	if (!info.skip_frame && draw && draw->ready && draw->commands.commands_list)
 	{

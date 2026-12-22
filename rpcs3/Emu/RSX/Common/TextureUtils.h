@@ -354,6 +354,14 @@ namespace rsx
 	std::vector<subresource_layout> get_subresources_layout(const rsx::fragment_texture &texture);
 	std::vector<subresource_layout> get_subresources_layout(const rsx::vertex_texture &texture);
 	std::vector<subresource_layout> get_subresources_layout(const image_section_attributes_t& attrs, texture_dimension_extended type);
+	// The same into a vector of the caller's, whose memory is used again
+	void get_subresources_layout(std::vector<subresource_layout>& result, const rsx::fragment_texture &texture);
+	void get_subresources_layout(std::vector<subresource_layout>& result, const rsx::vertex_texture &texture);
+
+	// A level that is as the host's graphics API takes it already: where it
+	// lies in the console's memory and its rows' pitch, for the API to copy
+	// from there. nullptr when it has to go through upload_texture_subresource.
+	const std::byte* get_unconverted_subresource(const subresource_layout& layout, int format, bool is_swizzled, const texture_uploader_capabilities& caps, u32* row_pitch);
 
 	texture_memory_info upload_texture_subresource(rsx::io_buffer& dst_buffer, const subresource_layout &src_layout, int format, bool is_swizzled, texture_uploader_capabilities& caps);
 

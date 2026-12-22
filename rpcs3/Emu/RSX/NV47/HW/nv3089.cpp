@@ -12,6 +12,32 @@ namespace rsx
 {
 	namespace nv3089
 	{
+		// What a copy made in memory passes through: this thread's, one
+		// block for each use, as large as the largest so far and kept. What
+		// is in it is of the copy before; cleared (the first clear bytes)
+		// where a copy may read more than it wrote.
+		enum : u32 { scratch_mirror, scratch_convert, scratch_clip, scratch_tile, scratch_pad, scratch_count };
+
+		static u8* scratch(u32 use, usz size, usz clear = 0)
+		{
+			thread_local std::unique_ptr<u8[]> memory[scratch_count];
+			thread_local usz room[scratch_count]{};
+
+			if (room[use] < size)
+			{
+				memory[use].reset();
+				memory[use].reset(new u8[size]);
+				room[use] = size;
+			}
+
+			if (clear)
+			{
+				std::memset(memory[use].get(), 0, std::min(clear, size));
+			}
+
+			return memory[use].get();
+		}
+
 		static std::tuple<bool, blit_src_info, blit_dst_info> decode_transfer_registers(context* ctx)
 		{
 			blit_src_info src_info = {};
@@ -330,8 +356,6 @@ namespace rsx
 			bool src_is_modified,
 			bool interpolate)
 		{
-			std::vector<u8> temp2;
-
 			if (!need_convert) [[ likely ]]
 			{
 				const bool is_overlapping = !src_is_modified && dst.dma == src.dma && [&]() -> bool
@@ -345,16 +369,17 @@ namespace rsx
 				{
 					if (need_clip)
 					{
-						temp2.resize(dst.pitch * dst.clip_height);
-						clip_image_may_overlap(dst.pixels, src.pixels, dst.clip_x, dst.clip_y, dst.clip_width, dst.clip_height, dst.bpp, src.pitch, dst.pitch, temp2.data());
+						// rows of the clip's width, one after another
+						u8* temp = scratch(scratch_convert, usz{dst.bpp} * dst.clip_width * dst.clip_height);
+						clip_image_may_overlap(dst.pixels, src.pixels, dst.clip_x, dst.clip_y, dst.clip_width, dst.clip_height, dst.bpp, src.pitch, dst.pitch, temp);
 						return;
 					}
 
 					if (dst.pitch != src.pitch || dst.pitch != dst.bpp * out_w)
 					{
 						const u32 buffer_pitch = dst.bpp * out_w;
-						temp2.resize(buffer_pitch * out_h);
-						std::add_pointer_t<u8> buf = temp2.data(), pixels = src.pixels;
+						u8* const temp = scratch(scratch_convert, usz{buffer_pitch} * out_h);
+						std::add_pointer_t<u8> buf = temp, pixels = src.pixels;
 
 						// Read the whole buffer from source
 						for (u32 y = 0; y < out_h; ++y)
@@ -364,7 +389,7 @@ namespace rsx
 							buf += buffer_pitch;
 						}
 
-						buf = temp2.data(), pixels = dst.pixels;
+						buf = temp, pixels = dst.pixels;
 
 						// Write to destination
 						for (u32 y = 0; y < out_h; ++y)
@@ -407,12 +432,13 @@ namespace rsx
 
 			if (need_clip) [[ unlikely ]]
 			{
-				temp2.resize(dst.pitch * std::max<u32>(dst.height, dst.clip_height));
+				const usz temp_size = usz{dst.pitch} * std::max<u32>(dst.height, dst.clip_height);
+				u8* temp = scratch(scratch_convert, temp_size, temp_size);
 
-				convert_scale_image(temp2.data(), dst_format, dst.width, dst.height, dst.pitch,
+				convert_scale_image(temp, dst_format, dst.width, dst.height, dst.pitch,
 					src.pixels, src_format, src.width, src.height, src.pitch, slice_h, interpolate);
 
-				clip_image(dst.pixels, temp2.data(), dst.clip_x, dst.clip_y, dst.clip_width, dst.clip_height, dst.bpp, dst.pitch, dst.pitch);
+				clip_image(dst.pixels, temp, dst.clip_x, dst.clip_y, dst.clip_width, dst.clip_height, dst.bpp, dst.pitch, dst.pitch);
 				return;
 			}
 
@@ -421,7 +447,8 @@ namespace rsx
 				interpolate);
 		}
 
-		std::vector<u8> swizzled_copy_1(
+		// nullptr: the source is as it is to be
+		const u8* swizzled_copy_1(
 			const blit_dst_info& dst,
 			const blit_src_info& src,
 			u16 out_w,
@@ -433,40 +460,41 @@ namespace rsx
 			bool need_clip,
 			bool interpolate)
 		{
-			std::vector<u8> temp2, temp3;
-
 			if (need_clip)
 			{
-				temp3.resize(dst.pitch * dst.clip_height);
+				const usz clip_size = usz{dst.pitch} * dst.clip_height;
+				u8* temp3 = scratch(scratch_clip, clip_size, clip_size);
 
 				if (need_convert)
 				{
-					temp2.resize(dst.pitch * std::max<u32>(dst.height, dst.clip_height));
+					const usz temp_size = usz{dst.pitch} * std::max<u32>(dst.height, dst.clip_height);
+					u8* temp2 = scratch(scratch_convert, temp_size, temp_size);
 
-					convert_scale_image(temp2.data(), dst_format, dst.width, dst.height, dst.pitch,
+					convert_scale_image(temp2, dst_format, dst.width, dst.height, dst.pitch,
 						src.pixels, src_format, src.width, src.height, src.pitch, slice_h,
 						interpolate);
 
-					clip_image(temp3.data(), temp2.data(), dst.clip_x, dst.clip_y, dst.clip_width, dst.clip_height, dst.bpp, dst.pitch, dst.pitch);
+					clip_image(temp3, temp2, dst.clip_x, dst.clip_y, dst.clip_width, dst.clip_height, dst.bpp, dst.pitch, dst.pitch);
 					return temp3;
 				}
 
-				clip_image(temp3.data(), src.pixels, dst.clip_x, dst.clip_y, dst.clip_width, dst.clip_height, dst.bpp, src.pitch, dst.pitch);
+				clip_image(temp3, src.pixels, dst.clip_x, dst.clip_y, dst.clip_width, dst.clip_height, dst.bpp, src.pitch, dst.pitch);
 				return temp3;
 			}
 
 			if (need_convert)
 			{
-				temp3.resize(dst.pitch * out_h);
+				const usz temp_size = usz{dst.pitch} * out_h;
+				u8* temp3 = scratch(scratch_clip, temp_size, temp_size);
 
-				convert_scale_image(temp3.data(), dst_format, out_w, out_h, dst.pitch,
+				convert_scale_image(temp3, dst_format, out_w, out_h, dst.pitch,
 					src.pixels, src_format, src.width, src.height, src.pitch, slice_h,
 					interpolate);
 
 				return temp3;
 			}
 
-			return {};
+			return nullptr;
 		}
 
 		void swizzled_copy_2(
@@ -492,30 +520,29 @@ namespace rsx
 			const u16 sw_height = 1 << sw_height_log2;
 			*/
 
-			std::vector<u8> sw_temp;
-
 			const u32 sw_width = next_pow2(out_w);
 			const u32 sw_height = next_pow2(out_h);
 
 			// Check and pad texture out if we are given non power of 2 output
 			if (sw_width != out_w || sw_height != out_h)
 			{
-				sw_temp.resize(out_bpp * sw_width * sw_height);
+				const usz temp_size = usz{out_bpp} * sw_width * sw_height;
+				u8* sw_temp = scratch(scratch_pad, temp_size, temp_size);
 
 				switch (out_bpp)
 				{
 				case 1:
-					pad_texture<u8>(linear_pixels, sw_temp.data(), out_w, out_h, sw_width, sw_height);
+					pad_texture<u8>(linear_pixels, sw_temp, out_w, out_h, sw_width, sw_height);
 					break;
 				case 2:
-					pad_texture<u16>(linear_pixels, sw_temp.data(), out_w, out_h, sw_width, sw_height);
+					pad_texture<u16>(linear_pixels, sw_temp, out_w, out_h, sw_width, sw_height);
 					break;
 				case 4:
-					pad_texture<u32>(linear_pixels, sw_temp.data(), out_w, out_h, sw_width, sw_height);
+					pad_texture<u32>(linear_pixels, sw_temp, out_w, out_h, sw_width, sw_height);
 					break;
 				}
 
-				linear_pixels = sw_temp.data();
+				linear_pixels = sw_temp;
 			}
 
 			switch (out_bpp)
@@ -532,22 +559,16 @@ namespace rsx
 			}
 		}
 
-		std::vector<u8> _mirror_transform(const blit_src_info& src, bool flip_x, bool flip_y)
+		u8* _mirror_transform(const blit_src_info& src, bool flip_x, bool flip_y)
 		{
-			std::vector<u8> temp1;
-			if (!flip_x && !flip_y)
-			{
-				return temp1;
-			}
-
 			const u32 packed_pitch = src.width * src.bpp;
-			temp1.resize(packed_pitch * src.height);
+			u8* temp1 = scratch(scratch_mirror, usz{packed_pitch} * src.height);
 
 			const s32 stride_y = (flip_y ? -1 : 1) * static_cast<s32>(src.pitch);
 
 			for (u32 y = 0; y < src.height; ++y)
 			{
-				u8* dst_pixels = temp1.data() + (packed_pitch * y);
+				u8* dst_pixels = temp1 + (packed_pitch * y);
 				u8* src_pixels = src.pixels + (static_cast<s32>(y) * stride_y);
 
 				if (flip_x)
@@ -596,14 +617,12 @@ namespace rsx
 				return;
 			}
 
-			std::vector<u8> mirror_tmp;
 			bool src_is_temp = false;
 
 			// Flip source if needed
 			if (dst.scale_y < 0 || dst.scale_x < 0)
 			{
-				mirror_tmp = _mirror_transform(src, dst.scale_x < 0, dst.scale_y < 0);
-				src.pixels = mirror_tmp.data();
+				src.pixels = _mirror_transform(src, dst.scale_x < 0, dst.scale_y < 0);
 				src.pitch = src.width * src.bpp;
 				src_is_temp = true;
 			}
@@ -623,13 +642,13 @@ namespace rsx
 
 			auto real_dst = dst.pixels;
 			const auto tiled_region = RSX(ctx)->get_tiled_memory_region(utils::address_range32::start_length(dst.rsx_address, write_length));
-			std::vector<u8> tmp;
 
 			if (tiled_region)
 			{
-				tmp.resize(tiled_region.tile->size);
+				// Of the tile, the rows the copy takes are read again
 				real_dst = dst.pixels;
-				dst.pixels = tmp.data();
+				dst.pixels = scratch(scratch_tile, tiled_region.tile->size,
+					usz{std::max<u32>(tiled_region.tile->pitch, dst.pitch)} * dst.clip_height);
 			}
 
 			if (REGS(ctx)->blit_engine_context_surface() != blit_engine::context_surface::swizzle2d)
@@ -639,14 +658,14 @@ namespace rsx
 			else
 			{
 				// Swizzle_copy_1 prepares usable output buffer from our original source. It mostly deals with cropping and scaling the input pixels so that the final swizzle does not need to apply that.
-				const auto swz_temp = swizzled_copy_1(dst, src, out_w, out_h, slice_h, in_format, out_format, need_convert, need_clip, interpolate);
+				const u8* swz_temp = swizzled_copy_1(dst, src, out_w, out_h, slice_h, in_format, out_format, need_convert, need_clip, interpolate);
 				const u8* pixels_src = src.pixels;
 				auto src_pitch = src.pitch;
 
 				// NOTE: Swizzled copy routine creates temp output buffer that uses dst pitch, not source pitch. We need to account for this if using that output as intermediary buffer.
-				if (!swz_temp.empty())
+				if (swz_temp)
 				{
-					pixels_src = swz_temp.data();
+					pixels_src = swz_temp;
 					src_pitch = dst.pitch;
 				}
 

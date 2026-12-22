@@ -516,6 +516,7 @@ target_sources(rpcs3_emu PRIVATE
     RSX/Common/guest_page_locks.c
     RSX/Common/draw_history.c
     RSX/Common/image_copy.c
+    RSX/Common/vertex_ranges.c
     RSX/Common/guest_faults.c
     RSX/Common/rsx_wake.c
     RSX/Common/rsx_hold.c

@@ -117,7 +117,7 @@ namespace spirv
 		}
 	}
 
-	static bool compile_lent(const u32*& words, usz& count, std::string& shader, ::glsl::program_domain domain, ::glsl::glsl_bytecode bytecode)
+	static bool compile_lent(const u32*& words, usz& count, const std::string& shader, ::glsl::program_domain domain, ::glsl::glsl_bytecode bytecode)
 	{
 		words = nullptr;
 		count = 0;
@@ -169,7 +169,7 @@ namespace spirv
 		return compile_lent(words, count, shader, domain, ::glsl::glsl_bytecode_spirv);
 	}
 
-	bool compile_glsl_bytecode_lent(const u8*& bytes, usz& size, std::string& shader, ::glsl::program_domain domain, ::glsl::glsl_bytecode bytecode)
+	bool compile_glsl_bytecode_lent(const u8*& bytes, usz& size, const std::string& shader, ::glsl::program_domain domain, ::glsl::glsl_bytecode bytecode)
 	{
 		// The container comes in whole words
 		const u32* words;

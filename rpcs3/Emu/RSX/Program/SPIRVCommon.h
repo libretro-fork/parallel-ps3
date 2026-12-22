@@ -21,7 +21,7 @@ namespace spirv
 	// glsl_bytecode_dxil: the same stage as a DXIL container, as a Direct3D
 	// 12 pipeline takes it), lent the same way. With no HLSL made on the way, and no compiler but
 	// the core's own.
-	bool compile_glsl_bytecode_lent(const u8*& bytes, usz& size, std::string& shader, ::glsl::program_domain domain, ::glsl::glsl_bytecode bytecode);
+	bool compile_glsl_bytecode_lent(const u8*& bytes, usz& size, const std::string& shader, ::glsl::program_domain domain, ::glsl::glsl_bytecode bytecode);
 
 	// The same, copied out for a caller that keeps it
 	bool compile_glsl_to_spv(std::vector<u32>& spv, std::string& shader, ::glsl::program_domain domain, ::glsl::glsl_rules rules);

@@ -642,7 +642,7 @@ namespace
 	 * Sometimes texture provides a pitch even if texture is swizzled (and then packed) and in such case it's ignored. It's passed via suggested_pitch and is used only if padded_row is false.
 	 */
 	template <u8 block_edge_in_texel, typename SRC_TYPE>
-	std::vector<rsx::subresource_layout> get_subresources_layout_impl(const std::byte *texture_data_pointer, u16 width_in_texel, u16 height_in_texel, u16 depth, u8 layer_count, u16 mipmap_count, u32 suggested_pitch_in_bytes, bool padded_row, bool border)
+	void get_subresources_layout_impl(std::vector<rsx::subresource_layout>& result, const std::byte *texture_data_pointer, u16 width_in_texel, u16 height_in_texel, u16 depth, u8 layer_count, u16 mipmap_count, u32 suggested_pitch_in_bytes, bool padded_row, bool border)
 	{
 		/**
 		* Note about size type: RSX texture width is stored in a 16 bits int and pitch is stored in a 20 bits int.
@@ -651,7 +651,7 @@ namespace
 		// <= 128 so fits in u8
 		constexpr u8 block_size_in_bytes = sizeof(SRC_TYPE);
 
-		std::vector<rsx::subresource_layout> result;
+		result.clear();
 		usz offset_in_src = 0;
 
 		const u8 border_size = border ? (padded_row ? 1 : 4) : 0;
@@ -721,8 +721,6 @@ namespace
 				offset_in_src = utils::align(offset_in_src, 128);
 			}
 		}
-
-		return result;
 	}
 }
 
@@ -773,7 +771,8 @@ std::tuple<u16, u16, u8> get_height_depth_layer(const RsxTextureType &tex)
 }
 
 // Common implementation for packing texture definitions into subresource layout arrays
-std::vector<rsx::subresource_layout> get_subresources_layout_impl(
+void get_subresources_layout_impl(
+	std::vector<rsx::subresource_layout>& result,
 	const std::byte* pixels,
 	u32 format,
 	u16 w, u16 h, u16 depth,
@@ -800,10 +799,10 @@ std::vector<rsx::subresource_layout> get_subresources_layout_impl(
 	switch (format)
 	{
 	case CELL_GCM_TEXTURE_B8:
-		return get_subresources_layout_impl<1, u8>(pixels, w, h, depth, layer, mipmap_count, pitch, !is_swizzled, has_border);
+		return get_subresources_layout_impl<1, u8>(result, pixels, w, h, depth, layer, mipmap_count, pitch, !is_swizzled, has_border);
 	case CELL_GCM_TEXTURE_COMPRESSED_B8R8_G8R8:
 	case CELL_GCM_TEXTURE_COMPRESSED_R8B8_R8G8:
-		return get_subresources_layout_impl<2, u32>(pixels, w, h, depth, layer, mipmap_count, pitch, !is_swizzled, has_border);
+		return get_subresources_layout_impl<2, u32>(result, pixels, w, h, depth, layer, mipmap_count, pitch, !is_swizzled, has_border);
 	case CELL_GCM_TEXTURE_COMPRESSED_HILO8:
 	case CELL_GCM_TEXTURE_COMPRESSED_HILO_S8:
 	case CELL_GCM_TEXTURE_DEPTH16:
@@ -816,7 +815,7 @@ std::vector<rsx::subresource_layout> get_subresources_layout_impl(
 	case CELL_GCM_TEXTURE_R6G5B5:
 	case CELL_GCM_TEXTURE_G8B8:
 	case CELL_GCM_TEXTURE_X16:
-		return get_subresources_layout_impl<1, u16>(pixels, w, h, depth, layer, mipmap_count, pitch, !is_swizzled, has_border);
+		return get_subresources_layout_impl<1, u16>(result, pixels, w, h, depth, layer, mipmap_count, pitch, !is_swizzled, has_border);
 	case CELL_GCM_TEXTURE_DEPTH24_D8: // Untested
 	case CELL_GCM_TEXTURE_DEPTH24_D8_FLOAT: // Untested
 	case CELL_GCM_TEXTURE_D8R8G8B8:
@@ -824,28 +823,29 @@ std::vector<rsx::subresource_layout> get_subresources_layout_impl(
 	case CELL_GCM_TEXTURE_Y16_X16:
 	case CELL_GCM_TEXTURE_Y16_X16_FLOAT:
 	case CELL_GCM_TEXTURE_X32_FLOAT:
-		return get_subresources_layout_impl<1, u32>(pixels, w, h, depth, layer, mipmap_count, pitch, !is_swizzled, has_border);
+		return get_subresources_layout_impl<1, u32>(result, pixels, w, h, depth, layer, mipmap_count, pitch, !is_swizzled, has_border);
 	case CELL_GCM_TEXTURE_W16_Z16_Y16_X16_FLOAT:
-		return get_subresources_layout_impl<1, u64>(pixels, w, h, depth, layer, mipmap_count, pitch, !is_swizzled, has_border);
+		return get_subresources_layout_impl<1, u64>(result, pixels, w, h, depth, layer, mipmap_count, pitch, !is_swizzled, has_border);
 	case CELL_GCM_TEXTURE_W32_Z32_Y32_X32_FLOAT:
-		return get_subresources_layout_impl<1, u128>(pixels, w, h, depth, layer, mipmap_count, pitch, !is_swizzled, has_border);
+		return get_subresources_layout_impl<1, u128>(result, pixels, w, h, depth, layer, mipmap_count, pitch, !is_swizzled, has_border);
 	case CELL_GCM_TEXTURE_COMPRESSED_DXT1:
-		return get_subresources_layout_impl<4, u64>(pixels, w, h, depth, layer, mipmap_count, pitch, !is_swizzled, false);
+		return get_subresources_layout_impl<4, u64>(result, pixels, w, h, depth, layer, mipmap_count, pitch, !is_swizzled, false);
 	case CELL_GCM_TEXTURE_COMPRESSED_DXT23:
 	case CELL_GCM_TEXTURE_COMPRESSED_DXT45:
-		return get_subresources_layout_impl<4, u128>(pixels, w, h, depth, layer, mipmap_count, pitch, !is_swizzled, false);
+		return get_subresources_layout_impl<4, u128>(result, pixels, w, h, depth, layer, mipmap_count, pitch, !is_swizzled, false);
 	}
 	fmt::throw_exception("Wrong format 0x%x", format);
 }
 }
 
 template<typename RsxTextureType>
-std::vector<rsx::subresource_layout> get_subresources_layout_impl(const RsxTextureType &texture)
+void get_subresources_layout_impl(std::vector<rsx::subresource_layout>& result, const RsxTextureType &texture)
 {
 	const auto [h, depth, layer] = get_height_depth_layer(texture);
 	const u32 texaddr = rsx::get_address(texture.offset(), texture.location());
 
-	return get_subresources_layout_impl(
+	get_subresources_layout_impl(
+		result,
 		vm::_ptr<const std::byte>(texaddr),
 		texture.format() & ~(CELL_GCM_TEXTURE_LN | CELL_GCM_TEXTURE_UN),
 		texture.width(), h, depth, layer,
@@ -885,12 +885,26 @@ namespace rsx
 
 	std::vector<rsx::subresource_layout> get_subresources_layout(const rsx::fragment_texture& texture)
 	{
-		return get_subresources_layout_impl(texture);
+		std::vector<rsx::subresource_layout> result;
+		get_subresources_layout_impl(result, texture);
+		return result;
 	}
 
 	std::vector<rsx::subresource_layout> get_subresources_layout(const rsx::vertex_texture& texture)
 	{
-		return get_subresources_layout_impl(texture);
+		std::vector<rsx::subresource_layout> result;
+		get_subresources_layout_impl(result, texture);
+		return result;
+	}
+
+	void get_subresources_layout(std::vector<rsx::subresource_layout>& result, const rsx::fragment_texture& texture)
+	{
+		get_subresources_layout_impl(result, texture);
+	}
+
+	void get_subresources_layout(std::vector<rsx::subresource_layout>& result, const rsx::vertex_texture& texture)
+	{
+		get_subresources_layout_impl(result, texture);
 	}
 
 	std::vector<rsx::subresource_layout> get_subresources_layout(const rsx::image_section_attributes_t& attrs, rsx::texture_dimension_extended type)
@@ -917,7 +931,9 @@ namespace rsx
 		}
 
 		// NOTE: This variant goes through the hv pointer.
-		return get_subresources_layout_impl(
+		std::vector<rsx::subresource_layout> result;
+		get_subresources_layout_impl(
+			result,
 			vm::get_super_ptr<const std::byte>(attrs.address),
 			attrs.gcm_format,
 			attrs.width, height, depth, layer,
@@ -925,6 +941,45 @@ namespace rsx
 			attrs.pitch,
 			attrs.swizzled,
 			false);
+		return result;
+	}
+
+	const std::byte* get_unconverted_subresource(const rsx::subresource_layout& layout, int format, bool is_swizzled, const texture_uploader_capabilities& caps, u32* row_pitch)
+	{
+		const bool is_3d = layout.depth > 1;
+
+		switch (format)
+		{
+		case CELL_GCM_TEXTURE_B8:
+			if (is_swizzled)
+			{
+				return nullptr;
+			}
+			break;
+		case CELL_GCM_TEXTURE_COMPRESSED_DXT1:
+		case CELL_GCM_TEXTURE_COMPRESSED_DXT23:
+		case CELL_GCM_TEXTURE_COMPRESSED_DXT45:
+			// (a volume's blocks may be in the console's own order)
+			if (!caps.supports_dxt || is_3d)
+			{
+				return nullptr;
+			}
+			break;
+		default:
+			// Of words, which are in the console's byte order
+			return nullptr;
+		}
+
+		const u32 pitch = layout.pitch_in_block * get_format_block_size_in_bytes(format);
+
+		if (layout.border || layout.width_in_block > layout.pitch_in_block ||
+			layout.data.size() < usz{pitch} * layout.height_in_block * layout.depth)
+		{
+			return nullptr;
+		}
+
+		*row_pitch = pitch;
+		return reinterpret_cast<const std::byte*>(layout.data.data());
 	}
 
 	texture_memory_info upload_texture_subresource(rsx::io_buffer& dst_buffer, const rsx::subresource_layout& src_layout, int format, bool is_swizzled, texture_uploader_capabilities& caps)

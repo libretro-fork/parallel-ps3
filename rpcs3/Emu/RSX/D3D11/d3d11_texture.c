@@ -141,18 +141,28 @@ uint32_t rsx_d3d11_swizzle_bits(const uint8_t swizzle[4])
         | ((uint32_t)swizzle[3] << 26) | ((uint32_t)swizzle[0] << 29);
 }
 
-void rsx_d3d11_texel_fix_rgba5551(uint16_t *words, size_t count)
+void rsx_d3d11_texel_fix_rgba5551(uint16_t *to, const uint16_t *from, size_t count)
 {
    size_t i;
    for (i = 0; i < count; i++)
-      words[i] = (uint16_t)((words[i] >> 1) | (words[i] << 15));
+      to[i] = (uint16_t)((from[i] >> 1) | (from[i] << 15));
 }
 
-void rsx_d3d11_texel_fix_d24s8(uint32_t *words, size_t count)
+void rsx_d3d11_texel_fix_d24s8(uint32_t *to, const uint32_t *from, size_t count)
 {
    size_t i;
    for (i = 0; i < count; i++)
-      words[i] = (words[i] >> 8) | (words[i] << 24);
+      to[i] = (from[i] >> 8) | (from[i] << 24);
+}
+
+void rsx_d3d11_texel_copy(void *to, const void *from, size_t size, unsigned fix)
+{
+   if (fix == RSX_D3D11_TEXEL_FIX_RGBA5551)
+      rsx_d3d11_texel_fix_rgba5551((uint16_t*)to, (const uint16_t*)from, size / 2);
+   else if (fix == RSX_D3D11_TEXEL_FIX_D24S8)
+      rsx_d3d11_texel_fix_d24s8((uint32_t*)to, (const uint32_t*)from, size / 4);
+   else if (to != from)
+      memcpy(to, from, size);
 }
 
 bool rsx_d3d11_textures_make(struct rsx_d3d11_textures *textures)
