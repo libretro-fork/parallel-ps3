@@ -90,7 +90,7 @@ int main(void)
    heap.Type = D3D12_HEAP_TYPE_READBACK;
    memset(&desc, 0, sizeof(desc));
    desc.Dimension        = D3D12_RESOURCE_DIMENSION_BUFFER;
-   desc.Width            = (UINT64)ROUNDS * PITCH * SIDE;
+   desc.Width            = (UINT64)(ROUNDS + 3) * PITCH * SIDE;
    desc.Height           = 1;
    desc.DepthOrArraySize = 1;
    desc.MipLevels        = 1;
@@ -143,6 +143,51 @@ int main(void)
          rsx_d3d12_commands_run(&c);
    }
 
+   /* several colour buffers at once, as a fragment program with several
+    * outputs draws to: counted to the first that is none or is there
+    * twice, all cleared together, each copied out */
+   if (c.commands_list)
+   {
+      static const float both[4] = { 0.2f, 0.4f, 0.6f, 1.0f };
+      uint32_t many[4];
+      unsigned k;
+
+      many[0] = 0x900000u; many[1] = 0x910000u; many[2] = 0x900000u; many[3] = 0x930000u;
+      TEST_CHECK(rsx_d3d12_targets_set_many(&targets, &c, many, 4, 0, SIDE, SIDE));
+      TEST_CHECK(targets.targets_now_colours_count == 2);
+      many[1] = 0;
+      TEST_CHECK(rsx_d3d12_targets_set_many(&targets, &c, many, 4, 0, SIDE, SIDE));
+      TEST_CHECK(targets.targets_now_colours_count == 1 && targets.targets_now_colour == targets.targets_now_colours[0]);
+      many[1] = 0x910000u; many[2] = 0x920000u; many[3] = 0;
+      TEST_CHECK(rsx_d3d12_targets_set_many(&targets, &c, many, 4, 0x940000u, SIDE, SIDE));
+      TEST_CHECK(targets.targets_now_colours_count == 3 && targets.targets_now_depth);
+      TEST_CHECK(targets.targets_now_colours[0]->target_address == 0x900000u
+            && targets.targets_now_colours[2]->target_address == 0x920000u);
+      /* the same again is the same buffers */
+      k = targets.targets_made;
+      TEST_CHECK(rsx_d3d12_targets_set_many(&targets, &c, many, 3, 0x940000u, SIDE, SIDE) && targets.targets_made == k);
+      rsx_d3d12_targets_bind(&targets, &c);
+      rsx_d3d12_targets_clear(&targets, &c, 0, 0, SIDE, SIDE, both, true, 1.0f, false, 0);
+      for (k = 0; k < 3; k++)
+      {
+         D3D12_TEXTURE_COPY_LOCATION dst, src;
+         TEST_CHECK(rsx_d3d12_targets_copy_out(&targets, &c, many[k], shown, D3D12_RESOURCE_STATE_COPY_SOURCE, SIDE, SIDE) == 2);
+         memset(&dst, 0, sizeof(dst));
+         memset(&src, 0, sizeof(src));
+         src.pResource = shown;
+         src.Type      = D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX;
+         dst.pResource = out;
+         dst.Type      = D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT;
+         dst.PlacedFootprint.Offset             = (UINT64)(ROUNDS + k) * PITCH * SIDE;
+         dst.PlacedFootprint.Footprint.Format   = RSX_D3D12_TARGET_COLOUR_FORMAT;
+         dst.PlacedFootprint.Footprint.Width    = SIDE;
+         dst.PlacedFootprint.Footprint.Height   = SIDE;
+         dst.PlacedFootprint.Footprint.Depth    = 1;
+         dst.PlacedFootprint.Footprint.RowPitch = PITCH;
+         ID3D12GraphicsCommandList_CopyTextureRegion(c.commands_list, &dst, 0, 0, 0, &src, NULL);
+      }
+   }
+
    TEST_CHECK(targets.targets_made > PLACES);
    TEST_CHECK(released > 0);
    TEST_CHECK(c.commands_retired_count > 0 || released > 0);
@@ -178,6 +223,13 @@ int main(void)
          if (bad && !wrong)
             printf("test_d3d12_target: round %u: %u %u %u %u read first\n", (unsigned)i, px[0], px[1], px[2], px[3]);
          wrong += bad;
+      }
+      for (i = 0; i < 3; i++)
+      {
+         /* blue, green, red of 0.2 0.4 0.6: 153 102 51 */
+         const uint8_t *px = read + (size_t)(ROUNDS + i) * PITCH * SIDE + (size_t)(SIDE - 1) * PITCH + (SIDE - 1) * 4;
+         if (px[0] != 153 || px[1] != 102 || px[2] != 51 || px[3] != 255)
+            wrong++;
       }
       TEST_CHECK(wrong == 0);
    }

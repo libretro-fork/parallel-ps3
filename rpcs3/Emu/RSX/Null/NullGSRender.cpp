@@ -791,6 +791,49 @@ void D3D11GSRender::clear_surface(u32 arg)
 		clear_stencil, rsx::method_registers.stencil_clear_value());
 }
 
+namespace
+{
+	// Which of the game's four colour surfaces a draw writes, in the order
+	// of the fragment program's outputs: how many
+	u32 d3d_colour_surfaces(u8* surfaces)
+	{
+		switch (rsx::method_registers.surface_color_target())
+		{
+		case rsx::surface_target::none:
+			return 0;
+		case rsx::surface_target::surface_b:
+			surfaces[0] = 1;
+			return 1;
+		case rsx::surface_target::surfaces_a_b:
+			surfaces[0] = 0; surfaces[1] = 1;
+			return 2;
+		case rsx::surface_target::surfaces_a_b_c:
+			surfaces[0] = 0; surfaces[1] = 1; surfaces[2] = 2;
+			return 3;
+		case rsx::surface_target::surfaces_a_b_c_d:
+			surfaces[0] = 0; surfaces[1] = 1; surfaces[2] = 2; surfaces[3] = 3;
+			return 4;
+		default:
+			surfaces[0] = 0;
+			return 1;
+		}
+	}
+}
+
+u32 D3DGSRender::d3d_colour_addresses(u32* addresses)
+{
+	const auto all = get_color_surface_addresses();
+	u8 surfaces[4]{};
+	const u32 count = d3d_colour_surfaces(surfaces);
+
+	for (u32 i = 0; i < count; ++i)
+	{
+		addresses[i] = all[surfaces[i]];
+	}
+
+	return count;
+}
+
 template <typename Backend>
 void D3DGSRender::d3d_watch_targets(Backend& backend)
 {
@@ -798,13 +841,17 @@ void D3DGSRender::d3d_watch_targets(Backend& backend)
 
 	// What is drawn there from here on is what is there, until the game
 	// writes to that memory itself - which is told of, as for a texture
-	if (auto* colour = draw->targets.targets_now_colour)
+	u8 surfaces[4]{};
+	const u32 surfaces_count = d3d_colour_surfaces(surfaces);
+
+	for (u32 i = 0; i < draw->targets.targets_now_colours_count; ++i)
 	{
+		auto* colour = draw->targets.targets_now_colours[i];
 		colour->target_stale = false;
 
 		if (!colour->target_watched && draw->watch_textures)
 		{
-			const u32 index = rsx::method_registers.surface_color_target() == rsx::surface_target::surface_b ? 1u : 0u;
+			const u32 index = i < surfaces_count ? u32{surfaces[i]} : 0u;
 			const u32 pitch = std::max<u32>(rsx::method_registers.surface_pitch(index), colour->target_width * 4u);
 			const u64 last = u64{colour->target_address} + u64{pitch} * colour->target_height - 1;
 
@@ -838,24 +885,11 @@ bool D3D11GSRender::d3d11_set_targets()
 {
 	auto* draw = m_d3d11.get();
 
-	// The first of the colour buffers the game draws to: a draw goes to no
-	// other yet
-	u32 colour_address = 0;
-	const auto colour_addresses = get_color_surface_addresses();
-	switch (rsx::method_registers.surface_color_target())
-	{
-	case rsx::surface_target::none:
-		break;
-	case rsx::surface_target::surface_b:
-		colour_address = colour_addresses[1];
-		break;
-	default:
-		colour_address = colour_addresses[0];
-		break;
-	}
+	u32 colour_addresses[4]{};
+	const u32 colours = d3d_colour_addresses(colour_addresses);
 
-	if (!rsx_d3d11_targets_set(&draw->targets, draw->device, draw->context,
-			colour_address, get_zeta_surface_address(),
+	if (!rsx_d3d11_targets_set_many(&draw->targets, draw->device, draw->context,
+			colour_addresses, colours, get_zeta_surface_address(),
 			rsx::method_registers.surface_clip_width(), rsx::method_registers.surface_clip_height()))
 	{
 		return false;
@@ -1098,7 +1132,13 @@ void D3DGSRender::d3d_load_textures(Backend& backend)
 
 				if (drawn && !drawn->target_stale)
 				{
-					if (drawn == draw->targets.targets_now_colour || drawn == draw->targets.targets_now_depth)
+					bool drawn_to = drawn == draw->targets.targets_now_depth;
+					for (u32 k = 0; k < draw->targets.targets_now_colours_count; ++k)
+					{
+						drawn_to = drawn_to || drawn == draw->targets.targets_now_colours[k];
+					}
+
+					if (drawn_to)
 					{
 						usable = false;
 					}
@@ -1557,20 +1597,23 @@ u32 D3DGSRender::d3d_wide_mode() const
 	return 0;
 }
 
-void D3DGSRender::d3d_state_keys(u32 wide_mode, rsx_d3d11_blend_key& blend, rsx_d3d11_depth_key& depth,
+void D3DGSRender::d3d_state_keys(u32 wide_mode, u32 colours, rsx_d3d11_blend_key& blend, rsx_d3d11_depth_key& depth,
 	rsx_d3d11_raster_key& raster, u32& stencil_ref, f32* blend_factor) const
 {
 	const auto& regs = rsx::method_registers;
 
 	// Blending and the channels written
 	std::memset(&blend, 0, sizeof(blend));
-	blend.blend_targets = 1;
+	blend.blend_targets = static_cast<u8>(std::min<u32>(colours, 4));
 
+	const auto host_write_mask = rsx::get_write_output_mask(regs.surface_color());
+
+	for (u32 index = 0; index < blend.blend_targets; ++index)
 	{
-		bool color_mask_b = regs.color_mask_b(0);
-		bool color_mask_g = regs.color_mask_g(0);
-		bool color_mask_r = regs.color_mask_r(0);
-		bool color_mask_a = regs.color_mask_a(0);
+		bool color_mask_b = regs.color_mask_b(index);
+		bool color_mask_g = regs.color_mask_g(index);
+		bool color_mask_r = regs.color_mask_r(index);
+		bool color_mask_a = regs.color_mask_a(index);
 
 		switch (regs.surface_color())
 		{
@@ -1584,8 +1627,7 @@ void D3DGSRender::d3d_state_keys(u32 wide_mode, rsx_d3d11_blend_key& blend, rsx_
 			break;
 		}
 
-		const auto host_write_mask = rsx::get_write_output_mask(regs.surface_color());
-		blend.blend_write[0] = static_cast<u8>(
+		blend.blend_write[index] = static_cast<u8>(
 			((color_mask_r && host_write_mask[0]) ? 1 : 0) |
 			((color_mask_g && host_write_mask[1]) ? 2 : 0) |
 			((color_mask_b && host_write_mask[2]) ? 4 : 0) |
@@ -1593,10 +1635,11 @@ void D3DGSRender::d3d_state_keys(u32 wide_mode, rsx_d3d11_blend_key& blend, rsx_
 	}
 
 	// Direct3D 11 has no logic operation on such a target: a draw with one
-	// is drawn as written, unblended
-	if (!regs.logic_op_enabled() && (regs.blend_enabled_mask() & 1u))
+	// is drawn as written, unblended. Each colour buffer blends or does
+	// not, all that do in the one way.
+	if (const u32 blending = regs.blend_enabled_mask() & ((1u << blend.blend_targets) - 1u); !regs.logic_op_enabled() && blending)
 	{
-		blend.blend_enabled = 1;
+		blend.blend_enabled = static_cast<u8>(blending);
 		blend.blend_sfactor_rgb = static_cast<u16>(regs.blend_func_sfactor_rgb());
 		blend.blend_sfactor_a = static_cast<u16>(regs.blend_func_sfactor_a());
 		blend.blend_dfactor_rgb = static_cast<u16>(regs.blend_func_dfactor_rgb());
@@ -1684,7 +1727,7 @@ void D3D11GSRender::d3d11_set_state()
 	rsx_d3d11_raster_key raster;
 	u32 stencil_ref = 0;
 	f32 blend_factor[4];
-	d3d_state_keys(draw->wide_mode, blend, depth, raster, stencil_ref, blend_factor);
+	d3d_state_keys(draw->wide_mode, std::max<u32>(draw->targets.targets_now_colours_count, 1), blend, depth, raster, stencil_ref, blend_factor);
 
 	context->OMSetBlendState(rsx_d3d11_state_blend(&draw->states, &blend), blend_factor, 0xFFFFFFFFu);
 	context->OMSetDepthStencilState(rsx_d3d11_state_depth(&draw->states, &depth), stencil_ref);
@@ -2452,7 +2495,7 @@ struct D3D12GSRender::draw_state
 	D3D_PRIMITIVE_TOPOLOGY set_topology = D3D_PRIMITIVE_TOPOLOGY_UNDEFINED;
 	bool set_state_valid = false;
 	// The buffers it draws to, by the numbers they were made with
-	u32 set_colour = 0;
+	u32 set_colours[4]{};
 	u32 set_depth = 0;
 	bool set_targets_valid = false;
 	bool set_tables = false;
@@ -2990,13 +3033,18 @@ struct D3D12GSRender::draw_state
 			fresh_pipeline = false;
 		}
 
-		const u32 colour = targets.targets_now_colour ? targets.targets_now_colour->target_made : 0u;
+		u32 colours[4]{};
+		for (u32 i = 0; i < targets.targets_now_colours_count; ++i)
+		{
+			colours[i] = targets.targets_now_colours[i]->target_made;
+		}
+
 		const u32 depth = targets.targets_now_depth ? targets.targets_now_depth->target_made : 0u;
 
-		if (!set_targets_valid || set_colour != colour || set_depth != depth)
+		if (!set_targets_valid || std::memcmp(set_colours, colours, sizeof(colours)) || set_depth != depth)
 		{
 			rsx_d3d12_targets_bind(&targets, &commands);
-			set_colour = colour;
+			std::memcpy(set_colours, colours, sizeof(colours));
 			set_depth = depth;
 			set_targets_valid = true;
 		}
@@ -3196,24 +3244,11 @@ bool D3D12GSRender::d3d12_set_targets()
 {
 	auto* draw = m_d3d12.get();
 
-	// The first of the colour buffers the game draws to: a draw goes to no
-	// other yet
-	u32 colour_address = 0;
-	const auto colour_addresses = get_color_surface_addresses();
-	switch (rsx::method_registers.surface_color_target())
-	{
-	case rsx::surface_target::none:
-		break;
-	case rsx::surface_target::surface_b:
-		colour_address = colour_addresses[1];
-		break;
-	default:
-		colour_address = colour_addresses[0];
-		break;
-	}
+	u32 colour_addresses[4]{};
+	const u32 colours = d3d_colour_addresses(colour_addresses);
 
-	if (!rsx_d3d12_targets_set(&draw->targets, &draw->commands,
-			colour_address, get_zeta_surface_address(),
+	if (!rsx_d3d12_targets_set_many(&draw->targets, &draw->commands,
+			colour_addresses, colours, get_zeta_surface_address(),
 			rsx::method_registers.surface_clip_width(), rsx::method_registers.surface_clip_height()))
 	{
 		return false;
@@ -3312,13 +3347,16 @@ void D3D12GSRender::d3d12_set_state()
 	// pipeline, with the programs and the formats of what is drawn to
 	auto& key = draw->want_key;
 	std::memset(&key, 0, sizeof(key));
-	d3d_state_keys(draw->wide_mode, key.pipeline_blend, key.pipeline_depth, key.pipeline_raster,
+	d3d_state_keys(draw->wide_mode, draw->targets.targets_now_colours_count, key.pipeline_blend, key.pipeline_depth, key.pipeline_raster,
 		draw->want_stencil_ref, draw->want_blend_factor);
 
 	key.pipeline_vertex = draw->vertex_program->id;
 	key.pipeline_fragment = draw->fragment_program->id;
-	key.pipeline_blend.blend_targets = draw->targets.targets_now_colour ? 1 : 0;
-	key.pipeline_formats[0] = draw->targets.targets_now_colour ? u32{RSX_D3D12_TARGET_COLOUR_FORMAT} : u32{DXGI_FORMAT_UNKNOWN};
+	for (u32 i = 0; i < draw->targets.targets_now_colours_count; ++i)
+	{
+		key.pipeline_formats[i] = u32{RSX_D3D12_TARGET_COLOUR_FORMAT};
+	}
+
 	key.pipeline_depth_format = draw->targets.targets_now_depth ? u32{RSX_D3D12_TARGET_DEPTH_FORMAT} : u32{DXGI_FORMAT_UNKNOWN};
 	key.pipeline_samples = 1;
 }

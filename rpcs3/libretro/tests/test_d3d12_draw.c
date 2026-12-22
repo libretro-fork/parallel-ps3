@@ -53,7 +53,8 @@ static const char fs_source[] =
    "layout(set=1, binding=5) uniform sampler2D tex;\n"
    "layout(location=5) in vec4 colour;\n"
    "layout(location=0) out vec4 o;\n"
-   "void main() { o = colour * scale * texture(tex, vec2(0.5)); }\n";
+   "layout(location=1) out vec4 o1;\n"
+   "void main() { o = colour * scale * texture(tex, vec2(0.5)); o1 = o.bgra; }\n";
 
 static bool compiled(const char *source, enum rslc_stage stage, struct rslc_result *result)
 {
@@ -108,10 +109,10 @@ int main(void)
    struct rsx_d3d12_pipeline_key key;
    struct rslc_result vs, fs;
    ID3D12PipelineState *pipeline;
-   ID3D12Resource *target, *out, *texture, *upload;
+   ID3D12Resource *target, *target1, *out, *texture, *upload;
    ID3D12DescriptorHeap *rtv_heap = NULL;
    D3D12_DESCRIPTOR_HEAP_DESC heap_desc;
-   D3D12_CPU_DESCRIPTOR_HANDLE rtv;
+   D3D12_CPU_DESCRIPTOR_HANDLE rtv, rtvs[2];
    D3D12_RESOURCE_DESC desc;
    D3D12_VIEWPORT viewport;
    D3D12_RECT scissor;
@@ -138,12 +139,17 @@ int main(void)
    if (test_failures)
       return 1;
 
-   /* The pipeline: one target, written whole, nothing culled or tested */
+   /* The pipeline: nothing culled or tested */
    memset(&key, 0, sizeof(key));
    key.pipeline_vertex                = 1;
    key.pipeline_fragment              = 2;
-   key.pipeline_blend.blend_targets   = 1;
+   /* two targets, as a fragment program with two outputs draws to: the
+    * second gets the first's colour with red and blue the other way
+    * about, and its green is not written */
+   key.pipeline_blend.blend_targets   = 2;
    key.pipeline_blend.blend_write[0]  = 15;
+   key.pipeline_blend.blend_write[1]  = 13;
+   key.pipeline_formats[1]            = DXGI_FORMAT_R8G8B8A8_UNORM;
    key.pipeline_raster.raster_depth_clip = 1;
    key.pipeline_formats[0]            = DXGI_FORMAT_R8G8B8A8_UNORM;
    key.pipeline_topology              = D3D12_PRIMITIVE_TOPOLOGY_TYPE_TRIANGLE;
@@ -168,6 +174,7 @@ int main(void)
    desc.SampleDesc.Count = 1;
    desc.Flags            = D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET;
    target = resource_of(&desc, D3D12_HEAP_TYPE_DEFAULT, D3D12_RESOURCE_STATE_RENDER_TARGET);
+   target1 = resource_of(&desc, D3D12_HEAP_TYPE_DEFAULT, D3D12_RESOURCE_STATE_RENDER_TARGET);
    /* the texture every draw reads: one texel, half of everything but alpha */
    desc.Width  = 1;
    desc.Height = 1;
@@ -175,7 +182,7 @@ int main(void)
    texture = resource_of(&desc, D3D12_HEAP_TYPE_DEFAULT, D3D12_RESOURCE_STATE_COPY_DEST);
    memset(&desc, 0, sizeof(desc));
    desc.Dimension        = D3D12_RESOURCE_DIMENSION_BUFFER;
-   desc.Width            = (UINT64)DRAWS * 1024;
+   desc.Width            = (UINT64)(DRAWS + 1) * 1024;
    desc.Height           = 1;
    desc.DepthOrArraySize = 1;
    desc.MipLevels        = 1;
@@ -186,13 +193,16 @@ int main(void)
    upload = resource_of(&desc, D3D12_HEAP_TYPE_UPLOAD, D3D12_RESOURCE_STATE_GENERIC_READ);
    memset(&heap_desc, 0, sizeof(heap_desc));
    heap_desc.Type           = D3D12_DESCRIPTOR_HEAP_TYPE_RTV;
-   heap_desc.NumDescriptors = 1;
+   heap_desc.NumDescriptors = 2;
    TEST_CHECK(SUCCEEDED(ID3D12Device_CreateDescriptorHeap(lr_d3d12_device(), &heap_desc, &IID_ID3D12DescriptorHeap, (void**)&rtv_heap)));
-   TEST_CHECK(target && texture && out && upload && rtv_heap);
+   TEST_CHECK(target && target1 && texture && out && upload && rtv_heap);
    if (test_failures)
       return 1;
    ((void (STDMETHODCALLTYPE*)(ID3D12DescriptorHeap*, D3D12_CPU_DESCRIPTOR_HANDLE*))rtv_heap->lpVtbl->GetCPUDescriptorHandleForHeapStart)(rtv_heap, &rtv);
    ID3D12Device_CreateRenderTargetView(lr_d3d12_device(), target, NULL, rtv);
+   rtvs[0]     = rtv;
+   rtvs[1].ptr = rtv.ptr + ID3D12Device_GetDescriptorHandleIncrementSize(lr_d3d12_device(), D3D12_DESCRIPTOR_HEAP_TYPE_RTV);
+   ID3D12Device_CreateRenderTargetView(lr_d3d12_device(), target1, NULL, rtvs[1]);
 
    TEST_CHECK(SUCCEEDED(ID3D12Resource_Map(upload, 0, NULL, (void**)&texels)) && texels);
    if (texels)
@@ -249,7 +259,7 @@ int main(void)
          ID3D12GraphicsCommandList_IASetPrimitiveTopology(list, D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
          ID3D12GraphicsCommandList_RSSetViewports(list, 1, &viewport);
          ID3D12GraphicsCommandList_RSSetScissorRects(list, 1, &scissor);
-         ID3D12GraphicsCommandList_OMSetRenderTargets(list, 1, &rtv, FALSE, NULL);
+         ID3D12GraphicsCommandList_OMSetRenderTargets(list, 2, rtvs, FALSE, NULL);
          fresh_list = false;
       }
 
@@ -347,9 +357,39 @@ int main(void)
          fresh_list = true;
       }
    }
+   /* the second target as the last draw left it, after all the first's copies */
+   if (c.commands_list)
+   {
+      D3D12_TEXTURE_COPY_LOCATION dst, src;
+      memset(&dst, 0, sizeof(dst));
+      memset(&src, 0, sizeof(src));
+      src.pResource = target1;
+      src.Type      = D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX;
+      dst.pResource = out;
+      dst.Type      = D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT;
+      dst.PlacedFootprint.Offset             = (UINT64)DRAWS * 1024;
+      dst.PlacedFootprint.Footprint.Format   = DXGI_FORMAT_R8G8B8A8_UNORM;
+      dst.PlacedFootprint.Footprint.Width    = SIDE;
+      dst.PlacedFootprint.Footprint.Height   = SIDE;
+      dst.PlacedFootprint.Footprint.Depth    = 1;
+      dst.PlacedFootprint.Footprint.RowPitch = 256;
+      rsx_d3d12_commands_transition(&c, target1, D3D12_RESOURCE_STATE_RENDER_TARGET, D3D12_RESOURCE_STATE_COPY_SOURCE);
+      ID3D12GraphicsCommandList_CopyTextureRegion(c.commands_list, &dst, 0, 0, 0, &src, NULL);
+   }
    rsx_d3d12_commands_wait(&c, rsx_d3d12_commands_run(&c));
 
    TEST_CHECK(SUCCEEDED(ID3D12Resource_Map(out, 0, NULL, (void**)&read)) && read);
+   if (read)
+   {
+      /* the last draw's colour in the first target, and in the second:
+       * red and blue changed about, green as it was made (never written) */
+      const uint8_t *one = read + (size_t)(DRAWS - 1) * 1024;
+      const uint8_t *two = read + (size_t)DRAWS * 1024;
+      TEST_CHECK(two[0] == one[2] && two[2] == one[0] && two[3] == one[3] && two[1] == 0);
+      if (!(two[0] == one[2] && two[2] == one[0] && two[3] == one[3] && two[1] == 0))
+         printf("test_d3d12_draw: the second target has %u %u %u %u, the first %u %u %u %u\n",
+               two[0], two[1], two[2], two[3], one[0], one[1], one[2], one[3]);
+   }
    if (read)
    {
       for (i = 0; i < DRAWS; i++)
@@ -390,6 +430,7 @@ int main(void)
    ID3D12Resource_Release(out);
    ID3D12Resource_Release(texture);
    ID3D12Resource_Release(target);
+   ID3D12Resource_Release(target1);
    rsx_d3d12_pipelines_free(&pipelines);
    rsx_d3d12_bind_free(&bind);
    rsx_d3d12_heap_free(&stream);

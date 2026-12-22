@@ -50,7 +50,12 @@ protected:
 	template <typename Backend> void d3d_load_program_env(Backend& draw);
 	template <typename Backend> void d3d_emit_geometry(Backend& draw, u32 sub_index);
 
-	void d3d_state_keys(u32 wide_mode, rsx_d3d11_blend_key& blend, rsx_d3d11_depth_key& depth,
+	// The places of the colour buffers the game draws to, in the order of
+	// the fragment program's outputs: how many, at most four
+	u32 d3d_colour_addresses(u32* addresses);
+
+	// colours: how many colour buffers the draw writes
+	void d3d_state_keys(u32 wide_mode, u32 colours, rsx_d3d11_blend_key& blend, rsx_d3d11_depth_key& depth,
 		rsx_d3d11_raster_key& raster, u32& stencil_ref, f32* blend_factor) const;
 };
 

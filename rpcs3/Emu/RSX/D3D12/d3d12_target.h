@@ -29,6 +29,8 @@ extern "C" {
 #endif
 
 #define RSX_D3D12_TARGETS_MAX 16
+/* how many colour buffers one draw writes at most */
+#define RSX_D3D12_TARGETS_DRAWN 4
 
 /* What the buffers are made as. Depth has no type of its own: it is drawn
  * to as depth and stencil, and read as one channel of depth. */
@@ -63,7 +65,12 @@ struct rsx_d3d12_targets
    struct rsx_d3d12_target targets_colour[RSX_D3D12_TARGETS_MAX];
    struct rsx_d3d12_target targets_depth[RSX_D3D12_TARGETS_MAX];
    /* What is drawn to now: NULL for none */
-   struct rsx_d3d12_target *targets_now_colour;
+   struct rsx_d3d12_target *targets_now_colour;   /* the first of them */
+   /* All the colour buffers a draw writes, in the order of the fragment
+    * program's outputs: targets_now_colours_count of them, 0 to
+    * RSX_D3D12_TARGETS_DRAWN */
+   struct rsx_d3d12_target *targets_now_colours[4];
+   unsigned targets_now_colours_count;
    struct rsx_d3d12_target *targets_now_depth;
    uint32_t targets_now_width;
    uint32_t targets_now_height;
@@ -86,6 +93,13 @@ void rsx_d3d12_targets_free(struct rsx_d3d12_targets *targets, struct rsx_d3d12_
  * list - when they are not there. False when there is nothing to draw to. */
 bool rsx_d3d12_targets_set(struct rsx_d3d12_targets *targets, struct rsx_d3d12_commands *commands,
       uint32_t colour_address, uint32_t depth_address, uint32_t width, uint32_t height);
+
+/* The same with several colour buffers, one for each of the fragment
+ * program's outputs in turn: colours of them at colour_addresses, counted
+ * to the first that is 0 or is one of those before it. */
+bool rsx_d3d12_targets_set_many(struct rsx_d3d12_targets *targets, struct rsx_d3d12_commands *commands,
+      const uint32_t *colour_addresses, unsigned colours, uint32_t depth_address,
+      uint32_t width, uint32_t height);
 
 struct rsx_d3d12_target *rsx_d3d12_targets_depth_at(struct rsx_d3d12_targets *targets, uint32_t address);
 struct rsx_d3d12_target *rsx_d3d12_targets_colour_at(struct rsx_d3d12_targets *targets, uint32_t address);

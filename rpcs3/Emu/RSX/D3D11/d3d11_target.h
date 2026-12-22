@@ -36,6 +36,8 @@ extern "C" {
 /* How many buffers of each kind are kept; the one unused longest gives way
  * to a new one */
 #define RSX_D3D11_TARGETS_MAX 16
+/* how many colour buffers one draw writes at most */
+#define RSX_D3D11_TARGETS_DRAWN 4
 
 struct rsx_d3d11_target
 {
@@ -57,7 +59,12 @@ struct rsx_d3d11_targets
    struct rsx_d3d11_target targets_colour[RSX_D3D11_TARGETS_MAX];
    struct rsx_d3d11_target targets_depth[RSX_D3D11_TARGETS_MAX];
    /* What is drawn to now: NULL for none */
-   struct rsx_d3d11_target *targets_now_colour;
+   struct rsx_d3d11_target *targets_now_colour;   /* the first of them */
+   /* All the colour buffers a draw writes, in the order of the fragment
+    * program's outputs: targets_now_colours_count of them, 0 to
+    * RSX_D3D11_TARGETS_DRAWN */
+   struct rsx_d3d11_target *targets_now_colours[4];
+   unsigned targets_now_colours_count;
    struct rsx_d3d11_target *targets_now_depth;
    uint32_t targets_now_width;
    uint32_t targets_now_height;
@@ -77,6 +84,13 @@ struct rsx_d3d11_targets
  * or when one cannot be made: nothing is then to be drawn. */
 bool rsx_d3d11_targets_set(struct rsx_d3d11_targets *targets, ID3D11Device *device,
       ID3D11DeviceContext *context, uint32_t colour_address, uint32_t depth_address,
+      uint32_t width, uint32_t height);
+
+/* The same with several colour buffers, one for each of the fragment
+ * program's outputs in turn: colours of them at colour_addresses, counted
+ * to the first that is 0 or is one of those before it. */
+bool rsx_d3d11_targets_set_many(struct rsx_d3d11_targets *targets, ID3D11Device *device,
+      ID3D11DeviceContext *context, const uint32_t *colour_addresses, unsigned colours, uint32_t depth_address,
       uint32_t width, uint32_t height);
 
 /* The depth buffer at address, or NULL */

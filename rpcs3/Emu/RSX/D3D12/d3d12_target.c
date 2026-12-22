@@ -107,6 +107,7 @@ void rsx_d3d12_targets_free(struct rsx_d3d12_targets *targets, struct rsx_d3d12_
    targets->targets_depth_views  = NULL;
    targets->targets_read_views   = NULL;
    targets->targets_now_colour   = NULL;
+   targets->targets_now_colours_count = 0;
    targets->targets_now_depth    = NULL;
    targets->targets_now_width    = 0;
    targets->targets_now_height   = 0;
@@ -160,7 +161,10 @@ static struct rsx_d3d12_target *rsx_d3d12_target_get(struct rsx_d3d12_targets *t
    if (!found)
       found = oldest;
    if (found == targets->targets_now_colour)
+   {
       targets->targets_now_colour = NULL;
+      targets->targets_now_colours_count = 0;
+   }
    if (found == targets->targets_now_depth)
       targets->targets_now_depth = NULL;
    rsx_d3d12_target_release(targets, commands, found);
@@ -233,42 +237,74 @@ static struct rsx_d3d12_target *rsx_d3d12_target_get(struct rsx_d3d12_targets *t
    return found;
 }
 
-bool rsx_d3d12_targets_set(struct rsx_d3d12_targets *targets, struct rsx_d3d12_commands *commands,
-      uint32_t colour_address, uint32_t depth_address, uint32_t width, uint32_t height)
+bool rsx_d3d12_targets_set_many(struct rsx_d3d12_targets *targets, struct rsx_d3d12_commands *commands,
+      const uint32_t *colour_addresses, unsigned colours, uint32_t depth_address,
+      uint32_t width, uint32_t height)
 {
-   struct rsx_d3d12_target *colour = targets->targets_now_colour;
-   struct rsx_d3d12_target *depth  = targets->targets_now_depth;
+   struct rsx_d3d12_target *found[RSX_D3D12_TARGETS_DRAWN];
+   struct rsx_d3d12_target *depth = targets->targets_now_depth;
+   unsigned i, k, count = 0;
+   bool same;
+
+   /* as many as there are before one that is none, or that is there twice */
+   if (colours > RSX_D3D12_TARGETS_DRAWN)
+      colours = RSX_D3D12_TARGETS_DRAWN;
+   for (i = 0; i < colours && colour_addresses[i]; i++)
+   {
+      for (k = 0; k < i; k++)
+         if (colour_addresses[k] == colour_addresses[i])
+            break;
+      if (k < i)
+         break;
+      count++;
+   }
 
    if (!targets->targets_device || !width || !height || width > D3D12_REQ_TEXTURE2D_U_OR_V_DIMENSION
-         || height > D3D12_REQ_TEXTURE2D_U_OR_V_DIMENSION || (!colour_address && !depth_address))
+         || height > D3D12_REQ_TEXTURE2D_U_OR_V_DIMENSION || (!count && !depth_address))
       return false;
 
    /* Most draws go where the last went */
-   if (     targets->targets_now_width == width && targets->targets_now_height == height
-         && (colour ? colour->target_address : 0) == colour_address
-         && (depth  ? depth->target_address  : 0) == depth_address)
+   same = targets->targets_now_width == width && targets->targets_now_height == height
+      && targets->targets_now_colours_count == count
+      && (depth ? depth->target_address : 0) == depth_address;
+   for (i = 0; same && i < count; i++)
+      same = targets->targets_now_colours[i]->target_address == colour_addresses[i];
+   if (same)
       return true;
 
    targets->targets_clock++;
-   targets->targets_now_colour = NULL;
-   targets->targets_now_depth  = NULL;
-   targets->targets_now_width  = 0;
-   targets->targets_now_height = 0;
+   targets->targets_now_colour         = NULL;
+   targets->targets_now_colours_count  = 0;
+   targets->targets_now_depth          = NULL;
+   targets->targets_now_width          = 0;
+   targets->targets_now_height         = 0;
+   memset(targets->targets_now_colours, 0, sizeof(targets->targets_now_colours));
 
-   colour = NULL;
-   depth  = NULL;
-   if (colour_address && !(colour = rsx_d3d12_target_get(targets, targets->targets_colour, false,
-               commands, colour_address, width, height)))
-      return false;
+   depth = NULL;
+   for (i = 0; i < count; i++)
+      if (!(found[i] = rsx_d3d12_target_get(targets, targets->targets_colour, false,
+                  commands, colour_addresses[i], width, height)))
+         return false;
    if (depth_address && !(depth = rsx_d3d12_target_get(targets, targets->targets_depth, true,
                commands, depth_address, width, height)))
       return false;
 
-   targets->targets_now_colour = colour;
-   targets->targets_now_depth  = depth;
-   targets->targets_now_width  = width;
-   targets->targets_now_height = height;
+   for (i = 0; i < count; i++)
+      targets->targets_now_colours[i] = found[i];
+   targets->targets_now_colours_count = count;
+   targets->targets_now_colour        = count ? found[0] : NULL;
+   targets->targets_now_depth         = depth;
+   targets->targets_now_width         = width;
+   targets->targets_now_height        = height;
    return true;
+}
+
+bool rsx_d3d12_targets_set(struct rsx_d3d12_targets *targets, struct rsx_d3d12_commands *commands,
+      uint32_t colour_address, uint32_t depth_address,
+      uint32_t width, uint32_t height)
+{
+   return rsx_d3d12_targets_set_many(targets, commands, &colour_address, colour_address ? 1 : 0,
+         depth_address, width, height);
 }
 
 struct rsx_d3d12_target *rsx_d3d12_targets_depth_at(struct rsx_d3d12_targets *targets, uint32_t address)
@@ -313,16 +349,21 @@ bool rsx_d3d12_targets_size_at(struct rsx_d3d12_targets *targets, uint32_t addre
 void rsx_d3d12_targets_bind(struct rsx_d3d12_targets *targets, struct rsx_d3d12_commands *commands)
 {
    ID3D12GraphicsCommandList *list = commands->commands_list;
-   struct rsx_d3d12_target *colour = targets->targets_now_colour;
+   D3D12_CPU_DESCRIPTOR_HANDLE colours[RSX_D3D12_TARGETS_DRAWN];
    struct rsx_d3d12_target *depth  = targets->targets_now_depth;
    D3D12_VIEWPORT viewport;
+   unsigned i;
 
    if (!list)
       return;
-   rsx_d3d12_target_state(commands, colour, D3D12_RESOURCE_STATE_RENDER_TARGET);
+   for (i = 0; i < targets->targets_now_colours_count; i++)
+   {
+      rsx_d3d12_target_state(commands, targets->targets_now_colours[i], D3D12_RESOURCE_STATE_RENDER_TARGET);
+      colours[i] = targets->targets_now_colours[i]->target_view;
+   }
    rsx_d3d12_target_state(commands, depth, D3D12_RESOURCE_STATE_DEPTH_WRITE);
-   ID3D12GraphicsCommandList_OMSetRenderTargets(list, colour ? 1 : 0, colour ? &colour->target_view : NULL,
-         FALSE, depth ? &depth->target_view : NULL);
+   ID3D12GraphicsCommandList_OMSetRenderTargets(list, targets->targets_now_colours_count,
+         targets->targets_now_colours_count ? colours : NULL, FALSE, depth ? &depth->target_view : NULL);
 
    viewport.TopLeftX = 0.0f;
    viewport.TopLeftY = 0.0f;
@@ -339,6 +380,7 @@ void rsx_d3d12_targets_clear(struct rsx_d3d12_targets *targets, struct rsx_d3d12
 {
    ID3D12GraphicsCommandList *list = commands->commands_list;
    D3D12_RECT rect;
+   unsigned i;
 
    if (!list)
       return;
@@ -353,10 +395,10 @@ void rsx_d3d12_targets_clear(struct rsx_d3d12_targets *targets, struct rsx_d3d12
    if (rect.right <= rect.left || rect.bottom <= rect.top)
       return;
 
-   if (colour && targets->targets_now_colour)
+   for (i = 0; colour && i < targets->targets_now_colours_count; i++)
    {
-      rsx_d3d12_target_state(commands, targets->targets_now_colour, D3D12_RESOURCE_STATE_RENDER_TARGET);
-      ID3D12GraphicsCommandList_ClearRenderTargetView(list, targets->targets_now_colour->target_view, colour, 1, &rect);
+      rsx_d3d12_target_state(commands, targets->targets_now_colours[i], D3D12_RESOURCE_STATE_RENDER_TARGET);
+      ID3D12GraphicsCommandList_ClearRenderTargetView(list, targets->targets_now_colours[i]->target_view, colour, 1, &rect);
    }
 
    if ((clear_depth || clear_stencil) && targets->targets_now_depth)
