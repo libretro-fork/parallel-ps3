@@ -469,6 +469,14 @@ test_d3d12_commands: test_d3d12_commands.c test_common.h ../../Emu/RSX/D3D12/d3d
 		../libretro_d3d11_frames.c ../libretro_sw_frames.c \
 		$(LRC)/dynamic/dylib.c $(LRC)/encodings/encoding_utf.c $(LRC)/compat/compat_strl.c $(LDFLAGS) -ld3d12
 
+# The Direct3D 12 renderer's heaps on a Direct3D 12 driver. Windows only, and
+# not part of `check`:
+#   make test_d3d12_heap && ./test_d3d12_heap.exe
+test_d3d12_heap: test_d3d12_heap.c test_common.h ../../Emu/RSX/D3D12/d3d12_heap.c ../../Emu/RSX/D3D12/d3d12_heap.h ../../Emu/RSX/D3D12/d3d12_commands.c ../libretro_d3d12_device.c $(D3D11_FRAMES_DEPS)
+	$(CC) $(CFLAGS) $(TEST_STD) -Wno-long-long -DHAVE_DYLIB -o $@ test_d3d12_heap.c ../../Emu/RSX/D3D12/d3d12_heap.c ../../Emu/RSX/D3D12/d3d12_commands.c \
+		../libretro_d3d12_device.c ../libretro_d3d11_frames.c ../libretro_sw_frames.c \
+		$(LRC)/dynamic/dylib.c $(LRC)/encodings/encoding_utf.c $(LRC)/compat/compat_strl.c $(LDFLAGS) -ld3d12
+
 # Draws the cases `make d3d11-shader-cases` writes (the core's Makefile) on
 # Direct3D 11. Windows only, and not part of `check`:
 #   make shader_runner_d3d11 && ./shader_runner_d3d11.exe <the cases' directory>

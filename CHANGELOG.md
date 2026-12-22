@@ -4,6 +4,11 @@ What changed in the libretro core of this fork, newest first. Changes that come 
 
 ## Unreleased
 
+- **Direct3D 12 renderer, fourth step: its heaps.** Nothing changes for any renderer in use; the Direct3D 12 renderer still draws nothing of a game. Not run on Windows.
+  - `Emu/RSX/D3D12/d3d12_heap.c` (C89): what a draw brings with it - vertex data, constants, parameters, indices - written one after another into pages of upload memory that stay mapped and that the GPU reads in place. A full page is left for one the GPU is past, found by looking at the command lists' fence and not by waiting, or a new one.
+  - Tested under wine with vkd3d-proton on a software Vulkan (`tests/test_d3d12_heap.c`): 3000 blocks of changing size and alignment, each read by a list run later and never waited for - the GPU reads every one as it was written; with pages taken again at once, on purpose, it reads most of them wrong.
+  - The third step's hand-over to a Direct3D 12 frontend has now been run too, with a test frontend that has a Direct3D 12 device: frames reach it as textures with either version of the interface - with version 2 each with its fence - in the colour the test clears to.
+
 - **Direct3D 12 renderer, third step: it starts, and shows the colour the game clears to.** Renderer has a Direct3D 12 value on Windows, marked unfinished: it draws nothing of a game yet. Nothing changes for the other renderers. Not run on Windows.
   - With Renderer set to Direct3D 12 the core asks the frontend for its Direct3D 12 context (`libretro_d3d12_present.c`, C89), with version 2 of the frontend's interface where it has it: the frame is then given with the fence and the value it is drawn at, and the frontend waits for that itself. With version 1 the frontend reads the texture at once, so retro_run waits for the frame first. Where the frontend draws with something else, or `RPCS3_D3D12_READBACK=1` is set, frames are copied back through memory.
   - `Emu/RSX/D3D12/d3d12_commands.c` (C89) has the renderer's command lists: one open at a time, the next opened on an allocator the GPU is past - found by looking at a fence, not by waiting - with more allocators made as they are needed, and a wait only when thirty-two lists are still ahead of the GPU.
