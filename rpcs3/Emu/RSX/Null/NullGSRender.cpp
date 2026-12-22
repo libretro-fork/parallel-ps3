@@ -19,7 +19,249 @@ void NullGSRender::end()
 #ifdef _WIN32
 
 #include "Emu/RSX/rsx_methods.h"
+#include "Emu/RSX/RSXOffload.h"
+#include "Emu/RSX/Common/BufferUtils.h"
+#include "Emu/RSX/Program/GLSLTypes.h"
+#include "Emu/RSX/Program/SPIRVCommon.h"
+#include "Emu/RSX/Program/ProgramStateCache.h"
+#include "Emu/RSX/VK/VKVertexProgram.h"
+#include "Emu/RSX/VK/VKFragmentProgram.h"
+#include "Emu/RSX/D3D11/d3d11_heap.h"
+#include "Emu/RSX/D3D11/d3d11_state.h"
+#include "Emu/RSX/D3D11/d3d11_target.h"
 #include "libretro/libretro_d3d11_device.h"
+#include "libretro/rsx_fp_patch.h"
+#include "Emu/system_config.h"
+
+namespace
+{
+	// The game's programs as Direct3D runs them: what the Vulkan renderer's
+	// decompilers write when they are told the bytecode is Direct3D's
+	// (glsl::g_glsl_bytecode), compiled by the core's own compiler to a
+	// bytecode container, and made a shader object of. With no handle the
+	// program could not be made, and what would be drawn with it is not.
+	struct d3d11_vertex_program : VKVertexProgram
+	{
+		ID3D11VertexShader* d3d_handle = nullptr;
+
+		~d3d11_vertex_program()
+		{
+			if (d3d_handle) d3d_handle->Release();
+		}
+	};
+
+	struct d3d11_fragment_program : VKFragmentProgram
+	{
+		ID3D11PixelShader* d3d_handle = nullptr;
+
+		~d3d11_fragment_program()
+		{
+			if (d3d_handle) d3d_handle->Release();
+		}
+	};
+
+	// Direct3D 11 links nothing: a draw has a vertex shader and a pixel
+	// shader, and its state apart from them. The cache's pipelines are not
+	// used.
+	struct d3d11_no_pipeline
+	{
+	};
+
+	struct d3d11_no_properties
+	{
+		u32 unused;
+		bool operator==(const d3d11_no_properties&) const = default;
+	};
+
+	struct d3d11_traits
+	{
+		using vertex_program_type = d3d11_vertex_program;
+		using fragment_program_type = d3d11_fragment_program;
+		using pipeline_type = d3d11_no_pipeline;
+		using pipeline_storage_type = std::unique_ptr<d3d11_no_pipeline>;
+		using pipeline_properties = d3d11_no_properties;
+
+		static void recompile_fragment_program(const RSXFragmentProgram& RSXFP, fragment_program_type& program, usz ID)
+		{
+			program.Decompile(RSXFP);
+			program.id = static_cast<u32>(ID);
+
+			// The compiler lends the container until this thread compiles again
+			std::string source = program.shader.get_source();
+			const u8* bytes = nullptr;
+			usz size = 0;
+			if (!spirv::compile_glsl_bytecode_lent(bytes, size, source, ::glsl::glsl_fragment_program, ::glsl::glsl_bytecode_dxbc) ||
+				FAILED(lr_d3d11_device()->CreatePixelShader(bytes, size, nullptr, &program.d3d_handle)))
+			{
+				program.d3d_handle = nullptr;
+				rsx_log.error("Direct3D 11: fragment program %u could not be made", program.id);
+			}
+		}
+
+		static void recompile_vertex_program(const RSXVertexProgram& RSXVP, vertex_program_type& program, usz ID)
+		{
+			program.Decompile(RSXVP);
+			program.id = static_cast<u32>(ID);
+
+			std::string source = program.shader.get_source();
+			const u8* bytes = nullptr;
+			usz size = 0;
+			if (!spirv::compile_glsl_bytecode_lent(bytes, size, source, ::glsl::glsl_vertex_program, ::glsl::glsl_bytecode_dxbc) ||
+				FAILED(lr_d3d11_device()->CreateVertexShader(bytes, size, nullptr, &program.d3d_handle)))
+			{
+				program.d3d_handle = nullptr;
+				rsx_log.error("Direct3D 11: vertex program %u could not be made", program.id);
+			}
+		}
+
+		static void validate_pipeline_properties(const vertex_program_type&, const fragment_program_type&, pipeline_properties&)
+		{
+		}
+	};
+
+	struct d3d11_program_cache : public program_state_cache<d3d11_traits>
+	{
+		const d3d11_vertex_program& vertex_program(rsx::program_cache_hint_t* hint, const RSXVertexProgram& vp)
+		{
+			return std::get<0>(search_vertex_program(hint, vp));
+		}
+
+		const d3d11_fragment_program& fragment_program(rsx::program_cache_hint_t* hint, const RSXFragmentProgram& fp)
+		{
+			return std::get<0>(search_fragment_program(hint, fp));
+		}
+	};
+
+	// What a texture is to the RSX thread before this renderer has any: of
+	// no format, which is what makes a program's lookups of it not counted
+	struct d3d11_no_texture : rsx::sampled_image_descriptor_base
+	{
+		u32 encoded_component_map() const override { return 0; }
+	};
+
+	// A block on a heap, and whether it is still there
+	struct d3d11_block
+	{
+		u32 offset = 0;
+		u32 epoch = umax;
+
+		bool gone(const rsx_d3d11_heap& heap) const
+		{
+			return epoch != heap.heap_epoch;
+		}
+	};
+
+	// One draw's parameters, as the vertex program reads them (std430)
+#pragma pack(push, 1)
+	struct d3d11_draw_parameters
+	{
+		u32 vertex_base_index;
+		u32 vertex_index_offset;
+		u32 draw_id;
+		u32 xform_constants_offset;
+		u32 vs_context_offset;
+		u32 fs_constants_offset;
+		u32 fs_context_offset;
+		u32 fs_texture_base_index;
+		u32 fs_stipple_pattern_offset;
+		u32 reserved;
+		s32 attrib_data[32];
+	};
+#pragma pack(pop)
+
+	static_assert(sizeof(d3d11_draw_parameters) == 168);
+
+	constexpr u32 d3d11_vertex_env_size = 96;
+	constexpr u32 d3d11_fragment_env_size = 32;
+	constexpr u32 d3d11_texture_params_size = 768;
+
+	// How Direct3D 11 draws a primitive of the console's: its own kind where
+	// it has one, else triangles or a line strip through indices made for it
+	D3D11_PRIMITIVE_TOPOLOGY d3d11_topology(rsx::primitive_type mode)
+	{
+		switch (mode)
+		{
+		case rsx::primitive_type::points:
+			return D3D11_PRIMITIVE_TOPOLOGY_POINTLIST;
+		case rsx::primitive_type::lines:
+			return D3D11_PRIMITIVE_TOPOLOGY_LINELIST;
+		case rsx::primitive_type::line_loop:
+		case rsx::primitive_type::line_strip:
+			return D3D11_PRIMITIVE_TOPOLOGY_LINESTRIP;
+		case rsx::primitive_type::triangle_strip:
+		case rsx::primitive_type::quad_strip:
+			return D3D11_PRIMITIVE_TOPOLOGY_TRIANGLESTRIP;
+		default:
+			return D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST;
+		}
+	}
+}
+
+struct D3D11GSRender::draw_state
+{
+	ID3D11Device* device = nullptr;
+	ID3D11DeviceContext* context = nullptr;
+
+	rsx_d3d11_heap_caps caps{};
+	rsx_d3d11_states states{};
+	rsx_d3d11_target target{};
+	bool ready = false;
+
+	// A draw's vertex data, read by the vertex program as texels
+	rsx_d3d11_heap attributes{};
+	// Its parameters, read as words
+	rsx_d3d11_heap parameters{};
+	// Its indices
+	rsx_d3d11_heap indices{};
+	// The blocks its programs read as constant buffers, each kind on a heap
+	// of its own: a block then starts a window (or, where Direct3D binds no
+	// window, the buffer), and the place the program is told is always 0
+	rsx_d3d11_heap vertex_env{};
+	rsx_d3d11_heap vertex_constants{};
+	rsx_d3d11_heap fragment_env{};
+	rsx_d3d11_heap fragment_constants{};
+	rsx_d3d11_heap texture_params{};
+	rsx_d3d11_heap draw_index{};
+	// The polygon stipple pattern, read as words by the fragment program
+	rsx_d3d11_heap stipple{};
+
+	d3d11_block vertex_env_block;
+	d3d11_block vertex_constants_block;
+	d3d11_block fragment_env_block;
+	d3d11_block fragment_constants_block;
+	d3d11_block texture_params_block;
+	d3d11_block stipple_block;
+	u32 vertex_constants_size = 0;
+	u32 fragment_constants_size = 0;
+
+	d3d11_program_cache programs;
+	const d3d11_vertex_program* vertex_program = nullptr;
+	const d3d11_fragment_program* fragment_program = nullptr;
+
+	rsx::vertex_input_layout vertex_layout{};
+	u32 parameters_offset = 0;
+
+	~draw_state()
+	{
+		if (context)
+		{
+			context->ClearState();
+		}
+
+		rsx_d3d11_heap_free(&attributes);
+		rsx_d3d11_heap_free(&parameters);
+		rsx_d3d11_heap_free(&indices);
+		rsx_d3d11_heap_free(&vertex_env);
+		rsx_d3d11_heap_free(&vertex_constants);
+		rsx_d3d11_heap_free(&fragment_env);
+		rsx_d3d11_heap_free(&fragment_constants);
+		rsx_d3d11_heap_free(&texture_params);
+		rsx_d3d11_heap_free(&draw_index);
+		rsx_d3d11_heap_free(&stipple);
+		rsx_d3d11_target_free(&target);
+		rsx_d3d11_states_free(&states);
+	}
+};
 
 u64 D3D11GSRender::get_cycles()
 {
@@ -28,6 +270,75 @@ u64 D3D11GSRender::get_cycles()
 
 D3D11GSRender::D3D11GSRender(utils::serial* ar) noexcept : GSRender(ar)
 {
+	g_fxo->need<rsx::dma_manager>();
+
+	// The programs are written for Direct3D bytecode from here on
+	::glsl::g_glsl_bytecode = ::glsl::glsl_bytecode_dxbc;
+
+	// Direct3D weighs a triangle's corners as the console does, and has
+	// alpha to coverage; the first vertex of a primitive is the one a flat
+	// colour comes from, not the last
+	backend_config.supports_normalized_barycentrics = true;
+	backend_config.supports_hw_a2c = true;
+
+	for (auto& descriptor : fs_sampler_state)
+	{
+		descriptor = std::make_unique<d3d11_no_texture>();
+	}
+
+	for (auto& descriptor : vs_sampler_state)
+	{
+		descriptor = std::make_unique<d3d11_no_texture>();
+	}
+}
+
+D3D11GSRender::~D3D11GSRender()
+{
+	::glsl::g_glsl_bytecode = ::glsl::glsl_bytecode_spirv;
+}
+
+void D3D11GSRender::on_init_thread()
+{
+	GSRender::on_init_thread();
+
+	auto draw = std::make_unique<draw_state>();
+	draw->device = lr_d3d11_device();
+	draw->context = lr_d3d11_device_context();
+
+	if (draw->device && draw->context)
+	{
+		rsx_d3d11_heap_caps_of(&draw->caps, draw->device, lr_d3d11_device_context1());
+
+		// A constant buffer bound whole is no larger than a program can read
+		const u32 constants_size = draw->caps.caps_append_constants ? 0x100000u : u32{RSX_D3D11_HEAP_WINDOW_MAX};
+
+		draw->ready =
+			rsx_d3d11_states_make(&draw->states, draw->device) &&
+			rsx_d3d11_heap_make(&draw->attributes, draw->device, &draw->caps, RSX_D3D11_HEAP_TEXELS, 0x2000000u) &&
+			rsx_d3d11_heap_make(&draw->parameters, draw->device, &draw->caps, RSX_D3D11_HEAP_RAW, 168u * 0x2000u /* a multiple of 256 too */) &&
+			rsx_d3d11_heap_make(&draw->indices, draw->device, &draw->caps, RSX_D3D11_HEAP_INDICES, 0x800000u) &&
+			rsx_d3d11_heap_make(&draw->vertex_env, draw->device, &draw->caps, RSX_D3D11_HEAP_CONSTANTS, constants_size) &&
+			rsx_d3d11_heap_make(&draw->vertex_constants, draw->device, &draw->caps, RSX_D3D11_HEAP_CONSTANTS, constants_size * 4) &&
+			rsx_d3d11_heap_make(&draw->fragment_env, draw->device, &draw->caps, RSX_D3D11_HEAP_CONSTANTS, constants_size) &&
+			rsx_d3d11_heap_make(&draw->fragment_constants, draw->device, &draw->caps, RSX_D3D11_HEAP_CONSTANTS, constants_size) &&
+			rsx_d3d11_heap_make(&draw->texture_params, draw->device, &draw->caps, RSX_D3D11_HEAP_CONSTANTS, constants_size) &&
+			rsx_d3d11_heap_make(&draw->draw_index, draw->device, &draw->caps, RSX_D3D11_HEAP_CONSTANTS, constants_size) &&
+			rsx_d3d11_heap_make(&draw->stipple, draw->device, &draw->caps, RSX_D3D11_HEAP_RAW, 0x10000u);
+	}
+
+	if (!draw->ready)
+	{
+		rsx_log.error("Direct3D 11: the renderer's heaps and state tables could not be made; nothing will be drawn");
+	}
+
+	m_d3d11 = std::move(draw);
+}
+
+void D3D11GSRender::on_exit()
+{
+	// The programs and all that is bound go before the device does
+	m_d3d11.reset();
+	GSRender::on_exit();
 }
 
 void D3D11GSRender::clear_surface(u32 arg)
@@ -39,11 +350,692 @@ void D3D11GSRender::clear_surface(u32 arg)
 		m_clear_color[2] = rsx::method_registers.clear_color_b() / 255.f;
 		m_clear_color[3] = rsx::method_registers.clear_color_a() / 255.f;
 	}
+
+	auto* draw = m_d3d11.get();
+	if (!draw || !draw->ready || skip_current_frame)
+	{
+		return;
+	}
+
+	// The target there is, when the game has named no size yet
+	if (!rsx_d3d11_target_size(&draw->target, draw->device, draw->context,
+			rsx::method_registers.surface_clip_width(), rsx::method_registers.surface_clip_height()) &&
+		!draw->target.target_colour)
+	{
+		return;
+	}
+
+	// A colour buffer is cleared when all of its channels are: Direct3D
+	// clears no single one
+	const bool clear_color = (arg & RSX_GCM_CLEAR_COLOR_RGBA_MASK) == RSX_GCM_CLEAR_COLOR_RGBA_MASK;
+	const bool clear_depth = !!(arg & RSX_GCM_CLEAR_DEPTH_BIT);
+	const bool clear_stencil = !!(arg & RSX_GCM_CLEAR_STENCIL_BIT);
+
+	const u32 max_depth = rsx::method_registers.surface_depth_fmt() == rsx::surface_depth_format2::z16_uint ||
+		rsx::method_registers.surface_depth_fmt() == rsx::surface_depth_format2::z16_float ? 0xFFFFu : 0xFFFFFFu;
+
+	rsx_d3d11_target_clear(&draw->target, draw->context, draw->caps.caps_context1,
+		rsx::method_registers.scissor_origin_x(), rsx::method_registers.scissor_origin_y(),
+		rsx::method_registers.scissor_width(), rsx::method_registers.scissor_height(),
+		clear_color ? m_clear_color : nullptr,
+		clear_depth, static_cast<f32>(rsx::method_registers.z_clear_value(max_depth == 0xFFFFFFu)) / static_cast<f32>(max_depth),
+		clear_stencil, rsx::method_registers.stencil_clear_value());
+}
+
+bool D3D11GSRender::d3d11_load_programs()
+{
+	auto* draw = m_d3d11.get();
+
+	if (m_graphics_state & rsx::pipeline_state::invalidate_pipeline_bits)
+	{
+		get_current_fragment_program(fs_sampler_state);
+		ensure(current_fragment_program.valid);
+
+		get_current_vertex_program(vs_sampler_state);
+
+		m_graphics_state.clear(rsx::pipeline_state::invalidate_pipeline_bits);
+	}
+	else if (draw->vertex_program && draw->fragment_program)
+	{
+		return draw->vertex_program->d3d_handle && draw->fragment_program->d3d_handle;
+	}
+
+	const auto* vertex_program = &draw->programs.vertex_program(&m_program_cache_hint, current_vertex_program);
+	const auto* fragment_program = &draw->programs.fragment_program(&m_program_cache_hint, current_fragment_program);
+
+	if (vertex_program != draw->vertex_program)
+	{
+		// Another program reads other constants of the same registers
+		draw->vertex_program = vertex_program;
+		m_graphics_state |= rsx::pipeline_state::transform_constants_dirty;
+	}
+
+	if (fragment_program != draw->fragment_program)
+	{
+		draw->fragment_program = fragment_program;
+		m_graphics_state |= rsx::pipeline_state::fragment_constants_dirty;
+	}
+
+	return vertex_program->d3d_handle && fragment_program->d3d_handle;
+}
+
+void D3D11GSRender::d3d11_load_program_env()
+{
+	auto* draw = m_d3d11.get();
+	auto* context = draw->context;
+	const auto& vertex_program = *draw->vertex_program;
+	const auto& fragment_program = *draw->fragment_program;
+
+	// A block is written when what it holds changed, and again when its
+	// heap was started over since
+
+	if ((m_graphics_state & rsx::pipeline_state::vertex_state_dirty) || draw->vertex_env_block.gone(draw->vertex_env))
+	{
+		if (auto buf = static_cast<char*>(rsx_d3d11_heap_alloc(&draw->vertex_env, context, d3d11_vertex_env_size,
+				RSX_D3D11_HEAP_WINDOW_ALIGN, &draw->vertex_env_block.offset)))
+		{
+			// Direct3D's clip space has y up where Vulkan's has it down:
+			// turned over here, the picture stands in the target as it
+			// does in Vulkan's, and a triangle winds the same way
+			m_draw_processor.fill_scale_offset_data(buf, true);
+			m_draw_processor.fill_user_clip_data(buf + 64);
+			*(reinterpret_cast<u32*>(buf + 68)) = rsx::method_registers.transform_branch_bits();
+			*(reinterpret_cast<f32*>(buf + 72)) = rsx::method_registers.point_size();
+			*(reinterpret_cast<f32*>(buf + 76)) = rsx::method_registers.clip_min();
+			*(reinterpret_cast<f32*>(buf + 80)) = rsx::method_registers.clip_max();
+			draw->vertex_env_block.epoch = draw->vertex_env.heap_epoch;
+		}
+	}
+
+	const u32 vertex_constants_size = vertex_program.has_indexed_constants ? 8192u : ::size32(vertex_program.constant_ids) * 16u;
+
+	if (vertex_constants_size &&
+		((m_graphics_state & rsx::pipeline_state::transform_constants_dirty) ||
+		 draw->vertex_constants_size != vertex_constants_size ||
+		 draw->vertex_constants_block.gone(draw->vertex_constants)))
+	{
+		if (auto buf = rsx_d3d11_heap_alloc(&draw->vertex_constants, context, vertex_constants_size,
+				RSX_D3D11_HEAP_WINDOW_ALIGN, &draw->vertex_constants_block.offset))
+		{
+			const auto constant_ids = (vertex_constants_size == 8192)
+				? std::span<const u16>{}
+				: std::span<const u16>(vertex_program.constant_ids);
+			m_draw_processor.fill_vertex_program_constants_data(buf, constant_ids);
+			draw->vertex_constants_block.epoch = draw->vertex_constants.heap_epoch;
+			draw->vertex_constants_size = vertex_constants_size;
+		}
+	}
+
+	const u32 fragment_constants_size = current_fp_metadata.program_constants_buffer_length;
+
+	if (fragment_constants_size &&
+		((m_graphics_state & rsx::pipeline_state::fragment_constants_dirty) ||
+		 draw->fragment_constants_size != fragment_constants_size ||
+		 draw->fragment_constants_block.gone(draw->fragment_constants)))
+	{
+		if (auto buf = rsx_d3d11_heap_alloc(&draw->fragment_constants, context, fragment_constants_size,
+				RSX_D3D11_HEAP_WINDOW_ALIGN, &draw->fragment_constants_block.offset))
+		{
+			draw->programs.fill_fragment_constants_buffer({ reinterpret_cast<float*>(buf), fragment_constants_size },
+				fragment_program, current_fragment_program, true);
+
+			rsx_fp_patch_refresh(current_fragment_program.get_data(), current_fragment_program.ucode_length, &fragment_program.patch_actions);
+			if (fragment_program.patch_actions.count)
+			{
+				rsx_fp_patch_apply(&fragment_program.patch_actions, fragment_program.constant_offsets.data(),
+					fragment_program.constant_offsets.size(), reinterpret_cast<float*>(buf), g_cfg.video.resolution_scale_percent);
+			}
+
+			draw->fragment_constants_block.epoch = draw->fragment_constants.heap_epoch;
+			draw->fragment_constants_size = fragment_constants_size;
+		}
+	}
+
+	if ((m_graphics_state & rsx::pipeline_state::fragment_state_dirty) || draw->fragment_env_block.gone(draw->fragment_env))
+	{
+		if (auto buf = rsx_d3d11_heap_alloc(&draw->fragment_env, context, d3d11_fragment_env_size,
+				RSX_D3D11_HEAP_WINDOW_ALIGN, &draw->fragment_env_block.offset))
+		{
+			m_draw_processor.fill_fragment_state_buffer(buf, current_fragment_program);
+			draw->fragment_env_block.epoch = draw->fragment_env.heap_epoch;
+		}
+	}
+
+	if ((m_graphics_state & rsx::pipeline_state::fragment_texture_state_dirty) || draw->texture_params_block.gone(draw->texture_params))
+	{
+		if (auto buf = rsx_d3d11_heap_alloc(&draw->texture_params, context, d3d11_texture_params_size,
+				RSX_D3D11_HEAP_WINDOW_ALIGN, &draw->texture_params_block.offset))
+		{
+			current_fragment_program.texture_params.write_to(buf, current_fp_metadata.referenced_textures_mask);
+			draw->texture_params_block.epoch = draw->texture_params.heap_epoch;
+		}
+	}
+
+	if (rsx::method_registers.polygon_stipple_enabled() &&
+		((m_graphics_state & rsx::pipeline_state::polygon_stipple_pattern_dirty) || draw->stipple_block.gone(draw->stipple)))
+	{
+		// 128 bytes at a time and nothing else: its place is a whole number
+		// of the pattern's rows
+		if (auto buf = rsx_d3d11_heap_alloc(&draw->stipple, context, 128, 16, &draw->stipple_block.offset))
+		{
+			std::memcpy(buf, rsx::method_registers.polygon_stipple_pattern(), 128);
+			draw->stipple_block.epoch = draw->stipple.heap_epoch;
+			m_graphics_state.clear(rsx::pipeline_state::polygon_stipple_pattern_dirty);
+		}
+	}
+
+	rsx_d3d11_heap_flush(&draw->stipple, context);
+	context->PSSetShaderResources(fragment_program.binding_table.polygon_stipple_params_location, 1, &draw->stipple.heap_view);
+
+	rsx_d3d11_heap_flush(&draw->vertex_env, context);
+	rsx_d3d11_heap_flush(&draw->vertex_constants, context);
+	rsx_d3d11_heap_flush(&draw->fragment_env, context);
+	rsx_d3d11_heap_flush(&draw->fragment_constants, context);
+	rsx_d3d11_heap_flush(&draw->texture_params, context);
+
+	// Each to the register its program names it by
+	rsx_d3d11_heap_bind_window(&draw->vertex_env, &draw->caps, context, 0,
+		vertex_program.binding_table.context_buffer_location, draw->vertex_env_block.offset, d3d11_vertex_env_size);
+
+	if (vertex_program.binding_table.cbuf_location != umax && vertex_constants_size)
+	{
+		rsx_d3d11_heap_bind_window(&draw->vertex_constants, &draw->caps, context, 0,
+			vertex_program.binding_table.cbuf_location, draw->vertex_constants_block.offset, vertex_constants_size);
+	}
+
+	rsx_d3d11_heap_bind_window(&draw->fragment_env, &draw->caps, context, 1,
+		fragment_program.binding_table.context_buffer_location, draw->fragment_env_block.offset, d3d11_fragment_env_size);
+
+	if (fragment_program.binding_table.cbuf_location != umax && fragment_constants_size)
+	{
+		rsx_d3d11_heap_bind_window(&draw->fragment_constants, &draw->caps, context, 1,
+			fragment_program.binding_table.cbuf_location, draw->fragment_constants_block.offset, fragment_constants_size);
+	}
+
+	rsx_d3d11_heap_bind_window(&draw->texture_params, &draw->caps, context, 1,
+		fragment_program.binding_table.tex_param_location, draw->texture_params_block.offset, d3d11_texture_params_size);
+
+	m_graphics_state.clear(
+		rsx::pipeline_state::fragment_state_dirty |
+		rsx::pipeline_state::vertex_state_dirty |
+		rsx::pipeline_state::transform_constants_dirty |
+		rsx::pipeline_state::fragment_constants_dirty |
+		rsx::pipeline_state::fragment_texture_state_dirty);
+}
+
+void D3D11GSRender::d3d11_set_state()
+{
+	auto* draw = m_d3d11.get();
+	auto* context = draw->context;
+	const auto& regs = rsx::method_registers;
+
+	// The target, and the part of it that is drawn to
+	context->OMSetRenderTargets(1, &draw->target.target_colour_view, draw->target.target_depth_view);
+
+	D3D11_VIEWPORT viewport;
+	viewport.TopLeftX = 0.f;
+	viewport.TopLeftY = 0.f;
+	viewport.Width = static_cast<f32>(draw->target.target_width);
+	viewport.Height = static_cast<f32>(draw->target.target_height);
+	viewport.MinDepth = 0.f;
+	viewport.MaxDepth = 1.f;
+	context->RSSetViewports(1, &viewport);
+
+	D3D11_RECT scissor;
+	scissor.left = regs.scissor_origin_x();
+	scissor.top = regs.scissor_origin_y();
+	scissor.right = std::min<LONG>(scissor.left + regs.scissor_width(), draw->target.target_width);
+	scissor.bottom = std::min<LONG>(scissor.top + regs.scissor_height(), draw->target.target_height);
+	context->RSSetScissorRects(1, &scissor);
+
+	// Blending and the channels written
+	rsx_d3d11_blend_key blend;
+	std::memset(&blend, 0, sizeof(blend));
+	blend.blend_targets = 1;
+
+	{
+		bool color_mask_b = regs.color_mask_b(0);
+		bool color_mask_g = regs.color_mask_g(0);
+		bool color_mask_r = regs.color_mask_r(0);
+		bool color_mask_a = regs.color_mask_a(0);
+
+		switch (regs.surface_color())
+		{
+		case rsx::surface_color_format::b8:
+			rsx::get_b8_colormask(color_mask_r, color_mask_g, color_mask_b, color_mask_a);
+			break;
+		case rsx::surface_color_format::g8b8:
+			rsx::get_g8b8_r8g8_colormask(color_mask_r, color_mask_g, color_mask_b, color_mask_a);
+			break;
+		default:
+			break;
+		}
+
+		const auto host_write_mask = rsx::get_write_output_mask(regs.surface_color());
+		blend.blend_write[0] = static_cast<u8>(
+			((color_mask_r && host_write_mask[0]) ? 1 : 0) |
+			((color_mask_g && host_write_mask[1]) ? 2 : 0) |
+			((color_mask_b && host_write_mask[2]) ? 4 : 0) |
+			((color_mask_a && host_write_mask[3]) ? 8 : 0));
+	}
+
+	// Direct3D 11 has no logic operation on such a target: a draw with one
+	// is drawn as written, unblended
+	if (!regs.logic_op_enabled() && (regs.blend_enabled_mask() & 1u))
+	{
+		blend.blend_enabled = 1;
+		blend.blend_sfactor_rgb = static_cast<u16>(regs.blend_func_sfactor_rgb());
+		blend.blend_sfactor_a = static_cast<u16>(regs.blend_func_sfactor_a());
+		blend.blend_dfactor_rgb = static_cast<u16>(regs.blend_func_dfactor_rgb());
+		blend.blend_dfactor_a = static_cast<u16>(regs.blend_func_dfactor_a());
+		blend.blend_equation_rgb = static_cast<u16>(regs.blend_equation_rgb());
+		blend.blend_equation_a = static_cast<u16>(regs.blend_equation_a());
+	}
+
+	const auto blend_colors = rsx::get_constant_blend_colors();
+	f32 blend_factor[4];
+	rsx_d3d11_state_blend_constant(&blend, blend_colors.data(), blend_factor);
+	context->OMSetBlendState(rsx_d3d11_state_blend(&draw->states, &blend), blend_factor, 0xFFFFFFFFu);
+
+	// Depth and stencil
+	rsx_d3d11_depth_key depth;
+	std::memset(&depth, 0, sizeof(depth));
+
+	if (regs.depth_test_enabled())
+	{
+		// Depth write is meaningless without the test, as on the console
+		depth.depth_test = 1;
+		depth.depth_write = regs.depth_write_enabled() ? 1 : 0;
+		depth.depth_func = static_cast<u16>(regs.depth_func());
+	}
+
+	u32 stencil_ref = 0;
+	if (regs.stencil_test_enabled())
+	{
+		depth.depth_stencil_test = 1;
+		depth.depth_stencil_read = static_cast<u8>(regs.stencil_func_mask());
+		depth.depth_stencil_write = static_cast<u8>(regs.stencil_mask());
+		depth.depth_front.stencil_func = static_cast<u16>(regs.stencil_func());
+		depth.depth_front.stencil_fail = static_cast<u16>(regs.stencil_op_fail());
+		depth.depth_front.stencil_zfail = static_cast<u16>(regs.stencil_op_zfail());
+		depth.depth_front.stencil_zpass = static_cast<u16>(regs.stencil_op_zpass());
+		depth.depth_back = depth.depth_front;
+
+		if (regs.two_sided_stencil_test_enabled())
+		{
+			depth.depth_back.stencil_func = static_cast<u16>(regs.back_stencil_func());
+			depth.depth_back.stencil_fail = static_cast<u16>(regs.back_stencil_op_fail());
+			depth.depth_back.stencil_zfail = static_cast<u16>(regs.back_stencil_op_zfail());
+			depth.depth_back.stencil_zpass = static_cast<u16>(regs.back_stencil_op_zpass());
+		}
+
+		stencil_ref = regs.stencil_func_ref();
+	}
+
+	context->OMSetDepthStencilState(rsx_d3d11_state_depth(&draw->states, &depth), stencil_ref);
+
+	// The rasterizer
+	rsx_d3d11_raster_key raster;
+	std::memset(&raster, 0, sizeof(raster));
+	raster.raster_front_ccw = regs.front_face_mode() == rsx::front_face::ccw ? 1 : 0;
+	raster.raster_cull = regs.cull_face_enabled() ? static_cast<u16>(regs.cull_face_mode()) : u16{0};
+	raster.raster_depth_clip = (regs.depth_clamp_enabled() || !regs.depth_clip_enabled()) ? 0 : 1;
+
+	if (regs.poly_offset_fill_enabled())
+	{
+		raster.raster_depth_bias = static_cast<s32>(regs.poly_offset_bias());
+		raster.raster_slope_bias = regs.poly_offset_scale();
+	}
+
+	context->RSSetState(rsx_d3d11_state_raster(&draw->states, &raster));
+}
+
+void D3D11GSRender::d3d11_emit_geometry(u32 sub_index)
+{
+	auto* draw = m_d3d11.get();
+	auto* context = draw->context;
+	auto& draw_call = rsx::method_registers.current_draw_clause;
+	auto& layout = draw->vertex_layout;
+
+	const rsx::flags32_t vertex_state_mask = rsx::vertex_base_changed | rsx::vertex_arrays_changed;
+	const rsx::flags32_t state_flags = (sub_index == 0) ? rsx::vertex_arrays_changed : draw_call.execute_pipeline_dependencies(m_ctx);
+
+	if (state_flags & rsx::vertex_arrays_changed)
+	{
+		m_draw_processor.analyse_inputs_interleaved(layout, current_vp_metadata);
+	}
+	else if (state_flags & rsx::vertex_base_changed)
+	{
+		for (auto& info : layout.interleaved_blocks)
+		{
+			info->vertex_range.second = 0;
+			const auto vertex_base_offset = rsx::method_registers.vertex_data_base_offset();
+			info->real_offset_address = rsx::get_address(rsx::get_vertex_offset_from_base(vertex_base_offset, info->base_offset), info->memory_location);
+		}
+	}
+	else
+	{
+		for (auto& info : layout.interleaved_blocks)
+		{
+			info->vertex_range.second = 0;
+		}
+	}
+
+	if ((state_flags & vertex_state_mask) && !layout.validate())
+	{
+		// No vertex inputs: what else the draw's ranges bring is done, and
+		// nothing is drawn
+		do
+		{
+			draw_call.execute_pipeline_dependencies(m_ctx);
+		}
+		while (draw_call.next());
+
+		draw_call.end();
+		return;
+	}
+
+	if (sub_index && (m_graphics_state & (rsx::pipeline_state::transform_constants_dirty | rsx::pipeline_state::vertex_state_dirty)))
+	{
+		// What came between the ranges changed what the programs read
+		d3d11_load_program_env();
+	}
+
+	// The indices: the game's, or those that make triangles or a closed
+	// line of a primitive Direct3D has none of
+	const auto primitive = draw_call.primitive;
+	const bool emulated = !is_primitive_native(primitive);
+
+	bool indexed = false;
+	bool index_rebase = false;
+	DXGI_FORMAT index_format = DXGI_FORMAT_R32_UINT;
+	u32 index_offset = 0;
+	u32 index_count = 0;
+	u32 min_index = 0;
+	u32 max_index = 0;
+	u32 vertex_index_offset = 0;
+
+	const auto emulate_indices = [&](u32 vertex_count)
+	{
+		index_count = get_index_count(primitive, vertex_count);
+		if (void* buf = rsx_d3d11_heap_alloc(&draw->indices, context, index_count * 4u, 256, &index_offset))
+		{
+			g_fxo->get<rsx::dma_manager>().emulate_as_indexed(buf, primitive, vertex_count);
+			indexed = true;
+		}
+		else
+		{
+			index_count = 0;
+		}
+	};
+
+	const auto& command = m_draw_processor.get_draw_command(rsx::method_registers);
+
+	if (std::holds_alternative<rsx::draw_array_command>(command))
+	{
+		const u32 vertex_count = draw_call.get_elements_count();
+		min_index = draw_call.min_index();
+		max_index = (min_index + vertex_count) - 1;
+		index_count = vertex_count;
+
+		if (emulated)
+		{
+			emulate_indices(vertex_count);
+		}
+		else if (!draw_call.is_single_draw())
+		{
+			// Several ranges of one run of vertices: drawn through indices
+			// that count them, so that each range's first vertex is the
+			// number the vertex program is given whatever Direct3D counts
+			// a range without indices from
+			if (auto buf = static_cast<u32*>(rsx_d3d11_heap_alloc(&draw->indices, context, vertex_count * 4u, 256, &index_offset)))
+			{
+				for (u32 i = 0; i < vertex_count; ++i)
+				{
+					buf[i] = i;
+				}
+
+				indexed = true;
+			}
+			else
+			{
+				index_count = 0;
+			}
+		}
+	}
+	else if (const auto* indexed_command = std::get_if<rsx::draw_indexed_array_command>(&command))
+	{
+		const rsx::index_array_type index_type = draw_call.is_immediate_draw
+			? rsx::index_array_type::u32
+			: rsx::method_registers.index_type();
+
+		const u32 type_size = get_index_type_size(index_type);
+		index_count = draw_call.get_elements_count();
+		if (emulated)
+		{
+			index_count = get_index_count(primitive, index_count);
+		}
+
+		const u32 upload_size = index_count * type_size;
+		if (auto buf = static_cast<std::byte*>(rsx_d3d11_heap_alloc(&draw->indices, context, upload_size, 256, &index_offset)))
+		{
+			// The restart index is written as all ones, which is the one
+			// Direct3D restarts a strip at
+			std::tie(min_index, max_index, index_count) = write_index_array_data_to_buffer(
+				std::span<std::byte>(buf, upload_size),
+				indexed_command->raw_index_buffer, index_type, primitive,
+				rsx::method_registers.restart_index_enabled(),
+				rsx::method_registers.restart_index(),
+				emulated);
+
+			if (min_index > max_index ||
+				(min_index == max_index && primitive != rsx::primitive_type::points))
+			{
+				// Nothing to draw
+				index_count = 0;
+			}
+
+			indexed = true;
+			index_rebase = true;
+			index_format = index_type == rsx::index_array_type::u16 ? DXGI_FORMAT_R16_UINT : DXGI_FORMAT_R32_UINT;
+			vertex_index_offset = rsx::method_registers.vertex_data_base_index();
+		}
+		else
+		{
+			index_count = 0;
+		}
+	}
+	else
+	{
+		const auto stream_length = draw_call.inline_vertex_array.size();
+		const u32 vertex_count = u32(stream_length * sizeof(u32)) / layout.interleaved_blocks[0]->attribute_stride;
+		min_index = 0;
+		max_index = vertex_count - 1;
+		index_count = vertex_count;
+
+		if (emulated)
+		{
+			emulate_indices(vertex_count);
+		}
+	}
+
+	if (!index_count)
+	{
+		return;
+	}
+
+	const u32 vertex_count = (max_index - min_index) + 1;
+	u32 vertex_base = min_index;
+	u32 index_base = 0;
+
+	if (index_rebase)
+	{
+		vertex_base = rsx::get_index_from_base(vertex_base, rsx::method_registers.vertex_data_base_index());
+		index_base = min_index;
+	}
+
+	// The vertex data, onto the heap the vertex program reads it from
+	const auto required = calculate_memory_requirements(layout, vertex_base, vertex_count);
+	u32 persistent_offset = 0;
+	u32 volatile_offset = 0;
+	void* persistent_mapping = nullptr;
+	void* volatile_mapping = nullptr;
+
+	for (int attempt = 0; attempt < 2; ++attempt)
+	{
+		persistent_mapping = required.first
+			? rsx_d3d11_heap_alloc(&draw->attributes, context, required.first, 256, &persistent_offset)
+			: nullptr;
+
+		const u32 epoch = draw->attributes.heap_epoch;
+
+		volatile_mapping = required.second
+			? rsx_d3d11_heap_alloc(&draw->attributes, context, required.second, 256, &volatile_offset)
+			: nullptr;
+
+		if (epoch == draw->attributes.heap_epoch)
+		{
+			break;
+		}
+
+		// The heap was started over for the second block, and the first
+		// went with it: both again, on the new one
+	}
+
+	if ((required.first && !persistent_mapping) || (required.second && !volatile_mapping))
+	{
+		return;
+	}
+
+	m_draw_processor.write_vertex_data_to_memory(layout, vertex_base, vertex_count, persistent_mapping, volatile_mapping);
+
+	// The draw's parameters: one block of the heap's, which holds nothing
+	// else, so that its place is a whole number of them
+	auto* dst = static_cast<d3d11_draw_parameters*>(rsx_d3d11_heap_alloc(&draw->parameters, context, 168u, 8, &draw->parameters_offset));
+	if (!dst)
+	{
+		return;
+	}
+
+	{
+		dst->vertex_base_index = index_base;
+		dst->vertex_index_offset = vertex_index_offset;
+		dst->draw_id = sub_index;
+
+		// Each block starts what its register reads
+		dst->xform_constants_offset = 0;
+		dst->vs_context_offset = 0;
+		dst->fs_constants_offset = 0;
+		dst->fs_context_offset = 0;
+		dst->fs_texture_base_index = 0;
+		dst->fs_stipple_pattern_offset = draw->stipple_block.offset / 16u;
+		dst->reserved = 0;
+
+		m_draw_processor.fill_vertex_layout_state(
+			layout,
+			current_vp_metadata,
+			vertex_base,
+			vertex_count,
+			dst->attrib_data,
+			persistent_offset,
+			volatile_offset);
+	}
+
+	u32 draw_index_offset = 0;
+	if (auto buf = static_cast<u32*>(rsx_d3d11_heap_alloc(&draw->draw_index, context, 16, RSX_D3D11_HEAP_WINDOW_ALIGN, &draw_index_offset)))
+	{
+		buf[0] = draw->parameters_offset / 168u;
+		buf[1] = buf[2] = buf[3] = 0;
+	}
+	else
+	{
+		return;
+	}
+
+	rsx_d3d11_heap_flush(&draw->attributes, context);
+	rsx_d3d11_heap_flush(&draw->parameters, context);
+	rsx_d3d11_heap_flush(&draw->indices, context);
+	rsx_d3d11_heap_flush(&draw->draw_index, context);
+
+	// The vertex program's streams and parameters, and the block that says
+	// which parameters (register 1, the push block's)
+	const u32 streams = draw->vertex_program->binding_table.vertex_buffers_location;
+	ID3D11ShaderResourceView* const views[3] =
+	{
+		draw->attributes.heap_view,
+		draw->attributes.heap_view,
+		draw->parameters.heap_view
+	};
+	context->VSSetShaderResources(streams, 3, views);
+	rsx_d3d11_heap_bind_window(&draw->draw_index, &draw->caps, context, 0, 1, draw_index_offset, 16);
+
+	context->IASetPrimitiveTopology(d3d11_topology(primitive));
+
+	if (!indexed)
+	{
+		context->Draw(index_count, 0);
+		return;
+	}
+
+	context->IASetIndexBuffer(draw->indices.heap_buffer, index_format, index_offset);
+
+	if (draw_call.is_single_draw())
+	{
+		context->DrawIndexed(index_count, 0, 0);
+		return;
+	}
+
+	u32 first_index = 0;
+	for (const auto& range : draw_call.get_subranges())
+	{
+		const u32 count = get_index_count(primitive, range.count);
+		context->DrawIndexed(count, first_index, 0);
+		first_index += count;
+	}
 }
 
 void D3D11GSRender::end()
 {
-	execute_nop_draw();
+	auto* draw = m_d3d11.get();
+	auto& draw_call = rsx::method_registers.current_draw_clause;
+
+	if (skip_current_frame || !draw || !draw->ready || cond_render_ctrl.disable_rendering())
+	{
+		execute_nop_draw();
+		rsx::thread::end();
+		return;
+	}
+
+	// Each range of a draw is drawn by itself: the ranges that differ only
+	// in their constants are not yet drawn as instances of one
+	draw_call.is_trivial_instanced_draw = false;
+
+	analyse_current_rsx_pipeline();
+
+	if (!d3d11_load_programs() ||
+		!rsx_d3d11_target_size(&draw->target, draw->device, draw->context,
+			rsx::method_registers.surface_clip_width(), rsx::method_registers.surface_clip_height()))
+	{
+		// A program Direct3D did not take, or no target: not drawn
+		execute_nop_draw();
+		rsx::thread::end();
+		return;
+	}
+
+	draw->context->VSSetShader(draw->vertex_program->d3d_handle, nullptr, 0);
+	draw->context->PSSetShader(draw->fragment_program->d3d_handle, nullptr, 0);
+
+	d3d11_load_program_env();
+	d3d11_set_state();
+
+	u32 sub_index = 0;
+	draw_call.begin();
+	do
+	{
+		d3d11_emit_geometry(sub_index++);
+	}
+	while (draw_call.next());
+
 	rsx::thread::end();
 }
 
@@ -63,7 +1055,21 @@ void D3D11GSRender::flip(const rsx::display_flip_info_t& info)
 
 		if (ID3D11RenderTargetView* target = lr_d3d11_device_readback_target(static_cast<int>(width), static_cast<int>(height)))
 		{
-			lr_d3d11_device_context()->ClearRenderTargetView(target, m_clear_color);
+			auto* context = lr_d3d11_device_context();
+			auto* draw = m_d3d11.get();
+
+			// What was drawn, where anything was; the colour of the game's
+			// last clear around it and where nothing was
+			context->ClearRenderTargetView(target, m_clear_color);
+
+			if (draw && draw->target.target_colour)
+			{
+				ID3D11Resource* shown = nullptr;
+				target->GetResource(&shown);
+				rsx_d3d11_target_copy_out(&draw->target, context, static_cast<ID3D11Texture2D*>(shown), width, height);
+				if (shown) shown->Release();
+			}
+
 			lr_d3d11_device_readback_publish();
 		}
 	}

@@ -41,12 +41,13 @@ bool rsx_d3d11_heap_make(struct rsx_d3d11_heap *heap, ID3D11Device *device,
    desc.ByteWidth      = size;
    desc.Usage          = D3D11_USAGE_DYNAMIC;
    desc.CPUAccessFlags = D3D11_CPU_ACCESS_WRITE;
-   desc.BindFlags      = kind == RSX_D3D11_HEAP_CONSTANTS ? D3D11_BIND_CONSTANT_BUFFER : D3D11_BIND_SHADER_RESOURCE;
+   desc.BindFlags      = kind == RSX_D3D11_HEAP_CONSTANTS ? D3D11_BIND_CONSTANT_BUFFER
+      : kind == RSX_D3D11_HEAP_INDICES ? D3D11_BIND_INDEX_BUFFER : D3D11_BIND_SHADER_RESOURCE;
    desc.MiscFlags      = kind == RSX_D3D11_HEAP_RAW ? D3D11_RESOURCE_MISC_BUFFER_ALLOW_RAW_VIEWS : 0;
    if (FAILED(ID3D11Device_CreateBuffer(device, &desc, NULL, &heap->heap_buffer)))
       return false;
 
-   if (kind != RSX_D3D11_HEAP_CONSTANTS)
+   if (kind == RSX_D3D11_HEAP_TEXELS || kind == RSX_D3D11_HEAP_RAW)
    {
       D3D11_SHADER_RESOURCE_VIEW_DESC view;
       memset(&view, 0, sizeof(view));
@@ -73,7 +74,8 @@ bool rsx_d3d11_heap_make(struct rsx_d3d11_heap *heap, ID3D11Device *device,
 
    heap->heap_size    = size;
    heap->heap_kind    = (uint8_t)kind;
-   heap->heap_appends = kind == RSX_D3D11_HEAP_CONSTANTS ? caps->caps_append_constants : caps->caps_append_views;
+   heap->heap_appends = kind == RSX_D3D11_HEAP_CONSTANTS ? caps->caps_append_constants
+      : kind == RSX_D3D11_HEAP_INDICES ? true : caps->caps_append_views;
    heap->heap_fresh   = true;
    return true;
 }

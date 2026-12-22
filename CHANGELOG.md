@@ -4,6 +4,14 @@ What changed in the libretro core of this fork, newest first. Changes that come 
 
 ## Unreleased
 
+- **Direct3D 11 renderer, eighth step: it draws.** Geometry only, without textures; nothing changes for any renderer in use. Not run on a Windows driver, and not yet run on a game.
+  - The game's vertex and fragment programs are written by the Vulkan renderer's decompilers for Direct3D bytecode, compiled to it by the core's own compiler and made shader objects of, once each, kept in the program cache the other renderers use. A program Direct3D does not take is not drawn with.
+  - A draw's vertex data, indices, parameters and the blocks its programs read go onto the heaps of the sixth step, each block written again only when it changed or its heap was started over; its blend, depth, stencil and rasterizer state come from the seventh step's tables. Primitives Direct3D has none of (fans, quads, polygons, closed lines) are drawn through indices, as on the other renderers. The polygon stipple pattern is there.
+  - Everything is drawn into one colour and depth target of the size the game draws at (`Emu/RSX/D3D11/d3d11_target.c`, C89), whatever surface the game names, and that target is shown at a flip. Clears go to it too. The game's surfaces kept apart, and textures, come next.
+  - Clip space is turned over in the matrix the vertex program is given, so the picture stands as on Vulkan and no shader differs for it.
+  - Not there yet: textures, more than one colour target, point sizes and wide lines (Direct3D has neither), logic operations, ranges drawn as instances, and showing the frame without the copy through memory.
+  - Tested under wine (DXVK on a software Vulkan) with RPCS3's own RSX tests, each picture against the Vulkan renderer's on Linux: `primitives` is the same but for the sized points and the wide line; `rsx_fp_static_test1` and `test2` are the same picture. `rsx_fp_static_test3` and `test5`, whose fragment programs loop, show nothing there: a loop of more than a few rounds draws nothing, and why is not found yet.
+
 - **Direct3D 11 renderer, seventh step: its state objects.** Not yet used by the renderer, which still draws nothing; nothing changes for any renderer in use. Not run on a Windows driver.
   - `Emu/RSX/D3D11/d3d11_state.c` (C89) makes a draw's blend, depth-stencil, rasterizer and sampler state from the console's own values, once, and finds it again by them in tables made with the renderer: nothing is allocated when a draw looks its state up.
   - What Direct3D 11 has no form of is said in the header: the back face's own stencil reference and masks (the front's are used), a constant alpha and a constant colour as colour factors in the same draw, and logic operations (Direct3D has them for integer targets only).

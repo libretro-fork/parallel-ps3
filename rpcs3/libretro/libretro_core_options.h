@@ -193,7 +193,7 @@ struct retro_core_option_v2_definition option_defs_us[] = {
     // ==================== GPU ====================
     {
         "rpcs3_renderer", "Renderer", NULL,
-        "Vulkan renders on the frontend's Vulkan device and hands it each finished frame as an image; when the frontend is not running its Vulkan video driver, the frame is copied back through memory instead. OpenGL draws straight into the frontend's OpenGL context. Direct3D 11 (Windows) is being written and shows no picture of the game yet. (Restart required)",
+        "Vulkan renders on the frontend's Vulkan device and hands it each finished frame as an image; when the frontend is not running its Vulkan video driver, the frame is copied back through memory instead. OpenGL draws straight into the frontend's OpenGL context. Direct3D 11 (Windows) is being written: it draws geometry without textures, and its frames are copied back through memory. (Restart required)",
         NULL, "gpu",
         { {"opengl", "OpenGL"}, {"vulkan", "Vulkan"}, RPCS3_OPTION_VAL_D3D11 {"null", "Null (No Video)"}, {NULL, NULL} },
         "vulkan"

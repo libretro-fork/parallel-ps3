@@ -21,6 +21,9 @@
  * (rsx_d3d11_heap_window_start is then 0): slower, and the same to its
  * user.
  *
+ * An index heap can always be written on: every Direct3D 11 allows that of
+ * an index buffer.
+ *
  * The renderer's thread alone. Windows only. C89. */
 
 #ifndef RSX_D3D11_HEAP_H
@@ -44,7 +47,8 @@ enum rsx_d3d11_heap_kind
 {
    RSX_D3D11_HEAP_CONSTANTS = 0, /* constant buffers, bound by window */
    RSX_D3D11_HEAP_TEXELS,        /* a buffer of bytes read as unsigned texels (usamplerBuffer) */
-   RSX_D3D11_HEAP_RAW            /* a buffer of words read by offset (a readonly storage block) */
+   RSX_D3D11_HEAP_RAW,           /* a buffer of words read by offset (a readonly storage block) */
+   RSX_D3D11_HEAP_INDICES        /* an index buffer, bound whole and drawn from an offset */
 };
 
 /* A window of a constants heap is in units of 16 constants */
