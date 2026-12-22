@@ -255,6 +255,17 @@ namespace
 		words[3] = (region.region_bottom - region.region_top) / static_cast<f32>(height);
 	}
 
+	// The top left of a picture, as much of it as another has room for
+	bool d3d_image_whole(u32 width, u32 height, u32 to_width, u32 to_height, rsx_image_region& region)
+	{
+		rsx_image_copy copy{};
+		copy.copy_width = copy.copy_scaled_width = width;
+		copy.copy_height = copy.copy_scaled_height = height;
+		copy.copy_clip_width = to_width;
+		copy.copy_clip_height = to_height;
+		return rsx_image_region_of(&copy, 0, 0, width, height, &region);
+	}
+
 	// Its sampler: the nearest texel or a mixture, and none past the edge
 	rsx_d3d11_sampler_key d3d_image_sampler(bool interpolate)
 	{
@@ -858,9 +869,9 @@ struct D3D11GSRender::draw_state
 		}
 	}
 
-	target_type* image_make(u32 address, u32 width, u32 height, target_type* keep)
+	target_type* image_make(u32 address, u32 width, u32 height, DXGI_FORMAT format, target_type* keep)
 	{
-		return rsx_d3d11_targets_colour_make(&targets, device, context, address, width, height, keep);
+		return rsx_d3d11_targets_colour_make(&targets, device, context, address, width, height, format, keep);
 	}
 
 	void image_clear(target_type* to)
@@ -877,6 +888,11 @@ struct D3D11GSRender::draw_state
 	// Every draw of the game's sets all of this again
 	void image_draw(target_type* from, target_type* to, u32 to_x, u32 to_y, const rsx_image_region& region, bool interpolate)
 	{
+		image_pass(from, static_cast<ID3D11RenderTargetView*>(to->target_view), to_x, to_y, region, interpolate);
+	}
+
+	void image_pass(target_type* from, ID3D11RenderTargetView* target, u32 to_x, u32 to_y, const rsx_image_region& region, bool interpolate)
+	{
 		u32 words_at = 0;
 		void* words = rsx_d3d11_heap_alloc(&draw_index, context, 16, RSX_D3D11_HEAP_WINDOW_ALIGN, &words_at);
 		if (!words)
@@ -887,7 +903,6 @@ struct D3D11GSRender::draw_state
 		d3d_image_words(region, from->target_width, from->target_height, static_cast<f32*>(words));
 		rsx_d3d11_heap_flush(&draw_index, context);
 
-		auto* target = static_cast<ID3D11RenderTargetView*>(to->target_view);
 		const D3D11_VIEWPORT viewport{ static_cast<f32>(to_x), static_cast<f32>(to_y),
 			static_cast<f32>(region.region_width), static_cast<f32>(region.region_height), 0.f, 1.f };
 		const D3D11_RECT scissor{ static_cast<LONG>(to_x), static_cast<LONG>(to_y),
@@ -1097,6 +1112,133 @@ void D3D11GSRender::on_exit()
 	GSRender::on_exit();
 }
 
+namespace
+{
+	// How the console's colour buffer formats are drawn to: with the
+	// precision they have, and in the channels a texture made of such
+	// memory has them in, so that one reads as the other. The 16-bit ones
+	// are drawn with 8 bits a channel, which every device blends.
+	struct d3d_surface_format
+	{
+		DXGI_FORMAT format;
+		u8 texel;   // bytes of one in the console's memory
+	};
+
+	d3d_surface_format d3d_surface_format_of(rsx::surface_color_format format)
+	{
+		switch (format)
+		{
+		case rsx::surface_color_format::w16z16y16x16: return { DXGI_FORMAT_R16G16B16A16_FLOAT, 8 };
+		case rsx::surface_color_format::w32z32y32x32: return { DXGI_FORMAT_R32G32B32A32_FLOAT, 16 };
+		case rsx::surface_color_format::x32: return { DXGI_FORMAT_R32_FLOAT, 4 };
+		case rsx::surface_color_format::b8: return { DXGI_FORMAT_R8_UNORM, 1 };
+		case rsx::surface_color_format::g8b8: return { DXGI_FORMAT_R8G8_UNORM, 2 };
+		case rsx::surface_color_format::r5g6b5:
+		case rsx::surface_color_format::x1r5g5b5_o1r5g5b5:
+		case rsx::surface_color_format::x1r5g5b5_z1r5g5b5: return { DXGI_FORMAT_B8G8R8A8_UNORM, 2 };
+		default: return { DXGI_FORMAT_B8G8R8A8_UNORM, 4 };
+		}
+	}
+
+	// Whether a texture of that format is what a buffer drawn as that
+	// surface format holds
+	bool d3d_surface_reads_as(rsx::surface_color_format surface, u32 gcm_format)
+	{
+		switch (gcm_format)
+		{
+		case CELL_GCM_TEXTURE_W16_Z16_Y16_X16_FLOAT: return surface == rsx::surface_color_format::w16z16y16x16;
+		case CELL_GCM_TEXTURE_W32_Z32_Y32_X32_FLOAT: return surface == rsx::surface_color_format::w32z32y32x32;
+		case CELL_GCM_TEXTURE_X32_FLOAT: return surface == rsx::surface_color_format::x32;
+		case CELL_GCM_TEXTURE_B8: return surface == rsx::surface_color_format::b8;
+		case CELL_GCM_TEXTURE_G8B8: return surface == rsx::surface_color_format::g8b8;
+		case CELL_GCM_TEXTURE_R5G6B5: return surface == rsx::surface_color_format::r5g6b5;
+		case CELL_GCM_TEXTURE_A1R5G5B5:
+		case CELL_GCM_TEXTURE_D1R5G5B5:
+			return surface == rsx::surface_color_format::x1r5g5b5_o1r5g5b5 || surface == rsx::surface_color_format::x1r5g5b5_z1r5g5b5;
+		case CELL_GCM_TEXTURE_A8R8G8B8:
+		case CELL_GCM_TEXTURE_D8R8G8B8:
+			// the ones of 32 bits that are neither a float nor of 16
+			return d3d_surface_format_of(surface).texel == 4 && surface != rsx::surface_color_format::x32;
+		default: return false;
+		}
+	}
+
+	// The alpha a buffer reads with: its own, or what the format says it
+	// has none of
+	u8 d3d_surface_alpha(rsx::surface_color_format surface)
+	{
+		switch (surface)
+		{
+		case rsx::surface_color_format::r5g6b5:
+		case rsx::surface_color_format::x1r5g5b5_o1r5g5b5:
+		case rsx::surface_color_format::x8r8g8b8_o8r8g8b8:
+		case rsx::surface_color_format::x8b8g8r8_o8b8g8r8:
+			return RSX_D3D11_SWIZZLE_ONE;
+		case rsx::surface_color_format::x1r5g5b5_z1r5g5b5:
+		case rsx::surface_color_format::x8r8g8b8_z8r8g8b8:
+		case rsx::surface_color_format::x8b8g8r8_z8b8g8r8:
+			return RSX_D3D11_SWIZZLE_ZERO;
+		default:
+			return RSX_D3D11_SWIZZLE_A;
+		}
+	}
+
+	// What a clear of the colour buffers sets them to; false when it is not
+	// a clear of all that they have, which Direct3D clears no part of. The
+	// float formats are not cleared by the console's clear.
+	bool d3d_clear_colour(u32 arg, f32* colour)
+	{
+		u8 a = rsx::method_registers.clear_color_a();
+		u8 r = rsx::method_registers.clear_color_r();
+		u8 g = rsx::method_registers.clear_color_g();
+		u8 b = rsx::method_registers.clear_color_b();
+		u32 mask = arg & RSX_GCM_CLEAR_COLOR_RGBA_MASK;
+		u32 whole = RSX_GCM_CLEAR_COLOR_RGBA_MASK;
+
+		switch (rsx::method_registers.surface_color())
+		{
+		case rsx::surface_color_format::x32:
+		case rsx::surface_color_format::w16z16y16x16:
+		case rsx::surface_color_format::w32z32y32x32:
+			return false;
+		case rsx::surface_color_format::b8:
+			rsx::get_b8_clear_color(r, g, b, a);
+			mask = rsx::get_b8_clearmask(mask);
+			whole = RSX_GCM_CLEAR_RED_BIT;
+			break;
+		case rsx::surface_color_format::g8b8:
+			rsx::get_g8b8_clear_color(r, g, b, a);
+			mask = rsx::get_g8b8_r8g8_clearmask(mask);
+			whole = RSX_GCM_CLEAR_COLOR_RG_MASK;
+			break;
+		case rsx::surface_color_format::r5g6b5:
+			rsx::get_rgb565_clear_color(r, g, b, a);
+			whole = RSX_GCM_CLEAR_COLOR_RGB_MASK;
+			break;
+		case rsx::surface_color_format::x1r5g5b5_o1r5g5b5:
+			rsx::get_a1rgb555_clear_color(r, g, b, a, 255);
+			break;
+		case rsx::surface_color_format::x1r5g5b5_z1r5g5b5:
+			rsx::get_a1rgb555_clear_color(r, g, b, a, 0);
+			break;
+		case rsx::surface_color_format::a8b8g8r8:
+		case rsx::surface_color_format::x8b8g8r8_o8b8g8r8:
+		case rsx::surface_color_format::x8b8g8r8_z8b8g8r8:
+			rsx::get_abgr8_clear_color(r, g, b, a);
+			mask = rsx::get_abgr8_clearmask(mask);
+			break;
+		default:
+			break;
+		}
+
+		colour[0] = r / 255.f;
+		colour[1] = g / 255.f;
+		colour[2] = b / 255.f;
+		colour[3] = a / 255.f;
+		return (mask & whole) == whole;
+	}
+}
+
 void D3D11GSRender::clear_surface(u32 arg)
 {
 	if (arg & RSX_GCM_CLEAR_COLOR_RGBA_MASK)
@@ -1125,7 +1267,8 @@ void D3D11GSRender::clear_surface(u32 arg)
 
 	// A colour buffer is cleared when all of its channels are: Direct3D
 	// clears no single one
-	const bool clear_color = (arg & RSX_GCM_CLEAR_COLOR_RGBA_MASK) == RSX_GCM_CLEAR_COLOR_RGBA_MASK;
+	f32 color[4]{};
+	const bool clear_color = d3d_clear_colour(arg, color);
 	const bool clear_depth = !!(arg & RSX_GCM_CLEAR_DEPTH_BIT);
 	const bool clear_stencil = !!(arg & RSX_GCM_CLEAR_STENCIL_BIT);
 
@@ -1135,7 +1278,7 @@ void D3D11GSRender::clear_surface(u32 arg)
 	rsx_d3d11_targets_clear(&draw->targets, draw->context, draw->caps.caps_context1,
 		rsx::method_registers.scissor_origin_x(), rsx::method_registers.scissor_origin_y(),
 		rsx::method_registers.scissor_width(), rsx::method_registers.scissor_height(),
-		clear_color ? m_clear_color : nullptr,
+		clear_color ? color : nullptr,
 		clear_depth, static_cast<f32>(rsx::method_registers.z_clear_value(max_depth == 0xFFFFFFu)) / static_cast<f32>(max_depth),
 		clear_stencil, rsx::method_registers.stencil_clear_value());
 }
@@ -1199,8 +1342,12 @@ void D3DGSRender::d3d_watch_targets(Backend& backend)
 		colour->target_stale = false;
 		colour->target_unsure = false;
 
+		const auto surface = rsx::method_registers.surface_color();
+		colour->target_surface = static_cast<u8>(surface);
+		colour->target_texel = d3d_surface_format_of(surface).texel;
+
 		const u32 index = i < surfaces_count ? u32{surfaces[i]} : 0u;
-		const u32 pitch = std::max<u32>(rsx::method_registers.surface_pitch(index), colour->target_width * 4u);
+		const u32 pitch = std::max<u32>(rsx::method_registers.surface_pitch(index), colour->target_width * colour->target_texel);
 		colour->target_pitch = pitch;
 
 		if (!colour->target_watched && draw->watch_textures)
@@ -1241,7 +1388,7 @@ bool D3D11GSRender::d3d11_set_targets()
 	const u32 colours = d3d_colour_addresses(colour_addresses);
 
 	if (!rsx_d3d11_targets_set_many(&draw->targets, draw->device, draw->context,
-			colour_addresses, colours, get_zeta_surface_address(),
+			colour_addresses, colours, d3d_surface_format_of(rsx::method_registers.surface_color()).format, get_zeta_surface_address(),
 			rsx::method_registers.surface_clip_width(), rsx::method_registers.surface_clip_height()))
 	{
 		return false;
@@ -1480,23 +1627,68 @@ bool D3DGSRender::d3d_copy_image(Backend& backend, u32 src_address, u32 src_pitc
 	typename Backend::target_type* to = nullptr;
 	rsx_image_region region{};
 
+	// The copy is of texels of four bytes. A buffer of larger ones is
+	// copied two or four at a time: how many, and the texel of it that is
+	// at an address
+	u32 words = 1;
+	const auto texel_at = [&](u32 address, u32 base, u32 pitch, u32 width, u32 height, u32* x, u32* y) -> bool
+	{
+		if (!rsx_image_texel_at(address, base, pitch, width * words, height, x, y) || *x % words)
+		{
+			return false;
+		}
+
+		*x /= words;
+		return true;
+	};
+
+	// Of several over the same memory, the one drawn to last is what is there
+	const auto newer = [&](const auto& target, const auto* than) -> bool
+	{
+		const u32 now = draw->targets.targets_clock;
+		return !than || now - target.target_used < now - than->target_used;
+	};
+
 	for (auto& target : draw->targets.targets_colour)
 	{
 		u32 x = 0;
 		u32 y = 0;
-		if (target.target_texture && !target.target_stale && target.target_pitch == src_pitch &&
-			rsx_image_texel_at(src_address, target.target_address, src_pitch, target.target_width, target.target_height, &x, &y) &&
-			rsx_image_region_of(&copy, x, y, target.target_width, target.target_height, &region))
+		words = target.target_texel / 4u;
+		if (!target.target_texture || !newer(target, from) || target.target_stale || target.target_pitch != src_pitch || !words ||
+			!texel_at(src_address, target.target_address, src_pitch, target.target_width, target.target_height, &x, &y))
+		{
+			continue;
+		}
+
+		rsx_image_copy whole = copy;
+		if (words > 1)
+		{
+			// Texel for texel, and whole ones
+			if (copy.copy_mirror_x || copy.copy_mirror_y || copy.copy_scaled_width != copy.copy_width || copy.copy_scaled_height != copy.copy_height ||
+				copy.copy_width % words || copy.copy_clip_x % words || copy.copy_clip_width % words)
+			{
+				continue;
+			}
+
+			whole.copy_width = whole.copy_scaled_width = copy.copy_width / words;
+			whole.copy_clip_x = copy.copy_clip_x / words;
+			whole.copy_clip_width = copy.copy_clip_width / words;
+		}
+
+		if (rsx_image_region found{}; rsx_image_region_of(&whole, x, y, target.target_width, target.target_height, &found))
 		{
 			from = &target;
-			break;
+			region = found;
 		}
 	}
 
-	if (!from || (!region.region_exact && !draw->image_ready()))
+	// (a scaled copy is drawn, into a buffer of the common format)
+	if (!from || (!region.region_exact && (!draw->image_ready() || from->target_format != DXGI_FORMAT_B8G8R8A8_UNORM)))
 	{
 		return false;
 	}
+
+	words = from->target_texel / 4u;
 
 	// Where it goes: into a buffer that is there and holds the place, or
 	// one made for it - all of a buffer the game shows, though this copy
@@ -1506,12 +1698,16 @@ bool D3DGSRender::d3d_copy_image(Backend& backend, u32 src_address, u32 src_pitc
 
 	for (auto& target : draw->targets.targets_colour)
 	{
-		if (target.target_texture && !target.target_stale && target.target_pitch == dst_pitch &&
-			rsx_image_texel_at(dst_address, target.target_address, dst_pitch, target.target_width, target.target_height, &to_x, &to_y) &&
-			region.region_width <= target.target_width - to_x && region.region_height <= target.target_height - to_y)
+		u32 x = 0;
+		u32 y = 0;
+		if (target.target_texture && newer(target, to) && !target.target_stale && target.target_pitch == dst_pitch &&
+			target.target_format == from->target_format && target.target_texel == from->target_texel &&
+			texel_at(dst_address, target.target_address, dst_pitch, target.target_width, target.target_height, &x, &y) &&
+			region.region_width <= target.target_width - x && region.region_height <= target.target_height - y)
 		{
 			to = &target;
-			break;
+			to_x = x;
+			to_y = y;
 		}
 	}
 
@@ -1522,8 +1718,8 @@ bool D3DGSRender::d3d_copy_image(Backend& backend, u32 src_address, u32 src_pitc
 		u32 height = region.region_height;
 		to_x = to_y = 0;
 
-		if (region.region_exact && !region.region_x && !region.region_y && width == 1024 &&
-			from->target_width > 1024 && from->target_width * 4 <= dst_pitch)
+		if (region.region_exact && !region.region_x && !region.region_y && width * words == 1024 &&
+			from->target_width > width && from->target_width * from->target_texel <= dst_pitch)
 		{
 			// The unit's copies are made 1024 texels wide at the most by
 			// the console's library: the first of several
@@ -1539,7 +1735,7 @@ bool D3DGSRender::d3d_copy_image(Backend& backend, u32 src_address, u32 src_pitc
 			u32 x = 0;
 			u32 y = 0;
 
-			if (display_buffers[i].pitch == dst_pitch &&
+			if (words == 1 && display_buffers[i].pitch == dst_pitch &&
 				rsx_image_texel_at(dst_address, shown, dst_pitch, shown_width, shown_height, &x, &y) &&
 				region.region_width <= shown_width - x && region.region_height <= shown_height - y)
 			{
@@ -1559,7 +1755,7 @@ bool D3DGSRender::d3d_copy_image(Backend& backend, u32 src_address, u32 src_pitc
 			return true;
 		}
 
-		to = draw->image_make(address, width, height, from);
+		to = draw->image_make(address, width, height, from->target_format, from);
 		if (!to)
 		{
 			return false;
@@ -1592,10 +1788,12 @@ bool D3DGSRender::d3d_copy_image(Backend& backend, u32 src_address, u32 src_pitc
 	to->target_stale = false;
 	to->target_unsure = false;
 	to->target_pitch = dst_pitch;
+	to->target_texel = from->target_texel;
+	to->target_surface = from->target_surface;
 
 	if (!to->target_watched && draw->watch_textures)
 	{
-		const u64 last = u64{to->target_address} + u64{dst_pitch} * (to->target_height - 1) + u64{to->target_width} * 4 - 1;
+		const u64 last = u64{to->target_address} + u64{dst_pitch} * (to->target_height - 1) + u64{to->target_width} * to->target_texel - 1;
 
 		if (last <= 0xFFFFFFFFull && vm::check_addr(to->target_address, vm::page_readable, static_cast<u32>(last - to->target_address + 1)))
 		{
@@ -1641,14 +1839,14 @@ bool D3DGSRender::d3d_buffer(Backend& backend, u32 src_address, u32 src_pitch, u
 	{
 		// Memory in one piece: a picture when it is one, from its start
 		const auto* target = backend.target_colour_at(src_address);
-		if (!target || !target->target_pitch)
+		if (!target || !target->target_pitch || target->target_texel < 4)
 		{
 			return false;
 		}
 
 		src_pitch = dst_pitch = target->target_pitch;
-		copy.copy_width = target->target_width;
-		copy.copy_height = static_cast<u32>(std::min<u64>((u64{line_length} * line_count + src_pitch - target->target_width * 4) / src_pitch, target->target_height));
+		copy.copy_width = target->target_width * (target->target_texel / 4u);
+		copy.copy_height = static_cast<u32>(std::min<u64>((u64{line_length} * line_count + src_pitch - target->target_width * target->target_texel) / src_pitch, target->target_height));
 	}
 	else
 	{
@@ -1774,19 +1972,25 @@ void D3DGSRender::d3d_load_texture(Backend& backend, u32 i, const Texture& tex, 
 			// stands - unless the game has written there since, or is
 			// drawing there now (which is not there yet: the texture is
 			// then none)
-			const bool reads_colour = gcm_format == CELL_GCM_TEXTURE_A8R8G8B8 || gcm_format == CELL_GCM_TEXTURE_D8R8G8B8;
+			const bool reads_argb8 = gcm_format == CELL_GCM_TEXTURE_A8R8G8B8 || gcm_format == CELL_GCM_TEXTURE_D8R8G8B8;
 			const bool reads_depth = gcm_format == CELL_GCM_TEXTURE_DEPTH24_D8 || gcm_format == CELL_GCM_TEXTURE_DEPTH16;
 
 			// (a vertex program is told nothing of how large the buffer
 			// is beside the texture: for it the game's memory is read)
-			if (!vertex && key.key_kind == RSX_D3D11_TEXTURE_2D && (reads_colour || reads_depth))
+			if (!vertex && key.key_kind == RSX_D3D11_TEXTURE_2D && (!format.format_compressed || reads_depth))
 			{
 				const u32 address = rsx::get_address(tex.offset(), tex.location());
-				auto* drawn = reads_colour
-					? draw->target_colour_at(address)
-					: draw->target_depth_at(address);
+				auto* drawn = reads_depth
+					? draw->target_depth_at(address)
+					: draw->target_colour_at(address);
 
-				if (reads_colour && (!drawn || drawn->target_stale))
+				if (drawn && !reads_depth && !d3d_surface_reads_as(static_cast<rsx::surface_color_format>(drawn->target_surface), gcm_format))
+				{
+					// Drawn as something else than it is read as
+					drawn = nullptr;
+				}
+
+				if (reads_argb8 && (!drawn || drawn->target_stale))
 				{
 					// Depth read as if it were colour: the program turns
 					// the depth into the four bytes the game would find
@@ -1958,7 +2162,16 @@ void D3DGSRender::d3d_load_texture(Backend& backend, u32 i, const Texture& tex, 
 			sampled->texcoord_xform.clamp = false;
 
 			// The format's channel order with the game's remap of it
-			const std::array<u8, 4> base = { format.format_swizzle[0], format.format_swizzle[1], format.format_swizzle[2], format.format_swizzle[3] };
+			std::array<u8, 4> base = { format.format_swizzle[0], format.format_swizzle[1], format.format_swizzle[2], format.format_swizzle[3] };
+			if (surface && surface->target_format == DXGI_FORMAT_B8G8R8A8_UNORM)
+			{
+				// Whatever the console has of it, it is drawn in these
+				// channels; alpha is the buffer's, or none in the one format
+				// or the other
+				const u8 alpha = d3d_surface_alpha(static_cast<rsx::surface_color_format>(surface->target_surface));
+				base = { base[0] == RSX_D3D11_SWIZZLE_ONE ? base[0] : alpha, u8{RSX_D3D11_SWIZZLE_R}, u8{RSX_D3D11_SWIZZLE_G}, u8{RSX_D3D11_SWIZZLE_B} };
+			}
+
 			const auto remapped = tex.decoded_remap().remap(base, u8{RSX_D3D11_SWIZZLE_ZERO}, u8{RSX_D3D11_SWIZZLE_ONE});
 			swizzle_bits = rsx_d3d11_swizzle_bits(remapped.data());
 
@@ -3123,10 +3336,16 @@ void D3D11GSRender::flip(const rsx::display_flip_info_t& info)
 			{
 				context->ClearRenderTargetView(target, m_clear_color);
 
-				if (shown)
+				if (shown && !rsx_d3d11_targets_copy_out(&draw->targets, context, address,
+						static_cast<ID3D11Texture2D*>(shown), width, height))
 				{
-					rsx_d3d11_targets_copy_out(&draw->targets, context, address,
-						static_cast<ID3D11Texture2D*>(shown), width, height);
+					// None there, or one of a format that is not the frame's
+					rsx_image_region region{};
+					if (auto* drawn = draw->target_colour_at(address); drawn && draw->image_ready() &&
+						d3d_image_whole(drawn->target_width, drawn->target_height, width, height, region))
+					{
+						draw->image_pass(drawn, target, 0, 0, region, false);
+					}
 				}
 			}
 
@@ -3669,10 +3888,10 @@ struct D3D12GSRender::draw_state
 		}
 	}
 
-	rsx_d3d12_target* image_make(u32 address, u32 width, u32 height, rsx_d3d12_target* keep)
+	rsx_d3d12_target* image_make(u32 address, u32 width, u32 height, DXGI_FORMAT format, rsx_d3d12_target* keep)
 	{
 		set_targets_valid = false;
-		return rsx_d3d12_targets_colour_make(&targets, &commands, address, width, height, keep);
+		return rsx_d3d12_targets_colour_make(&targets, &commands, address, width, height, format, keep);
 	}
 
 	void image_clear(rsx_d3d12_target* to)
@@ -3689,9 +3908,32 @@ struct D3D12GSRender::draw_state
 
 	void image_draw(rsx_d3d12_target* from, rsx_d3d12_target* to, u32 to_x, u32 to_y, const rsx_image_region& region, bool interpolate)
 	{
+		const D3D12_RESOURCE_STATES to_was = to->target_state;
+		rsx_d3d12_target_state(&commands, to, D3D12_RESOURCE_STATE_RENDER_TARGET);
+		image_pass(from, to->target_view, to_x, to_y, region, interpolate);
+		rsx_d3d12_target_state(&commands, to, to_was);
+	}
+
+	// A buffer of another format than the frame's, drawn into the frame: to
+	// is in to_state and is left in it
+	void image_show(u32 address, ID3D12Resource* to, D3D12_CPU_DESCRIPTOR_HANDLE target, D3D12_RESOURCE_STATES to_state, u32 width, u32 height)
+	{
+		rsx_image_region region{};
+		auto* drawn = rsx_d3d12_targets_colour_at(&targets, address);
+
+		if (drawn && image_ready() && d3d_image_whole(drawn->target_width, drawn->target_height, width, height, region))
+		{
+			rsx_d3d12_commands_transition(&commands, to, to_state, D3D12_RESOURCE_STATE_RENDER_TARGET);
+			image_pass(drawn, target, 0, 0, region, false);
+			rsx_d3d12_commands_transition(&commands, to, D3D12_RESOURCE_STATE_RENDER_TARGET, to_state);
+		}
+	}
+
+	// target: of RSX_D3D12_TARGET_COLOUR_FORMAT, and a render target already
+	void image_pass(rsx_d3d12_target* from, D3D12_CPU_DESCRIPTOR_HANDLE target, u32 to_x, u32 to_y, const rsx_image_region& region, bool interpolate)
+	{
 		auto* list = commands.commands_list;
 		const D3D12_RESOURCE_STATES from_was = from->target_state;
-		const D3D12_RESOURCE_STATES to_was = to->target_state;
 		const D3D12_VIEWPORT viewport{ static_cast<f32>(to_x), static_cast<f32>(to_y),
 			static_cast<f32>(region.region_width), static_cast<f32>(region.region_height), 0.f, 1.f };
 		const D3D12_RECT scissor{ static_cast<LONG>(to_x), static_cast<LONG>(to_y),
@@ -3700,13 +3942,11 @@ struct D3D12GSRender::draw_state
 		d3d_image_words(region, from->target_width, from->target_height, words);
 
 		rsx_d3d12_target_state(&commands, from, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
-		rsx_d3d12_target_state(&commands, to, D3D12_RESOURCE_STATE_RENDER_TARGET);
-		list->OMSetRenderTargets(1, &to->target_view, FALSE, nullptr);
+		list->OMSetRenderTargets(1, &target, FALSE, nullptr);
 		list->RSSetViewports(1, &viewport);
 		list->RSSetScissorRects(1, &scissor);
 		own_draw(image_pipeline, 1, &from->target_read_view, d3d_image_sampler(interpolate), words);
 		rsx_d3d12_target_state(&commands, from, from_was);
-		rsx_d3d12_target_state(&commands, to, to_was);
 	}
 
 	// The copies of a frame whose scene is of another size than its
@@ -4800,7 +5040,7 @@ bool D3D12GSRender::d3d12_set_targets()
 	const u32 colours = d3d_colour_addresses(colour_addresses);
 
 	if (!rsx_d3d12_targets_set_many(&draw->targets, &draw->commands,
-			colour_addresses, colours, get_zeta_surface_address(),
+			colour_addresses, colours, d3d_surface_format_of(rsx::method_registers.surface_color()).format, get_zeta_surface_address(),
 			rsx::method_registers.surface_clip_width(), rsx::method_registers.surface_clip_height()))
 	{
 		return false;
@@ -4892,7 +5132,8 @@ void D3D12GSRender::clear_surface(u32 arg)
 
 	// A colour buffer is cleared when all of its channels are: Direct3D
 	// clears no single one
-	const bool clear_color = (arg & RSX_GCM_CLEAR_COLOR_RGBA_MASK) == RSX_GCM_CLEAR_COLOR_RGBA_MASK;
+	f32 color[4]{};
+	const bool clear_color = d3d_clear_colour(arg, color);
 	const bool clear_depth = !!(arg & RSX_GCM_CLEAR_DEPTH_BIT);
 	const bool clear_stencil = !!(arg & RSX_GCM_CLEAR_STENCIL_BIT);
 
@@ -4902,7 +5143,7 @@ void D3D12GSRender::clear_surface(u32 arg)
 	rsx_d3d12_targets_clear(&draw->targets, &draw->commands,
 		rsx::method_registers.scissor_origin_x(), rsx::method_registers.scissor_origin_y(),
 		rsx::method_registers.scissor_width(), rsx::method_registers.scissor_height(),
-		clear_color ? m_clear_color : nullptr,
+		clear_color ? color : nullptr,
 		clear_depth, static_cast<f32>(rsx::method_registers.z_clear_value(max_depth == 0xFFFFFFu)) / static_cast<f32>(max_depth),
 		clear_stencil, rsx::method_registers.stencil_clear_value());
 }
@@ -4929,7 +5170,7 @@ void D3D12GSRender::d3d12_set_state()
 	key.pipeline_fragment = draw->fragment_program->dxil_hash;
 	for (u32 i = 0; i < draw->targets.targets_now_colours_count; ++i)
 	{
-		key.pipeline_formats[i] = u32{RSX_D3D12_TARGET_COLOUR_FORMAT};
+		key.pipeline_formats[i] = static_cast<u32>(draw->targets.targets_now_colours[i]->target_format);
 	}
 
 	key.pipeline_depth_format = draw->targets.targets_now_depth ? u32{RSX_D3D12_TARGET_DEPTH_FORMAT} : u32{DXGI_FORMAT_UNKNOWN};
@@ -5134,9 +5375,11 @@ void D3D12GSRender::flip(const rsx::display_flip_info_t& info)
 				{
 					rsx_d3d12_frame_end(&draw->textures, &draw->commands, width, height, row_pitch, written_offset, texture, state);
 				}
-				else
+				else if (!rsx_d3d12_targets_copy_out(&draw->targets, &draw->commands, shown, texture, state, width, height))
 				{
-					rsx_d3d12_targets_copy_out(&draw->targets, &draw->commands, shown, texture, state, width, height);
+					// None there, or one of a format that is not the frame's
+					lr_d3d12_device_slot_target(slot, &target);
+					draw->image_show(shown, texture, target, state, width, height);
 				}
 
 				if (draw->upscaler_flip(slot, width, height, !written))
@@ -5161,9 +5404,9 @@ void D3D12GSRender::flip(const rsx::display_flip_info_t& info)
 			{
 				rsx_d3d12_frame_end(&draw->textures, &draw->commands, width, height, row_pitch, written_offset, texture, D3D12_RESOURCE_STATE_RENDER_TARGET);
 			}
-			else
+			else if (!rsx_d3d12_targets_copy_out(&draw->targets, &draw->commands, shown, texture, D3D12_RESOURCE_STATE_RENDER_TARGET, width, height))
 			{
-				rsx_d3d12_targets_copy_out(&draw->targets, &draw->commands, shown, texture, D3D12_RESOURCE_STATE_RENDER_TARGET, width, height);
+				draw->image_show(shown, texture, target, D3D12_RESOURCE_STATE_RENDER_TARGET, width, height);
 			}
 
 			draw->run();

@@ -51,6 +51,9 @@ struct rsx_d3d12_target
    uint32_t                    target_made;     /* which of all the buffers made it is: another buffer, another number */
    uint32_t                    target_first;    /* the user's: the memory it stands for, first byte */
    uint32_t                    target_last;     /* to last, */
+   DXGI_FORMAT                 target_format;   /* a colour buffer's texels */
+   uint8_t                     target_texel;    /* the user's: bytes of a texel in the console's memory, */
+   uint8_t                     target_surface;  /* and which of the console's surface formats it is */
    uint32_t                    target_pitch;    /* the user's: bytes from one row to the next there, 0 when it is not known */
    bool                        target_watched;  /* whether writes there are being told of, */
    bool                        target_stale;    /* and whether the game has written there since it was drawn to */
@@ -103,25 +106,27 @@ bool rsx_d3d12_targets_set(struct rsx_d3d12_targets *targets, struct rsx_d3d12_c
 
 /* The same with several colour buffers, one for each of the fragment
  * program's outputs in turn: colours of them at colour_addresses, counted
- * to the first that is 0 or is one of those before it. */
+ * to the first that is 0 or is one of those before it; all of
+ * colour_format (rsx_d3d12_targets_set: RSX_D3D12_TARGET_COLOUR_FORMAT).
+ * One that is there in another format is made anew. */
 bool rsx_d3d12_targets_set_many(struct rsx_d3d12_targets *targets, struct rsx_d3d12_commands *commands,
-      const uint32_t *colour_addresses, unsigned colours, uint32_t depth_address,
+      const uint32_t *colour_addresses, unsigned colours, DXGI_FORMAT colour_format, uint32_t depth_address,
       uint32_t width, uint32_t height);
 
 struct rsx_d3d12_target *rsx_d3d12_targets_depth_at(struct rsx_d3d12_targets *targets, uint32_t address);
 struct rsx_d3d12_target *rsx_d3d12_targets_colour_at(struct rsx_d3d12_targets *targets, uint32_t address);
 
-/* The colour buffer at address, of that size, for something other than a
+/* The colour buffer at address, of that size and format, for something other than a
  * draw to fill: one that is there, or one made (cleared to nothing) in the
  * place of whatever was at address or of the one unused longest - which is
  * not keep. What was set to be drawn to no longer is. NULL when it cannot
  * be made. */
 struct rsx_d3d12_target *rsx_d3d12_targets_colour_make(struct rsx_d3d12_targets *targets,
       struct rsx_d3d12_commands *commands, uint32_t address, uint32_t width, uint32_t height,
-      struct rsx_d3d12_target *keep);
+      DXGI_FORMAT format, struct rsx_d3d12_target *keep);
 
 /* width by height texels of from, at from_x, from_y, to to_x, to_y of to,
- * another buffer; within both. Each is left in the state it was in. */
+ * another buffer of the same format; within both. Each is left in the state it was in. */
 void rsx_d3d12_targets_copy(struct rsx_d3d12_commands *commands, struct rsx_d3d12_target *from,
       uint32_t from_x, uint32_t from_y, struct rsx_d3d12_target *to, uint32_t to_x, uint32_t to_y,
       uint32_t width, uint32_t height);
@@ -141,15 +146,15 @@ void rsx_d3d12_targets_clear(struct rsx_d3d12_targets *targets, struct rsx_d3d12
       int32_t x, int32_t y, int32_t width, int32_t height,
       const float *colour, bool clear_depth, float depth, bool clear_stencil, uint8_t stencil);
 
-/* The colour buffer at address into to, a texture of the buffers' format
+/* The colour buffer at address into to, a texture of RSX_D3D12_TARGET_COLOUR_FORMAT
  * that is in to_state and is left in it: the part both have. 0 when no
- * buffer is there; 1 when one is and does not cover to; 2 when it covers
+ * buffer of that format is there; 1 when one is and does not cover to; 2 when it covers
  * all of it. */
 int rsx_d3d12_targets_copy_out(struct rsx_d3d12_targets *targets, struct rsx_d3d12_commands *commands,
       uint32_t address, ID3D12Resource *to, D3D12_RESOURCE_STATES to_state,
       uint32_t to_width, uint32_t to_height);
 
-/* Whether a colour buffer is at address, and how large */
+/* Whether a colour buffer (of any format) is at address, and how large */
 bool rsx_d3d12_targets_size_at(struct rsx_d3d12_targets *targets, uint32_t address,
       uint32_t *width, uint32_t *height);
 

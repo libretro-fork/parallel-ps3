@@ -30,7 +30,7 @@ static void rsx_d3d11_target_release(struct rsx_d3d11_targets *targets, struct r
  * place of the one unused longest. NULL when it cannot be made. */
 static struct rsx_d3d11_target *rsx_d3d11_target_get(struct rsx_d3d11_targets *targets,
       struct rsx_d3d11_target *of_kind, bool is_depth, ID3D11Device *device, ID3D11DeviceContext *context,
-      uint32_t address, uint32_t width, uint32_t height)
+      uint32_t address, uint32_t width, uint32_t height, DXGI_FORMAT format)
 {
    static const float nothing[4] = { 0.0f, 0.0f, 0.0f, 0.0f };
    struct rsx_d3d11_target *found = NULL;
@@ -54,7 +54,7 @@ static struct rsx_d3d11_target *rsx_d3d11_target_get(struct rsx_d3d11_targets *t
          oldest = target;
    }
 
-   if (found && found->target_width == width && found->target_height == height)
+   if (found && found->target_width == width && found->target_height == height && (is_depth || found->target_format == format))
    {
       found->target_used = targets->targets_clock;
       return found;
@@ -82,7 +82,7 @@ static struct rsx_d3d11_target *rsx_d3d11_target_get(struct rsx_d3d11_targets *t
    desc.ArraySize        = 1;
    /* depth without a type of its own: drawn to as depth and stencil, read
     * as one channel of depth */
-   desc.Format           = is_depth ? DXGI_FORMAT_R24G8_TYPELESS : DXGI_FORMAT_B8G8R8A8_UNORM;
+   desc.Format           = is_depth ? DXGI_FORMAT_R24G8_TYPELESS : format;
    desc.SampleDesc.Count = 1;
    desc.Usage            = D3D11_USAGE_DEFAULT;
    desc.BindFlags        = (is_depth ? D3D11_BIND_DEPTH_STENCIL : D3D11_BIND_RENDER_TARGET) | D3D11_BIND_SHADER_RESOURCE;
@@ -125,6 +125,7 @@ static struct rsx_d3d11_target *rsx_d3d11_target_get(struct rsx_d3d11_targets *t
       ID3D11DeviceContext_ClearRenderTargetView(context, (ID3D11RenderTargetView*)found->target_view, nothing);
 
    found->target_address = address;
+   found->target_format  = is_depth ? DXGI_FORMAT_UNKNOWN : format;
    found->target_width   = width;
    found->target_height  = height;
    found->target_used    = targets->targets_clock;
@@ -133,7 +134,7 @@ static struct rsx_d3d11_target *rsx_d3d11_target_get(struct rsx_d3d11_targets *t
 }
 
 bool rsx_d3d11_targets_set_many(struct rsx_d3d11_targets *targets, ID3D11Device *device,
-      ID3D11DeviceContext *context, const uint32_t *colour_addresses, unsigned colours, uint32_t depth_address,
+      ID3D11DeviceContext *context, const uint32_t *colour_addresses, unsigned colours, DXGI_FORMAT colour_format, uint32_t depth_address,
       uint32_t width, uint32_t height)
 {
    struct rsx_d3d11_target *found[RSX_D3D11_TARGETS_DRAWN];
@@ -163,7 +164,8 @@ bool rsx_d3d11_targets_set_many(struct rsx_d3d11_targets *targets, ID3D11Device 
       && targets->targets_now_colours_count == count
       && (depth ? depth->target_address : 0) == depth_address;
    for (i = 0; same && i < count; i++)
-      same = targets->targets_now_colours[i]->target_address == colour_addresses[i];
+      same = targets->targets_now_colours[i]->target_address == colour_addresses[i]
+         && targets->targets_now_colours[i]->target_format == colour_format;
    if (same)
       return true;
 
@@ -178,10 +180,10 @@ bool rsx_d3d11_targets_set_many(struct rsx_d3d11_targets *targets, ID3D11Device 
    depth = NULL;
    for (i = 0; i < count; i++)
       if (!(found[i] = rsx_d3d11_target_get(targets, targets->targets_colour, false,
-                  device, context, colour_addresses[i], width, height)))
+                  device, context, colour_addresses[i], width, height, colour_format)))
          return false;
    if (depth_address && !(depth = rsx_d3d11_target_get(targets, targets->targets_depth, true,
-               device, context, depth_address, width, height)))
+               device, context, depth_address, width, height, DXGI_FORMAT_UNKNOWN)))
       return false;
 
    for (i = 0; i < count; i++)
@@ -199,7 +201,7 @@ bool rsx_d3d11_targets_set(struct rsx_d3d11_targets *targets, ID3D11Device *devi
       uint32_t width, uint32_t height)
 {
    return rsx_d3d11_targets_set_many(targets, device, context, &colour_address, colour_address ? 1 : 0,
-         depth_address, width, height);
+         DXGI_FORMAT_B8G8R8A8_UNORM, depth_address, width, height);
 }
 
 struct rsx_d3d11_target *rsx_d3d11_targets_depth_at(struct rsx_d3d11_targets *targets, uint32_t address)
@@ -232,7 +234,7 @@ struct rsx_d3d11_target *rsx_d3d11_targets_colour_at(struct rsx_d3d11_targets *t
 
 struct rsx_d3d11_target *rsx_d3d11_targets_colour_make(struct rsx_d3d11_targets *targets, ID3D11Device *device,
       ID3D11DeviceContext *context, uint32_t address, uint32_t width, uint32_t height,
-      struct rsx_d3d11_target *keep)
+      DXGI_FORMAT format, struct rsx_d3d11_target *keep)
 {
    if (!address || !width || !height || width > D3D11_REQ_TEXTURE2D_U_OR_V_DIMENSION
          || height > D3D11_REQ_TEXTURE2D_U_OR_V_DIMENSION || (keep && keep->target_address == address))
@@ -251,7 +253,7 @@ struct rsx_d3d11_target *rsx_d3d11_targets_colour_make(struct rsx_d3d11_targets 
    targets->targets_clock++;
    if (keep)
       keep->target_used = targets->targets_clock;
-   return rsx_d3d11_target_get(targets, targets->targets_colour, false, device, context, address, width, height);
+   return rsx_d3d11_target_get(targets, targets->targets_colour, false, device, context, address, width, height, format);
 }
 
 void rsx_d3d11_targets_copy(ID3D11DeviceContext *context, const struct rsx_d3d11_target *from,
@@ -369,7 +371,7 @@ bool rsx_d3d11_targets_copy_out(const struct rsx_d3d11_targets *targets, ID3D11D
    for (i = 0; i < RSX_D3D11_TARGETS_MAX; i++)
    {
       const struct rsx_d3d11_target *target = &targets->targets_colour[i];
-      if (target->target_texture && target->target_address == address)
+      if (target->target_texture && target->target_address == address && target->target_format == DXGI_FORMAT_B8G8R8A8_UNORM)
       {
          D3D11_BOX box;
          box.left   = 0;

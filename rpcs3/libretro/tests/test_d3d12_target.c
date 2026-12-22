@@ -153,19 +153,26 @@ int main(void)
       unsigned k;
 
       many[0] = 0x900000u; many[1] = 0x910000u; many[2] = 0x900000u; many[3] = 0x930000u;
-      TEST_CHECK(rsx_d3d12_targets_set_many(&targets, &c, many, 4, 0, SIDE, SIDE));
+      TEST_CHECK(rsx_d3d12_targets_set_many(&targets, &c, many, 4, RSX_D3D12_TARGET_COLOUR_FORMAT, 0, SIDE, SIDE));
       TEST_CHECK(targets.targets_now_colours_count == 2);
       many[1] = 0;
-      TEST_CHECK(rsx_d3d12_targets_set_many(&targets, &c, many, 4, 0, SIDE, SIDE));
+      TEST_CHECK(rsx_d3d12_targets_set_many(&targets, &c, many, 4, RSX_D3D12_TARGET_COLOUR_FORMAT, 0, SIDE, SIDE));
       TEST_CHECK(targets.targets_now_colours_count == 1 && targets.targets_now_colour == targets.targets_now_colours[0]);
       many[1] = 0x910000u; many[2] = 0x920000u; many[3] = 0;
-      TEST_CHECK(rsx_d3d12_targets_set_many(&targets, &c, many, 4, 0x940000u, SIDE, SIDE));
+      TEST_CHECK(rsx_d3d12_targets_set_many(&targets, &c, many, 4, RSX_D3D12_TARGET_COLOUR_FORMAT, 0x940000u, SIDE, SIDE));
       TEST_CHECK(targets.targets_now_colours_count == 3 && targets.targets_now_depth);
       TEST_CHECK(targets.targets_now_colours[0]->target_address == 0x900000u
             && targets.targets_now_colours[2]->target_address == 0x920000u);
       /* the same again is the same buffers */
       k = targets.targets_made;
-      TEST_CHECK(rsx_d3d12_targets_set_many(&targets, &c, many, 3, 0x940000u, SIDE, SIDE) && targets.targets_made == k);
+      TEST_CHECK(rsx_d3d12_targets_set_many(&targets, &c, many, 3, RSX_D3D12_TARGET_COLOUR_FORMAT, 0x940000u, SIDE, SIDE) && targets.targets_made == k);
+      /* in another format the place holds another buffer; one that is not
+       * of the frame's format is not copied out as a frame */
+      TEST_CHECK(rsx_d3d12_targets_set_many(&targets, &c, many, 1, DXGI_FORMAT_R16G16B16A16_FLOAT, 0, SIDE, SIDE));
+      TEST_CHECK(targets.targets_made == k + 1 && targets.targets_now_colour->target_format == DXGI_FORMAT_R16G16B16A16_FLOAT);
+      TEST_CHECK(rsx_d3d12_targets_copy_out(&targets, &c, many[0], shown, D3D12_RESOURCE_STATE_COPY_SOURCE, SIDE, SIDE) == 0);
+      TEST_CHECK(rsx_d3d12_targets_set_many(&targets, &c, many, 3, RSX_D3D12_TARGET_COLOUR_FORMAT, 0x940000u, SIDE, SIDE));
+      TEST_CHECK(targets.targets_made == k + 2 && targets.targets_now_colours_count == 3);
       rsx_d3d12_targets_bind(&targets, &c);
       rsx_d3d12_targets_clear(&targets, &c, 0, 0, SIDE, SIDE, both, true, 1.0f, false, 0);
       for (k = 0; k < 3; k++)

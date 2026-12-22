@@ -126,7 +126,7 @@ void rsx_d3d12_target_state(struct rsx_d3d12_commands *commands, struct rsx_d3d1
  * place of the one unused longest. NULL when it cannot be made. */
 static struct rsx_d3d12_target *rsx_d3d12_target_get(struct rsx_d3d12_targets *targets,
       struct rsx_d3d12_target *of_kind, bool is_depth, struct rsx_d3d12_commands *commands,
-      uint32_t address, uint32_t width, uint32_t height)
+      uint32_t address, uint32_t width, uint32_t height, DXGI_FORMAT format)
 {
    static const float nothing[4] = { 0.0f, 0.0f, 0.0f, 0.0f };
    struct rsx_d3d12_target *found  = NULL;
@@ -151,7 +151,7 @@ static struct rsx_d3d12_target *rsx_d3d12_target_get(struct rsx_d3d12_targets *t
          oldest = target;
    }
 
-   if (found && found->target_width == width && found->target_height == height)
+   if (found && found->target_width == width && found->target_height == height && (is_depth || found->target_format == format))
    {
       found->target_used = targets->targets_clock;
       return found;
@@ -177,11 +177,11 @@ static struct rsx_d3d12_target *rsx_d3d12_target_get(struct rsx_d3d12_targets *t
    desc.Height           = height;
    desc.DepthOrArraySize = 1;
    desc.MipLevels        = 1;
-   desc.Format           = is_depth ? DXGI_FORMAT_R24G8_TYPELESS : RSX_D3D12_TARGET_COLOUR_FORMAT;
+   desc.Format           = is_depth ? DXGI_FORMAT_R24G8_TYPELESS : format;
    desc.SampleDesc.Count = 1;
    desc.Flags            = is_depth ? D3D12_RESOURCE_FLAG_ALLOW_DEPTH_STENCIL : D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET;
    memset(&cleared, 0, sizeof(cleared));
-   cleared.Format = is_depth ? RSX_D3D12_TARGET_DEPTH_FORMAT : RSX_D3D12_TARGET_COLOUR_FORMAT;
+   cleared.Format = is_depth ? RSX_D3D12_TARGET_DEPTH_FORMAT : format;
    if (is_depth)
       cleared.DepthStencil.Depth = 1.0f;
    found->target_state = is_depth ? D3D12_RESOURCE_STATE_DEPTH_WRITE : D3D12_RESOURCE_STATE_RENDER_TARGET;
@@ -219,7 +219,7 @@ static struct rsx_d3d12_target *rsx_d3d12_target_get(struct rsx_d3d12_targets *t
    {
       D3D12_SHADER_RESOURCE_VIEW_DESC read;
       memset(&read, 0, sizeof(read));
-      read.Format                  = is_depth ? RSX_D3D12_TARGET_DEPTH_READ : RSX_D3D12_TARGET_COLOUR_FORMAT;
+      read.Format                  = is_depth ? RSX_D3D12_TARGET_DEPTH_READ : format;
       read.ViewDimension           = D3D12_SRV_DIMENSION_TEXTURE2D;
       read.Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;
       read.Texture2D.MipLevels     = 1;
@@ -230,6 +230,7 @@ static struct rsx_d3d12_target *rsx_d3d12_target_get(struct rsx_d3d12_targets *t
 
    found->target_is_depth = is_depth;
    found->target_address  = address;
+   found->target_format   = is_depth ? DXGI_FORMAT_UNKNOWN : format;
    found->target_width    = width;
    found->target_height   = height;
    found->target_used     = targets->targets_clock;
@@ -238,7 +239,7 @@ static struct rsx_d3d12_target *rsx_d3d12_target_get(struct rsx_d3d12_targets *t
 }
 
 bool rsx_d3d12_targets_set_many(struct rsx_d3d12_targets *targets, struct rsx_d3d12_commands *commands,
-      const uint32_t *colour_addresses, unsigned colours, uint32_t depth_address,
+      const uint32_t *colour_addresses, unsigned colours, DXGI_FORMAT colour_format, uint32_t depth_address,
       uint32_t width, uint32_t height)
 {
    struct rsx_d3d12_target *found[RSX_D3D12_TARGETS_DRAWN];
@@ -268,7 +269,8 @@ bool rsx_d3d12_targets_set_many(struct rsx_d3d12_targets *targets, struct rsx_d3
       && targets->targets_now_colours_count == count
       && (depth ? depth->target_address : 0) == depth_address;
    for (i = 0; same && i < count; i++)
-      same = targets->targets_now_colours[i]->target_address == colour_addresses[i];
+      same = targets->targets_now_colours[i]->target_address == colour_addresses[i]
+         && targets->targets_now_colours[i]->target_format == colour_format;
    if (same)
       return true;
 
@@ -283,10 +285,10 @@ bool rsx_d3d12_targets_set_many(struct rsx_d3d12_targets *targets, struct rsx_d3
    depth = NULL;
    for (i = 0; i < count; i++)
       if (!(found[i] = rsx_d3d12_target_get(targets, targets->targets_colour, false,
-                  commands, colour_addresses[i], width, height)))
+                  commands, colour_addresses[i], width, height, colour_format)))
          return false;
    if (depth_address && !(depth = rsx_d3d12_target_get(targets, targets->targets_depth, true,
-               commands, depth_address, width, height)))
+               commands, depth_address, width, height, DXGI_FORMAT_UNKNOWN)))
       return false;
 
    for (i = 0; i < count; i++)
@@ -304,7 +306,7 @@ bool rsx_d3d12_targets_set(struct rsx_d3d12_targets *targets, struct rsx_d3d12_c
       uint32_t width, uint32_t height)
 {
    return rsx_d3d12_targets_set_many(targets, commands, &colour_address, colour_address ? 1 : 0,
-         depth_address, width, height);
+         RSX_D3D12_TARGET_COLOUR_FORMAT, depth_address, width, height);
 }
 
 struct rsx_d3d12_target *rsx_d3d12_targets_depth_at(struct rsx_d3d12_targets *targets, uint32_t address)
@@ -414,7 +416,7 @@ void rsx_d3d12_targets_clear(struct rsx_d3d12_targets *targets, struct rsx_d3d12
 
 struct rsx_d3d12_target *rsx_d3d12_targets_colour_make(struct rsx_d3d12_targets *targets,
       struct rsx_d3d12_commands *commands, uint32_t address, uint32_t width, uint32_t height,
-      struct rsx_d3d12_target *keep)
+      DXGI_FORMAT format, struct rsx_d3d12_target *keep)
 {
    if (!targets->targets_device || !commands->commands_list || !address || !width || !height
          || width > D3D12_REQ_TEXTURE2D_U_OR_V_DIMENSION || height > D3D12_REQ_TEXTURE2D_U_OR_V_DIMENSION
@@ -433,7 +435,7 @@ struct rsx_d3d12_target *rsx_d3d12_targets_colour_make(struct rsx_d3d12_targets 
    targets->targets_clock++;
    if (keep)
       keep->target_used = targets->targets_clock;
-   return rsx_d3d12_target_get(targets, targets->targets_colour, false, commands, address, width, height);
+   return rsx_d3d12_target_get(targets, targets->targets_colour, false, commands, address, width, height, format);
 }
 
 void rsx_d3d12_targets_copy(struct rsx_d3d12_commands *commands, struct rsx_d3d12_target *from,
@@ -476,7 +478,7 @@ int rsx_d3d12_targets_copy_out(struct rsx_d3d12_targets *targets, struct rsx_d3d
    D3D12_RESOURCE_STATES was;
    D3D12_BOX box;
 
-   if (!to || !target || !commands->commands_list)
+   if (!to || !target || target->target_format != RSX_D3D12_TARGET_COLOUR_FORMAT || !commands->commands_list)
       return 0;
 
    box.left   = 0;

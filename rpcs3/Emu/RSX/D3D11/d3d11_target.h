@@ -12,8 +12,7 @@
  * a buffer that leaves is handed to the user first (targets_release).
  *
  * What they are not yet: written to the console's memory, filled from it,
- * of any format but 8-bit colour and 24-bit depth, multisampled, or more
- * than one colour buffer to a draw.
+ * of any depth format but 24-bit, or multisampled.
  *
  * The renderer's thread alone. Windows only. C89. */
 
@@ -50,6 +49,9 @@ struct rsx_d3d11_target
    uint32_t         target_used;     /* targets_clock when it was last drawn to */
    uint32_t         target_first;    /* the user's: the memory it stands for, first byte */
    uint32_t         target_last;     /* to last, */
+   DXGI_FORMAT      target_format;   /* a colour buffer's texels */
+   uint8_t          target_texel;    /* the user's: bytes of a texel in the console's memory, */
+   uint8_t          target_surface;  /* and which of the console's surface formats it is */
    uint32_t         target_pitch;    /* the user's: bytes from one row to the next there, 0 when it is not known */
    bool             target_watched;  /* whether writes there are being told of, */
    bool             target_stale;    /* and whether the game has written there since it was drawn to */
@@ -90,9 +92,11 @@ bool rsx_d3d11_targets_set(struct rsx_d3d11_targets *targets, ID3D11Device *devi
 
 /* The same with several colour buffers, one for each of the fragment
  * program's outputs in turn: colours of them at colour_addresses, counted
- * to the first that is 0 or is one of those before it. */
+ * to the first that is 0 or is one of those before it; all of
+ * colour_format (rsx_d3d11_targets_set: DXGI_FORMAT_B8G8R8A8_UNORM). One
+ * that is there in another format is made anew. */
 bool rsx_d3d11_targets_set_many(struct rsx_d3d11_targets *targets, ID3D11Device *device,
-      ID3D11DeviceContext *context, const uint32_t *colour_addresses, unsigned colours, uint32_t depth_address,
+      ID3D11DeviceContext *context, const uint32_t *colour_addresses, unsigned colours, DXGI_FORMAT colour_format, uint32_t depth_address,
       uint32_t width, uint32_t height);
 
 /* The depth buffer at address, or NULL */
@@ -101,17 +105,17 @@ struct rsx_d3d11_target *rsx_d3d11_targets_depth_at(struct rsx_d3d11_targets *ta
 /* The colour buffer at address, or NULL */
 struct rsx_d3d11_target *rsx_d3d11_targets_colour_at(struct rsx_d3d11_targets *targets, uint32_t address);
 
-/* The colour buffer at address, of that size, for something other than a
+/* The colour buffer at address, of that size and format, for something other than a
  * draw to fill: one that is there, or one made (cleared to nothing) in the
  * place of whatever was at address or of the one unused longest - which is
  * not keep. What was set to be drawn to no longer is. NULL when it cannot
  * be made. */
 struct rsx_d3d11_target *rsx_d3d11_targets_colour_make(struct rsx_d3d11_targets *targets, ID3D11Device *device,
       ID3D11DeviceContext *context, uint32_t address, uint32_t width, uint32_t height,
-      struct rsx_d3d11_target *keep);
+      DXGI_FORMAT format, struct rsx_d3d11_target *keep);
 
 /* width by height texels of from, at from_x, from_y, to to_x, to_y of to,
- * another buffer; within both */
+ * another buffer of the same format; within both */
 void rsx_d3d11_targets_copy(ID3D11DeviceContext *context, const struct rsx_d3d11_target *from,
       uint32_t from_x, uint32_t from_y, const struct rsx_d3d11_target *to, uint32_t to_x, uint32_t to_y,
       uint32_t width, uint32_t height);
@@ -133,7 +137,8 @@ void rsx_d3d11_targets_clear(const struct rsx_d3d11_targets *targets, ID3D11Devi
 
 /* Copies the top left corner of the colour buffer at address into another
  * texture of its format (DXGI_FORMAT_B8G8R8A8_UNORM), as much as both hold.
- * False when no colour buffer is at that place. */
+ * False when no colour buffer of that
+ * format is at that place. */
 bool rsx_d3d11_targets_copy_out(const struct rsx_d3d11_targets *targets, ID3D11DeviceContext *context,
       uint32_t address, ID3D11Texture2D *to, uint32_t to_width, uint32_t to_height);
 

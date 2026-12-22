@@ -4,6 +4,14 @@ What changed in the libretro core of this fork, newest first. Changes that come 
 
 ## Unreleased
 
+- **Direct3D 11 and 12 renderers: colour buffers in the format the game asked for.** Every colour buffer was made with 8 bits a channel, whatever the game set. A game that draws its lighting in half floats (HDR) lost everything brighter than white and most of the dark, and when it read the buffer back as the half-float texture it is, the buffer was not found and the picture came from the console's memory, where it is not. Not run on Windows and not yet run on a game.
+  - Half float and full float of four channels, a single float, two bytes and one byte a pixel are now made as such. The 16-bit formats (R5G6B5, X1R5G5B5) are drawn with 8 bits a channel and found again as the texture they are read as. Alpha reads as one or as nothing where the format says so. It is what the Vulkan renderer does, except that the 16-bit ones have more precision than there.
+  - Clears follow: the console's clear leaves float buffers alone, and the others get the colour with the channels where their format has them. Clearing only some of the channels is still not done.
+  - A buffer in another format than the frame's that is put on screen is drawn into the frame, where it was not shown at all.
+  - 2D copies of half and full float buffers are made on the GPU too, when they are texel for texel.
+  - **2D copies on the GPU took the wrong buffer when two lay over the same memory**: the first in the list. They now take the one drawn to last. This was in the copies since they are made on the GPU, for every format.
+  - Tested under wine on both renderers, with builds made to use a format whatever the program asks: a scene drawn in half and in full float gives the same picture as in 8 bits (4 pixels differ by 1, as before), also when each frame is copied away and back; eight texture formats read a buffer drawn in them, with their channels in the right places. Without the forcing the pictures are as before. `test_d3d12_target` also changes a buffer's format.
+
 - **Vulkan renderer: textures of four bits a channel (A4R4G4B4) are black on devices that lack one optional format.** Vulkan leaves it to the device whether it has the format these were made in; the core did not ask. They are now made in its counterpart that every device has to have, with the channels read in the order that makes them the same. Not yet run on a game, or on a device other than the one it was seen on.
   - Seen on Mesa's software Vulkan with `texture_formats`, where one of the 25 squares was black; it now shows, and the whole picture is the same to the last bit as the OpenGL renderer's. On a device that has the optional format nothing changes to look at. macOS keeps the format it had.
 
