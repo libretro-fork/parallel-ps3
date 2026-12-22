@@ -101,7 +101,7 @@ namespace
 		void open(const char* renderer)
 		{
 			// The build, and the layout of what is kept
-			static const char build[] = "1 "
+			static const char build[] = "2 "
 #ifdef RPCS3_LIBRETRO_VERSION
 				RPCS3_LIBRETRO_VERSION
 #endif

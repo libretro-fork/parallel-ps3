@@ -4,6 +4,8 @@ What changed in the libretro core of this fork, newest first. Changes that come 
 
 ## Unreleased
 
+- **Direct3D 11 and 12 renderers: single texels are read from the right level.** Where a program reads a texel of a 2D texture by its number (`texelFetch`), the core's shader compiler put the level where Direct3D does not look, and what was read was often nothing. Corrected in RetroArch's libretro-common and taken from there; with it come its newer DXIL parts (compute and geometry stages, not used here yet). What the renderers keep on disk is compiled again once. Not run on Windows.
+
 - **Vulkan renderer: the second of several colour buffers was blended when the game had it off.** Where the fragment program does the blending itself, for the blends the GPU has no mode for, it is told which buffers blend. The number of the alpha test's comparison was put beside that with one bit too many, which fell on the second buffer. Seen while the next change was made, not in a game; not run on a game.
 
 - **Direct3D 11 and 12 renderers: no new texture each time a game draws at another size where it drew before.** Games use the same memory for several pictures in one frame, a shadow map and then a smaller one, say. For each change of size or format the renderers gave the texture back and made another, every frame. Now each is kept, hidden while another has its place, and cleared when it is drawn to again, as a new one was. Not run on Windows and not yet run on a game.
