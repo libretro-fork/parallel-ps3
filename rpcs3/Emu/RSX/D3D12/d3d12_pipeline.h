@@ -62,9 +62,11 @@ struct rsx_d3d12_pipeline_job
     * worker to do, in its turn among the pipelines */
    void               (*job_call)(void *job_arg);
    void                *job_arg;
+   retro_atomic_int_t   job_done;          /* by the worker that took it */
 };
 
 #define RSX_D3D12_PIPELINE_JOBS 256        /* a power of two */
+#define RSX_D3D12_PIPELINE_WORKERS 16      /* at most */
 
 struct rsx_d3d12_pipelines
 {
@@ -76,17 +78,20 @@ struct rsx_d3d12_pipelines
    uint32_t             pipelines_used;
    uint32_t             pipelines_refused; /* how many Direct3D did not make */
 
-   /* The worker: a thread that makes the pipelines given to it, one after
-    * another, so that the thread that draws does not stand still while
-    * the driver compiles. A ring of jobs with three counts that only go
-    * up: given (the drawing thread's), made (the worker's), taken into
-    * the table (the drawing thread's). No lock; the worker sleeps on a
-    * word until a job is given (Common/rsx_wake.h). */
+   /* The workers: threads that make the pipelines given to them, so that
+    * the thread that draws does not stand still while the driver
+    * compiles. A ring of jobs with three counts that only go up: given
+    * (the drawing thread's), claimed (the workers': each takes the next
+    * for itself with one compare-and-swap, and marks the job done when it
+    * is), taken into the table (the drawing thread's, in the order
+    * given). No lock; a worker sleeps on a word until a job is given
+    * (Common/rsx_wake.h). */
    struct rsx_d3d12_pipeline_job *pipelines_jobs;
-   void                *pipelines_thread;
+   void                *pipelines_threads[RSX_D3D12_PIPELINE_WORKERS];
+   uint32_t             pipelines_workers;
    rsx_wake_t           pipelines_wake;
    retro_atomic_int_t   pipelines_jobs_given;
-   retro_atomic_int_t   pipelines_jobs_made;
+   retro_atomic_int_t   pipelines_jobs_claimed;
    uint32_t             pipelines_jobs_taken;
    retro_atomic_int_t   pipelines_quit;
 };
@@ -102,9 +107,10 @@ ID3D12PipelineState *rsx_d3d12_pipeline(struct rsx_d3d12_pipelines *pipelines,
       const struct rsx_d3d12_pipeline_key *key,
       const void *vertex, size_t vertex_size, const void *fragment, size_t fragment_size);
 
-/* Starts the worker. False when it cannot be started: every pipeline is
- * then made where it is asked for. */
-bool rsx_d3d12_pipelines_worker_start(struct rsx_d3d12_pipelines *pipelines);
+/* Starts the workers: as many as asked for, as far as they can be started
+ * (1 to RSX_D3D12_PIPELINE_WORKERS). False when none can: every pipeline
+ * is then made where it is asked for. */
+bool rsx_d3d12_pipelines_worker_start(struct rsx_d3d12_pipelines *pipelines, unsigned workers);
 
 /* The pipeline of key when it is there. When it is not, it is given to
  * the worker and NULL is the answer until the worker has made it - the
@@ -116,8 +122,9 @@ ID3D12PipelineState *rsx_d3d12_pipeline_async(struct rsx_d3d12_pipelines *pipeli
       const struct rsx_d3d12_pipeline_key *key,
       const void *vertex, size_t vertex_size, const void *fragment, size_t fragment_size);
 
-/* Gives the worker something else to do in its turn: call(arg), once, on
- * its thread - what a pipeline is made of, so that it is there before the
+/* Gives the workers something else to do: call(arg), once, on one of their
+ * threads, which may be at it while another is at the call given before
+ * or after - what a pipeline is made of, so that it is there before the
  * pipeline is asked for. What it leaves is the caller's to look for; a
  * call given when the renderer ends may never be made. False with no
  * worker, or with more given than the ring holds: the caller does it. */

@@ -108,10 +108,12 @@ static int test_call_args[100];
 
 static void test_worker_call(void *arg)
 {
-   int made = retro_atomic_load_acquire_int(&test_calls_made);
-   if (!arg || *(int*)arg != made || GetCurrentThreadId() == test_calls_thread)
+   /* each once: its own number is taken away, and is not there twice */
+   if (!arg || *(int*)arg < 0 || GetCurrentThreadId() == test_calls_thread)
       retro_atomic_store_release_int(&test_calls_out_of_order, 1);
-   retro_atomic_store_release_int(&test_calls_made, made + 1);
+   else
+      *(int*)arg = -1 - *(int*)arg;
+   retro_atomic_fetch_add_int(&test_calls_made, 1);
 }
 
 int main(void)
@@ -459,7 +461,7 @@ int main(void)
 
       /* no worker yet: the caller is told to do it */
       TEST_CHECK(!rsx_d3d12_pipelines_call(&pipelines, test_worker_call, NULL));
-      TEST_CHECK(rsx_d3d12_pipelines_worker_start(&pipelines));
+      TEST_CHECK(rsx_d3d12_pipelines_worker_start(&pipelines, 4));
       for (i = 0; i < 420; i++)
       {
          keys[i] = key;
@@ -518,8 +520,8 @@ int main(void)
       TEST_CHECK(there == 360);
       TEST_CHECK(pipelines.pipelines_used == used + 401);
 
-      /* Something else given to it between pipelines: each done once, in
-       * the order given, on its thread */
+      /* Something else given to them between pipelines: each done once,
+       * on one of their threads */
       {
          unsigned asked = 0;
          retro_atomic_store_release_int(&test_calls_made, 0);
@@ -537,15 +539,18 @@ int main(void)
             Sleep(1);
          TEST_CHECK((unsigned)retro_atomic_load_acquire_int(&test_calls_made) == asked);
          TEST_CHECK(retro_atomic_load_acquire_int(&test_calls_out_of_order) == 0);
+         for (i = 0; i < 100; i++)
+            TEST_CHECK(test_call_args[i] == -1 - (int)i);
+         TEST_CHECK(pipelines.pipelines_workers == 4);
          TEST_CHECK(rsx_d3d12_pipeline_async(&pipelines, &keys[5], vs.spirv, vs.spirv_len * 4, fs.spirv, fs.spirv_len * 4) == got[5]);
          TEST_CHECK(pipelines.pipelines_used == used + 401);
-         printf("test_d3d12_draw: the worker made %u calls between pipelines: %s\n", asked, test_failures ? "FAIL" : "ok");
+         printf("test_d3d12_draw: 4 workers made %u calls between pipelines: %s\n", asked, test_failures ? "FAIL" : "ok");
       }
 
       /* and some it is left with */
       for (i = 401; i < 420; i++)
          rsx_d3d12_pipeline_async(&pipelines, &keys[i], vs.spirv, vs.spirv_len * 4, fs.spirv, fs.spirv_len * 4);
-      printf("test_d3d12_draw: the worker made 40 pipelines, then 360 asked for at once (%u of them made where they were asked): %s\n",
+      printf("test_d3d12_draw: the workers made 40 pipelines, then 360 asked for at once (%u of them made where they were asked): %s\n",
             at_once, test_failures ? "FAIL" : "ok");
    }
 

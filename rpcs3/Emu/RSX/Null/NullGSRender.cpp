@@ -26,6 +26,7 @@ void NullGSRender::end()
 #include "Emu/RSX/Program/ProgramStateCache.h"
 #include "Emu/RSX/VK/VKVertexProgram.h"
 #include "Emu/RSX/VK/VKFragmentProgram.h"
+#include "Emu/RSX/VK/VKPipelineCompiler.h"
 #include "Emu/RSX/D3D11/d3d11_heap.h"
 #include "Emu/RSX/D3D11/d3d11_state.h"
 #include "Emu/RSX/D3D11/d3d11_target.h"
@@ -4122,7 +4123,8 @@ void D3D12GSRender::on_init_thread()
 		// with Shader Mode at an asynchronous setting
 		const auto mode = g_cfg.video.shadermode.get();
 		draw->pipelines_wait = !(mode == shader_mode::async_recompiler || mode == shader_mode::async_with_interpreter) ||
-			!rsx_d3d12_pipelines_worker_start(&draw->pipelines);
+			!rsx_d3d12_pipelines_worker_start(&draw->pipelines,
+				static_cast<unsigned>(vk::decay_num_worker_threads(g_cfg.video.shader_compiler_threads_count)));
 		// The programs themselves are compiled by it as well
 		s_d3d12_worker = draw->pipelines_wait ? nullptr : &draw->pipelines;
 	}

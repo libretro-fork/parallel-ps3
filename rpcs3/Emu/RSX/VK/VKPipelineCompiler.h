@@ -215,6 +215,9 @@ namespace vk
 			op_flags flags);
 	};
 
+	// How many threads compile, for the setting: its own figure, or with 0
+	// one that goes by the host's processor
+	int decay_num_worker_threads(int num_worker_threads);
 	void initialize_pipe_compiler(int num_worker_threads = 0, VkPipelineCache pipe_cache = VK_NULL_HANDLE);
 	void resize_pipe_compiler(int num_worker_threads = 0);
 	void destroy_pipe_compiler();

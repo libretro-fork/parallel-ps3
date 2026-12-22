@@ -204,15 +204,20 @@ static bool rsx_d3d12_pipeline_put(struct rsx_d3d12_pipelines *pipelines,
  * holds */
 static void rsx_d3d12_pipelines_take(struct rsx_d3d12_pipelines *pipelines)
 {
-   uint32_t made;
+   uint32_t given;
    if (!pipelines->pipelines_jobs)
       return;
-   made = (uint32_t)retro_atomic_load_acquire_int(&pipelines->pipelines_jobs_made);
-   while (pipelines->pipelines_jobs_taken != made)
+   /* in the order given, as far as they are done: one a worker is still
+    * at holds back the ones after it, which is what keeps a place of the
+    * ring from being given again while a worker has it */
+   given = (uint32_t)retro_atomic_load_acquire_int(&pipelines->pipelines_jobs_given);
+   while (pipelines->pipelines_jobs_taken != given)
    {
       struct rsx_d3d12_pipeline_job *job =
          &pipelines->pipelines_jobs[pipelines->pipelines_jobs_taken & (RSX_D3D12_PIPELINE_JOBS - 1)];
       uint32_t at;
+      if (!retro_atomic_load_acquire_int(&job->job_done))
+         break;
       if (job->job_call)
       {
          /* not a pipeline: nothing of it goes into the table */
@@ -241,27 +246,31 @@ static void rsx_d3d12_pipelines_take(struct rsx_d3d12_pipelines *pipelines)
 static void rsx_d3d12_pipelines_work(void *user)
 {
    struct rsx_d3d12_pipelines *pipelines = (struct rsx_d3d12_pipelines*)user;
-   uint32_t made = 0;
 
    for (;;)
    {
       /* the word first, then what is waited for: a job given after this
        * moves the word, and the wait returns at once */
       int seen = rsx_wake_seen(&pipelines->pipelines_wake);
+      int claimed = retro_atomic_load_acquire_int(&pipelines->pipelines_jobs_claimed);
 
       if (retro_atomic_load_acquire_int(&pipelines->pipelines_quit))
          break;
 
-      if (made != (uint32_t)retro_atomic_load_acquire_int(&pipelines->pipelines_jobs_given))
+      if (claimed != retro_atomic_load_acquire_int(&pipelines->pipelines_jobs_given))
       {
-         struct rsx_d3d12_pipeline_job *job = &pipelines->pipelines_jobs[made & (RSX_D3D12_PIPELINE_JOBS - 1)];
+         struct rsx_d3d12_pipeline_job *job;
+         /* the next one, for this worker alone - or another worker was
+          * first, and this one looks again */
+         if (!retro_atomic_cas_int(&pipelines->pipelines_jobs_claimed, claimed, claimed + 1))
+            continue;
+         job = &pipelines->pipelines_jobs[(uint32_t)claimed & (RSX_D3D12_PIPELINE_JOBS - 1)];
          if (job->job_call)
             job->job_call(job->job_arg);
          else
             job->job_made = rsx_d3d12_pipeline_build(pipelines->pipelines_device, pipelines->pipelines_root,
                   &job->job_key, job->job_vertex, job->job_vertex_size, job->job_fragment, job->job_fragment_size);
-         made++;
-         retro_atomic_store_release_int(&pipelines->pipelines_jobs_made, (int)made);
+         retro_atomic_store_release_int(&job->job_done, 1);
          continue;
       }
 
@@ -269,22 +278,32 @@ static void rsx_d3d12_pipelines_work(void *user)
    }
 }
 
-bool rsx_d3d12_pipelines_worker_start(struct rsx_d3d12_pipelines *pipelines)
+bool rsx_d3d12_pipelines_worker_start(struct rsx_d3d12_pipelines *pipelines, unsigned workers)
 {
-   if (!pipelines->pipelines_slots || pipelines->pipelines_thread)
-      return pipelines->pipelines_thread != NULL;
+   if (!pipelines->pipelines_slots || pipelines->pipelines_workers)
+      return pipelines->pipelines_workers != 0;
+   if (workers < 1)
+      workers = 1;
+   if (workers > RSX_D3D12_PIPELINE_WORKERS)
+      workers = RSX_D3D12_PIPELINE_WORKERS;
 
    pipelines->pipelines_jobs = (struct rsx_d3d12_pipeline_job*)calloc(RSX_D3D12_PIPELINE_JOBS, sizeof(*pipelines->pipelines_jobs));
    if (!pipelines->pipelines_jobs)
       return false;
    rsx_wake_init(&pipelines->pipelines_wake);
    retro_atomic_store_release_int(&pipelines->pipelines_jobs_given, 0);
-   retro_atomic_store_release_int(&pipelines->pipelines_jobs_made, 0);
+   retro_atomic_store_release_int(&pipelines->pipelines_jobs_claimed, 0);
    retro_atomic_store_release_int(&pipelines->pipelines_quit, 0);
    pipelines->pipelines_jobs_taken = 0;
 
-   pipelines->pipelines_thread = sthread_create(rsx_d3d12_pipelines_work, pipelines);
-   if (!pipelines->pipelines_thread)
+   while (pipelines->pipelines_workers < workers)
+   {
+      void *thread = sthread_create(rsx_d3d12_pipelines_work, pipelines);
+      if (!thread)
+         break;
+      pipelines->pipelines_threads[pipelines->pipelines_workers++] = thread;
+   }
+   if (!pipelines->pipelines_workers)
    {
       free(pipelines->pipelines_jobs);
       pipelines->pipelines_jobs = NULL;
@@ -297,13 +316,14 @@ void rsx_d3d12_pipelines_free(struct rsx_d3d12_pipelines *pipelines)
 {
    uint32_t i;
 
-   if (pipelines->pipelines_thread)
+   if (pipelines->pipelines_workers)
    {
-      /* the worker finishes the job it is at and goes; what it made and
-       * was not taken yet is taken, to be let go of with the rest */
+      /* each worker finishes the job it is at and goes; what they made
+       * and was not taken yet is taken, to be let go of with the rest */
       retro_atomic_store_release_int(&pipelines->pipelines_quit, 1);
       rsx_wake_signal(&pipelines->pipelines_wake);
-      sthread_join((sthread_t*)pipelines->pipelines_thread);
+      for (i = 0; i < pipelines->pipelines_workers; i++)
+         sthread_join((sthread_t*)pipelines->pipelines_threads[i]);
       rsx_d3d12_pipelines_take(pipelines);
    }
    free(pipelines->pipelines_jobs);
@@ -365,7 +385,7 @@ ID3D12PipelineState *rsx_d3d12_pipeline_async(struct rsx_d3d12_pipelines *pipeli
       return rsx_d3d12_pipeline_is_one(pipelines->pipelines_objects[at]) ? pipelines->pipelines_objects[at] : NULL;
 
    given = (uint32_t)retro_atomic_load_acquire_int(&pipelines->pipelines_jobs_given);
-   if (     !pipelines->pipelines_thread
+   if (     !pipelines->pipelines_workers
          || given - pipelines->pipelines_jobs_taken >= RSX_D3D12_PIPELINE_JOBS
          || !rsx_d3d12_pipeline_put(pipelines, key, RSX_D3D12_PIPELINE_PENDING))
       /* no worker, or it has all it can hold: made here */
@@ -379,6 +399,7 @@ ID3D12PipelineState *rsx_d3d12_pipeline_async(struct rsx_d3d12_pipelines *pipeli
    job->job_fragment_size = fragment_size;
    job->job_made          = NULL;
    job->job_call          = NULL;
+   retro_atomic_store_release_int(&job->job_done, 0);
    retro_atomic_store_release_int(&pipelines->pipelines_jobs_given, (int)(given + 1));
    rsx_wake_signal(&pipelines->pipelines_wake);
    return NULL;
@@ -389,7 +410,7 @@ bool rsx_d3d12_pipelines_call(struct rsx_d3d12_pipelines *pipelines, void (*call
    struct rsx_d3d12_pipeline_job *job;
    uint32_t given;
 
-   if (!pipelines->pipelines_thread || !call)
+   if (!pipelines->pipelines_workers || !call)
       return false;
    rsx_d3d12_pipelines_take(pipelines);
 
@@ -401,6 +422,7 @@ bool rsx_d3d12_pipelines_call(struct rsx_d3d12_pipelines *pipelines, void (*call
    job->job_made = NULL;
    job->job_arg  = arg;
    job->job_call = call;
+   retro_atomic_store_release_int(&job->job_done, 0);
    retro_atomic_store_release_int(&pipelines->pipelines_jobs_given, (int)(given + 1));
    rsx_wake_signal(&pipelines->pipelines_wake);
    return true;
