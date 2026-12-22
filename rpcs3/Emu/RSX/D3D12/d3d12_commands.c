@@ -9,6 +9,7 @@
 #include <windows.h>
 #include <d3d12.h>
 
+#include <stdlib.h>
 #include <string.h>
 
 #include "d3d12_commands.h"
@@ -50,9 +51,69 @@ bool rsx_d3d12_commands_make(struct rsx_d3d12_commands *c, ID3D12Device *device,
    return true;
 }
 
+/* What the GPU is past, let go of */
+static void rsx_d3d12_commands_retired_poll(struct rsx_d3d12_commands *c, UINT64 done)
+{
+   while (c->commands_retired_count && c->commands_retired_at[c->commands_retired_first] <= done)
+   {
+      IUnknown *object = c->commands_retired[c->commands_retired_first];
+      IUnknown_Release(object);
+      c->commands_retired_first = (c->commands_retired_first + 1) % c->commands_retired_room;
+      c->commands_retired_count--;
+   }
+}
+
+void rsx_d3d12_commands_retire(struct rsx_d3d12_commands *c, IUnknown *object)
+{
+   uint32_t at;
+
+   if (!object)
+      return;
+   if (c->commands_retired_count == c->commands_retired_room)
+   {
+      /* more at once than there was ever room for: the ring is made
+       * longer, its oldest first again */
+      uint32_t room      = c->commands_retired_room ? c->commands_retired_room * 2 : 64;
+      IUnknown **objects = (IUnknown**)malloc(room * sizeof(*objects));
+      UINT64 *values     = (UINT64*)malloc(room * sizeof(*values));
+      uint32_t i;
+      if (!objects || !values)
+      {
+         /* no memory for the note: the queue is waited for, which is the
+          * one other way never to free what a list draws with */
+         free(objects);
+         free(values);
+         if (c->commands_list)
+            rsx_d3d12_commands_wait(c, rsx_d3d12_commands_run(c));
+         IUnknown_Release(object);
+         return;
+      }
+      for (i = 0; i < c->commands_retired_count; i++)
+      {
+         uint32_t from = (c->commands_retired_first + i) % c->commands_retired_room;
+         objects[i] = c->commands_retired[from];
+         values[i]  = c->commands_retired_at[from];
+      }
+      free(c->commands_retired);
+      free(c->commands_retired_at);
+      c->commands_retired       = objects;
+      c->commands_retired_at    = values;
+      c->commands_retired_first = 0;
+      c->commands_retired_room  = room;
+   }
+   at = (c->commands_retired_first + c->commands_retired_count) % c->commands_retired_room;
+   c->commands_retired[at]    = object;
+   c->commands_retired_at[at] = c->commands_value + 1;
+   c->commands_retired_count++;
+}
+
 void rsx_d3d12_commands_free(struct rsx_d3d12_commands *c)
 {
    uint32_t i;
+   /* the queue is idle: all of it */
+   rsx_d3d12_commands_retired_poll(c, ~(UINT64)0);
+   free(c->commands_retired);
+   free(c->commands_retired_at);
    if (c->commands_list)
       ID3D12GraphicsCommandList_Release(c->commands_list);
    for (i = 0; i < c->commands_count; i++)
@@ -102,6 +163,7 @@ UINT64 rsx_d3d12_commands_run(struct rsx_d3d12_commands *c)
    /* An allocator the GPU is past: the next in the ring that is, else a new
     * one, else - the ring full and none free - the oldest, waited for */
    done   = ID3D12Fence_GetCompletedValue(c->commands_fence);
+   rsx_d3d12_commands_retired_poll(c, done);
    next   = RSX_D3D12_COMMANDS_ALLOCATORS;
    oldest = 0;
    for (i = 1; i <= c->commands_count; i++)

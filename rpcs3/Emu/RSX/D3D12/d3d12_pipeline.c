@@ -167,6 +167,7 @@ ID3D12PipelineState *rsx_d3d12_pipeline(struct rsx_d3d12_pipelines *pipelines,
    }
 
    desc.PrimitiveTopologyType = (D3D12_PRIMITIVE_TOPOLOGY_TYPE)key->pipeline_topology;
+   desc.IBStripCutValue       = (D3D12_INDEX_BUFFER_STRIP_CUT_VALUE)key->pipeline_strip_cut;
    desc.NumRenderTargets      = key->pipeline_blend.blend_targets > 4 ? 4 : key->pipeline_blend.blend_targets;
    for (i = 0; i < desc.NumRenderTargets; i++)
       desc.RTVFormats[i] = (DXGI_FORMAT)key->pipeline_formats[i];

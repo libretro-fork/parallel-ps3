@@ -14,6 +14,33 @@ private:
 };
 
 #ifdef _WIN32
+struct rsx_d3d11_blend_key;
+struct rsx_d3d11_depth_key;
+struct rsx_d3d11_raster_key;
+
+// What the two Direct3D renderers do alike, each with its own draw_state as
+// Backend (NullGSRender.cpp): the game's programs looked up, the blocks they
+// read written, a draw's state as the keys Direct3D's objects are made from,
+// and its vertices, indices and parameters put where the vertex program
+// reads them. What differs - where a block goes and how Direct3D is told of
+// it - is the Backend's.
+class D3DGSRender : public GSRender
+{
+protected:
+	D3DGSRender(utils::serial* ar) noexcept : GSRender(ar) {}
+
+	// Which of the vertex program's two ways to draw quads this draw wants
+	// (its RSX_SHADER_CONTROL_WIDE bits), or none
+	u32 d3d_wide_mode() const;
+
+	template <typename Backend> bool d3d_load_programs(Backend& draw);
+	template <typename Backend> void d3d_load_program_env(Backend& draw);
+	template <typename Backend> void d3d_emit_geometry(Backend& draw, u32 sub_index);
+
+	void d3d_state_keys(u32 wide_mode, rsx_d3d11_blend_key& blend, rsx_d3d11_depth_key& depth,
+		rsx_d3d11_raster_key& raster, u32& stencil_ref, f32* blend_factor) const;
+};
+
 // The Direct3D 11 renderer, as far as it goes: it has a device of its own
 // (libretro/libretro_d3d11_device.c), runs the game's vertex and fragment
 // programs as Direct3D bytecode and draws its geometry, with the textures the
@@ -24,7 +51,7 @@ private:
 // What is new of it is in C89 modules; this class is what joins them to the
 // RSX thread, and it is here, beside the renderer that draws nothing, because
 // that is what it grows from.
-class D3D11GSRender : public GSRender
+class D3D11GSRender : public D3DGSRender
 {
 public:
 	u64 get_cycles() final;
@@ -50,10 +77,7 @@ private:
 	void d3d11_sync_texture_writes();
 	void d3d11_load_textures();
 	void d3d11_bind_textures();
-	bool d3d11_load_programs();
-	void d3d11_load_program_env();
 	void d3d11_set_state();
-	void d3d11_emit_geometry(u32 sub_index);
 
 	std::unique_ptr<draw_state> m_d3d11;
 
@@ -63,10 +87,13 @@ private:
 
 // The Direct3D 12 renderer, as far as it goes: it has a queue of its own on
 // the frontend's device (libretro/libretro_d3d12_device.c) and command lists
-// (RSX/D3D12/d3d12_commands.c), draws nothing of the game's yet, and shows
-// the colour of the game's last clear, as a texture the frontend is handed.
-// Its programs are to be DXIL (glsl_bytecode_dxil).
-class D3D12GSRender : public GSRender
+// (RSX/D3D12/d3d12_commands.c), runs the game's vertex and fragment programs
+// as DXIL (glsl_bytecode_dxil) in pipelines made of them and a draw's state
+// (RSX/D3D12/d3d12_pipeline.c), and draws its geometry - with no textures
+// yet - into a colour and a depth buffer for each place the game draws to
+// (RSX/D3D12/d3d12_target.c). The buffer the game flips to is copied into a
+// texture the frontend is handed.
+class D3D12GSRender : public D3DGSRender
 {
 public:
 	u64 get_cycles() final;
@@ -84,6 +111,9 @@ private:
 	void clear_surface(u32 arg) override;
 	void end() override;
 	void flip(const rsx::display_flip_info_t& info) override;
+
+	bool d3d12_set_targets();
+	void d3d12_set_state();
 
 	std::unique_ptr<draw_state> m_d3d12;
 

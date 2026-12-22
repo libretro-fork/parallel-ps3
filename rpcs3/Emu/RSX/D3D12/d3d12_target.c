@@ -1,0 +1,388 @@
+/* The Direct3D 12 renderer's draw targets: see d3d12_target.h. Windows
+ * only. C89. */
+
+#ifdef _WIN32
+
+#ifndef COBJMACROS
+#define COBJMACROS
+#endif
+#include <windows.h>
+#include <d3d12.h>
+
+#include <string.h>
+
+#include "d3d12_target.h"
+
+/* The interface identifiers, defined in libretro_d3d12_device.c */
+EXTERN_C const GUID IID_ID3D12Resource;
+EXTERN_C const GUID IID_ID3D12DescriptorHeap;
+
+/* The method as the C binary interface has it - the handle through a
+ * pointer - which is not how every header declares it */
+typedef void (STDMETHODCALLTYPE *rsx_d3d12_target_start_t)(ID3D12DescriptorHeap*, D3D12_CPU_DESCRIPTOR_HANDLE*);
+
+static bool rsx_d3d12_targets_views(ID3D12Device *device, D3D12_DESCRIPTOR_HEAP_TYPE type,
+      ID3D12DescriptorHeap **heap)
+{
+   D3D12_DESCRIPTOR_HEAP_DESC desc;
+   memset(&desc, 0, sizeof(desc));
+   desc.Type           = type;
+   desc.NumDescriptors = RSX_D3D12_TARGETS_MAX;
+   return SUCCEEDED(ID3D12Device_CreateDescriptorHeap(device, &desc, &IID_ID3D12DescriptorHeap, (void**)heap));
+}
+
+static D3D12_CPU_DESCRIPTOR_HANDLE rsx_d3d12_targets_view_at(ID3D12Device *device, ID3D12DescriptorHeap *heap,
+      D3D12_DESCRIPTOR_HEAP_TYPE type, unsigned index)
+{
+   D3D12_CPU_DESCRIPTOR_HANDLE handle;
+   ((rsx_d3d12_target_start_t)heap->lpVtbl->GetCPUDescriptorHandleForHeapStart)(heap, &handle);
+   handle.ptr += (SIZE_T)ID3D12Device_GetDescriptorHandleIncrementSize(device, type) * index;
+   return handle;
+}
+
+bool rsx_d3d12_targets_make(struct rsx_d3d12_targets *targets, ID3D12Device *device)
+{
+   void (*release)(void*, struct rsx_d3d12_target*) = targets->targets_release;
+   void *user = targets->targets_release_user;
+
+   memset(targets, 0, sizeof(*targets));
+   targets->targets_release      = release;
+   targets->targets_release_user = user;
+   if (!device)
+      return false;
+   targets->targets_device = device;
+   if (     !rsx_d3d12_targets_views(device, D3D12_DESCRIPTOR_HEAP_TYPE_RTV, &targets->targets_colour_views)
+         || !rsx_d3d12_targets_views(device, D3D12_DESCRIPTOR_HEAP_TYPE_DSV, &targets->targets_depth_views))
+   {
+      rsx_d3d12_targets_free(targets, NULL);
+      return false;
+   }
+   return true;
+}
+
+static void rsx_d3d12_target_release(struct rsx_d3d12_targets *targets, struct rsx_d3d12_commands *commands,
+      struct rsx_d3d12_target *target)
+{
+   if (target->target_texture && targets->targets_release)
+      targets->targets_release(targets->targets_release_user, target);
+   if (target->target_texture)
+   {
+      if (commands)
+         rsx_d3d12_commands_retire(commands, (IUnknown*)target->target_texture);
+      else
+         ID3D12Resource_Release(target->target_texture);
+   }
+   memset(target, 0, sizeof(*target));
+}
+
+void rsx_d3d12_targets_free(struct rsx_d3d12_targets *targets, struct rsx_d3d12_commands *commands)
+{
+   unsigned i;
+   for (i = 0; i < RSX_D3D12_TARGETS_MAX; i++)
+   {
+      rsx_d3d12_target_release(targets, commands, &targets->targets_colour[i]);
+      rsx_d3d12_target_release(targets, commands, &targets->targets_depth[i]);
+   }
+   if (targets->targets_colour_views)
+   {
+      if (commands)
+         rsx_d3d12_commands_retire(commands, (IUnknown*)targets->targets_colour_views);
+      else
+         ID3D12DescriptorHeap_Release(targets->targets_colour_views);
+   }
+   if (targets->targets_depth_views)
+   {
+      if (commands)
+         rsx_d3d12_commands_retire(commands, (IUnknown*)targets->targets_depth_views);
+      else
+         ID3D12DescriptorHeap_Release(targets->targets_depth_views);
+   }
+   targets->targets_colour_views = NULL;
+   targets->targets_depth_views  = NULL;
+   targets->targets_now_colour   = NULL;
+   targets->targets_now_depth    = NULL;
+   targets->targets_now_width    = 0;
+   targets->targets_now_height   = 0;
+}
+
+void rsx_d3d12_target_state(struct rsx_d3d12_commands *commands, struct rsx_d3d12_target *target,
+      D3D12_RESOURCE_STATES state)
+{
+   if (!target || !target->target_texture || target->target_state == state)
+      return;
+   rsx_d3d12_commands_transition(commands, target->target_texture, target->target_state, state);
+   target->target_state = state;
+}
+
+/* The buffer of a kind at address and of that size: found, or made in the
+ * place of the one unused longest. NULL when it cannot be made. */
+static struct rsx_d3d12_target *rsx_d3d12_target_get(struct rsx_d3d12_targets *targets,
+      struct rsx_d3d12_target *of_kind, bool is_depth, struct rsx_d3d12_commands *commands,
+      uint32_t address, uint32_t width, uint32_t height)
+{
+   static const float nothing[4] = { 0.0f, 0.0f, 0.0f, 0.0f };
+   struct rsx_d3d12_target *found  = NULL;
+   struct rsx_d3d12_target *oldest = &of_kind[0];
+   D3D12_HEAP_PROPERTIES heap;
+   D3D12_RESOURCE_DESC desc;
+   D3D12_CLEAR_VALUE cleared;
+   unsigned i;
+
+   for (i = 0; i < RSX_D3D12_TARGETS_MAX; i++)
+   {
+      struct rsx_d3d12_target *target = &of_kind[i];
+      if (target->target_texture && target->target_address == address)
+      {
+         found = target;
+         break;
+      }
+      /* an empty one first, then the one unused longest (the clock's
+       * distance, so that it may wrap) */
+      if (oldest->target_texture && (!target->target_texture
+               || targets->targets_clock - target->target_used > targets->targets_clock - oldest->target_used))
+         oldest = target;
+   }
+
+   if (found && found->target_width == width && found->target_height == height)
+   {
+      found->target_used = targets->targets_clock;
+      return found;
+   }
+
+   /* Another size at the same place: the game draws something else there */
+   if (!found)
+      found = oldest;
+   if (found == targets->targets_now_colour)
+      targets->targets_now_colour = NULL;
+   if (found == targets->targets_now_depth)
+      targets->targets_now_depth = NULL;
+   rsx_d3d12_target_release(targets, commands, found);
+
+   memset(&heap, 0, sizeof(heap));
+   heap.Type = D3D12_HEAP_TYPE_DEFAULT;
+   memset(&desc, 0, sizeof(desc));
+   desc.Dimension        = D3D12_RESOURCE_DIMENSION_TEXTURE2D;
+   desc.Width            = width;
+   desc.Height           = height;
+   desc.DepthOrArraySize = 1;
+   desc.MipLevels        = 1;
+   desc.Format           = is_depth ? DXGI_FORMAT_R24G8_TYPELESS : RSX_D3D12_TARGET_COLOUR_FORMAT;
+   desc.SampleDesc.Count = 1;
+   desc.Flags            = is_depth ? D3D12_RESOURCE_FLAG_ALLOW_DEPTH_STENCIL : D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET;
+   memset(&cleared, 0, sizeof(cleared));
+   cleared.Format = is_depth ? RSX_D3D12_TARGET_DEPTH_FORMAT : RSX_D3D12_TARGET_COLOUR_FORMAT;
+   if (is_depth)
+      cleared.DepthStencil.Depth = 1.0f;
+   found->target_state = is_depth ? D3D12_RESOURCE_STATE_DEPTH_WRITE : D3D12_RESOURCE_STATE_RENDER_TARGET;
+   if (FAILED(ID3D12Device_CreateCommittedResource(targets->targets_device, &heap, D3D12_HEAP_FLAG_NONE, &desc,
+               found->target_state, &cleared, &IID_ID3D12Resource, (void**)&found->target_texture))
+         || !found->target_texture)
+   {
+      memset(found, 0, sizeof(*found));
+      return NULL;
+   }
+
+   i = (unsigned)(found - of_kind);
+   if (is_depth)
+   {
+      D3D12_DEPTH_STENCIL_VIEW_DESC view;
+      memset(&view, 0, sizeof(view));
+      view.Format        = RSX_D3D12_TARGET_DEPTH_FORMAT;
+      view.ViewDimension = D3D12_DSV_DIMENSION_TEXTURE2D;
+      found->target_view = rsx_d3d12_targets_view_at(targets->targets_device, targets->targets_depth_views,
+            D3D12_DESCRIPTOR_HEAP_TYPE_DSV, i);
+      ID3D12Device_CreateDepthStencilView(targets->targets_device, found->target_texture, &view, found->target_view);
+      if (commands->commands_list)
+         ID3D12GraphicsCommandList_ClearDepthStencilView(commands->commands_list, found->target_view,
+               D3D12_CLEAR_FLAG_DEPTH | D3D12_CLEAR_FLAG_STENCIL, 1.0f, 0, 0, NULL);
+   }
+   else
+   {
+      found->target_view = rsx_d3d12_targets_view_at(targets->targets_device, targets->targets_colour_views,
+            D3D12_DESCRIPTOR_HEAP_TYPE_RTV, i);
+      ID3D12Device_CreateRenderTargetView(targets->targets_device, found->target_texture, NULL, found->target_view);
+      if (commands->commands_list)
+         ID3D12GraphicsCommandList_ClearRenderTargetView(commands->commands_list, found->target_view, nothing, 0, NULL);
+   }
+
+   found->target_is_depth = is_depth;
+   found->target_address  = address;
+   found->target_width    = width;
+   found->target_height   = height;
+   found->target_used     = targets->targets_clock;
+   found->target_made     = ++targets->targets_made;
+   return found;
+}
+
+bool rsx_d3d12_targets_set(struct rsx_d3d12_targets *targets, struct rsx_d3d12_commands *commands,
+      uint32_t colour_address, uint32_t depth_address, uint32_t width, uint32_t height)
+{
+   struct rsx_d3d12_target *colour = targets->targets_now_colour;
+   struct rsx_d3d12_target *depth  = targets->targets_now_depth;
+
+   if (!targets->targets_device || !width || !height || width > D3D12_REQ_TEXTURE2D_U_OR_V_DIMENSION
+         || height > D3D12_REQ_TEXTURE2D_U_OR_V_DIMENSION || (!colour_address && !depth_address))
+      return false;
+
+   /* Most draws go where the last went */
+   if (     targets->targets_now_width == width && targets->targets_now_height == height
+         && (colour ? colour->target_address : 0) == colour_address
+         && (depth  ? depth->target_address  : 0) == depth_address)
+      return true;
+
+   targets->targets_clock++;
+   targets->targets_now_colour = NULL;
+   targets->targets_now_depth  = NULL;
+   targets->targets_now_width  = 0;
+   targets->targets_now_height = 0;
+
+   colour = NULL;
+   depth  = NULL;
+   if (colour_address && !(colour = rsx_d3d12_target_get(targets, targets->targets_colour, false,
+               commands, colour_address, width, height)))
+      return false;
+   if (depth_address && !(depth = rsx_d3d12_target_get(targets, targets->targets_depth, true,
+               commands, depth_address, width, height)))
+      return false;
+
+   targets->targets_now_colour = colour;
+   targets->targets_now_depth  = depth;
+   targets->targets_now_width  = width;
+   targets->targets_now_height = height;
+   return true;
+}
+
+struct rsx_d3d12_target *rsx_d3d12_targets_depth_at(struct rsx_d3d12_targets *targets, uint32_t address)
+{
+   unsigned i;
+   if (!address)
+      return NULL;
+   for (i = 0; i < RSX_D3D12_TARGETS_MAX; i++)
+   {
+      struct rsx_d3d12_target *target = &targets->targets_depth[i];
+      if (target->target_texture && target->target_address == address)
+         return target;
+   }
+   return NULL;
+}
+
+struct rsx_d3d12_target *rsx_d3d12_targets_colour_at(struct rsx_d3d12_targets *targets, uint32_t address)
+{
+   unsigned i;
+   if (!address)
+      return NULL;
+   for (i = 0; i < RSX_D3D12_TARGETS_MAX; i++)
+   {
+      struct rsx_d3d12_target *target = &targets->targets_colour[i];
+      if (target->target_texture && target->target_address == address)
+         return target;
+   }
+   return NULL;
+}
+
+bool rsx_d3d12_targets_size_at(struct rsx_d3d12_targets *targets, uint32_t address,
+      uint32_t *width, uint32_t *height)
+{
+   const struct rsx_d3d12_target *target = rsx_d3d12_targets_colour_at(targets, address);
+   if (!target)
+      return false;
+   *width  = target->target_width;
+   *height = target->target_height;
+   return true;
+}
+
+void rsx_d3d12_targets_bind(struct rsx_d3d12_targets *targets, struct rsx_d3d12_commands *commands)
+{
+   ID3D12GraphicsCommandList *list = commands->commands_list;
+   struct rsx_d3d12_target *colour = targets->targets_now_colour;
+   struct rsx_d3d12_target *depth  = targets->targets_now_depth;
+   D3D12_VIEWPORT viewport;
+
+   if (!list)
+      return;
+   rsx_d3d12_target_state(commands, colour, D3D12_RESOURCE_STATE_RENDER_TARGET);
+   rsx_d3d12_target_state(commands, depth, D3D12_RESOURCE_STATE_DEPTH_WRITE);
+   ID3D12GraphicsCommandList_OMSetRenderTargets(list, colour ? 1 : 0, colour ? &colour->target_view : NULL,
+         FALSE, depth ? &depth->target_view : NULL);
+
+   viewport.TopLeftX = 0.0f;
+   viewport.TopLeftY = 0.0f;
+   viewport.Width    = (FLOAT)targets->targets_now_width;
+   viewport.Height   = (FLOAT)targets->targets_now_height;
+   viewport.MinDepth = 0.0f;
+   viewport.MaxDepth = 1.0f;
+   ID3D12GraphicsCommandList_RSSetViewports(list, 1, &viewport);
+}
+
+void rsx_d3d12_targets_clear(struct rsx_d3d12_targets *targets, struct rsx_d3d12_commands *commands,
+      int32_t x, int32_t y, int32_t width, int32_t height,
+      const float *colour, bool clear_depth, float depth, bool clear_stencil, uint8_t stencil)
+{
+   ID3D12GraphicsCommandList *list = commands->commands_list;
+   D3D12_RECT rect;
+
+   if (!list)
+      return;
+   rect.left   = x < 0 ? 0 : x;
+   rect.top    = y < 0 ? 0 : y;
+   rect.right  = x + width;
+   rect.bottom = y + height;
+   if (rect.right > (LONG)targets->targets_now_width)
+      rect.right = (LONG)targets->targets_now_width;
+   if (rect.bottom > (LONG)targets->targets_now_height)
+      rect.bottom = (LONG)targets->targets_now_height;
+   if (rect.right <= rect.left || rect.bottom <= rect.top)
+      return;
+
+   if (colour && targets->targets_now_colour)
+   {
+      rsx_d3d12_target_state(commands, targets->targets_now_colour, D3D12_RESOURCE_STATE_RENDER_TARGET);
+      ID3D12GraphicsCommandList_ClearRenderTargetView(list, targets->targets_now_colour->target_view, colour, 1, &rect);
+   }
+
+   if ((clear_depth || clear_stencil) && targets->targets_now_depth)
+   {
+      rsx_d3d12_target_state(commands, targets->targets_now_depth, D3D12_RESOURCE_STATE_DEPTH_WRITE);
+      ID3D12GraphicsCommandList_ClearDepthStencilView(list, targets->targets_now_depth->target_view,
+            (D3D12_CLEAR_FLAGS)((clear_depth ? D3D12_CLEAR_FLAG_DEPTH : 0) | (clear_stencil ? D3D12_CLEAR_FLAG_STENCIL : 0)),
+            depth, stencil, 1, &rect);
+   }
+}
+
+int rsx_d3d12_targets_copy_out(struct rsx_d3d12_targets *targets, struct rsx_d3d12_commands *commands,
+      uint32_t address, ID3D12Resource *to, D3D12_RESOURCE_STATES to_state,
+      uint32_t to_width, uint32_t to_height)
+{
+   struct rsx_d3d12_target *target = rsx_d3d12_targets_colour_at(targets, address);
+   D3D12_TEXTURE_COPY_LOCATION dst, src;
+   D3D12_RESOURCE_STATES was;
+   D3D12_BOX box;
+
+   if (!to || !target || !commands->commands_list)
+      return 0;
+
+   box.left   = 0;
+   box.top    = 0;
+   box.front  = 0;
+   box.back   = 1;
+   box.right  = to_width  < target->target_width  ? to_width  : target->target_width;
+   box.bottom = to_height < target->target_height ? to_height : target->target_height;
+
+   memset(&dst, 0, sizeof(dst));
+   memset(&src, 0, sizeof(src));
+   src.pResource = target->target_texture;
+   src.Type      = D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX;
+   dst.pResource = to;
+   dst.Type      = D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX;
+
+   /* the buffer is left as it was found: most often the one drawn to */
+   was = target->target_state;
+   rsx_d3d12_target_state(commands, target, D3D12_RESOURCE_STATE_COPY_SOURCE);
+   rsx_d3d12_commands_transition(commands, to, to_state, D3D12_RESOURCE_STATE_COPY_DEST);
+   ID3D12GraphicsCommandList_CopyTextureRegion(commands->commands_list, &dst, 0, 0, 0, &src, &box);
+   rsx_d3d12_commands_transition(commands, to, D3D12_RESOURCE_STATE_COPY_DEST, to_state);
+   rsx_d3d12_target_state(commands, target, was);
+   return (box.right == to_width && box.bottom == to_height) ? 2 : 1;
+}
+
+#endif /* _WIN32 */

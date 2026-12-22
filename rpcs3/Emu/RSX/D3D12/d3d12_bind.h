@@ -8,7 +8,8 @@
  *
  *  - a vertex stage's constant buffers b0 to b9 and a fragment stage's b0 to
  *    b2, each by its address (no descriptor: a draw's block is where the
- *    heap put it);
+ *    heap put it) - but the vertex stage's b1, the few words that differ
+ *    with every draw, which are given in the list itself;
  *  - a vertex stage's textures and buffers t0 to t7 and a fragment stage's
  *    t0 to t32, a table each, and their samplers s0 to s7 and s0 to s15, a
  *    table each.
@@ -40,6 +41,8 @@ extern "C" {
 
 /* The root signature's parameters */
 #define RSX_D3D12_ROOT_VS_CONSTANTS 0    /* + the register: b0 to b9 */
+#define RSX_D3D12_ROOT_VS_DRAW      1    /* b1 of the vertex stage: not a buffer but RSX_D3D12_BIND_DRAW_WORDS words */
+#define RSX_D3D12_BIND_DRAW_WORDS   4
 #define RSX_D3D12_ROOT_PS_CONSTANTS 10   /* + the register: b0 to b2 */
 #define RSX_D3D12_ROOT_VS_VIEWS     13
 #define RSX_D3D12_ROOT_PS_VIEWS     14

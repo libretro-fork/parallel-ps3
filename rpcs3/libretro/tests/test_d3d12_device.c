@@ -120,10 +120,11 @@ static DWORD WINAPI renderer(LPVOID arg)
          break;
       lr_d3d12_device_slot_target(slot, &target);
 
-      /* the frame's number in red and green, blue 0: never the unfinished white */
-      colour[0] = (FLOAT)(frame & 255) / 255.0f;
+      /* the frame's number in blue and green - the texture's first two
+       * bytes - red 0: never the unfinished white */
+      colour[2] = (FLOAT)(frame & 255) / 255.0f;
       colour[1] = (FLOAT)((frame >> 8) & 255) / 255.0f;
-      colour[2] = 0.0f;
+      colour[0] = 0.0f;
       colour[3] = 1.0f;
       transition(l.list, texture, lr_d3d12_device_frame_state(), D3D12_RESOURCE_STATE_RENDER_TARGET);
       ID3D12GraphicsCommandList_ClearRenderTargetView(l.list, target, unfinished, 0, NULL);

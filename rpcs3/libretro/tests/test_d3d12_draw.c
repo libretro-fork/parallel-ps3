@@ -236,8 +236,9 @@ int main(void)
       D3D12_GPU_DESCRIPTOR_HANDLE vs_views, ps_views, ps_samplers;
       D3D12_TEXTURE_COPY_LOCATION dst, src;
       float tints[16], scale[4];
-      uint32_t tint_index, tint_at = 0, scale_at = 0, index_at = 0, draw_at = 0, texel_at = 0;
-      uint32_t *index, *parameter;
+      uint32_t tint_index, tint_at = 0, scale_at = 0, draw_at = 0, texel_at = 0;
+      uint32_t draw_words[RSX_D3D12_BIND_DRAW_WORDS];
+      uint32_t *parameter;
       uint8_t texel, *byte;
       void *block;
 
@@ -272,18 +273,19 @@ int main(void)
       /* its parameters are the third of a run of them: the index says which */
       parameter = (uint32_t*)rsx_d3d12_heap_alloc(&parameters, &c, 48, 4, &draw_at);
       byte      = (uint8_t*)rsx_d3d12_heap_alloc(&stream, &c, 16, 1, &texel_at);
-      index     = (uint32_t*)rsx_d3d12_heap_alloc(&constants, &c, 256, RSX_D3D12_HEAP_CONSTANTS_ALIGN, &index_at);
-      TEST_CHECK(parameter && byte && index);
-      if (!parameter || !byte || !index)
+      TEST_CHECK(parameter && byte);
+      if (!parameter || !byte)
          break;
       memset(parameter, 0xEE, 48);
       parameter[8] = tint_index;
       parameter[9] = 5;           /* which byte of the stream's block */
       memset(byte, 0xEE, 16);
       byte[5]  = texel;
-      index[0] = 2;
-      ID3D12GraphicsCommandList_SetGraphicsRootConstantBufferView(list, RSX_D3D12_ROOT_VS_CONSTANTS + 1,
-            rsx_d3d12_heap_address(&constants, index_at));
+      /* the push block's words go in the list */
+      draw_words[0] = 2;
+      draw_words[1] = draw_words[2] = draw_words[3] = 0;
+      ID3D12GraphicsCommandList_SetGraphicsRoot32BitConstants(list, RSX_D3D12_ROOT_VS_DRAW,
+            RSX_D3D12_BIND_DRAW_WORDS, draw_words, 0);
 
       /* the tables: the stream's bytes at t0 and the parameters' words at
        * t2, each view starting where the block does; the texture at t5 and

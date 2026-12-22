@@ -86,6 +86,12 @@ bool rsx_d3d12_bind_make(struct rsx_d3d12_bind *bind, ID3D12Device *device)
       params[RSX_D3D12_ROOT_VS_CONSTANTS + i].Descriptor.ShaderRegister = i;
       params[RSX_D3D12_ROOT_VS_CONSTANTS + i].ShaderVisibility          = D3D12_SHADER_VISIBILITY_VERTEX;
    }
+   /* the vertex stage's push block: a few words that differ with every
+    * draw, which go in the list itself and on no heap */
+   params[RSX_D3D12_ROOT_VS_DRAW].ParameterType            = D3D12_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS;
+   params[RSX_D3D12_ROOT_VS_DRAW].Constants.ShaderRegister = 1;
+   params[RSX_D3D12_ROOT_VS_DRAW].Constants.RegisterSpace  = 0;
+   params[RSX_D3D12_ROOT_VS_DRAW].Constants.Num32BitValues = RSX_D3D12_BIND_DRAW_WORDS;
    for (i = 0; i < RSX_D3D12_BIND_PS_CONSTANTS; i++)
    {
       params[RSX_D3D12_ROOT_PS_CONSTANTS + i].ParameterType             = D3D12_ROOT_PARAMETER_TYPE_CBV;

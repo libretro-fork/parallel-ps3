@@ -1,0 +1,122 @@
+/* The Direct3D 12 renderer's draw targets: a colour and a depth buffer for
+ * each place in the console's memory the game draws to, as the Direct3D 11
+ * renderer has them (RSX/D3D11/d3d11_target.h) - found again by address,
+ * the one unused longest given up for a new one.
+ *
+ * What differs is Direct3D 12's: a buffer is in a state, which is changed
+ * in the list before it is used another way (rsx_d3d12_target_state); and
+ * one that goes is not freed while a list can draw to it, but once the GPU
+ * is past them (rsx_d3d12_commands_retire) - nothing waits.
+ *
+ * One thread. Windows only. C89. */
+
+#ifndef RSX_D3D12_TARGET_H
+#define RSX_D3D12_TARGET_H
+
+#ifndef COBJMACROS
+#define COBJMACROS
+#endif
+#include <d3d12.h>
+
+#include <stddef.h>
+#include <stdint.h>
+#include <boolean.h>
+
+#include "d3d12_commands.h"
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+#define RSX_D3D12_TARGETS_MAX 16
+
+/* What the buffers are made as. Depth has no type of its own: it is drawn
+ * to as depth and stencil, and read as one channel of depth. */
+#define RSX_D3D12_TARGET_COLOUR_FORMAT DXGI_FORMAT_B8G8R8A8_UNORM
+#define RSX_D3D12_TARGET_DEPTH_FORMAT  DXGI_FORMAT_D24_UNORM_S8_UINT
+#define RSX_D3D12_TARGET_DEPTH_READ    DXGI_FORMAT_R24_UNORM_X8_TYPELESS
+
+struct rsx_d3d12_target
+{
+   ID3D12Resource             *target_texture;
+   D3D12_CPU_DESCRIPTOR_HANDLE target_view;     /* a render target view, or a depth and stencil view */
+   D3D12_RESOURCE_STATES       target_state;    /* what the list now open leaves it in */
+   uint32_t                    target_address;  /* where the buffer is in the console's memory */
+   uint32_t                    target_width;
+   uint32_t                    target_height;
+   uint32_t                    target_used;     /* targets_clock when it was last drawn to */
+   uint32_t                    target_made;     /* which of all the buffers made it is: another buffer, another number */
+   uint32_t                    target_first;    /* the user's: the memory it stands for, first byte */
+   uint32_t                    target_last;     /* to last, */
+   bool                        target_watched;  /* whether writes there are being told of, */
+   bool                        target_stale;    /* and whether the game has written there since it was drawn to */
+   bool                        target_is_depth;
+};
+
+struct rsx_d3d12_targets
+{
+   ID3D12Device         *targets_device;
+   ID3D12DescriptorHeap *targets_colour_views;
+   ID3D12DescriptorHeap *targets_depth_views;
+   struct rsx_d3d12_target targets_colour[RSX_D3D12_TARGETS_MAX];
+   struct rsx_d3d12_target targets_depth[RSX_D3D12_TARGETS_MAX];
+   /* What is drawn to now: NULL for none */
+   struct rsx_d3d12_target *targets_now_colour;
+   struct rsx_d3d12_target *targets_now_depth;
+   uint32_t targets_now_width;
+   uint32_t targets_now_height;
+   uint32_t targets_clock;
+   /* how many buffers were made */
+   uint32_t targets_made;
+   /* Called with each buffer that is about to go, when there is one */
+   void   (*targets_release)(void *user, struct rsx_d3d12_target *target);
+   void    *targets_release_user;
+};
+
+bool rsx_d3d12_targets_make(struct rsx_d3d12_targets *targets, ID3D12Device *device);
+
+/* Every buffer given up: at once with no commands (the queue idle), else
+ * once the GPU is past the lists that draw to them */
+void rsx_d3d12_targets_free(struct rsx_d3d12_targets *targets, struct rsx_d3d12_commands *commands);
+
+/* What the game draws to from here on: the buffers at these addresses
+ * (0: none of that kind) and of this size, made - and cleared, in the open
+ * list - when they are not there. False when there is nothing to draw to. */
+bool rsx_d3d12_targets_set(struct rsx_d3d12_targets *targets, struct rsx_d3d12_commands *commands,
+      uint32_t colour_address, uint32_t depth_address, uint32_t width, uint32_t height);
+
+struct rsx_d3d12_target *rsx_d3d12_targets_depth_at(struct rsx_d3d12_targets *targets, uint32_t address);
+struct rsx_d3d12_target *rsx_d3d12_targets_colour_at(struct rsx_d3d12_targets *targets, uint32_t address);
+
+/* The buffer in state from here on in the open list */
+void rsx_d3d12_target_state(struct rsx_d3d12_commands *commands, struct rsx_d3d12_target *target,
+      D3D12_RESOURCE_STATES state);
+
+/* The buffers drawn to now as the open list's targets, and all of them its
+ * viewport: once for each list, and after another set of buffers is set */
+void rsx_d3d12_targets_bind(struct rsx_d3d12_targets *targets, struct rsx_d3d12_commands *commands);
+
+/* Clears the part of the buffers drawn to now that the rectangle covers:
+ * the colour buffer to colour when there is one (NULL: not cleared), the
+ * depth buffer's depth and stencil as asked */
+void rsx_d3d12_targets_clear(struct rsx_d3d12_targets *targets, struct rsx_d3d12_commands *commands,
+      int32_t x, int32_t y, int32_t width, int32_t height,
+      const float *colour, bool clear_depth, float depth, bool clear_stencil, uint8_t stencil);
+
+/* The colour buffer at address into to, a texture of the buffers' format
+ * that is in to_state and is left in it: the part both have. 0 when no
+ * buffer is there; 1 when one is and does not cover to; 2 when it covers
+ * all of it. */
+int rsx_d3d12_targets_copy_out(struct rsx_d3d12_targets *targets, struct rsx_d3d12_commands *commands,
+      uint32_t address, ID3D12Resource *to, D3D12_RESOURCE_STATES to_state,
+      uint32_t to_width, uint32_t to_height);
+
+/* Whether a colour buffer is at address, and how large */
+bool rsx_d3d12_targets_size_at(struct rsx_d3d12_targets *targets, uint32_t address,
+      uint32_t *width, uint32_t *height);
+
+#ifdef __cplusplus
+}
+#endif
+
+#endif

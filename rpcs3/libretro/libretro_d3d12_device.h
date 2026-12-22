@@ -32,8 +32,10 @@
 extern "C" {
 #endif
 
-/* The format of a frame's texture */
-#define LR_D3D12_FRAME_FORMAT DXGI_FORMAT_R8G8B8A8_UNORM
+/* The format of a frame's texture: the one the renderer's colour buffers
+ * have, as Direct3D copies between two textures only when their formats
+ * are of one family */
+#define LR_D3D12_FRAME_FORMAT DXGI_FORMAT_B8G8R8A8_UNORM
 
 /* The frontend's thread, where the frontend hands its device over
  * (context_reset): the renderer's queue on that device, the two fences,

@@ -41,7 +41,8 @@ struct rsx_d3d12_pipeline_key
    uint32_t pipeline_depth_format;/* DXGI_FORMAT_UNKNOWN: no depth buffer */
    uint8_t  pipeline_topology;    /* D3D12_PRIMITIVE_TOPOLOGY_TYPE */
    uint8_t  pipeline_samples;     /* 0 or 1: one */
-   uint8_t  pipeline_unused[2];
+   uint8_t  pipeline_strip_cut;   /* D3D12_INDEX_BUFFER_STRIP_CUT_VALUE: the index a strip starts over at */
+   uint8_t  pipeline_unused;
 };
 
 struct rsx_d3d12_pipelines

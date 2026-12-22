@@ -41,6 +41,13 @@ struct rsx_d3d12_commands
    uint32_t                   commands_now;
    UINT64                     commands_value;      /* the last value signalled */
    uint32_t                   commands_waits;      /* times the thread had to wait for the GPU */
+   /* What was let go of while a list could still draw with it, oldest
+    * first, each with the fence's value once no list does */
+   IUnknown                 **commands_retired;
+   UINT64                    *commands_retired_at;
+   uint32_t                   commands_retired_first;
+   uint32_t                   commands_retired_count;
+   uint32_t                   commands_retired_room;
 };
 
 /* An open list on the queue. False, with nothing kept, when it cannot be had. */
@@ -53,6 +60,11 @@ void rsx_d3d12_commands_free(struct rsx_d3d12_commands *c);
  * the fence has once the GPU has run them; 0 when the next list could not
  * be opened (commands_list is then NULL and nothing more can be recorded). */
 UINT64 rsx_d3d12_commands_run(struct rsx_d3d12_commands *c);
+
+/* Lets go of the caller's reference to object - a resource, a heap, a
+ * pipeline - once the GPU has run the list now open, which may draw with
+ * it, and every list before: never while one can. Nothing waits. */
+void rsx_d3d12_commands_retire(struct rsx_d3d12_commands *c, IUnknown *object);
 
 /* Whether the GPU has run the commands rsx_d3d12_commands_run gave value for */
 bool rsx_d3d12_commands_done(const struct rsx_d3d12_commands *c, UINT64 value);
