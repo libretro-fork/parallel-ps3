@@ -3683,6 +3683,24 @@ void VKGSRender::temporal_flip(u32 present_image, u32 width, u32 height)
 		lr_upscaler_jitter(++t.frame, width, request.output_width, &t.jitter_pixels[0], &t.jitter_pixels[1]);
 	}
 
+	// The level of detail the picture's enlargement calls for, as the
+	// upscaler interface has it: log2(drawn / shown) - 1, in quarters so
+	// that the samplers are few
+	f32 mip_bias = 0.f;
+
+	if (on && t.motion && request.output_width)
+	{
+		mip_bias = std::log2(static_cast<f32>(t.motion->width()) / static_cast<f32>(request.output_width)) - 1.f;
+		mip_bias = std::clamp(std::round(mip_bias * 4.f) / 4.f, -3.f, 0.f);
+	}
+
+	if (mip_bias != t.mip_bias)
+	{
+		// every texture's sampler is looked at again
+		t.mip_bias = mip_bias;
+		retro_atomic_store_release_int(&m_samplers_dirty, 1);
+	}
+
 	// Vulkan's clip space is two wide and two high, y down
 	t.jitter[0] = (on && t.motion) ? 2.f * t.jitter_pixels[0] / static_cast<f32>(t.motion->width()) : 0.f;
 	t.jitter[1] = (on && t.motion) ? 2.f * t.jitter_pixels[1] / static_cast<f32>(t.motion->height()) : 0.f;

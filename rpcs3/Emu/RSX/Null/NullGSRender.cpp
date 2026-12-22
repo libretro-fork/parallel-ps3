@@ -1512,6 +1512,12 @@ void D3DGSRender::d3d_load_texture(Backend& backend, u32 i, const Texture& tex, 
 
 			if (texture && key.key_levels > 1)
 			{
+				if constexpr (requires { draw->mip_bias; })
+				{
+					// with what a temporal upscaler in the frontend asks for
+					sampler.sampler_lod_bias += draw->mip_bias;
+				}
+
 				sampler.sampler_min_lod = tex.min_lod();
 				sampler.sampler_max_lod = tex.max_lod();
 			}
@@ -2847,6 +2853,10 @@ struct D3D12GSRender::draw_state
 	// vertex programs add it to a place
 	f32 jitter_pixels[2]{};
 	f32 jitter[2]{};
+	// Added to the level of detail a mipmapped texture is read at, so that
+	// textures keep the detail of the size the picture is enlarged to: 0
+	// with no upscaler
+	f32 mip_bias = 0.f;
 	// Whether this draw is to say where its vertices were, and does
 	bool motion_wanted = false;
 	bool motion_now = false;
@@ -3152,6 +3162,17 @@ struct D3D12GSRender::draw_state
 		{
 			rsx_draw_history_next(&history);
 			lr_upscaler_jitter(++upscaler_frame, width, request.output_width, &jitter_pixels[0], &jitter_pixels[1]);
+		}
+
+		// The level of detail the picture's enlargement calls for, as the
+		// upscaler interface has it: log2(drawn / shown) - 1, in quarters
+		// so that the samplers are few
+		mip_bias = 0.f;
+
+		if (on && request.output_width)
+		{
+			mip_bias = std::log2(static_cast<f32>(scene_width) / static_cast<f32>(request.output_width)) - 1.f;
+			mip_bias = std::clamp(std::round(mip_bias * 4.f) / 4.f, -3.f, 0.f);
 		}
 
 		// Direct3D's clip space is two wide and two high, y up

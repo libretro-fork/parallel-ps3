@@ -248,6 +248,10 @@ private:
 		// vertex programs add it to a place
 		f32 jitter_pixels[2]{};
 		f32 jitter[2]{};
+		// Added to the level of detail a mipmapped texture is read at, so
+		// that textures keep the detail of the size the picture is
+		// enlarged to: 0 with no upscaler
+		f32 mip_bias = 0.f;
 
 		// The motion buffer: cleared when a frame is done, drawn to since.
 		// It is of the size the game draws its scene at, which is not

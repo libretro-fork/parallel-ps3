@@ -491,7 +491,8 @@ void VKGSRender::load_texture_env()
 			{
 				min_lod = tex.min_lod();
 				max_lod = tex.max_lod();
-				lod_bias = tex.bias();
+				// with what a temporal upscaler in the frontend asks for
+				lod_bias = tex.bias() + m_temporal.mip_bias;
 
 				min_lod = std::min(min_lod, actual_mipmaps - 1.f);
 				max_lod = std::min(max_lod, actual_mipmaps - 1.f);
