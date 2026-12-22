@@ -560,6 +560,23 @@ bool D3D11GSRender::d3d11_set_targets()
 		}
 	}
 
+	if (auto* depth = draw->targets.targets_now_depth)
+	{
+		depth->target_stale = false;
+
+		if (!depth->target_watched && draw->watch_textures)
+		{
+			const u32 pitch = std::max<u32>(rsx::method_registers.surface_z_pitch(), depth->target_width * 2u);
+			const u64 last = u64{depth->target_address} + u64{pitch} * depth->target_height - 1;
+
+			if (last <= 0xFFFFFFFFull && vm::check_addr(depth->target_address, vm::page_readable, static_cast<u32>(last - depth->target_address + 1)))
+			{
+				d3d11_memory_watch(&depth->target_first, &depth->target_last, &depth->target_watched,
+					depth->target_address, static_cast<u32>(last));
+			}
+		}
+	}
+
 	return true;
 }
 
@@ -625,12 +642,16 @@ void D3D11GSRender::on_invalidate_memory_range(const utils::address_range32& ran
 		}
 	}
 
-	for (auto& target : draw->targets.targets_colour)
+	for (auto* targets : { draw->targets.targets_colour, draw->targets.targets_depth })
 	{
-		if (target.target_texture && target.target_watched &&
-			target.target_first <= range.end && target.target_last >= range.start)
+		for (u32 i = 0; i < RSX_D3D11_TARGETS_MAX; ++i)
 		{
-			d3d11_target_unwatch(&target, true);
+			auto& target = targets[i];
+			if (target.target_texture && target.target_watched &&
+				target.target_first <= range.end && target.target_last >= range.start)
+			{
+				d3d11_target_unwatch(&target, true);
+			}
 		}
 	}
 }
@@ -652,11 +673,14 @@ void D3D11GSRender::d3d11_sync_texture_writes()
 			}
 		}
 
-		for (auto& target : draw->targets.targets_colour)
+		for (auto* targets : { draw->targets.targets_colour, draw->targets.targets_depth })
 		{
-			if (target.target_texture)
+			for (u32 i = 0; i < RSX_D3D11_TARGETS_MAX; ++i)
 			{
-				d3d11_target_unwatch(&target, false);
+				if (targets[i].target_texture)
+				{
+					d3d11_target_unwatch(&targets[i], false);
+				}
 			}
 		}
 	}
@@ -681,12 +705,16 @@ void D3D11GSRender::d3d11_sync_texture_writes()
 			}
 		}
 
-		for (auto& target : draw->targets.targets_colour)
+		for (auto* targets : { draw->targets.targets_colour, draw->targets.targets_depth })
 		{
-			if (target.target_texture && target.target_watched &&
-				target.target_first <= (page_address | 4095u) && target.target_last >= page_address)
+			for (u32 i = 0; i < RSX_D3D11_TARGETS_MAX; ++i)
 			{
-				d3d11_target_unwatch(&target, false);
+				auto& target = targets[i];
+				if (target.target_texture && target.target_watched &&
+					target.target_first <= (page_address | 4095u) && target.target_last >= page_address)
+				{
+					d3d11_target_unwatch(&target, false);
+				}
 			}
 		}
 	}
@@ -741,6 +769,7 @@ void D3D11GSRender::d3d11_load_textures()
 
 		rsx_d3d11_texture* texture = nullptr;
 		rsx_d3d11_target* surface = nullptr;
+		bool depth_as_colour = false;
 
 		if (usable)
 		{
@@ -748,13 +777,30 @@ void D3D11GSRender::d3d11_load_textures()
 			// stands - unless the game has written there since, or is
 			// drawing there now (which is not there yet: the texture is
 			// then none)
-			if (key.key_kind == RSX_D3D11_TEXTURE_2D &&
-				(gcm_format == CELL_GCM_TEXTURE_A8R8G8B8 || gcm_format == CELL_GCM_TEXTURE_D8R8G8B8))
+			const bool reads_colour = gcm_format == CELL_GCM_TEXTURE_A8R8G8B8 || gcm_format == CELL_GCM_TEXTURE_D8R8G8B8;
+			const bool reads_depth = gcm_format == CELL_GCM_TEXTURE_DEPTH24_D8 || gcm_format == CELL_GCM_TEXTURE_DEPTH16;
+
+			if (key.key_kind == RSX_D3D11_TEXTURE_2D && (reads_colour || reads_depth))
 			{
-				auto* drawn = rsx_d3d11_targets_colour_at(&draw->targets, rsx::get_address(tex.offset(), tex.location()));
+				const u32 address = rsx::get_address(tex.offset(), tex.location());
+				auto* drawn = reads_colour
+					? rsx_d3d11_targets_colour_at(&draw->targets, address)
+					: rsx_d3d11_targets_depth_at(&draw->targets, address);
+
+				if (reads_colour && (!drawn || drawn->target_stale))
+				{
+					// Depth read as if it were colour: the program turns
+					// the depth into the four bytes the game would find
+					if (auto* depth = rsx_d3d11_targets_depth_at(&draw->targets, address); depth && !depth->target_stale)
+					{
+						drawn = depth;
+						depth_as_colour = true;
+					}
+				}
+
 				if (drawn && !drawn->target_stale)
 				{
-					if (drawn == draw->targets.targets_now_colour)
+					if (drawn == draw->targets.targets_now_colour || drawn == draw->targets.targets_now_depth)
 					{
 						usable = false;
 					}
@@ -762,6 +808,11 @@ void D3D11GSRender::d3d11_load_textures()
 					{
 						surface = drawn;
 					}
+				}
+
+				if (!surface)
+				{
+					depth_as_colour = false;
 				}
 			}
 		}
@@ -791,7 +842,7 @@ void D3D11GSRender::d3d11_load_textures()
 
 				if (!texture)
 				{
-					texture = rsx_d3d11_textures_add(&draw->textures, draw->device, &key, format.format_dxgi);
+					texture = rsx_d3d11_textures_add(&draw->textures, draw->device, &key, format.format_dxgi, format.format_view_dxgi);
 				}
 
 				if (texture && draw->watch_textures && !layouts.empty())
@@ -860,6 +911,10 @@ void D3D11GSRender::d3d11_load_textures()
 						{
 							rsx_d3d11_texel_fix_rgba5551(reinterpret_cast<u16*>(draw->texels.data()), level_size / 2);
 						}
+						else if (format.format_fix == RSX_D3D11_TEXEL_FIX_D24S8)
+						{
+							rsx_d3d11_texel_fix_d24s8(reinterpret_cast<u32*>(draw->texels.data()), level_size / 4);
+						}
 
 						rsx_d3d11_texture_write(texture, draw->context, layout.level, layout.layer,
 							draw->texels.data(), row_pitch, slice_pitch);
@@ -878,7 +933,7 @@ void D3D11GSRender::d3d11_load_textures()
 		if (texture || surface)
 		{
 			sampled->view = surface ? surface->target_resource_view : texture->texture_view;
-			sampled->format_class = rsx::RSX_FORMAT_CLASS_COLOR;
+			sampled->format_class = depth_as_colour ? rsx::RSX_FORMAT_CLASS_DEPTH24_UNORM_X8_PACK32 : rsx::classify_format(gcm_format);
 			sampled->image_type = dimension;
 			sampled->format_ex = tex.format_ex();
 			sampled->texcoord_xform.scale[0] = sampled->texcoord_xform.scale[1] = sampled->texcoord_xform.scale[2] = 1.f;
@@ -910,6 +965,22 @@ void D3D11GSRender::d3d11_load_textures()
 			{
 				sampler.sampler_min_lod = tex.min_lod();
 				sampler.sampler_max_lod = tex.max_lod();
+			}
+
+			if (sampled->format_class != rsx::RSX_FORMAT_CLASS_COLOR && !tex.alpha_kill_enabled() &&
+				tex.zfunc() > rsx::comparison_function::never && tex.zfunc() < rsx::comparison_function::always)
+			{
+				// A shadow lookup: the texel is what the reference is held
+				// to, where the console's function has the reference held
+				// to the texel - the function turned about
+				switch (tex.zfunc())
+				{
+				case rsx::comparison_function::less: sampler.sampler_compare = static_cast<u16>(rsx::comparison_function::greater); break;
+				case rsx::comparison_function::less_or_equal: sampler.sampler_compare = static_cast<u16>(rsx::comparison_function::greater_or_equal); break;
+				case rsx::comparison_function::greater: sampler.sampler_compare = static_cast<u16>(rsx::comparison_function::less); break;
+				case rsx::comparison_function::greater_or_equal: sampler.sampler_compare = static_cast<u16>(rsx::comparison_function::less_or_equal); break;
+				default: sampler.sampler_compare = static_cast<u16>(tex.zfunc()); break;
+				}
 			}
 
 			switch (tex.max_aniso())

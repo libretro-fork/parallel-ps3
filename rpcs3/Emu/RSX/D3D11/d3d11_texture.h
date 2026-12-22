@@ -51,12 +51,18 @@ enum rsx_d3d11_texel_fix
    RSX_D3D11_TEXEL_FIX_NONE = 0,
    /* 16-bit words with alpha in the lowest bit: turned by one bit, to
     * alpha in the highest */
-   RSX_D3D11_TEXEL_FIX_RGBA5551
+   RSX_D3D11_TEXEL_FIX_RGBA5551,
+   /* 32-bit words with stencil in the lowest byte: turned by a byte, to
+    * stencil in the highest */
+   RSX_D3D11_TEXEL_FIX_D24S8
 };
 
 struct rsx_d3d11_texture_format
 {
    DXGI_FORMAT format_dxgi;
+   /* What it is read as, where that is not what it is made as (depth);
+    * else DXGI_FORMAT_UNKNOWN */
+   DXGI_FORMAT format_view_dxgi;
    /* For alpha, red, green and blue in turn (the order the console's remap
     * is in), the texel's channel it is: enum rsx_d3d11_swizzle */
    uint8_t     format_swizzle[4];
@@ -66,8 +72,8 @@ struct rsx_d3d11_texture_format
 };
 
 /* The console's texture format (CELL_GCM_TEXTURE_*, without its flags) as
- * Direct3D has it. False for a format this renderer has not yet: the depth
- * formats. */
+ * Direct3D has it. A depth format is read as one channel of depth, in red.
+ * False for a format this renderer has not yet: 24-bit float depth. */
 bool rsx_d3d11_texture_format_of(uint32_t gcm_format, struct rsx_d3d11_texture_format *format);
 
 /* The bits a fragment program is told a swizzle in, to go above bit 19 of
@@ -77,6 +83,9 @@ uint32_t rsx_d3d11_swizzle_bits(const uint8_t swizzle[4]);
 
 /* Turns 16-bit words by one bit in place (RSX_D3D11_TEXEL_FIX_RGBA5551) */
 void rsx_d3d11_texel_fix_rgba5551(uint16_t *words, size_t count);
+
+/* Turns 32-bit words by a byte in place (RSX_D3D11_TEXEL_FIX_D24S8) */
+void rsx_d3d11_texel_fix_d24s8(uint32_t *words, size_t count);
 
 enum rsx_d3d11_texture_kind
 {
@@ -139,13 +148,14 @@ void rsx_d3d11_textures_empty(struct rsx_d3d11_textures *textures);
 struct rsx_d3d11_texture *rsx_d3d11_textures_find(struct rsx_d3d11_textures *textures,
       const struct rsx_d3d11_texture_key *key);
 
-/* A new texture with that key, of that Direct3D format, with nothing in it
- * yet: every level and face is then written with rsx_d3d11_texture_write.
+/* A new texture with that key, of that Direct3D format (read as view_format
+ * when that is not DXGI_FORMAT_UNKNOWN), with nothing in it yet: every level and face is then written with rsx_d3d11_texture_write.
  * When the table is three quarters full it is emptied first, and textures
  * are made again as they are next used. NULL when Direct3D does not make
  * it. */
 struct rsx_d3d11_texture *rsx_d3d11_textures_add(struct rsx_d3d11_textures *textures,
-      ID3D11Device *device, const struct rsx_d3d11_texture_key *key, DXGI_FORMAT format);
+      ID3D11Device *device, const struct rsx_d3d11_texture_key *key, DXGI_FORMAT format,
+      DXGI_FORMAT view_format);
 
 /* One level of one face (0 for what is not a cube) from texels in rows of
  * row_pitch bytes, slice_pitch bytes to a slice of a volume */

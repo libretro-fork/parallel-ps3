@@ -5,7 +5,7 @@
  * while another is shown, so the buffer a flip shows is found by its place
  * too.
  *
- * A colour buffer can be read as a texture where it stands
+ * A buffer can be read as a texture where it stands
  * (target_resource_view). Whether the game has since put something else in
  * its place in memory is its user's to find out, and the buffer has room
  * for how (target_watched with target_first and target_last, target_stale);
@@ -41,7 +41,7 @@ struct rsx_d3d11_target
 {
    ID3D11Texture2D *target_texture;
    ID3D11View      *target_view;     /* a render target view, or a depth and stencil view */
-   ID3D11ShaderResourceView *target_resource_view;   /* of a colour buffer: to read it as a texture */
+   ID3D11ShaderResourceView *target_resource_view;   /* to read it as a texture (a depth buffer's depth, in red) */
    uint32_t         target_address;  /* where the buffer is in the console's memory */
    uint32_t         target_width;
    uint32_t         target_height;
@@ -78,6 +78,9 @@ struct rsx_d3d11_targets
 bool rsx_d3d11_targets_set(struct rsx_d3d11_targets *targets, ID3D11Device *device,
       ID3D11DeviceContext *context, uint32_t colour_address, uint32_t depth_address,
       uint32_t width, uint32_t height);
+
+/* The depth buffer at address, or NULL */
+struct rsx_d3d11_target *rsx_d3d11_targets_depth_at(struct rsx_d3d11_targets *targets, uint32_t address);
 
 /* The colour buffer at address, or NULL */
 struct rsx_d3d11_target *rsx_d3d11_targets_colour_at(struct rsx_d3d11_targets *targets, uint32_t address);

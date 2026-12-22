@@ -21,7 +21,8 @@ enum
    GCM_DXT1 = 0x86, GCM_DXT23 = 0x87, GCM_DXT45 = 0x88, GCM_G8B8 = 0x8B, GCM_B8R8_G8R8 = 0x8D,
    GCM_R8B8_R8G8 = 0x8E, GCM_R6G5B5 = 0x8F, GCM_X16 = 0x94, GCM_Y16_X16 = 0x95, GCM_R5G5B5A1 = 0x97,
    GCM_HILO8 = 0x98, GCM_HILO_S8 = 0x99, GCM_W16_Z16_Y16_X16_FLOAT = 0x9A, GCM_W32_Z32_Y32_X32_FLOAT = 0x9B,
-   GCM_X32_FLOAT = 0x9C, GCM_D1R5G5B5 = 0x9D, GCM_D8R8G8B8 = 0x9E, GCM_Y16_X16_FLOAT = 0x9F
+   GCM_X32_FLOAT = 0x9C, GCM_D1R5G5B5 = 0x9D, GCM_D8R8G8B8 = 0x9E, GCM_Y16_X16_FLOAT = 0x9F,
+   GCM_DEPTH24_D8 = 0x90, GCM_DEPTH16 = 0x92, GCM_DEPTH16_FLOAT = 0x93
 };
 
 #define SW_R RSX_D3D11_SWIZZLE_R
@@ -116,6 +117,17 @@ bool rsx_d3d11_texture_format_of(uint32_t gcm_format, struct rsx_d3d11_texture_f
       case GCM_X32_FLOAT:
          rsx_d3d11_format_set(format, DXGI_FORMAT_R32_FLOAT, SW_R, SW_R, SW_R, SW_R, 4);
          return true;
+      case GCM_DEPTH24_D8:
+         rsx_d3d11_format_set(format, DXGI_FORMAT_R24G8_TYPELESS, SW_R, SW_R, SW_R, SW_R, 4);
+         format->format_view_dxgi = DXGI_FORMAT_R24_UNORM_X8_TYPELESS;
+         format->format_fix       = RSX_D3D11_TEXEL_FIX_D24S8;
+         return true;
+      case GCM_DEPTH16:
+         rsx_d3d11_format_set(format, DXGI_FORMAT_R16_UNORM, SW_R, SW_R, SW_R, SW_R, 2);
+         return true;
+      case GCM_DEPTH16_FLOAT:
+         rsx_d3d11_format_set(format, DXGI_FORMAT_R16_FLOAT, SW_R, SW_R, SW_R, SW_R, 2);
+         return true;
       default:
          break;
    }
@@ -134,6 +146,13 @@ void rsx_d3d11_texel_fix_rgba5551(uint16_t *words, size_t count)
    size_t i;
    for (i = 0; i < count; i++)
       words[i] = (uint16_t)((words[i] >> 1) | (words[i] << 15));
+}
+
+void rsx_d3d11_texel_fix_d24s8(uint32_t *words, size_t count)
+{
+   size_t i;
+   for (i = 0; i < count; i++)
+      words[i] = (words[i] >> 8) | (words[i] << 24);
 }
 
 bool rsx_d3d11_textures_make(struct rsx_d3d11_textures *textures)
@@ -197,8 +216,10 @@ struct rsx_d3d11_texture *rsx_d3d11_textures_find(struct rsx_d3d11_textures *tex
 }
 
 struct rsx_d3d11_texture *rsx_d3d11_textures_add(struct rsx_d3d11_textures *textures,
-      ID3D11Device *device, const struct rsx_d3d11_texture_key *key, DXGI_FORMAT format)
+      ID3D11Device *device, const struct rsx_d3d11_texture_key *key, DXGI_FORMAT format,
+      DXGI_FORMAT view_format)
 {
+   D3D11_SHADER_RESOURCE_VIEW_DESC view_desc;
    struct rsx_d3d11_texture *texture;
    ID3D11Resource *resource = NULL;
    ID3D11ShaderResourceView *view = NULL;
@@ -238,8 +259,27 @@ struct rsx_d3d11_texture *rsx_d3d11_textures_add(struct rsx_d3d11_textures *text
    }
    if (FAILED(made))
       return NULL;
-   /* the view a texture of its kind has when none is described */
-   if (FAILED(ID3D11Device_CreateShaderResourceView(device, resource, NULL, &view)))
+   /* the view a texture of its kind has when none is described; described
+    * when the texture is read as another format than it is made as */
+   memset(&view_desc, 0, sizeof(view_desc));
+   view_desc.Format = view_format;
+   if (key->key_kind == RSX_D3D11_TEXTURE_3D)
+   {
+      view_desc.ViewDimension       = D3D11_SRV_DIMENSION_TEXTURE3D;
+      view_desc.Texture3D.MipLevels = key->key_levels;
+   }
+   else if (key->key_kind == RSX_D3D11_TEXTURE_CUBE)
+   {
+      view_desc.ViewDimension         = D3D11_SRV_DIMENSION_TEXTURECUBE;
+      view_desc.TextureCube.MipLevels = key->key_levels;
+   }
+   else
+   {
+      view_desc.ViewDimension       = D3D11_SRV_DIMENSION_TEXTURE2D;
+      view_desc.Texture2D.MipLevels = key->key_levels;
+   }
+   if (FAILED(ID3D11Device_CreateShaderResourceView(device, resource,
+               view_format != DXGI_FORMAT_UNKNOWN ? &view_desc : NULL, &view)))
    {
       ID3D11Resource_Release(resource);
       return NULL;

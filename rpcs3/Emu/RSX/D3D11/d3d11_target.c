@@ -79,16 +79,32 @@ static struct rsx_d3d11_target *rsx_d3d11_target_get(struct rsx_d3d11_targets *t
    desc.Height           = height;
    desc.MipLevels        = 1;
    desc.ArraySize        = 1;
-   desc.Format           = is_depth ? DXGI_FORMAT_D24_UNORM_S8_UINT : DXGI_FORMAT_B8G8R8A8_UNORM;
+   /* depth without a type of its own: drawn to as depth and stencil, read
+    * as one channel of depth */
+   desc.Format           = is_depth ? DXGI_FORMAT_R24G8_TYPELESS : DXGI_FORMAT_B8G8R8A8_UNORM;
    desc.SampleDesc.Count = 1;
    desc.Usage            = D3D11_USAGE_DEFAULT;
-   desc.BindFlags        = is_depth ? D3D11_BIND_DEPTH_STENCIL : (D3D11_BIND_RENDER_TARGET | D3D11_BIND_SHADER_RESOURCE);
+   desc.BindFlags        = (is_depth ? D3D11_BIND_DEPTH_STENCIL : D3D11_BIND_RENDER_TARGET) | D3D11_BIND_SHADER_RESOURCE;
    if (FAILED(ID3D11Device_CreateTexture2D(device, &desc, NULL, &found->target_texture)))
       return NULL;
 
    if (is_depth)
-      made = ID3D11Device_CreateDepthStencilView(device, (ID3D11Resource*)found->target_texture, NULL,
+   {
+      D3D11_DEPTH_STENCIL_VIEW_DESC depth_desc;
+      D3D11_SHADER_RESOURCE_VIEW_DESC read_desc;
+      memset(&depth_desc, 0, sizeof(depth_desc));
+      depth_desc.Format        = DXGI_FORMAT_D24_UNORM_S8_UINT;
+      depth_desc.ViewDimension = D3D11_DSV_DIMENSION_TEXTURE2D;
+      memset(&read_desc, 0, sizeof(read_desc));
+      read_desc.Format              = DXGI_FORMAT_R24_UNORM_X8_TYPELESS;
+      read_desc.ViewDimension       = D3D11_SRV_DIMENSION_TEXTURE2D;
+      read_desc.Texture2D.MipLevels = 1;
+      made = ID3D11Device_CreateDepthStencilView(device, (ID3D11Resource*)found->target_texture, &depth_desc,
             (ID3D11DepthStencilView**)&found->target_view);
+      if (SUCCEEDED(made))
+         made = ID3D11Device_CreateShaderResourceView(device, (ID3D11Resource*)found->target_texture, &read_desc,
+               &found->target_resource_view);
+   }
    else
       made = ID3D11Device_CreateRenderTargetView(device, (ID3D11Resource*)found->target_texture, NULL,
             (ID3D11RenderTargetView**)&found->target_view);
@@ -152,6 +168,20 @@ bool rsx_d3d11_targets_set(struct rsx_d3d11_targets *targets, ID3D11Device *devi
    targets->targets_now_width  = width;
    targets->targets_now_height = height;
    return true;
+}
+
+struct rsx_d3d11_target *rsx_d3d11_targets_depth_at(struct rsx_d3d11_targets *targets, uint32_t address)
+{
+   unsigned i;
+   if (!address)
+      return NULL;
+   for (i = 0; i < RSX_D3D11_TARGETS_MAX; i++)
+   {
+      struct rsx_d3d11_target *target = &targets->targets_depth[i];
+      if (target->target_texture && target->target_address == address)
+         return target;
+   }
+   return NULL;
 }
 
 struct rsx_d3d11_target *rsx_d3d11_targets_colour_at(struct rsx_d3d11_targets *targets, uint32_t address)
