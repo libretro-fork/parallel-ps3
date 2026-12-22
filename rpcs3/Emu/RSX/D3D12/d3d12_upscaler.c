@@ -65,12 +65,26 @@ bool rsx_d3d12_upscaler_make(struct rsx_d3d12_upscaler *upscaler, ID3D12Device *
       return false;
    memset(&desc, 0, sizeof(desc));
    desc.Type           = D3D12_DESCRIPTOR_HEAP_TYPE_RTV;
-   desc.NumDescriptors = 1;
+   /* the motion buffer's, then two for each slot's drawn copies */
+   desc.NumDescriptors = 1 + RSX_D3D12_UPSCALER_SLOTS * 2;
    if (FAILED(ID3D12Device_CreateDescriptorHeap(device, &desc, &IID_ID3D12DescriptorHeap,
                (void**)&upscaler->upscaler_views)) || !upscaler->upscaler_views)
       return false;
    ((rsx_d3d12_upscaler_start_t)upscaler->upscaler_views->lpVtbl->GetCPUDescriptorHandleForHeapStart)(
          upscaler->upscaler_views, &upscaler->upscaler_motion_view);
+   upscaler->upscaler_view_step = ID3D12Device_GetDescriptorHandleIncrementSize(device, D3D12_DESCRIPTOR_HEAP_TYPE_RTV);
+
+   desc.Type           = D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV;
+   desc.NumDescriptors = 1;
+   if (FAILED(ID3D12Device_CreateDescriptorHeap(device, &desc, &IID_ID3D12DescriptorHeap,
+               (void**)&upscaler->upscaler_read_views)) || !upscaler->upscaler_read_views)
+   {
+      ID3D12DescriptorHeap_Release(upscaler->upscaler_views);
+      memset(upscaler, 0, sizeof(*upscaler));
+      return false;
+   }
+   ((rsx_d3d12_upscaler_start_t)upscaler->upscaler_read_views->lpVtbl->GetCPUDescriptorHandleForHeapStart)(
+         upscaler->upscaler_read_views, &upscaler->upscaler_motion_read_view);
    upscaler->upscaler_device = device;
    return true;
 }
@@ -82,7 +96,11 @@ void rsx_d3d12_upscaler_free(struct rsx_d3d12_upscaler *upscaler, struct rsx_d3d
    {
       rsx_d3d12_upscaler_release(commands, (IUnknown**)&upscaler->upscaler_slots[i].slot_motion);
       rsx_d3d12_upscaler_release(commands, (IUnknown**)&upscaler->upscaler_slots[i].slot_depth);
+      rsx_d3d12_upscaler_release(commands, (IUnknown**)&upscaler->upscaler_slots[i].slot_depth_drawn);
    }
+   /* only copied from: no list reads it */
+   if (upscaler->upscaler_read_views)
+      ID3D12DescriptorHeap_Release(upscaler->upscaler_read_views);
    rsx_d3d12_upscaler_release(commands, (IUnknown**)&upscaler->upscaler_motion);
    rsx_d3d12_upscaler_release(commands, (IUnknown**)&upscaler->upscaler_views);
    memset(upscaler, 0, sizeof(*upscaler));
@@ -114,6 +132,8 @@ bool rsx_d3d12_upscaler_size(struct rsx_d3d12_upscaler *upscaler, struct rsx_d3d
       return false;
    ID3D12Device_CreateRenderTargetView(upscaler->upscaler_device, upscaler->upscaler_motion, NULL,
          upscaler->upscaler_motion_view);
+   ID3D12Device_CreateShaderResourceView(upscaler->upscaler_device, upscaler->upscaler_motion, NULL,
+         upscaler->upscaler_motion_read_view);
    upscaler->upscaler_width  = width;
    upscaler->upscaler_height = height;
    return true;
@@ -148,6 +168,101 @@ static void rsx_d3d12_upscaler_copy(struct rsx_d3d12_commands *commands, ID3D12R
    rsx_d3d12_commands_transition(commands, to, D3D12_RESOURCE_STATE_COPY_DEST, RSX_D3D12_UPSCALER_STATE);
 }
 
+/* A slot with its motion copy of a size: what it had of another size is
+ * given up. NULL when the copy cannot be made. */
+static struct rsx_d3d12_upscaler_slot *rsx_d3d12_upscaler_slot(struct rsx_d3d12_upscaler *upscaler,
+      struct rsx_d3d12_commands *commands, unsigned slot, uint32_t width, uint32_t height)
+{
+   struct rsx_d3d12_upscaler_slot *to = &upscaler->upscaler_slots[slot];
+   if (to->slot_width != width || to->slot_height != height)
+   {
+      rsx_d3d12_upscaler_release(commands, (IUnknown**)&to->slot_motion);
+      rsx_d3d12_upscaler_release(commands, (IUnknown**)&to->slot_depth);
+      rsx_d3d12_upscaler_release(commands, (IUnknown**)&to->slot_depth_drawn);
+      to->slot_width  = 0;
+      to->slot_height = 0;
+   }
+   /* copied into, or drawn into */
+   if (!to->slot_motion)
+      to->slot_motion = rsx_d3d12_upscaler_texture(upscaler->upscaler_device, width, height,
+            RSX_D3D12_UPSCALER_MOTION_FORMAT, D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET,
+            RSX_D3D12_UPSCALER_STATE, NULL);
+   if (!to->slot_motion)
+      return NULL;
+   to->slot_width  = width;
+   to->slot_height = height;
+   return to;
+}
+
+bool rsx_d3d12_upscaler_scaled_begin(struct rsx_d3d12_upscaler *upscaler, struct rsx_d3d12_commands *commands,
+      unsigned slot, struct rsx_d3d12_target *depth, uint32_t width, uint32_t height,
+      D3D12_CPU_DESCRIPTOR_HANDLE *motion_read)
+{
+   struct rsx_d3d12_upscaler_slot *to;
+   D3D12_CPU_DESCRIPTOR_HANDLE views[2];
+   D3D12_VIEWPORT viewport;
+   D3D12_RECT scissor;
+   bool drawn = upscaler->upscaler_drawn;
+
+   upscaler->upscaler_drawn = false;
+
+   if (     !drawn || !upscaler->upscaler_motion || !commands->commands_list || slot >= RSX_D3D12_UPSCALER_SLOTS
+         || !width || !height
+         || !depth || !depth->target_texture
+         || depth->target_width != upscaler->upscaler_width || depth->target_height != upscaler->upscaler_height)
+      return false;
+
+   to = rsx_d3d12_upscaler_slot(upscaler, commands, slot, width, height);
+   if (to && !to->slot_depth_drawn)
+      to->slot_depth_drawn = rsx_d3d12_upscaler_texture(upscaler->upscaler_device, width, height,
+            RSX_D3D12_UPSCALER_DEPTH_FORMAT, D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET,
+            RSX_D3D12_UPSCALER_STATE, NULL);
+   if (!to || !to->slot_depth_drawn)
+      return false;
+
+   views[0].ptr = upscaler->upscaler_motion_view.ptr + (SIZE_T)upscaler->upscaler_view_step * (1 + slot * 2);
+   views[1].ptr = views[0].ptr + upscaler->upscaler_view_step;
+   ID3D12Device_CreateRenderTargetView(upscaler->upscaler_device, to->slot_motion, NULL, views[0]);
+   ID3D12Device_CreateRenderTargetView(upscaler->upscaler_device, to->slot_depth_drawn, NULL, views[1]);
+
+   rsx_d3d12_commands_transition(commands, upscaler->upscaler_motion, upscaler->upscaler_motion_state,
+         D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
+   upscaler->upscaler_motion_state = D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE;
+   rsx_d3d12_target_state(commands, depth, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
+   rsx_d3d12_commands_transition(commands, to->slot_motion, RSX_D3D12_UPSCALER_STATE, D3D12_RESOURCE_STATE_RENDER_TARGET);
+   rsx_d3d12_commands_transition(commands, to->slot_depth_drawn, RSX_D3D12_UPSCALER_STATE, D3D12_RESOURCE_STATE_RENDER_TARGET);
+
+   ID3D12GraphicsCommandList_OMSetRenderTargets(commands->commands_list, 2, views, FALSE, NULL);
+   viewport.TopLeftX = 0.0f;
+   viewport.TopLeftY = 0.0f;
+   viewport.Width    = (FLOAT)width;
+   viewport.Height   = (FLOAT)height;
+   viewport.MinDepth = 0.0f;
+   viewport.MaxDepth = 1.0f;
+   ID3D12GraphicsCommandList_RSSetViewports(commands->commands_list, 1, &viewport);
+   scissor.left   = 0;
+   scissor.top    = 0;
+   scissor.right  = (LONG)width;
+   scissor.bottom = (LONG)height;
+   ID3D12GraphicsCommandList_RSSetScissorRects(commands->commands_list, 1, &scissor);
+
+   *motion_read = upscaler->upscaler_motion_read_view;
+   return true;
+}
+
+void rsx_d3d12_upscaler_scaled_end(struct rsx_d3d12_upscaler *upscaler, struct rsx_d3d12_commands *commands,
+      unsigned slot, struct rsx_d3d12_target *depth, D3D12_RESOURCE_STATES was,
+      ID3D12Resource **motion_out, ID3D12Resource **depth_out)
+{
+   struct rsx_d3d12_upscaler_slot *to = &upscaler->upscaler_slots[slot];
+
+   rsx_d3d12_commands_transition(commands, to->slot_motion, D3D12_RESOURCE_STATE_RENDER_TARGET, RSX_D3D12_UPSCALER_STATE);
+   rsx_d3d12_commands_transition(commands, to->slot_depth_drawn, D3D12_RESOURCE_STATE_RENDER_TARGET, RSX_D3D12_UPSCALER_STATE);
+   rsx_d3d12_target_state(commands, depth, was);
+   *motion_out = to->slot_motion;
+   *depth_out  = to->slot_depth_drawn;
+}
+
 bool rsx_d3d12_upscaler_frame(struct rsx_d3d12_upscaler *upscaler, struct rsx_d3d12_commands *commands,
       unsigned slot, struct rsx_d3d12_target *depth,
       ID3D12Resource **motion_out, ID3D12Resource **depth_out)
@@ -164,27 +279,14 @@ bool rsx_d3d12_upscaler_frame(struct rsx_d3d12_upscaler *upscaler, struct rsx_d3
          || depth->target_width != upscaler->upscaler_width || depth->target_height != upscaler->upscaler_height)
       return false;
 
-   to = &upscaler->upscaler_slots[slot];
-   if (to->slot_width != upscaler->upscaler_width || to->slot_height != upscaler->upscaler_height)
-   {
-      rsx_d3d12_upscaler_release(commands, (IUnknown**)&to->slot_motion);
-      rsx_d3d12_upscaler_release(commands, (IUnknown**)&to->slot_depth);
-      to->slot_width  = 0;
-      to->slot_height = 0;
-   }
-   if (!to->slot_motion)
-      to->slot_motion = rsx_d3d12_upscaler_texture(upscaler->upscaler_device, upscaler->upscaler_width,
-            upscaler->upscaler_height, RSX_D3D12_UPSCALER_MOTION_FORMAT, D3D12_RESOURCE_FLAG_NONE,
-            RSX_D3D12_UPSCALER_STATE, NULL);
+   to = rsx_d3d12_upscaler_slot(upscaler, commands, slot, upscaler->upscaler_width, upscaler->upscaler_height);
    /* as the depth buffers are made: copied whole, depth and stencil */
-   if (!to->slot_depth)
+   if (to && !to->slot_depth)
       to->slot_depth = rsx_d3d12_upscaler_texture(upscaler->upscaler_device, upscaler->upscaler_width,
             upscaler->upscaler_height, DXGI_FORMAT_R24G8_TYPELESS, D3D12_RESOURCE_FLAG_ALLOW_DEPTH_STENCIL,
             RSX_D3D12_UPSCALER_STATE, NULL);
-   if (!to->slot_motion || !to->slot_depth)
+   if (!to || !to->slot_depth)
       return false;
-   to->slot_width  = upscaler->upscaler_width;
-   to->slot_height = upscaler->upscaler_height;
 
    rsx_d3d12_commands_transition(commands, upscaler->upscaler_motion, upscaler->upscaler_motion_state,
          D3D12_RESOURCE_STATE_COPY_SOURCE);

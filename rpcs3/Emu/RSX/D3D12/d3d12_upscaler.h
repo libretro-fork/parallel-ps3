@@ -6,6 +6,12 @@
  * frame's scene was drawn with, which are the frontend's to read for as
  * long as the slot's picture is.
  *
+ * The motion buffer is of the size the game draws its scene at, which is
+ * not always the size of the picture. Where it is, the copies are copies;
+ * where it is not, they are of the picture's size and are drawn, each
+ * pixel from the scene's pixel it is over, by a program of the renderer's
+ * between rsx_d3d12_upscaler_scaled_begin and rsx_d3d12_upscaler_scaled_end.
+ *
  * One thread. Nothing waits: a buffer that goes is freed once the GPU is
  * past the lists that use it (rsx_d3d12_commands_retire).
  *
@@ -33,13 +39,16 @@ extern "C" {
 #define RSX_D3D12_UPSCALER_SLOTS 16
 
 #define RSX_D3D12_UPSCALER_MOTION_FORMAT DXGI_FORMAT_R16G16_FLOAT
+/* The depth of a frame whose scene is not of the picture's size, drawn */
+#define RSX_D3D12_UPSCALER_DEPTH_FORMAT  DXGI_FORMAT_R32_FLOAT
 /* What a slot's copies are left in, and are the frontend's to read from */
 #define RSX_D3D12_UPSCALER_STATE D3D12_RESOURCE_STATE_COMMON
 
 struct rsx_d3d12_upscaler_slot
 {
    ID3D12Resource *slot_motion;
-   ID3D12Resource *slot_depth;
+   ID3D12Resource *slot_depth;        /* a copy of the depth buffer, as the depth buffers are made */
+   ID3D12Resource *slot_depth_drawn;  /* RSX_D3D12_UPSCALER_DEPTH_FORMAT, drawn into */
    uint32_t        slot_width;
    uint32_t        slot_height;
 };
@@ -50,6 +59,10 @@ struct rsx_d3d12_upscaler
    ID3D12DescriptorHeap       *upscaler_views;
    ID3D12Resource             *upscaler_motion;
    D3D12_CPU_DESCRIPTOR_HANDLE upscaler_motion_view;
+   /* to read it as a texture: kept where no program reads, copied into a table */
+   ID3D12DescriptorHeap       *upscaler_read_views;
+   D3D12_CPU_DESCRIPTOR_HANDLE upscaler_motion_read_view;
+   uint32_t                    upscaler_view_step;
    D3D12_RESOURCE_STATES       upscaler_motion_state;  /* what the open list leaves it in */
    uint32_t                    upscaler_width;
    uint32_t                    upscaler_height;
@@ -81,6 +94,25 @@ void rsx_d3d12_upscaler_draw(struct rsx_d3d12_upscaler *upscaler, struct rsx_d3d
  * then shown as it is. The next frame begins either way. */
 bool rsx_d3d12_upscaler_frame(struct rsx_d3d12_upscaler *upscaler, struct rsx_d3d12_commands *commands,
       unsigned slot, struct rsx_d3d12_target *depth,
+      ID3D12Resource **motion_out, ID3D12Resource **depth_out);
+
+/* The same for a frame whose scene is of another size than its picture,
+ * which is width by height: the slot's copies are made of the picture's
+ * size and become the open list's two targets (the motion, then the depth
+ * as RSX_D3D12_UPSCALER_DEPTH_FORMAT), with the viewport and scissor all
+ * of them; the motion buffer and the depth buffer are put in the state a
+ * fragment program reads them in. The caller then draws: a program that
+ * reads the motion buffer (through *motion_read) and the depth buffer
+ * (through its target_read_view). False when the frame has nothing to
+ * hand over; the next frame begins either way. */
+bool rsx_d3d12_upscaler_scaled_begin(struct rsx_d3d12_upscaler *upscaler, struct rsx_d3d12_commands *commands,
+      unsigned slot, struct rsx_d3d12_target *depth, uint32_t width, uint32_t height,
+      D3D12_CPU_DESCRIPTOR_HANDLE *motion_read);
+
+/* After the draw: the copies in the state the frontend reads them in, the
+ * depth buffer as it was (was: its target_state before _scaled_begin) */
+void rsx_d3d12_upscaler_scaled_end(struct rsx_d3d12_upscaler *upscaler, struct rsx_d3d12_commands *commands,
+      unsigned slot, struct rsx_d3d12_target *depth, D3D12_RESOURCE_STATES was,
       ID3D12Resource **motion_out, ID3D12Resource **depth_out);
 
 #ifdef __cplusplus

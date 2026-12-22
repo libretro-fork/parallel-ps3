@@ -2850,8 +2850,22 @@ struct D3D12GSRender::draw_state
 	// Whether this draw is to say where its vertices were, and does
 	bool motion_wanted = false;
 	bool motion_now = false;
-	// The depth buffer the frame's such draws went with
+	// The depth buffer the frame's such draws went with, and how many
+	// they were
 	u32 motion_depth = 0;
+	u32 motion_draws = 0;
+	// The draws of the scene that were of another size than the motion
+	// buffer, by size
+	struct scene_size_t
+	{
+		u32 width = 0;
+		u32 height = 0;
+		u32 draws = 0;
+	}
+	scene_sizes[4];
+	// The program that draws a slot's copies where the scene is not of
+	// the picture's size
+	ID3D12PipelineState* upscaler_scale_pipeline = nullptr;
 	// What the vertex program runs with - scale and offset, constants -
 	// and what names its contents
 	std::vector<u8> motion_block;
@@ -2946,6 +2960,85 @@ struct D3D12GSRender::draw_state
 	D3D12_CPU_DESCRIPTOR_HANDLE tables_vertex_samplers[RSX_D3D12_BIND_VS_SAMPLERS]{};
 	u32 tables_vertex_serials[RSX_D3D12_BIND_VS_VIEWS]{};
 
+	// The copies of a frame whose scene is of another size than its
+	// picture: drawn, each pixel of the picture from the scene's pixel it
+	// is over
+	bool upscaler_scaled(int slot, rsx_d3d12_target* depth, u32 width, u32 height, ID3D12Resource** motion_out, ID3D12Resource** depth_out)
+	{
+		auto* list = commands.commands_list;
+		D3D12_CPU_DESCRIPTOR_HANDLE motion_read{};
+		const D3D12_RESOURCE_STATES was = depth ? depth->target_state : D3D12_RESOURCE_STATE_COMMON;
+
+		if (!upscaler_scale_pipeline || !list ||
+			!rsx_d3d12_upscaler_scaled_begin(&upscaler, &commands, static_cast<unsigned>(slot), depth, width, height, &motion_read))
+		{
+			return false;
+		}
+
+		if (fresh)
+		{
+			rsx_d3d12_bind_begin(&bind, list);
+			std::memset(set_vs_constants, 0, sizeof(set_vs_constants));
+			std::memset(set_ps_constants, 0, sizeof(set_ps_constants));
+			fresh = false;
+		}
+
+		// Its two textures, and for each the sampler that takes the nearest
+		// texel and none past the edge
+		D3D12_CPU_DESCRIPTOR_HANDLE views{};
+		D3D12_GPU_DESCRIPTOR_HANDLE views_table{};
+		D3D12_CPU_DESCRIPTOR_HANDLE samplers{};
+		D3D12_GPU_DESCRIPTOR_HANDLE samplers_table{};
+		bool drawn = false;
+
+		for (u32 tries = 0; tries < 2 && !drawn; ++tries)
+		{
+			// A table that goes on in another page takes the list to
+			// other heaps: both are then made again
+			const u32 epoch = bind.bind_epoch;
+
+			if (!rsx_d3d12_bind_views(&bind, &commands, 2, &views, &views_table) ||
+				!rsx_d3d12_bind_samplers(&bind, &commands, 2, &samplers, &samplers_table))
+			{
+				break;
+			}
+
+			drawn = epoch == bind.bind_epoch || tries;
+		}
+
+		if (drawn)
+		{
+			rsx_d3d11_sampler_key nearest{};
+			nearest.sampler_min = 1;     // CELL_GCM_TEXTURE_NEAREST
+			nearest.sampler_mag = 1;
+			nearest.sampler_wrap_s = 3;  // CELL_GCM_TEXTURE_CLAMP_TO_EDGE
+			nearest.sampler_wrap_t = 3;
+			nearest.sampler_wrap_r = 3;
+			nearest.sampler_anisotropy = 1;
+			const D3D12_CPU_DESCRIPTOR_HANDLE sampler = rsx_d3d12_sampler(&textures, &nearest);
+			const D3D12_CPU_DESCRIPTOR_HANDLE view_sources[2] = { motion_read, depth->target_read_view };
+			const D3D12_CPU_DESCRIPTOR_HANDLE sampler_sources[2] = { sampler, sampler };
+			UINT count = 2;
+			device->CopyDescriptors(1, &views, &count, 2, view_sources, nullptr, D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV);
+			device->CopyDescriptors(1, &samplers, &count, 2, sampler_sources, nullptr, D3D12_DESCRIPTOR_HEAP_TYPE_SAMPLER);
+
+			list->SetGraphicsRootDescriptorTable(RSX_D3D12_ROOT_PS_VIEWS, views_table);
+			list->SetGraphicsRootDescriptorTable(RSX_D3D12_ROOT_PS_SAMPLERS, samplers_table);
+			list->SetPipelineState(upscaler_scale_pipeline);
+			list->IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+			list->DrawInstanced(3, 1, 0, 0);
+		}
+
+		// What the list was told for the game's draws no longer holds
+		set_targets_valid = false;
+		set_state_valid = false;
+		set_tables = false;
+		fresh_pipeline = true;
+
+		rsx_d3d12_upscaler_scaled_end(&upscaler, &commands, static_cast<unsigned>(slot), depth, was, motion_out, depth_out);
+		return drawn;
+	}
+
 	// A frame is done, its picture in a slot: what a temporal upscaler
 	// takes beside it is left with the slot, and the next frame is set up
 	// for what the frontend asks. True when the vertex programs' jitter is
@@ -2954,14 +3047,18 @@ struct D3D12GSRender::draw_state
 	{
 		bool handed = false;
 
-		if (upscaler_on)
+		if (upscaler_on && upscaler.upscaler_motion)
 		{
 			ID3D12Resource* motion = nullptr;
 			ID3D12Resource* depth = nullptr;
+			const u32 scene_width = upscaler.upscaler_width;
+			const u32 scene_height = upscaler.upscaler_height;
+			const bool same_size = scene_width == width && scene_height == height;
+			auto* depth_buffer = rsx_d3d12_targets_depth_at(&targets, motion_depth);
 
-			if (upscaler.upscaler_width == width && upscaler.upscaler_height == height &&
-				rsx_d3d12_upscaler_frame(&upscaler, &commands, static_cast<unsigned>(slot),
-					rsx_d3d12_targets_depth_at(&targets, motion_depth), &motion, &depth))
+			if (same_size
+				? rsx_d3d12_upscaler_frame(&upscaler, &commands, static_cast<unsigned>(slot), depth_buffer, &motion, &depth)
+				: upscaler_scaled(slot, depth_buffer, width, height, &motion, &depth))
 			{
 				retro_hw_upscaler_inputs inputs{};
 				inputs.flags = upscaler_reset ? unsigned{RETRO_HW_UPSCALER_RESET} : 0u;
@@ -2971,12 +3068,14 @@ struct D3D12GSRender::draw_state
 				inputs.motion_vectors.width = width;
 				inputs.motion_vectors.height = height;
 				inputs.depth.image = reinterpret_cast<uptr>(depth);
-				inputs.depth.format = RSX_D3D12_TARGET_DEPTH_READ;
+				inputs.depth.format = same_size ? u32{RSX_D3D12_TARGET_DEPTH_READ} : u32{RSX_D3D12_UPSCALER_DEPTH_FORMAT};
 				inputs.depth.state = RSX_D3D12_UPSCALER_STATE;
 				inputs.depth.width = width;
 				inputs.depth.height = height;
-				inputs.jitter_x = jitter_pixels[0];
-				inputs.jitter_y = jitter_pixels[1];
+				// The frame was moved by a part of a pixel of the scene's:
+				// as a part of a pixel of the picture's
+				inputs.jitter_x = jitter_pixels[0] * static_cast<f32>(width) / static_cast<f32>(scene_width);
+				inputs.jitter_y = jitter_pixels[1] * static_cast<f32>(height) / static_cast<f32>(scene_height);
 				// The programs write how far a place has moved as parts of
 				// the picture, from -1 to 1 with y up
 				inputs.mv_scale_x = 0.5f * static_cast<f32>(width);
@@ -2998,8 +3097,44 @@ struct D3D12GSRender::draw_state
 		}
 
 		retro_hw_upscaler_request request{};
-		const bool on = upscaler_ready && lr_upscaler_wanted(&request) &&
-			rsx_d3d12_upscaler_size(&upscaler, &commands, width, height);
+		bool on = upscaler_ready && lr_upscaler_wanted(&request);
+
+		// The size the scene is drawn at: the one the motion buffer has
+		// while most of the frame's draws of the scene were of it; another
+		// when more of them were of that one - of the picture's
+		// proportions more or less, which the buffers a game draws shadows
+		// or reflections into are mostly not; the picture's own before any
+		// draw has been seen
+		u32 scene_width = upscaler.upscaler_motion ? upscaler.upscaler_width : width;
+		u32 scene_height = upscaler.upscaler_motion ? upscaler.upscaler_height : height;
+		u32 scene_draws = motion_draws;
+
+		if (on)
+		{
+			for (const auto& size : scene_sizes)
+			{
+				if (size.draws > scene_draws && size.width && size.height)
+				{
+					const f32 proportion = (static_cast<f32>(size.width) * static_cast<f32>(height)) /
+						(static_cast<f32>(size.height) * static_cast<f32>(width));
+
+					if (proportion > 0.7f && proportion < 1.4f)
+					{
+						scene_width = size.width;
+						scene_height = size.height;
+						scene_draws = size.draws;
+					}
+				}
+			}
+		}
+
+		for (auto& size : scene_sizes)
+		{
+			size = {};
+		}
+
+		motion_draws = 0;
+		on = on && rsx_d3d12_upscaler_size(&upscaler, &commands, scene_width, scene_height);
 
 		if (on && !upscaler_on)
 		{
@@ -3020,8 +3155,8 @@ struct D3D12GSRender::draw_state
 		}
 
 		// Direct3D's clip space is two wide and two high, y up
-		jitter[0] = 2.f * jitter_pixels[0] / static_cast<f32>(width);
-		jitter[1] = -2.f * jitter_pixels[1] / static_cast<f32>(height);
+		jitter[0] = 2.f * jitter_pixels[0] / static_cast<f32>(scene_width);
+		jitter[1] = -2.f * jitter_pixels[1] / static_cast<f32>(scene_height);
 		return jitter[0] != was[0] || jitter[1] != was[1];
 	}
 
@@ -3768,6 +3903,66 @@ void D3D12GSRender::on_init_thread()
 	draw->pack.open("d3d12");
 	s_d3d_pack = &draw->pack;
 
+	if (draw->upscaler_ready)
+	{
+		// The program that draws the motion and the depth a temporal
+		// upscaler is given where the game draws its scene at another
+		// size than its picture: over the whole target, each pixel the
+		// texel of each texture that is nearest (its sampler's doing).
+		// Made now, so that no frame waits for it.
+		std::string vertex_text =
+			"#version 450\n"
+			"layout(location=0) out vec2 upscaler_at;\n"
+			"void main()\n"
+			"{\n"
+			"	upscaler_at = vec2(float((gl_VertexIndex << 1) & 2), float(gl_VertexIndex & 2));\n"
+			"	gl_Position = vec4(upscaler_at.x * 2. - 1., 1. - upscaler_at.y * 2., 0., 1.);\n"
+			"}\n";
+		std::string fragment_text =
+			"#version 450\n"
+			"layout(set=1, binding=0) uniform sampler2D upscaler_motion_from;\n"
+			"layout(set=1, binding=1) uniform sampler2D upscaler_depth_from;\n"
+			"layout(location=0) in vec2 upscaler_at;\n"
+			"layout(location=0) out vec4 upscaler_motion_to;\n"
+			"layout(location=1) out vec4 upscaler_depth_to;\n"
+			"void main()\n"
+			"{\n"
+			"	upscaler_motion_to = textureLod(upscaler_motion_from, upscaler_at, 0.);\n"
+			"	upscaler_depth_to = textureLod(upscaler_depth_from, upscaler_at, 0.);\n"
+			"}\n";
+
+		rsx_d3d12_pipeline_key key{};
+		const u8* bytes = nullptr;
+		usz size = 0;
+		bool lent = false;
+		std::vector<u8> vertex;
+
+		if (d3d_bytecode('V', vertex_text, ::glsl::glsl_vertex_program, ::glsl::glsl_bytecode_dxil, bytes, size, key.pipeline_vertex, lent))
+		{
+			// the compiler's until it compiles again
+			vertex.assign(bytes, bytes + size);
+		}
+
+		if (!vertex.empty() &&
+			d3d_bytecode('F', fragment_text, ::glsl::glsl_fragment_program, ::glsl::glsl_bytecode_dxil, bytes, size, key.pipeline_fragment, lent))
+		{
+			key.pipeline_blend.blend_targets = 2;
+			key.pipeline_blend.blend_write[0] = 3;
+			key.pipeline_blend.blend_write[1] = 1;
+			key.pipeline_formats[0] = u32{RSX_D3D12_UPSCALER_MOTION_FORMAT};
+			key.pipeline_formats[1] = u32{RSX_D3D12_UPSCALER_DEPTH_FORMAT};
+			key.pipeline_depth_format = u32{DXGI_FORMAT_UNKNOWN};
+			key.pipeline_topology = D3D12_PRIMITIVE_TOPOLOGY_TYPE_TRIANGLE;
+			key.pipeline_samples = 1;
+			draw->upscaler_scale_pipeline = rsx_d3d12_pipeline(&draw->pipelines, &key, vertex.data(), vertex.size(), bytes, size);
+		}
+
+		if (!draw->upscaler_scale_pipeline)
+		{
+			rsx_log.warning("Direct3D 12: the program for a temporal upscaler's motion and depth at another size could not be made; a scene of another size than its picture is shown without upscaling");
+		}
+	}
+
 	if (draw->ready)
 	{
 		// The pipelines earlier runs of the game made, made now: a draw
@@ -3994,6 +4189,7 @@ void D3D12GSRender::d3d12_set_state()
 		rsx_d3d12_upscaler_draw(&draw->upscaler, &draw->commands);
 		draw->targets.targets_extra_view = draw->upscaler.upscaler_motion_view;
 		draw->motion_depth = draw->targets.targets_now_depth->target_address;
+		draw->motion_draws++;
 
 		key.pipeline_blend.blend_targets = static_cast<u8>(at + 1);
 		key.pipeline_blend.blend_enabled &= static_cast<u8>(~(1u << at));
@@ -4040,13 +4236,36 @@ void D3D12GSRender::end()
 	draw->motion_wanted = false;
 
 	if (draw->upscaler_on && have_targets && !draw->wide_mode && draw->upscaler.upscaler_motion &&
-		draw->targets.targets_now_depth && rsx::method_registers.depth_test_enabled() &&
-		draw->targets.targets_now_width == draw->upscaler.upscaler_width &&
-		draw->targets.targets_now_height == draw->upscaler.upscaler_height)
+		draw->targets.targets_now_depth && rsx::method_registers.depth_test_enabled())
 	{
 		u8 surfaces[4]{};
 		const u32 colours = draw->targets.targets_now_colours_count;
+		const u32 width = draw->targets.targets_now_width;
+		const u32 height = draw->targets.targets_now_height;
 		draw->motion_wanted = colours >= 1 && colours < RSX_D3D12_TARGETS_DRAWN && colours == d3d_colour_surfaces(surfaces);
+
+		if (draw->motion_wanted && (width != draw->upscaler.upscaler_width || height != draw->upscaler.upscaler_height))
+		{
+			// A draw of the kind, at another size than the motion
+			// buffer's: counted, for the size the next frame's buffer is
+			// made at
+			draw->motion_wanted = false;
+
+			for (auto& size : draw->scene_sizes)
+			{
+				if (!size.draws)
+				{
+					size.width = width;
+					size.height = height;
+				}
+
+				if (size.width == width && size.height == height)
+				{
+					size.draws++;
+					break;
+				}
+			}
+		}
 	}
 
 	if (!d3d_load_programs(*draw) || !have_targets)
