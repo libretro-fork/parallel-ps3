@@ -462,7 +462,8 @@ namespace rsx
 		{
 			if (need_clip)
 			{
-				const usz clip_size = usz{dst.pitch} * dst.clip_height;
+				// All the rows the swizzle reads, not only those the clip writes
+				const usz clip_size = usz{dst.pitch} * std::max<u32>(dst.clip_height, out_h);
 				u8* temp3 = scratch(scratch_clip, clip_size, clip_size);
 
 				if (need_convert)
@@ -526,22 +527,18 @@ namespace rsx
 			// Check and pad texture out if we are given non power of 2 output
 			if (sw_width != out_w || sw_height != out_h)
 			{
-				const usz temp_size = usz{out_bpp} * sw_width * sw_height;
+				const u32 row_length = u32{out_bpp} * out_w;
+				const u32 padded_pitch = out_bpp * sw_width;
+				const usz temp_size = usz{padded_pitch} * sw_height;
 				u8* sw_temp = scratch(scratch_pad, temp_size, temp_size);
 
-				switch (out_bpp)
+				for (u32 y = 0; y < out_h; ++y)
 				{
-				case 1:
-					pad_texture<u8>(linear_pixels, sw_temp, out_w, out_h, sw_width, sw_height);
-					break;
-				case 2:
-					pad_texture<u16>(linear_pixels, sw_temp, out_w, out_h, sw_width, sw_height);
-					break;
-				case 4:
-					pad_texture<u32>(linear_pixels, sw_temp, out_w, out_h, sw_width, sw_height);
-					break;
+					std::memcpy(sw_temp + usz{y} * padded_pitch, linear_pixels + usz{y} * linear_pitch, row_length);
 				}
 
+				// Its rows are that far apart now, whatever the source's were
+				linear_pitch = padded_pitch;
 				linear_pixels = sw_temp;
 			}
 

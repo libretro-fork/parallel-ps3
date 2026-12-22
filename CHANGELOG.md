@@ -4,6 +4,9 @@ What changed in the libretro core of this fork, newest first. Changes that come 
 
 ## Unreleased
 
+- **2D copies made in memory into a swizzled texture: garbage and reads past the end of a buffer, in every renderer.** When the console's 2D unit writes a texture in its swizzled order and the copy is made in memory, sizes that are not powers of two were padded into a buffer with rows of one length and then read with rows of another; and a clipped copy had a buffer for the clipped rows alone, of which all the picture's rows were read. The texture came out scrambled, with whatever lay after the buffer in it, and differently each time. Not yet seen in a game.
+  - Tested with 700 random swizzled copies, each held against the plain copy of the same picture put in the swizzled order texel by texel: 531 were wrong before, none now. Copies that are not swizzled leave the same bytes as before.
+
 - **Direct3D 11 and 12 renderers: fewer copies and allocations.** Gone through from end to end for what is copied more than once and what is allocated on the way. Not run on Windows and not yet run on a game.
   - **Vertex data is put on the heap once a frame.** A mesh drawn again in the same frame - for a shadow, for its depth, for the picture - was copied from the console's memory each time. It is now found where the first draw put it, as the Vulkan renderer does and under the same rules (one block of the game's memory, this frame only, off with the same option), with two more words of the data looked at than Vulkan's one. `Emu/RSX/Common/vertex_ranges.c` (C89), a table of a fixed size: nothing is allocated when a range is kept, and a frame's end is one addition.
   - **Direct3D 11: textures that need nothing done to them are lent** - compressed ones (DXT) and rows of single bytes. Direct3D copies them from where the game has them; they went through a buffer of the renderer's first. Direct3D 12 already decodes into memory the GPU copies from.
