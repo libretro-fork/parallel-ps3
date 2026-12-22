@@ -157,27 +157,27 @@ namespace
 	// it (guest_page_locks.h): every texture is then read again
 	retro_atomic_int_t s_d3d11_textures_all_written;
 
-	// Writes to the texture's memory are told of from here on: its pages
-	// are counted as locked and made read-only (the count first, so that a
+	// Writes to that memory are told of from here on: its pages are
+	// counted as locked and made read-only (the count first, so that a
 	// guest thread that faults there finds it), to be done before the
-	// memory is read
-	void d3d11_texture_watch(rsx_d3d11_texture* texture, u32 first, u32 last)
+	// memory is read. For a texture, or for a buffer the game draws to.
+	void d3d11_memory_watch(u32* watched_first, u32* watched_last, bool* watched, u32 first, u32 last)
 	{
-		texture->texture_first = first & ~4095u;
-		texture->texture_last = last | 4095u;
-		texture->texture_watched = true;
+		*watched_first = first & ~4095u;
+		*watched_last = last | 4095u;
+		*watched = true;
 
-		rsx_page_locks_add(texture->texture_first, texture->texture_last, 0);
-		rsx::mm_protect(vm::base(texture->texture_first), u64{texture->texture_last} - texture->texture_first + 1, utils::protection::ro);
+		rsx_page_locks_add(*watched_first, *watched_last, 0);
+		rsx::mm_protect(vm::base(*watched_first), u64{*watched_last} - *watched_first + 1, utils::protection::ro);
 	}
 
 	// No longer: the pages nothing else has locked are made writable, a run
 	// of them at a time, and then the count is given up - in that order, so
 	// that no page is read-only with nobody counted for it. unmapped: the
 	// memory is going, and its protection with it.
-	void d3d11_texture_unwatch(rsx_d3d11_texture* texture, bool unmapped)
+	void d3d11_memory_unwatch(u32 watched_first, u32 watched_last, bool* watched, bool unmapped)
 	{
-		if (!texture->texture_watched)
+		if (!*watched)
 		{
 			return;
 		}
@@ -196,7 +196,7 @@ namespace
 				}
 			};
 
-			for (u64 page = texture->texture_first; page <= texture->texture_last; page += 4096)
+			for (u64 page = watched_first; page <= watched_last; page += 4096)
 			{
 				u32 read_only = 0;
 				u32 no_access = 0;
@@ -220,8 +220,29 @@ namespace
 			flush_run();
 		}
 
-		rsx_page_locks_remove(texture->texture_first, texture->texture_last, 0);
-		texture->texture_watched = false;
+		rsx_page_locks_remove(watched_first, watched_last, 0);
+		*watched = false;
+	}
+
+	void d3d11_texture_unwatch(rsx_d3d11_texture* texture, bool unmapped)
+	{
+		d3d11_memory_unwatch(texture->texture_first, texture->texture_last, &texture->texture_watched, unmapped);
+	}
+
+	// The game wrote where the buffer stands, or that memory is going: what
+	// was drawn is no longer what is there
+	void d3d11_target_unwatch(rsx_d3d11_target* target, bool unmapped)
+	{
+		if (target->target_watched)
+		{
+			d3d11_memory_unwatch(target->target_first, target->target_last, &target->target_watched, unmapped);
+			target->target_stale = true;
+		}
+	}
+
+	void d3d11_target_release(void*, rsx_d3d11_target* target)
+	{
+		d3d11_memory_unwatch(target->target_first, target->target_last, &target->target_watched, false);
 	}
 
 	void d3d11_texture_release(void*, rsx_d3d11_texture* texture)
@@ -430,6 +451,7 @@ void D3D11GSRender::on_init_thread()
 	}
 
 	draw->textures.textures_release = &d3d11_texture_release;
+	draw->targets.targets_release = &d3d11_target_release;
 	draw->watch_textures = utils::get_page_size() == 4096;
 
 	if (!draw->ready)
@@ -461,6 +483,11 @@ void D3D11GSRender::clear_surface(u32 arg)
 	if (!draw || !draw->ready || skip_current_frame)
 	{
 		return;
+	}
+
+	if (draw->watch_textures)
+	{
+		d3d11_sync_texture_writes();
 	}
 
 	if (!d3d11_set_targets())
@@ -505,9 +532,34 @@ bool D3D11GSRender::d3d11_set_targets()
 		break;
 	}
 
-	return rsx_d3d11_targets_set(&draw->targets, draw->device, draw->context,
-		colour_address, get_zeta_surface_address(),
-		rsx::method_registers.surface_clip_width(), rsx::method_registers.surface_clip_height());
+	if (!rsx_d3d11_targets_set(&draw->targets, draw->device, draw->context,
+			colour_address, get_zeta_surface_address(),
+			rsx::method_registers.surface_clip_width(), rsx::method_registers.surface_clip_height()))
+	{
+		return false;
+	}
+
+	// What is drawn there from here on is what is there, until the game
+	// writes to that memory itself - which is told of, as for a texture
+	if (auto* colour = draw->targets.targets_now_colour)
+	{
+		colour->target_stale = false;
+
+		if (!colour->target_watched && draw->watch_textures)
+		{
+			const u32 index = rsx::method_registers.surface_color_target() == rsx::surface_target::surface_b ? 1u : 0u;
+			const u32 pitch = std::max<u32>(rsx::method_registers.surface_pitch(index), colour->target_width * 4u);
+			const u64 last = u64{colour->target_address} + u64{pitch} * colour->target_height - 1;
+
+			if (last <= 0xFFFFFFFFull && vm::check_addr(colour->target_address, vm::page_readable, static_cast<u32>(last - colour->target_address + 1)))
+			{
+				d3d11_memory_watch(&colour->target_first, &colour->target_last, &colour->target_watched,
+					colour->target_address, static_cast<u32>(last));
+			}
+		}
+	}
+
+	return true;
 }
 
 bool D3D11GSRender::on_access_violation(u32 address, bool is_writing)
@@ -571,6 +623,15 @@ void D3D11GSRender::on_invalidate_memory_range(const utils::address_range32& ran
 			d3d11_texture_unwatch(texture, true);
 		}
 	}
+
+	for (auto& target : draw->targets.targets_colour)
+	{
+		if (target.target_texture && target.target_watched &&
+			target.target_first <= range.end && target.target_last >= range.start)
+		{
+			d3d11_target_unwatch(&target, true);
+		}
+	}
 }
 
 void D3D11GSRender::d3d11_sync_texture_writes()
@@ -587,6 +648,14 @@ void D3D11GSRender::d3d11_sync_texture_writes()
 			if (texture->texture_resource)
 			{
 				d3d11_texture_unwatch(texture, false);
+			}
+		}
+
+		for (auto& target : draw->targets.targets_colour)
+		{
+			if (target.target_texture)
+			{
+				d3d11_target_unwatch(&target, false);
 			}
 		}
 	}
@@ -610,17 +679,21 @@ void D3D11GSRender::d3d11_sync_texture_writes()
 				d3d11_texture_unwatch(texture, false);
 			}
 		}
+
+		for (auto& target : draw->targets.targets_colour)
+		{
+			if (target.target_texture && target.target_watched &&
+				target.target_first <= (page_address | 4095u) && target.target_last >= page_address)
+			{
+				d3d11_target_unwatch(&target, false);
+			}
+		}
 	}
 }
 
 void D3D11GSRender::d3d11_load_textures()
 {
 	auto* draw = m_d3d11.get();
-
-	if (draw->watch_textures)
-	{
-		d3d11_sync_texture_writes();
-	}
 
 	for (u32 textures_ref = current_fp_metadata.referenced_textures_mask, i = 0; textures_ref; textures_ref >>= 1, ++i)
 	{
@@ -666,8 +739,33 @@ void D3D11GSRender::d3d11_load_textures()
 		}
 
 		rsx_d3d11_texture* texture = nullptr;
+		rsx_d3d11_target* surface = nullptr;
 
 		if (usable)
+		{
+			// What the game drew where the texture is, read where it
+			// stands - unless the game has written there since, or is
+			// drawing there now (which is not there yet: the texture is
+			// then none)
+			if (key.key_kind == RSX_D3D11_TEXTURE_2D &&
+				(gcm_format == CELL_GCM_TEXTURE_A8R8G8B8 || gcm_format == CELL_GCM_TEXTURE_D8R8G8B8))
+			{
+				auto* drawn = rsx_d3d11_targets_colour_at(&draw->targets, rsx::get_address(tex.offset(), tex.location()));
+				if (drawn && !drawn->target_stale)
+				{
+					if (drawn == draw->targets.targets_now_colour)
+					{
+						usable = false;
+					}
+					else
+					{
+						surface = drawn;
+					}
+				}
+			}
+		}
+
+		if (usable && !surface)
 		{
 			key.key_address = rsx::get_address(tex.offset(), tex.location());
 			key.key_gcm_format = tex.format();
@@ -711,7 +809,8 @@ void D3D11GSRender::d3d11_load_textures()
 
 					if (first <= last && last <= 0xFFFFFFFFull)
 					{
-						d3d11_texture_watch(texture, static_cast<u32>(first), static_cast<u32>(last));
+						d3d11_memory_watch(&texture->texture_first, &texture->texture_last, &texture->texture_watched,
+							static_cast<u32>(first), static_cast<u32>(last));
 					}
 				}
 
@@ -775,13 +874,20 @@ void D3D11GSRender::d3d11_load_textures()
 			}
 		}
 
-		if (texture)
+		if (texture || surface)
 		{
-			sampled->view = texture->texture_view;
+			sampled->view = surface ? surface->target_resource_view : texture->texture_view;
 			sampled->format_class = rsx::RSX_FORMAT_CLASS_COLOR;
 			sampled->image_type = dimension;
 			sampled->format_ex = tex.format_ex();
 			sampled->texcoord_xform.scale[0] = sampled->texcoord_xform.scale[1] = sampled->texcoord_xform.scale[2] = 1.f;
+
+			if (surface)
+			{
+				// The texture is the buffer's top left corner
+				sampled->texcoord_xform.scale[0] = static_cast<f32>(tex.width()) / static_cast<f32>(surface->target_width);
+				sampled->texcoord_xform.scale[1] = static_cast<f32>(tex.height()) / static_cast<f32>(surface->target_height);
+			}
 			sampled->texcoord_xform.bias[0] = sampled->texcoord_xform.bias[1] = sampled->texcoord_xform.bias[2] = 0.f;
 			sampled->texcoord_xform.clamp = false;
 
@@ -799,7 +905,7 @@ void D3D11GSRender::d3d11_load_textures()
 			sampler.sampler_mag = static_cast<u8>(tex.mag_filter());
 			sampler.sampler_lod_bias = tex.bias();
 
-			if (key.key_levels > 1)
+			if (texture && key.key_levels > 1)
 			{
 				sampler.sampler_min_lod = tex.min_lod();
 				sampler.sampler_max_lod = tex.max_lod();
@@ -1501,10 +1607,19 @@ void D3D11GSRender::end()
 	draw_call.is_trivial_instanced_draw = false;
 
 	analyse_current_rsx_pipeline();
+
+	// The targets before the textures: a texture can be a buffer the game
+	// drew to, and not the one this draw goes to
+	if (draw->watch_textures)
+	{
+		// What the game wrote to since the last draw, first
+		d3d11_sync_texture_writes();
+	}
+
+	const bool have_targets = d3d11_set_targets();
 	d3d11_load_textures();
 
-	if (!d3d11_load_programs() ||
-		!d3d11_set_targets())
+	if (!d3d11_load_programs() || !have_targets)
 	{
 		// A program Direct3D did not take, or no target: not drawn
 		execute_nop_draw();

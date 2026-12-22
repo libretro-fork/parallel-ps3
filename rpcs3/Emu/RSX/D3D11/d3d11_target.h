@@ -5,9 +5,15 @@
  * while another is shown, so the buffer a flip shows is found by its place
  * too.
  *
- * What they are not yet: read back as textures, written to the console's
- * memory, of any format but 8-bit colour and 24-bit depth, multisampled, or
- * more than one colour buffer to a draw.
+ * A colour buffer can be read as a texture where it stands
+ * (target_resource_view). Whether the game has since put something else in
+ * its place in memory is its user's to find out, and the buffer has room
+ * for how (target_watched with target_first and target_last, target_stale);
+ * a buffer that leaves is handed to the user first (targets_release).
+ *
+ * What they are not yet: written to the console's memory, filled from it,
+ * of any format but 8-bit colour and 24-bit depth, multisampled, or more
+ * than one colour buffer to a draw.
  *
  * The renderer's thread alone. Windows only. C89. */
 
@@ -35,10 +41,15 @@ struct rsx_d3d11_target
 {
    ID3D11Texture2D *target_texture;
    ID3D11View      *target_view;     /* a render target view, or a depth and stencil view */
+   ID3D11ShaderResourceView *target_resource_view;   /* of a colour buffer: to read it as a texture */
    uint32_t         target_address;  /* where the buffer is in the console's memory */
    uint32_t         target_width;
    uint32_t         target_height;
    uint32_t         target_used;     /* targets_clock when it was last drawn to */
+   uint32_t         target_first;    /* the user's: the memory it stands for, first byte */
+   uint32_t         target_last;     /* to last, */
+   bool             target_watched;  /* whether writes there are being told of, */
+   bool             target_stale;    /* and whether the game has written there since it was drawn to */
 };
 
 struct rsx_d3d11_targets
@@ -53,6 +64,9 @@ struct rsx_d3d11_targets
    uint32_t targets_clock;
    /* how many buffers were made */
    uint32_t targets_made;
+   /* Called with each buffer that is about to go, when there is one */
+   void   (*targets_release)(void *user, struct rsx_d3d11_target *target);
+   void    *targets_release_user;
 };
 
 /* What a draw or a clear goes to from here on: the colour buffer at
@@ -64,6 +78,9 @@ struct rsx_d3d11_targets
 bool rsx_d3d11_targets_set(struct rsx_d3d11_targets *targets, ID3D11Device *device,
       ID3D11DeviceContext *context, uint32_t colour_address, uint32_t depth_address,
       uint32_t width, uint32_t height);
+
+/* The colour buffer at address, or NULL */
+struct rsx_d3d11_target *rsx_d3d11_targets_colour_at(struct rsx_d3d11_targets *targets, uint32_t address);
 
 /* Binds what was set as the output, with a viewport over the whole of it */
 void rsx_d3d11_targets_bind(const struct rsx_d3d11_targets *targets, ID3D11DeviceContext *context);

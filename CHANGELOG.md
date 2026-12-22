@@ -4,6 +4,12 @@ What changed in the libretro core of this fork, newest first. Changes that come 
 
 ## Unreleased
 
+- **Direct3D 11 renderer, twelfth step: what the game drew, read as a texture.** Nothing changes for any renderer in use. Not run on a Windows driver, and not yet run on a game.
+  - A texture whose place in memory is a colour buffer the game drew to is that buffer, read where it stands: nothing is copied, and nothing is read from the console's memory, where the picture never was. The texture's coordinates are scaled to the corner of the buffer it covers.
+  - The buffer's memory is watched like a texture's (the eleventh step): once the game writes there itself, the buffer is no longer what is there and the texture is read from memory, until the game draws to the buffer again.
+  - A draw that reads the buffer it is drawing to has no texture there yet, and buffers are not yet filled from memory or written back to it. Depth buffers are not read as textures yet.
+  - Tested under wine (DXVK on a software Vulkan) with a test build that hands `texture_formats` the buffer drawn last in the place of its two 8-bit textures: both show that buffer's corner, and after the build writes into the buffer's memory they fall back to the texture in memory until the buffer is drawn again. There is no test here that does this of its own accord. `texture_formats`, `primitives` and `rsx_fp_static_test1` as before.
+
 - **Direct3D 11 renderer, eleventh step: a texture is read again only when the game wrote to it.** Nothing changes for any renderer in use. Not run on a Windows driver, and not yet run on a game.
   - The tenth step read every texture's memory once a frame to see whether the game had written to it. A texture's pages are now made read-only as it is made, with the page table the other renderers' texture cache keeps its locks in (`Emu/RSX/Common/guest_page_locks.c`): a guest thread that writes there makes the page writable itself, leaves a note and goes on, with no lock and nothing waited for, and the renderer reads the textures of the noted pages again when they are next used. A texture nobody wrote to is not looked at again.
   - Pages that go with unmapped memory are let go of with it, and a table that is emptied gives its pages back. Where the host's pages are not the 4 KiB the table is kept by, textures are still looked at once a frame.

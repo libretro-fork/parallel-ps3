@@ -13,8 +13,12 @@
 
 #include "d3d11_target.h"
 
-static void rsx_d3d11_target_release(struct rsx_d3d11_target *target)
+static void rsx_d3d11_target_release(struct rsx_d3d11_targets *targets, struct rsx_d3d11_target *target)
 {
+   if (target->target_texture && targets->targets_release)
+      targets->targets_release(targets->targets_release_user, target);
+   if (target->target_resource_view)
+      ID3D11ShaderResourceView_Release(target->target_resource_view);
    if (target->target_view)
       ID3D11View_Release(target->target_view);
    if (target->target_texture)
@@ -68,7 +72,7 @@ static struct rsx_d3d11_target *rsx_d3d11_target_get(struct rsx_d3d11_targets *t
       else
          targets->targets_now_depth = NULL;
    }
-   rsx_d3d11_target_release(found);
+   rsx_d3d11_target_release(targets, found);
 
    memset(&desc, 0, sizeof(desc));
    desc.Width            = width;
@@ -88,9 +92,12 @@ static struct rsx_d3d11_target *rsx_d3d11_target_get(struct rsx_d3d11_targets *t
    else
       made = ID3D11Device_CreateRenderTargetView(device, (ID3D11Resource*)found->target_texture, NULL,
             (ID3D11RenderTargetView**)&found->target_view);
+   if (SUCCEEDED(made) && !is_depth)
+      made = ID3D11Device_CreateShaderResourceView(device, (ID3D11Resource*)found->target_texture, NULL,
+            &found->target_resource_view);
    if (FAILED(made))
    {
-      rsx_d3d11_target_release(found);
+      rsx_d3d11_target_release(targets, found);
       return NULL;
    }
 
@@ -147,6 +154,20 @@ bool rsx_d3d11_targets_set(struct rsx_d3d11_targets *targets, ID3D11Device *devi
    return true;
 }
 
+struct rsx_d3d11_target *rsx_d3d11_targets_colour_at(struct rsx_d3d11_targets *targets, uint32_t address)
+{
+   unsigned i;
+   if (!address)
+      return NULL;
+   for (i = 0; i < RSX_D3D11_TARGETS_MAX; i++)
+   {
+      struct rsx_d3d11_target *target = &targets->targets_colour[i];
+      if (target->target_texture && target->target_address == address)
+         return target;
+   }
+   return NULL;
+}
+
 void rsx_d3d11_targets_bind(const struct rsx_d3d11_targets *targets, ID3D11DeviceContext *context)
 {
    ID3D11RenderTargetView *colour = targets->targets_now_colour
@@ -173,10 +194,13 @@ void rsx_d3d11_targets_free(struct rsx_d3d11_targets *targets, ID3D11DeviceConte
       ID3D11DeviceContext_OMSetRenderTargets(context, 0, NULL, NULL);
    for (i = 0; i < RSX_D3D11_TARGETS_MAX; i++)
    {
-      rsx_d3d11_target_release(&targets->targets_colour[i]);
-      rsx_d3d11_target_release(&targets->targets_depth[i]);
+      rsx_d3d11_target_release(targets, &targets->targets_colour[i]);
+      rsx_d3d11_target_release(targets, &targets->targets_depth[i]);
    }
-   memset(targets, 0, sizeof(*targets));
+   targets->targets_now_colour = NULL;
+   targets->targets_now_depth  = NULL;
+   targets->targets_now_width  = 0;
+   targets->targets_now_height = 0;
 }
 
 void rsx_d3d11_targets_clear(const struct rsx_d3d11_targets *targets, ID3D11DeviceContext *context,
