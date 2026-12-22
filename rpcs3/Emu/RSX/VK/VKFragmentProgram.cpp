@@ -101,6 +101,14 @@ void VKFragmentDecompilerThread::prepareBindingTable()
 		{
 			vk_prog->binding_table.frag_depth_input_location = take_free_index(vk::fragment_buffer_binding_direct3d + 1);
 		}
+
+		if (m_prog.ctrl & RSX_SHADER_CONTROL_LOGIC_OP)
+		{
+			for (u32 i = 0; i < m_prog.mrt_buffers_count; ++i)
+			{
+				vk_prog->binding_table.frag_src_location[i] = take_free_index(vk::fragment_buffer_binding_direct3d + 2 + i);
+			}
+		}
 		return;
 	}
 
@@ -364,6 +372,23 @@ void VKFragmentDecompilerThread::insertConstants(fmt::text_writer & OS)
 			texture_set,
 			vk_prog->binding_table.frag_depth_input_location
 		));
+	}
+
+	if (m_prog.ctrl & RSX_SHADER_CONTROL_LOGIC_OP)
+	{
+		// Direct3D: what was in each colour buffer before the draw
+		for (u32 i = 0; i < m_prog.mrt_buffers_count; ++i)
+		{
+			OS << "layout(set=" << texture_set << ", binding=" << vk_prog->binding_table.frag_src_location[i] << ") uniform sampler2D logic_from_" << i << ";\n";
+
+			inputs.push_back(vk::glsl::program_input::make(
+				glsl::glsl_fragment_program,
+				fmt::format("logic_from_%u", i),
+				vk::glsl::input_type_texture,
+				texture_set,
+				vk_prog->binding_table.frag_src_location[i]
+			));
+		}
 	}
 
 	if (m_prog.ctrl & RSX_SHADER_CONTROL_PROGRAMMABLE_BLENDING)
@@ -635,6 +660,26 @@ void VKFragmentDecompilerThread::insertMainEnd(fmt::text_writer & OS)
 {
 	OS << "}\n\n";
 
+	if (m_prog.ctrl & RSX_SHADER_CONTROL_LOGIC_OP)
+	{
+		// The colour in eight bits a channel and what it is drawn over, by
+		// the operation's table of truth: from its lowest bit on, what
+		// comes of both set, of the colour's alone, of the other's alone,
+		// and of none
+		OS <<
+			"vec4 logic_combine(const in vec4 color, const in vec4 over, const in uint table)\n"
+			"{\n"
+			"	const uvec4 s = uvec4(floor(clamp(color, vec4(0.), vec4(1.)) * 255. + 0.5));\n"
+			"	const uvec4 d = uvec4(floor(over * 255. + 0.5));\n"
+			"	uvec4 bits = uvec4(0u);\n"
+			"	if ((table & 1u) != 0u) bits |= s & d;\n"
+			"	if ((table & 2u) != 0u) bits |= s & ~d;\n"
+			"	if ((table & 4u) != 0u) bits |= ~s & d;\n"
+			"	if ((table & 8u) != 0u) bits |= ~s & ~d;\n"
+			"	return vec4(bits & uvec4(255u)) / 255.;\n"
+			"}\n\n";
+	}
+
 	OS << "void main()\n";
 	OS << "{\n";
 
@@ -642,6 +687,7 @@ void VKFragmentDecompilerThread::insertMainEnd(fmt::text_writer & OS)
 		RSX_SHADER_CONTROL_ALPHA_TEST |
 		RSX_SHADER_CONTROL_EMULATE_DEPTH_COMPARE |
 		RSX_SHADER_CONTROL_ROP_OUTPUT_REMAP |
+		RSX_SHADER_CONTROL_LOGIC_OP |
 		RSX_SHADER_CONTROL_PROGRAMMABLE_BLENDING;
 
 	if (m_prog.ctrl & ROP_control_access_options)
@@ -670,6 +716,17 @@ void VKFragmentDecompilerThread::insertMainEnd(fmt::text_writer & OS)
 	}
 
 	glsl::insert_rop(OS, m_shader_props);
+
+	if (m_prog.ctrl & RSX_SHADER_CONTROL_LOGIC_OP)
+	{
+		for (u32 i = 0; i < m_prog.mrt_buffers_count; ++i)
+		{
+			OS << "	ocol" << i << " = logic_combine(ocol" << i << ", texelFetch(logic_from_" << i <<
+				", ivec2(gl_FragCoord.xy), 0), _get_bits(rop_control, MRT_BLEND_TARGETS_OFFSET, MRT_BLEND_TARGETS_LENGTH));\n";
+		}
+
+		OS << "\n";
+	}
 
 	if (m_prog.ctrl & RSX_SHADER_CONTROL_UPSCALER_MOTION)
 	{

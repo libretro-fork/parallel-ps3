@@ -15,7 +15,8 @@
  * - a constant alpha as a colour's blend factor together with a constant
  *   colour: rsx_d3d11_state_blend_constant gives the one the draw uses;
  * - a logic operation (Direct3D 11.1 has them for targets of unsigned
- *   integers only, which the console's are not): the draw writes plainly.
+ *   integers only, which the console's are not): the fragment program makes
+ *   it, and the state here is of a plain write.
  *
  * A key is zeroed whole (memset) before it is filled: it is compared and
  * hashed as bytes. The renderer's thread alone. Windows only. C89. */

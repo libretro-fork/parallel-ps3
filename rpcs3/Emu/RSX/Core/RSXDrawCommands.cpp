@@ -695,6 +695,12 @@ namespace rsx
 			const auto blend_enable_mask = REGS(m_ctx)->blend_enabled_mask() & REGS(m_ctx)->surface_color_target_mask();
 			rop_control.set_blend_target_mask(blend_enable_mask);
 		}
+		else if (fragment_program.ctrl & RSX_SHADER_CONTROL_LOGIC_OP)
+		{
+			// In the same place, there being no blending with one: the
+			// operation, whose number's low four bits are its table of truth
+			rop_control.set_blend_target_mask(static_cast<u32>(REGS(m_ctx)->logic_operation()) & 0xF);
+		}
 
 		// Generate wpos coefficients
 		// wpos equation is now as follows (ignoring pixel center offset):

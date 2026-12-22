@@ -40,6 +40,7 @@ protected:
 
 	// The memory the buffers now drawn to stand for, watched for writes
 	template <typename Backend> void d3d_watch_targets(Backend& draw);
+	template <typename Backend> bool d3d_logic_targets(Backend& draw);
 	// What guest threads wrote to since the last draw, taken note of
 	template <typename Backend> void d3d_sync_texture_writes(Backend& draw);
 	// Memory that is unmapped: what was made from it is watched no more

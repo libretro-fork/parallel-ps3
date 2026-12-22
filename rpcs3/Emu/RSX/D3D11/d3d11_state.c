@@ -214,8 +214,8 @@ void rsx_d3d11_state_blend_desc(const struct rsx_d3d11_blend_key *key, D3D11_BLE
 {
    uint32_t i;
    /* A logic operation has no form here: Direct3D 11.1 has them for
-    * targets of unsigned integers only, which the console's are not.
-    * The draw writes plainly, unblended. */
+    * targets of unsigned integers only, which the console's are not. The
+    * renderer has the fragment program make it. */
    memset(out, 0, sizeof(*out));
    out->AlphaToCoverageEnable  = key->blend_alpha_to_coverage != 0;
    out->IndependentBlendEnable = TRUE;

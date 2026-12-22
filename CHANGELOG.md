@@ -4,6 +4,12 @@ What changed in the libretro core of this fork, newest first. Changes that come 
 
 ## Unreleased
 
+- **Direct3D 11 and 12 renderers: logic operations.** A game can have what it draws combined with what is there bit by bit (and, or, exclusive or, inverted, ...) in place of blending. Direct3D has that for buffers of whole numbers only, and such draws were written plainly. Now the fragment program does it, with a copy of the colour buffer made before the draw. Not run on Windows and not yet run on a game.
+  - All sixteen, on every colour format that is not a float. The three that need no look at what is there (nothing drawn, the colour itself, zero) are done without a copy.
+  - One program does for every operation: which one it is, it is told. A game that uses none has the programs it had.
+  - Where one draw covers a pixel twice, the second time does not see the first.
+  - Tested under wine on both renderers with a build that forces each of the sixteen on a scene: 231166 drawn pixels, each what the operation makes of it and the background, none wrong. Scenes without one are as before.
+
 - **Direct3D 11 and 12 renderers: single texels are read from the right level.** Where a program reads a texel of a 2D texture by its number (`texelFetch`), the core's shader compiler put the level where Direct3D does not look, and what was read was often nothing. Corrected in RetroArch's libretro-common and taken from there; with it come its newer DXIL parts (compute and geometry stages, not used here yet). What the renderers keep on disk is compiled again once. Not run on Windows.
 
 - **Vulkan renderer: the second of several colour buffers was blended when the game had it off.** Where the fragment program does the blending itself, for the blends the GPU has no mode for, it is told which buffers blend. The number of the alpha test's comparison was put beside that with one bit too many, which fell on the second buffer. Seen while the next change was made, not in a game; not run on a game.

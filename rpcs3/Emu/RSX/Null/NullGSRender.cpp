@@ -953,6 +953,11 @@ struct D3D11GSRender::draw_state
 		}
 	}
 
+	// ---- logic operations (d3d_logic_targets) ----
+
+	target_type* logic_from[4]{};
+	u32 logic_now = 3;
+
 	// ---- clears Direct3D has not (clear_surface) ----
 
 	ID3D11VertexShader* fill_vertex = nullptr;
@@ -1543,6 +1548,85 @@ u32 D3DGSRender::d3d_colour_addresses(u32* addresses)
 	}
 
 	return count;
+}
+
+namespace
+{
+	// The logic operation colours are written with, as the low four bits of
+	// its number: 3, the plain writing of them, when there is none. The
+	// float formats have none.
+	u32 d3d_logic_operation()
+	{
+		const auto& regs = rsx::method_registers;
+		if (!regs.logic_op_enabled())
+		{
+			return 3;
+		}
+
+		switch (regs.surface_color())
+		{
+		case rsx::surface_color_format::x32:
+		case rsx::surface_color_format::w16z16y16x16:
+		case rsx::surface_color_format::w32z32y32x32:
+			return 3;
+		default:
+			return static_cast<u32>(regs.logic_operation()) & 15u;
+		}
+	}
+
+	// Whether the fragment program makes it: all but the ones that write
+	// nothing, the colour or zero, which need not know what is there
+	// (d3d_state_keys)
+	bool d3d_logic_in_program(u32 operation)
+	{
+		return operation != 0 && operation != 3 && operation != 5;
+	}
+}
+
+// Direct3D has logic operations for buffers of integers alone, which none
+// of the console's formats can be seen as. The fragment program makes them,
+// from a copy of each colour buffer as it is before the draw. True when
+// copies were made: what is drawn to is then to be set again. (Where one
+// draw covers a pixel twice, the second time is over the copy as well.)
+template <typename Backend>
+bool D3DGSRender::d3d_logic_targets(Backend& backend)
+{
+	auto* draw = &backend;
+	const u32 count = draw->targets.targets_now_colours_count;
+
+	for (auto& from : draw->logic_from)
+	{
+		from = nullptr;
+	}
+
+	if (!count || !d3d_logic_in_program(d3d_logic_operation()))
+	{
+		return false;
+	}
+
+	typename Backend::target_type* colours[4]{};
+	for (u32 i = 0; i < count; ++i)
+	{
+		colours[i] = draw->targets.targets_now_colours[i];
+	}
+
+	for (u32 i = 0; i < count; ++i)
+	{
+		// At no place of the console's (1 is d3d_copy_image's)
+		auto* from = colours[i];
+		auto* copy = draw->image_make(2 + i, from->target_width, from->target_height, from->target_format, from);
+		rsx_image_region all{};
+
+		if (copy && d3d_image_whole(from->target_width, from->target_height, from->target_width, from->target_height, all))
+		{
+			draw->image_copy(from, copy, 0, 0, all);
+			copy->target_stale = true;
+			copy->target_pitch = 0;
+			draw->logic_from[i] = copy;
+		}
+	}
+
+	return true;
 }
 
 template <typename Backend>
@@ -2636,6 +2720,16 @@ void D3D11GSRender::d3d11_bind_textures()
 		}
 	}
 
+	// and what a logic operation is made with, in ones no texture has
+	for (u32 i = 0; i < 4; ++i)
+	{
+		const u32 at = draw->fragment_program->binding_table.frag_src_location[i];
+		if (draw->logic_from[i] && at < 16)
+		{
+			draw->context->PSSetShaderResources(at, 1, &draw->logic_from[i]->target_resource_view);
+		}
+	}
+
 	// The vertex program's, each in the register the program has it at
 	for (u32 textures_ref = current_vp_metadata.referenced_textures_mask, i = 0; textures_ref; textures_ref >>= 1, ++i)
 	{
@@ -2682,6 +2776,24 @@ bool D3DGSRender::d3d_load_programs(Backend& backend)
 		current_vertex_program.ctrl = (current_vertex_program.ctrl & ~wide_bits) | draw->wide_mode;
 		m_program_cache_hint.invalidate_vertex_program(current_vertex_program);
 		looked_up = true;
+	}
+
+	const u32 logic = d3d_logic_operation();
+	const u32 logic_bit = d3d_logic_in_program(logic) ? u32{RSX_SHADER_CONTROL_LOGIC_OP} : 0u;
+
+	if ((current_fragment_program.ctrl & RSX_SHADER_CONTROL_LOGIC_OP) != logic_bit)
+	{
+		// As is the fragment program that makes a logic operation
+		current_fragment_program.ctrl = (current_fragment_program.ctrl & ~u32{RSX_SHADER_CONTROL_LOGIC_OP}) | logic_bit;
+		m_program_cache_hint.invalidate_fragment_program(current_fragment_program);
+		looked_up = true;
+	}
+
+	if (logic_bit && (looked_up || draw->logic_now != logic))
+	{
+		// Which one, it is told
+		draw->logic_now = logic;
+		m_graphics_state |= rsx::pipeline_state::fragment_state_dirty;
 	}
 
 	if constexpr (requires { draw->motion_wanted; })
@@ -3031,9 +3143,22 @@ void D3DGSRender::d3d_state_keys(u32 wide_mode, u32 colours, rsx_d3d11_blend_key
 			((color_mask_a && host_write_mask[3]) ? 8 : 0));
 	}
 
-	// Direct3D 11 has no logic operation on such a target: a draw with one
-	// is drawn as written, unblended. Each colour buffer blends or does
-	// not, all that do in the one way.
+	// A logic operation takes the place of blending. The fragment program
+	// makes it (d3d_logic_targets), but for the ones that need no look at
+	// what is there: none of the colour, and nothing.
+	if (const u32 logic = d3d_logic_operation(); logic == 5)
+	{
+		std::memset(blend.blend_write, 0, sizeof(blend.blend_write));
+	}
+	else if (logic == 0)
+	{
+		blend.blend_enabled = static_cast<u8>((1u << blend.blend_targets) - 1u);
+		blend.blend_equation_rgb = blend.blend_equation_a = CELL_GCM_FUNC_ADD;
+		blend.blend_sfactor_rgb = blend.blend_sfactor_a = CELL_GCM_ZERO;
+		blend.blend_dfactor_rgb = blend.blend_dfactor_a = CELL_GCM_ZERO;
+	}
+
+	// Each colour buffer blends or does not, all that do in the one way.
 	if (const u32 blending = regs.blend_enabled_mask() & ((1u << blend.blend_targets) - 1u); !regs.logic_op_enabled() && blending)
 	{
 		blend.blend_enabled = static_cast<u8>(blending);
@@ -3588,7 +3713,12 @@ void D3D11GSRender::end()
 		d3d_sync_texture_writes(*draw);
 	}
 
-	const bool have_targets = d3d11_set_targets();
+	bool have_targets = d3d11_set_targets();
+	if (have_targets && d3d_logic_targets(*draw))
+	{
+		have_targets = d3d11_set_targets();
+	}
+
 	d3d_load_textures(*draw);
 
 	draw->wide_mode = d3d_wide_mode();
@@ -4254,6 +4384,11 @@ struct D3D12GSRender::draw_state
 			rsx_log.warning("Direct3D 12: the program for scaled copies could not be made; they are made in memory");
 		}
 	}
+
+	// ---- logic operations (d3d_logic_targets) ----
+
+	rsx_d3d12_target* logic_from[4]{};
+	u32 logic_now = 3;
 
 	// ---- clears Direct3D has not (clear_surface) ----
 
@@ -5545,6 +5680,18 @@ void D3D12GSRender::d3d12_bind_textures()
 		draw->want_surfaces[i] = there ? sampled->surface : nullptr;
 	}
 
+	// and what a logic operation is made with, in ones no texture has
+	for (u32 i = 0; i < 4; ++i)
+	{
+		const u32 at = draw->fragment_program->binding_table.frag_src_location[i];
+		if (auto* from = draw->logic_from[i]; from && at < 16)
+		{
+			draw->want_views[at] = from->target_read_view;
+			draw->want_serials[at] = from->target_made;
+			draw->want_surfaces[at] = from;
+		}
+	}
+
 	// The vertex program's, each in the register the program has it at
 	std::memset(draw->want_vertex_views, 0, sizeof(draw->want_vertex_views));
 	std::memset(draw->want_vertex_samplers, 0, sizeof(draw->want_vertex_samplers));
@@ -5688,7 +5835,12 @@ void D3D12GSRender::end()
 		d3d_sync_texture_writes(*draw);
 	}
 
-	const bool have_targets = d3d12_set_targets();
+	bool have_targets = d3d12_set_targets();
+	if (have_targets && d3d_logic_targets(*draw))
+	{
+		have_targets = d3d12_set_targets();
+	}
+
 	d3d_load_textures(*draw);
 
 	draw->wide_mode = d3d_wide_mode();
