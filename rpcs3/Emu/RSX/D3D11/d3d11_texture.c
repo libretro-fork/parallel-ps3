@@ -143,12 +143,14 @@ bool rsx_d3d11_textures_make(struct rsx_d3d11_textures *textures)
    return textures->textures_slots != NULL;
 }
 
-static void rsx_d3d11_textures_empty(struct rsx_d3d11_textures *textures)
+void rsx_d3d11_textures_empty(struct rsx_d3d11_textures *textures)
 {
    unsigned i;
    for (i = 0; i < RSX_D3D11_TEXTURES_SLOTS; i++)
    {
       struct rsx_d3d11_texture *texture = &textures->textures_slots[i];
+      if (texture->texture_resource && textures->textures_release)
+         textures->textures_release(textures->textures_release_user, texture);
       if (texture->texture_view)
          ID3D11ShaderResourceView_Release(texture->texture_view);
       if (texture->texture_resource)
@@ -259,6 +261,9 @@ struct rsx_d3d11_texture *rsx_d3d11_textures_add(struct rsx_d3d11_textures *text
    texture->texture_view     = view;
    texture->texture_tag      = 0;
    texture->texture_checked  = 0;
+   texture->texture_first    = 0;
+   texture->texture_last     = 0;
+   texture->texture_watched  = false;
    texture->texture_levels   = key->key_levels;
    textures->textures_used++;
    textures->textures_made++;

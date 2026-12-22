@@ -205,3 +205,8 @@ void rsx_page_locks_get(uint32_t address, uint32_t *read_only,
    *read_only = RO_OF(word);
    *no_access = NA_OF(word);
 }
+
+int rsx_page_locks_held(uint32_t address)
+{
+   return (retro_atomic_load_acquire_int(&page_locks[address >> PAGE_SHIFT]) & HELD) != 0;
+}

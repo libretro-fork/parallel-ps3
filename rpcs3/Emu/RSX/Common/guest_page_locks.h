@@ -90,6 +90,11 @@ int rsx_page_locks_take(uint32_t *page_address);
 void rsx_page_locks_get(uint32_t address, uint32_t *read_only,
       uint32_t *no_access);
 
+/* Nonzero when the page of address is held (rsx_page_locks_hold): its
+ * protection is its holder's, and is left alone by whoever else unlocks
+ * the page */
+int rsx_page_locks_held(uint32_t address);
+
 #ifdef __cplusplus
 }
 #endif

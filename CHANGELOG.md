@@ -4,6 +4,12 @@ What changed in the libretro core of this fork, newest first. Changes that come 
 
 ## Unreleased
 
+- **Direct3D 11 renderer, eleventh step: a texture is read again only when the game wrote to it.** Nothing changes for any renderer in use. Not run on a Windows driver, and not yet run on a game.
+  - The tenth step read every texture's memory once a frame to see whether the game had written to it. A texture's pages are now made read-only as it is made, with the page table the other renderers' texture cache keeps its locks in (`Emu/RSX/Common/guest_page_locks.c`): a guest thread that writes there makes the page writable itself, leaves a note and goes on, with no lock and nothing waited for, and the renderer reads the textures of the noted pages again when they are next used. A texture nobody wrote to is not looked at again.
+  - Pages that go with unmapped memory are let go of with it, and a table that is emptied gives its pages back. Where the host's pages are not the 4 KiB the table is kept by, textures are still looked at once a frame.
+  - `rsx_page_locks_held` is new: a page somebody else holds keeps its protection when a texture on it is let go.
+  - Tested under wine (DXVK on a software Vulkan): in `texture_formats` the 21 textures are read once and never again, with the same picture as before; with three of them written to every eighth frame by a test build, those three and no others are read again each time. `primitives` as before.
+
 - **Direct3D 11 renderer, tenth step: textures.** The textures a game has in the console's memory, for fragment programs. Nothing changes for any renderer in use. Not run on a Windows driver, and not yet run on a game.
   - `Emu/RSX/D3D11/d3d11_texture.c` (C89) has the console's colour formats as Direct3D has them, and keeps each texture, made once, to be found again by where it is and what it is: two-dimensional, cube and volume textures with their mip levels, compressed ones as they are.
   - Direct3D has no view of a texture with its channels in another order, which is how the other renderers do the console's formats and its texture remap. The order goes to the fragment program instead, in bits above the remap word it already reads, and the program puts a texel in that order as it reads it: no texel is converted on the CPU for it, and a remap changes no texture. Only programs written for Direct3D have this; the Vulkan and OpenGL renderers' are as they were.

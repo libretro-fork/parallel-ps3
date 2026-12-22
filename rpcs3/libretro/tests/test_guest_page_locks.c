@@ -99,11 +99,13 @@ static void alone(void)
    rsx_page_locks_add(0x31000000, 0x31001FFF, 0);
    rsx_page_locks_hold(0x31001000, 0x31001FFF);
    rsx_page_locks_hold(0x31001000, 0x31001FFF);
+   TEST_CHECK(rsx_page_locks_held(0x31001234) && !rsx_page_locks_held(0x31002000));
    counts(0x31001000, 1, 0);
    TEST_CHECK(!rsx_page_locks_begin_write(0x31001234));
    TEST_CHECK(note_write(0x31000234));
    rsx_page_locks_release(0x31001000, 0x31001FFF);
    rsx_page_locks_release(0x31001000, 0x31001FFF);
+   TEST_CHECK(!rsx_page_locks_held(0x31001234));
    counts(0x31001000, 1, 0);
    TEST_CHECK(note_write(0x31001234));
 

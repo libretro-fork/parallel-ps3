@@ -8,9 +8,12 @@
  * told in are rsx_d3d11_swizzle_bits's).
  *
  * A texture is as good as what the game had at its place when it was made.
- * Whether the game has written there since is its user's to find out
- * (texture_tag is the user's mark of the contents, texture_checked when they
- * were last looked at).
+ * Whether the game has written there since is its user's to find out, and
+ * the texture has room for how: texture_tag is the user's mark of the
+ * contents, texture_checked when they were last looked at, texture_watched
+ * with texture_first and texture_last that writes to that memory are being
+ * told of. A texture that leaves the table is handed to the user first
+ * (textures_release), to stop what it had going for it.
  *
  * The renderer's thread alone. Windows only. C89. */
 
@@ -103,7 +106,10 @@ struct rsx_d3d11_texture
    ID3D11ShaderResourceView    *texture_view;
    uint64_t                     texture_tag;
    uint32_t                     texture_checked;
+   uint32_t                     texture_first;       /* the memory it was made from, */
+   uint32_t                     texture_last;        /* first byte to last */
    uint8_t                      texture_levels;
+   bool                         texture_watched;
 };
 
 #define RSX_D3D11_TEXTURES_SLOTS 2048
@@ -112,6 +118,9 @@ struct rsx_d3d11_textures
 {
    struct rsx_d3d11_texture *textures_slots;   /* RSX_D3D11_TEXTURES_SLOTS of them */
    uint32_t                  textures_used;
+   /* Called with each texture that is about to go, when there is one */
+   void                    (*textures_release)(void *user, struct rsx_d3d11_texture *texture);
+   void                     *textures_release_user;
    /* how many textures were made, and how often the table was emptied */
    uint32_t                  textures_made;
    uint32_t                  textures_emptied;
@@ -121,6 +130,10 @@ struct rsx_d3d11_textures
  * for it. */
 bool rsx_d3d11_textures_make(struct rsx_d3d11_textures *textures);
 void rsx_d3d11_textures_free(struct rsx_d3d11_textures *textures);
+
+/* Every texture goes: handed to textures_release, then let go of. What a
+ * draw has bound stays alive until it is unbound. */
+void rsx_d3d11_textures_empty(struct rsx_d3d11_textures *textures);
 
 /* The texture with that key, or NULL */
 struct rsx_d3d11_texture *rsx_d3d11_textures_find(struct rsx_d3d11_textures *textures,

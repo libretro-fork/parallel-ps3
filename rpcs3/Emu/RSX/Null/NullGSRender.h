@@ -41,10 +41,13 @@ private:
 	void on_init_thread() override;
 	void on_exit() override;
 	void clear_surface(u32 arg) override;
+	bool on_access_violation(u32 address, bool is_writing) override;
+	void on_invalidate_memory_range(const utils::address_range32& range, rsx::invalidation_cause cause) override;
 	void end() override;
 	void flip(const rsx::display_flip_info_t& info) override;
 
 	bool d3d11_set_targets();
+	void d3d11_sync_texture_writes();
 	void d3d11_load_textures();
 	void d3d11_bind_textures();
 	bool d3d11_load_programs();

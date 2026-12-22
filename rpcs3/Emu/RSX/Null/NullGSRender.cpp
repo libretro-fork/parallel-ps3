@@ -31,6 +31,11 @@ void NullGSRender::end()
 #include "Emu/RSX/D3D11/d3d11_target.h"
 #include "Emu/RSX/D3D11/d3d11_texture.h"
 #include "Emu/RSX/Common/TextureUtils.h"
+#include "Emu/RSX/Common/guest_page_locks.h"
+#include "Emu/RSX/Host/MM.h"
+#include "Emu/Memory/vm.h"
+#include "util/vm.hpp"
+#include <retro_atomic.h>
 #include <encodings/xxh3.h>
 #include "libretro/libretro_d3d11_device.h"
 #include "libretro/rsx_fp_patch.h"
@@ -148,6 +153,82 @@ namespace
 		u32 encoded_component_map() const override { return swizzle_bits; }
 	};
 
+	// A guest thread that wrote to a texture's memory could leave no note of
+	// it (guest_page_locks.h): every texture is then read again
+	retro_atomic_int_t s_d3d11_textures_all_written;
+
+	// Writes to the texture's memory are told of from here on: its pages
+	// are counted as locked and made read-only (the count first, so that a
+	// guest thread that faults there finds it), to be done before the
+	// memory is read
+	void d3d11_texture_watch(rsx_d3d11_texture* texture, u32 first, u32 last)
+	{
+		texture->texture_first = first & ~4095u;
+		texture->texture_last = last | 4095u;
+		texture->texture_watched = true;
+
+		rsx_page_locks_add(texture->texture_first, texture->texture_last, 0);
+		rsx::mm_protect(vm::base(texture->texture_first), u64{texture->texture_last} - texture->texture_first + 1, utils::protection::ro);
+	}
+
+	// No longer: the pages nothing else has locked are made writable, a run
+	// of them at a time, and then the count is given up - in that order, so
+	// that no page is read-only with nobody counted for it. unmapped: the
+	// memory is going, and its protection with it.
+	void d3d11_texture_unwatch(rsx_d3d11_texture* texture, bool unmapped)
+	{
+		if (!texture->texture_watched)
+		{
+			return;
+		}
+
+		if (!unmapped)
+		{
+			u32 run_start = 0;
+			u32 run_pages = 0;
+
+			const auto flush_run = [&]()
+			{
+				if (run_pages)
+				{
+					utils::memory_protect(vm::base(run_start), u64{run_pages} * 4096u, utils::protection::rw);
+					run_pages = 0;
+				}
+			};
+
+			for (u64 page = texture->texture_first; page <= texture->texture_last; page += 4096)
+			{
+				u32 read_only = 0;
+				u32 no_access = 0;
+				rsx_page_locks_get(static_cast<u32>(page), &read_only, &no_access);
+
+				if (read_only <= 1 && !no_access && !rsx_page_locks_held(static_cast<u32>(page)))
+				{
+					if (!run_pages)
+					{
+						run_start = static_cast<u32>(page);
+					}
+
+					run_pages++;
+				}
+				else
+				{
+					flush_run();
+				}
+			}
+
+			flush_run();
+		}
+
+		rsx_page_locks_remove(texture->texture_first, texture->texture_last, 0);
+		texture->texture_watched = false;
+	}
+
+	void d3d11_texture_release(void*, rsx_d3d11_texture* texture)
+	{
+		d3d11_texture_unwatch(texture, false);
+	}
+
 	// A block on a heap, and whether it is still there
 	struct d3d11_block
 	{
@@ -218,7 +299,10 @@ struct D3D11GSRender::draw_state
 	// A level's texels on their way from the console's memory to Direct3D;
 	// grown to the largest level seen and kept
 	std::vector<u8> texels;
-	// Flips so far: a texture's contents are looked at once between two
+	// Writes to a texture's memory are told of (the host's pages are the
+	// size the page table is kept by); else its contents are looked at
+	// once between two flips, of which this is the count
+	bool watch_textures = false;
 	u32 frame = 1;
 	// The swizzles the texture parameters were last written with
 	u32 swizzles[16]{};
@@ -345,6 +429,9 @@ void D3D11GSRender::on_init_thread()
 			rsx_d3d11_heap_make(&draw->stipple, draw->device, &draw->caps, RSX_D3D11_HEAP_RAW, 0x10000u);
 	}
 
+	draw->textures.textures_release = &d3d11_texture_release;
+	draw->watch_textures = utils::get_page_size() == 4096;
+
 	if (!draw->ready)
 	{
 		rsx_log.error("Direct3D 11: the renderer's heaps and state tables could not be made; nothing will be drawn");
@@ -423,9 +510,117 @@ bool D3D11GSRender::d3d11_set_targets()
 		rsx::method_registers.surface_clip_width(), rsx::method_registers.surface_clip_height());
 }
 
+bool D3D11GSRender::on_access_violation(u32 address, bool is_writing)
+{
+	// Any thread. A write to a page that textures were made from: the
+	// thread makes the page writable itself and leaves a note, which the
+	// renderer takes before its next draw. Nothing is waited for.
+	if (is_writing && utils::get_page_size() == 4096)
+	{
+		switch (rsx_page_locks_begin_write(address))
+		{
+		case 0:
+			break;
+		case 1:
+			utils::memory_protect(vm::base(address & ~4095u), 4096, utils::protection::rw);
+			if (!rsx_page_locks_end_write(address))
+			{
+				// No room for a note
+				retro_atomic_store_release_int(&s_d3d11_textures_all_written, 1);
+			}
+			return true;
+		default:
+			// Another thread has just done it
+			return true;
+		}
+	}
+
+	if (zcull_ctrl && zcull_ctrl->on_access_violation(address))
+	{
+		// A page somebody else holds. When a texture shares it, nobody
+		// left a note of the write
+		u32 read_only = 0;
+		u32 no_access = 0;
+		rsx_page_locks_get(address, &read_only, &no_access);
+		if (read_only)
+		{
+			retro_atomic_store_release_int(&s_d3d11_textures_all_written, 1);
+		}
+
+		return true;
+	}
+
+	return false;
+}
+
+void D3D11GSRender::on_invalidate_memory_range(const utils::address_range32& range, rsx::invalidation_cause cause)
+{
+	auto* draw = m_d3d11.get();
+	if (!draw || !draw->textures.textures_slots || cause != rsx::invalidation_cause::unmap)
+	{
+		return;
+	}
+
+	// The memory goes: what was made from it is not found there again
+	for (u32 i = 0; i < RSX_D3D11_TEXTURES_SLOTS; ++i)
+	{
+		auto* texture = &draw->textures.textures_slots[i];
+		if (texture->texture_resource && texture->texture_watched &&
+			texture->texture_first <= range.end && texture->texture_last >= range.start)
+		{
+			d3d11_texture_unwatch(texture, true);
+		}
+	}
+}
+
+void D3D11GSRender::d3d11_sync_texture_writes()
+{
+	auto* draw = m_d3d11.get();
+
+	if (retro_atomic_load_acquire_int(&s_d3d11_textures_all_written)) [[unlikely]]
+	{
+		retro_atomic_store_release_int(&s_d3d11_textures_all_written, 0);
+
+		for (u32 i = 0; i < RSX_D3D11_TEXTURES_SLOTS; ++i)
+		{
+			auto* texture = &draw->textures.textures_slots[i];
+			if (texture->texture_resource)
+			{
+				d3d11_texture_unwatch(texture, false);
+			}
+		}
+	}
+
+	if (!rsx_page_locks_pending()) [[likely]]
+	{
+		return;
+	}
+
+	// The pages guest threads wrote to since: the textures made from them
+	// are read again when next used
+	u32 page_address;
+	while (rsx_page_locks_take(&page_address))
+	{
+		for (u32 i = 0; i < RSX_D3D11_TEXTURES_SLOTS; ++i)
+		{
+			auto* texture = &draw->textures.textures_slots[i];
+			if (texture->texture_resource && texture->texture_watched &&
+				texture->texture_first <= (page_address | 4095u) && texture->texture_last >= page_address)
+			{
+				d3d11_texture_unwatch(texture, false);
+			}
+		}
+	}
+}
+
 void D3D11GSRender::d3d11_load_textures()
 {
 	auto* draw = m_d3d11.get();
+
+	if (draw->watch_textures)
+	{
+		d3d11_sync_texture_writes();
+	}
 
 	for (u32 textures_ref = current_fp_metadata.referenced_textures_mask, i = 0; textures_ref; textures_ref >>= 1, ++i)
 	{
@@ -484,23 +679,47 @@ void D3D11GSRender::d3d11_load_textures()
 
 			texture = rsx_d3d11_textures_find(&draw->textures, &key);
 
-			if (!texture || texture->texture_checked != draw->frame)
+			const bool as_made = texture &&
+				(draw->watch_textures ? texture->texture_watched : texture->texture_checked == draw->frame);
+
+			if (!as_made)
 			{
-				// What the game has there now. Looked at once a frame, by
-				// reading it all: stands in for being told when the game
-				// writes there, which is to come
+				// What the game has there now. From here on a write to it
+				// is told of, so it is read again only after one; where
+				// that cannot be, it is looked at once a frame, by
+				// reading it all.
 				const auto layouts = rsx::get_subresources_layout(tex);
+
+				if (!texture)
+				{
+					texture = rsx_d3d11_textures_add(&draw->textures, draw->device, &key, format.format_dxgi);
+				}
+
+				if (texture && draw->watch_textures && !layouts.empty())
+				{
+					// Watched before it is read: a write that comes while
+					// it is read is then told of as well
+					u64 first = umax;
+					u64 last = 0;
+					for (const auto& layout : layouts)
+					{
+						const auto [ptr, size] = layout.data.raw();
+						const u64 at = static_cast<u64>(static_cast<const u8*>(ptr) - vm::g_base_addr);
+						first = std::min<u64>(first, at);
+						last = std::max<u64>(last, at + size - 1);
+					}
+
+					if (first <= last && last <= 0xFFFFFFFFull)
+					{
+						d3d11_texture_watch(texture, static_cast<u32>(first), static_cast<u32>(last));
+					}
+				}
 
 				u64 tag = 1;
 				for (const auto& layout : layouts)
 				{
 					const auto [ptr, size] = layout.data.raw();
 					tag = xxh3_64(ptr, size, tag);
-				}
-
-				if (!texture)
-				{
-					texture = rsx_d3d11_textures_add(&draw->textures, draw->device, &key, format.format_dxgi);
 				}
 
 				if (texture && texture->texture_tag != tag)
