@@ -574,6 +574,9 @@ extern bool g_hle_cellsync;
 // "Vulkan Recording Thread", read by the renderer as its thread starts (VKGSRender.cpp)
 bool g_libretro_vk_record_thread = false;
 
+// A temporal upscaler in the frontend was on as the game started
+static bool s_upscaler_at_start = false;
+
 static void libretro_apply_core_options()
 {
     if (!environ_cb)
@@ -732,7 +735,10 @@ static void libretro_apply_core_options()
         g_cfg.video.anisotropic_level_override.set(std::stoi(aniso));
 
     // Anti-Aliasing and Shader Quality were offered here but never applied
-    g_cfg.video.antialiasing_level.set(get_option_value("rpcs3_msaa", "auto") == "disabled" ? msaa_level::none : msaa_level::_auto);
+    // A temporal upscaler in the frontend does the anti-aliasing itself, and
+    // is given nothing by a scene drawn with several samples a pixel: with
+    // one on as the game started, the game's multisampling is off
+    g_cfg.video.antialiasing_level.set((get_option_value("rpcs3_msaa", "auto") == "disabled" || s_upscaler_at_start) ? msaa_level::none : msaa_level::_auto);
 
     const std::string shader_quality = get_option_value("rpcs3_shader_quality", "high");
     g_cfg.video.shader_precision.set(shader_quality == "low" ? gpu_preset_level::low :
@@ -2824,6 +2830,16 @@ static void vk_context_reset()
 
     if (pending_game_boot && !game_loaded)
     {
+        // Decided once, before the renderer starts: what it draws to is
+        // made with or without multisampling from then on
+        s_upscaler_at_start = lr_upscaler_asked();
+        if (s_upscaler_at_start)
+        {
+            g_cfg.video.antialiasing_level.set(msaa_level::none);
+            if (log_cb)
+                log_cb(RETRO_LOG_INFO, "RPCS3: the frontend's temporal upscaler takes the frames: the game's own multisampling is off for this run\n");
+        }
+
         if (do_boot_game(game_path))
         {
             game_loaded = true;
@@ -2834,6 +2850,7 @@ static void vk_context_reset()
 
 static void vk_context_destroy()
 {
+    s_upscaler_at_start = false;
     lr_upscaler_set_interface(nullptr);
     vk_release_device_resources();
 }

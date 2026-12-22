@@ -214,7 +214,7 @@ struct retro_core_option_v2_definition option_defs_us[] = {
     },
     {
         "rpcs3_msaa", "Anti-Aliasing", NULL,
-        "Multi-sample anti-aliasing where the game asks for it, as in RPCS3.",
+        "Multi-sample anti-aliasing where the game asks for it, as in RPCS3. Off for a run that starts with a temporal upscaler on in the frontend: the upscaler does the anti-aliasing itself and needs the scene drawn without.",
         NULL, "gpu",
         { {"auto", "Auto"}, {"disabled", NULL}, {NULL, NULL} },
         "auto"

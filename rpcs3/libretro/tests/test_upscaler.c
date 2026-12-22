@@ -53,12 +53,18 @@ int main(void)
    lr_upscaler_poll();
    TEST_CHECK(!lr_upscaler_wanted(&request));
 
+   TEST_CHECK(!lr_upscaler_asked());
    lr_upscaler_set_interface(&iface);
    lr_upscaler_poll();
    TEST_CHECK(!lr_upscaler_wanted(&request));
+   TEST_CHECK(!lr_upscaler_asked());
 
    front_on    = true;
    front_width = 2560;
+   /* asked on the spot, whatever was last polled */
+   TEST_CHECK(lr_upscaler_asked());
+   TEST_CHECK(!lr_upscaler_wanted(&request));
+   front_calls = 0;
    lr_upscaler_poll();
    TEST_CHECK(lr_upscaler_wanted(&request));
    TEST_CHECK(request.output_width == 2560 && request.output_height == 1440 && request.render_width == 1280);
@@ -75,7 +81,7 @@ int main(void)
    front_on = true;
    lr_upscaler_poll();
    TEST_CHECK(lr_upscaler_wanted(&request) && request.output_width == 3840);
-   TEST_CHECK(front_calls == 5);
+   TEST_CHECK(front_calls == 4);
 
    /* the jitter: within the pixel, over it evenly, and back after 8
     * frames at one size, 32 at twice, 64 at most */

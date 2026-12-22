@@ -37,6 +37,10 @@ void lr_upscaler_set_interface(const struct retro_hw_render_upscaler_interface *
 /* Once a run, before the frame is shown: asks the frontend */
 void lr_upscaler_poll(void);
 
+/* Whether an upscaler takes the frames right now: the frontend asked on
+ * the spot, for what is decided once as a game starts */
+bool lr_upscaler_asked(void);
+
 /* Before the picture in slot is handed over: its inputs, when the renderer
  * left any */
 void lr_upscaler_present(int slot);

@@ -62,6 +62,15 @@ void lr_upscaler_poll(void)
    retro_atomic_store_release_int(&lr_upscaler_on, 1);
 }
 
+bool lr_upscaler_asked(void)
+{
+   struct retro_hw_upscaler_request request;
+   const struct retro_hw_render_upscaler_interface *iface = lr_upscaler_iface;
+
+   memset(&request, 0, sizeof(request));
+   return iface && iface->get_request(iface->handle, &request) && request.output_width && request.output_height;
+}
+
 bool lr_upscaler_wanted(struct retro_hw_upscaler_request *request)
 {
    unsigned tries;
