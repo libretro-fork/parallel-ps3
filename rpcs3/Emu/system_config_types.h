@@ -47,6 +47,7 @@ enum class video_renderer
 	opengl,
 	vulkan,
 	d3d11,
+	d3d12,
 };
 
 enum class audio_renderer

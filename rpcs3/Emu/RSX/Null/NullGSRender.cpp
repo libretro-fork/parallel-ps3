@@ -39,6 +39,8 @@ void NullGSRender::end()
 #include <encodings/xxh3.h>
 #include "libretro/libretro_d3d11_device.h"
 #include "libretro/libretro_d3d11_frames.h"
+#include "libretro/libretro_d3d12_device.h"
+#include "Emu/RSX/D3D12/d3d12_commands.h"
 #include "libretro/rsx_fp_patch.h"
 #include "Emu/system_config.h"
 
@@ -1978,6 +1980,134 @@ void D3D11GSRender::flip(const rsx::display_flip_info_t& info)
 		if (draw)
 		{
 			draw->frame++;
+		}
+	}
+
+	GSRender::flip(info);
+	rsx::thread::flip(info);
+}
+
+// ---- Direct3D 12 ----------------------------------------------------------
+
+struct D3D12GSRender::draw_state
+{
+	ID3D12Device* device = nullptr;
+	ID3D12CommandQueue* queue = nullptr;
+	rsx_d3d12_commands commands{};
+	bool ready = false;
+};
+
+u64 D3D12GSRender::get_cycles()
+{
+	return thread_ctrl::get_cycles(static_cast<named_thread<D3D12GSRender>&>(*this));
+}
+
+D3D12GSRender::D3D12GSRender(utils::serial* ar) noexcept : GSRender(ar)
+{
+	g_fxo->need<rsx::dma_manager>();
+
+	// The programs are written for DXIL from here on
+	::glsl::g_glsl_bytecode = ::glsl::glsl_bytecode_dxil;
+
+	backend_config.supports_normalized_barycentrics = true;
+	backend_config.supports_hw_a2c = true;
+}
+
+D3D12GSRender::~D3D12GSRender()
+{
+	::glsl::g_glsl_bytecode = ::glsl::glsl_bytecode_spirv;
+}
+
+void D3D12GSRender::on_init_thread()
+{
+	GSRender::on_init_thread();
+
+	auto draw = std::make_unique<draw_state>();
+	draw->device = lr_d3d12_device();
+	draw->queue = lr_d3d12_device_queue();
+	draw->ready = rsx_d3d12_commands_make(&draw->commands, draw->device, draw->queue);
+
+	if (!draw->ready)
+	{
+		rsx_log.error("Direct3D 12: no command list could be made; nothing will be drawn");
+	}
+
+	m_d3d12 = std::move(draw);
+}
+
+void D3D12GSRender::on_exit()
+{
+	if (auto* draw = m_d3d12.get(); draw && draw->ready)
+	{
+		// The queue past everything this thread gave it, before what it
+		// drew with is let go of
+		rsx_d3d12_commands_wait(&draw->commands, draw->commands.commands_value);
+		rsx_d3d12_commands_free(&draw->commands);
+		draw->ready = false;
+	}
+
+	m_d3d12.reset();
+	GSRender::on_exit();
+}
+
+void D3D12GSRender::clear_surface(u32 arg)
+{
+	if (arg & RSX_GCM_CLEAR_COLOR_RGBA_MASK)
+	{
+		m_clear_color[0] = rsx::method_registers.clear_color_r() / 255.f;
+		m_clear_color[1] = rsx::method_registers.clear_color_g() / 255.f;
+		m_clear_color[2] = rsx::method_registers.clear_color_b() / 255.f;
+		m_clear_color[3] = rsx::method_registers.clear_color_a() / 255.f;
+	}
+}
+
+void D3D12GSRender::end()
+{
+	execute_nop_draw();
+	rsx::thread::end();
+}
+
+void D3D12GSRender::flip(const rsx::display_flip_info_t& info)
+{
+	auto* draw = m_d3d12.get();
+
+	if (!info.skip_frame && draw && draw->ready && draw->commands.commands_list)
+	{
+		// The size the game shows at
+		const auto& avconfig = g_fxo->get<rsx::avconf>();
+		u32 width = info.buffer < display_buffers_count ? u32{display_buffers[info.buffer].width} : 0u;
+		u32 height = info.buffer < display_buffers_count ? u32{display_buffers[info.buffer].height} : 0u;
+		if (!width || !height)
+		{
+			width = avconfig.resolution_x;
+			height = avconfig.resolution_y;
+		}
+
+		auto* list = draw->commands.commands_list;
+		D3D12_CPU_DESCRIPTOR_HANDLE target{};
+
+		if (lr_d3d12_device_shared())
+		{
+			// The frame: into a texture of the frontend's device, which
+			// is the frontend's to read once the queue is past this list
+			const int slot = lr_d3d11_frames_draw_slot(static_cast<int>(width), static_cast<int>(height));
+			if (ID3D12Resource* texture = lr_d3d12_device_slot_texture(slot))
+			{
+				const auto state = lr_d3d12_device_frame_state();
+				lr_d3d12_device_slot_target(slot, &target);
+				rsx_d3d12_commands_transition(&draw->commands, texture, state, D3D12_RESOURCE_STATE_RENDER_TARGET);
+				list->ClearRenderTargetView(target, m_clear_color, 0, nullptr);
+				rsx_d3d12_commands_transition(&draw->commands, texture, D3D12_RESOURCE_STATE_RENDER_TARGET, state);
+				rsx_d3d12_commands_run(&draw->commands);
+				lr_d3d11_frames_publish();
+			}
+		}
+		else if (lr_d3d12_device_readback_target(static_cast<int>(width), static_cast<int>(height), &target))
+		{
+			// No frontend to hand a texture to: read back into memory
+			list->ClearRenderTargetView(target, m_clear_color, 0, nullptr);
+			rsx_d3d12_commands_run(&draw->commands);
+			lr_d3d12_device_readback_publish();
 		}
 	}
 

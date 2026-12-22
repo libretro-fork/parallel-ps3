@@ -96,6 +96,9 @@ namespace rpcs3
 					case video_renderer::d3d11:
 						title_string += "Direct3D 11";
 						break;
+					case video_renderer::d3d12:
+						title_string += "Direct3D 12";
+						break;
 					}
 					break;
 				}

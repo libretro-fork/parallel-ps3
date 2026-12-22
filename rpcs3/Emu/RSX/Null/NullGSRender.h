@@ -60,4 +60,34 @@ private:
 	// The colour of the game's last clear of a colour buffer
 	f32 m_clear_color[4]{0.f, 0.f, 0.f, 1.f};
 };
+
+// The Direct3D 12 renderer, as far as it goes: it has a queue of its own on
+// the frontend's device (libretro/libretro_d3d12_device.c) and command lists
+// (RSX/D3D12/d3d12_commands.c), draws nothing of the game's yet, and shows
+// the colour of the game's last clear, as a texture the frontend is handed.
+// Its programs are to be DXIL (glsl_bytecode_dxil).
+class D3D12GSRender : public GSRender
+{
+public:
+	u64 get_cycles() final;
+
+	D3D12GSRender(utils::serial* ar) noexcept;
+	D3D12GSRender() noexcept : D3D12GSRender(nullptr) {}
+	~D3D12GSRender() override;
+
+	// What the renderer draws with (NullGSRender.cpp)
+	struct draw_state;
+
+private:
+	void on_init_thread() override;
+	void on_exit() override;
+	void clear_surface(u32 arg) override;
+	void end() override;
+	void flip(const rsx::display_flip_info_t& info) override;
+
+	std::unique_ptr<draw_state> m_d3d12;
+
+	// The colour of the game's last clear of a colour buffer
+	f32 m_clear_color[4]{0.f, 0.f, 0.f, 1.f};
+};
 #endif

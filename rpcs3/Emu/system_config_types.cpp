@@ -28,6 +28,7 @@ void fmt_class_string<video_renderer>::format(std::string& out, u64 arg)
 		case video_renderer::opengl: return "OpenGL";
 		case video_renderer::vulkan: return "Vulkan";
 		case video_renderer::d3d11: return "Direct3D 11";
+		case video_renderer::d3d12: return "Direct3D 12";
 		}
 
 		return unknown;

@@ -67,6 +67,10 @@
 extern "C" bool lr_d3d11_device_open_alone(void);
 extern "C" void lr_d3d11_device_close(void);
 #include "libretro_d3d11_present.h"
+// libretro_d3d12_device.h, the same way
+extern "C" bool lr_d3d12_device_open_alone(void);
+extern "C" void lr_d3d12_device_close(void);
+#include "libretro_d3d12_present.h"
 #endif
 #include "Emu/IdManager.h"
 #include "Emu/Cell/PPUThread.h"
@@ -219,6 +223,13 @@ bool g_libretro_d3d11 = false;
 // The frontend's Direct3D 11 context was asked for: the game boots at its
 // context_reset
 static bool s_d3d11_context_asked = false;
+
+// The Direct3D 12 renderer (Windows): on the frontend's device where the
+// frontend has a Direct3D 12 context to give, its frames textures the
+// frontend is handed; else on a device by itself, its frames read back
+// through memory (g_libretro_software_present with it). s_d3d11_context_asked
+// says a Direct3D context was asked for, whichever.
+bool g_libretro_d3d12 = false;
 
 // Core state
 static bool core_initialized = false;
@@ -1000,6 +1011,8 @@ static void context_destroy();
 #ifdef _WIN32
 static void d3d11_context_reset();
 static void d3d11_context_destroy();
+static void d3d12_context_reset();
+static void d3d12_context_destroy();
 #endif
 
 #ifdef _WIN32
@@ -1983,6 +1996,7 @@ void retro_init(void)
 #endif
 #ifdef _WIN32
     supported_renderers.insert(video_renderer::d3d11);
+    supported_renderers.insert(video_renderer::d3d12);
 #endif
     Emu.SetSupportedRenderers(std::move(supported_renderers));
 
@@ -2031,6 +2045,36 @@ void retro_init(void)
         }
         else if (log_cb)
             log_cb(RETRO_LOG_WARN, "RPCS3: no Direct3D 11 device to be had - using OpenGL\n");
+    }
+#endif
+
+#ifdef _WIN32
+    if (get_option_value("rpcs3_renderer", "vulkan") == "d3d12")
+    {
+        // The frontend's Direct3D 12 context first: the renderer then
+        // draws on the frontend's own device (d3d12_context_reset) and a
+        // frame reaches the frontend as the texture it is in.
+        // RPCS3_D3D12_READBACK=1 keeps the copy through memory, for
+        // comparing the two.
+        const char* readback = std::getenv("RPCS3_D3D12_READBACK");
+        if (!(readback && *readback == '1') && lr_d3d12_present_request(environ_cb, d3d12_context_reset, d3d12_context_destroy))
+        {
+            g_libretro_d3d12 = true;
+            s_d3d11_context_asked = true;
+            if (log_cb)
+                log_cb(RETRO_LOG_INFO, "RPCS3: Direct3D 12 context requested\n");
+        }
+        // No context from the frontend (it draws with something else): a
+        // device by itself, its frames copied back through memory.
+        else if (lr_d3d12_device_open_alone())
+        {
+            g_libretro_d3d12 = true;
+            g_libretro_software_present = true;
+            if (log_cb)
+                log_cb(RETRO_LOG_INFO, "RPCS3: Direct3D 12 on a device by itself - frames are copied back through memory\n");
+        }
+        else if (log_cb)
+            log_cb(RETRO_LOG_WARN, "RPCS3: no Direct3D 12 device to be had - using OpenGL\n");
     }
 #endif
 
@@ -2175,6 +2219,14 @@ void retro_deinit(void)
         s_d3d11_context_asked = false;
         g_libretro_software_present = false;
     }
+    if (g_libretro_d3d12)
+    {
+        lr_d3d12_device_close();
+        lr_d3d12_present_forget();
+        g_libretro_d3d12 = false;
+        s_d3d11_context_asked = false;
+        g_libretro_software_present = false;
+    }
 #endif
 
     Emulator::CleanUp();
@@ -2298,6 +2350,50 @@ static void d3d11_context_destroy()
     // from here on
     lr_d3d11_present_destroy();
     if (g_libretro_d3d11)
+        g_libretro_software_present = true;
+}
+
+// ---- Direct3D 12 hardware context --------------------------------------------
+//
+// The renderer draws on the frontend's device, with a queue of its own, and
+// the frontend is handed each frame's texture (libretro_d3d12_present.c).
+static void d3d12_context_reset()
+{
+    switch (lr_d3d12_present_reset(environ_cb))
+    {
+    case 1:
+        if (log_cb)
+            log_cb(RETRO_LOG_INFO, "RPCS3: Direct3D 12: frames go to the frontend as textures\n");
+        break;
+    case 0:
+        g_libretro_software_present = true;
+        if (log_cb)
+            log_cb(RETRO_LOG_WARN, "RPCS3: Direct3D 12: frames are copied back through memory\n");
+        break;
+    default:
+        if (log_cb)
+            log_cb(RETRO_LOG_ERROR, "RPCS3: no Direct3D 12 device could be had for the renderer\n");
+        libretro_show_message("Direct3D 12 could not start here; use the Vulkan renderer", 600);
+        pending_game_boot = false;
+        return;
+    }
+
+    if (pending_game_boot && !game_loaded)
+    {
+        if (do_boot_game(game_path))
+        {
+            game_loaded = true;
+        }
+        pending_game_boot = false;
+    }
+}
+
+static void d3d12_context_destroy()
+{
+    // The renderer goes on, on the device it holds: its frames are read
+    // back from here on
+    lr_d3d12_present_destroy();
+    if (g_libretro_d3d12)
         g_libretro_software_present = true;
 }
 #endif
@@ -3080,6 +3176,8 @@ bool retro_load_game(const struct retro_game_info* game)
         g_cfg.video.renderer.set(video_renderer::null);
     else if (g_libretro_d3d11)
         g_cfg.video.renderer.set(video_renderer::d3d11);
+    else if (g_libretro_d3d12)
+        g_cfg.video.renderer.set(video_renderer::d3d12);
     else if (g_libretro_software_present || g_libretro_vulkan_hw)
         g_cfg.video.renderer.set(video_renderer::vulkan);
     else
@@ -3523,6 +3621,14 @@ void retro_run(void)
         static unsigned s_d3d11_width = 1280, s_d3d11_height = 720;
         if (lr_d3d11_present_frame(video_cb, &s_d3d11_width, &s_d3d11_height))
             report_frame_size(s_d3d11_width, s_d3d11_height);
+        return;
+    }
+    if (g_libretro_d3d12 && !g_libretro_software_present)
+    {
+        // The newest finished frame, as the texture it is in
+        static unsigned s_d3d12_width = 1280, s_d3d12_height = 720;
+        if (lr_d3d12_present_frame(video_cb, &s_d3d12_width, &s_d3d12_height))
+            report_frame_size(s_d3d12_width, s_d3d12_height);
         return;
     }
 #endif
@@ -3983,6 +4089,9 @@ static void init_emu_callbacks()
 #ifdef _WIN32
         case video_renderer::d3d11:
             g_fxo->init<rsx::thread, named_thread<D3D11GSRender>>(ar);
+            break;
+        case video_renderer::d3d12:
+            g_fxo->init<rsx::thread, named_thread<D3D12GSRender>>(ar);
             break;
 #endif
         default:
