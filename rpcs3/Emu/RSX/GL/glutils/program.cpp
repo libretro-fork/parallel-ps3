@@ -215,7 +215,7 @@ namespace gl
 			return *this;
 		}
 
-		bool program::uniforms_t::has_location(const std::string & name, int* location)
+		bool program::uniforms_t::has_location(std::string_view name, int* location)
 		{
 			auto found = locations.find(name);
 			if (found != locations.end())
@@ -228,8 +228,9 @@ namespace gl
 				return (found->second >= 0);
 			}
 
-			auto result = glGetUniformLocation(m_program->id(), name.c_str());
-			locations[name] = result;
+			std::string key{ name };
+			auto result = glGetUniformLocation(m_program->id(), key.c_str());
+			locations.emplace(std::move(key), result);
 
 			if (location)
 			{
@@ -239,7 +240,7 @@ namespace gl
 			return (result >= 0);
 		}
 
-		GLint program::uniforms_t::location(const std::string& name)
+		GLint program::uniforms_t::location(std::string_view name)
 		{
 			auto found = locations.find(name);
 			if (found != locations.end())
@@ -255,7 +256,8 @@ namespace gl
 				}
 			}
 
-			auto result = glGetUniformLocation(m_program->id(), name.c_str());
+			std::string key{ name };
+			auto result = glGetUniformLocation(m_program->id(), key.c_str());
 
 			if (result < 0)
 			{
@@ -263,7 +265,7 @@ namespace gl
 				return result;
 			}
 
-			locations[name] = result;
+			locations.emplace(std::move(key), result);
 			return result;
 		}
 

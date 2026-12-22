@@ -113,7 +113,15 @@ namespace gl
 			class uniforms_t
 			{
 				program* m_program = nullptr;
-				std::unordered_map<std::string, GLint> locations;
+
+				// Found by a name that is no std::string: a literal is looked up as it is
+				struct name_hash
+				{
+					using is_transparent = void;
+					usz operator()(std::string_view name) const { return std::hash<std::string_view>{}(name); }
+				};
+
+				std::unordered_map<std::string, GLint, name_hash, std::equal_to<>> locations;
 
 			public:
 				uniforms_t(program* program)
@@ -125,13 +133,13 @@ namespace gl
 
 				void clear() { locations.clear(); }
 
-				bool has_location(const std::string& name, int* location = nullptr);
+				bool has_location(std::string_view name, int* location = nullptr);
 
-				GLint location(const std::string& name);
+				GLint location(std::string_view name);
 
 				uniform_t operator[](GLint location) { return{ *m_program, location }; }
 
-				uniform_t operator[](const std::string& name) { return{ *m_program, location(name) }; }
+				uniform_t operator[](std::string_view name) { return{ *m_program, location(name) }; }
 
 			} uniforms{ this };
 

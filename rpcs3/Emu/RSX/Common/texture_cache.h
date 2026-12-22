@@ -1675,7 +1675,8 @@ namespace rsx
 						image_height = src_h;
 					}
 
-					std::vector<rsx::subresource_layout> subresource_layout;
+					thread_local std::vector<rsx::subresource_layout> subresource_layout;
+					subresource_layout.clear();
 					rsx::subresource_layout subres = {};
 					subres.width_in_block = subres.width_in_texel = image_width;
 					subres.height_in_block = subres.height_in_texel = image_height;
@@ -3465,7 +3466,9 @@ namespace rsx
 			// Do direct upload from CPU as the last resort
 			retro_atomic_fetch_add_int(&m_texture_upload_misses_this_frame, 1);
 
-			const auto subresources_layout = get_subresources_layout(tex);
+			// (this thread's: used again by the next upload)
+			thread_local std::vector<rsx::subresource_layout> subresources_layout;
+			get_subresources_layout(subresources_layout, tex);
 			const auto format_class = classify_format(attributes.gcm_format);
 
 			if (!tex_size)

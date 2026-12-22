@@ -585,10 +585,12 @@ namespace
 	 * Generates copy instructions required to build the texture GPU side without actually copying anything.
 	 * Returns a set of addresses and data lengths to use. This can be used to generate a GPU task to avoid CPU doing the heavy lifting.
 	 */
-	std::vector<rsx::memory_transfer_cmd>
+	std::span<const rsx::memory_transfer_cmd>
 	build_transfer_cmds(const void* src, u16 block_size_in_bytes, u16 width_in_block, u16 row_count, u16 depth, u8 border, u32 dst_pitch_in_block, u32 src_pitch_in_block)
 	{
-		std::vector<rsx::memory_transfer_cmd> result;
+		// Lent until the next list this thread has made
+		thread_local std::vector<rsx::memory_transfer_cmd> result;
+		result.clear();
 
 		if (src_pitch_in_block == dst_pitch_in_block && !border)
 		{
@@ -597,7 +599,8 @@ namespace
 			cmd.src = src;
 			cmd.dst = nullptr;
 			cmd.length = src_pitch_in_block * block_size_in_bytes * row_count * depth;
-			return { cmd };
+			result.push_back(cmd);
+			return result;
 		}
 
 		const u32 width_in_bytes = width_in_block * block_size_in_bytes;

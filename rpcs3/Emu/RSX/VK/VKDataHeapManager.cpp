@@ -29,27 +29,27 @@ namespace vk::data_heap_manager
 		}
 	}
 
-	managed_heap_snapshot_t get_heap_snapshot()
+	void get_heap_snapshot(managed_heap_snapshot_t& snapshot)
 	{
-		managed_heap_snapshot_t result{};
+		snapshot.clear();
 		for (auto& heap : g_managed_heaps)
 		{
-			result[heap] = heap->get_current_put_pos_minus_one();
+			snapshot.push_back(managed_heap_position_t{ heap, static_cast<s64>(heap->get_current_put_pos_minus_one()) });
 		}
-		return result;
 	}
 
 	void restore_snapshot(const managed_heap_snapshot_t& snapshot)
 	{
 		for (auto& heap : g_managed_heaps)
 		{
-			const auto found = snapshot.find(heap);
+			// A dozen of them
+			const auto found = std::find_if(snapshot.begin(), snapshot.end(), [&](const auto& entry) { return entry.heap == heap; });
 			if (found == snapshot.end())
 			{
 				continue;
 			}
 
-			heap->set_get_pos(found->second);
+			heap->set_get_pos(found->position);
 			heap->notify();
 		}
 	}

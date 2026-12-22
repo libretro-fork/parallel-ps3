@@ -277,7 +277,8 @@ namespace rsx
 		bool require_deswizzle;
 		bool require_upload;
 
-		std::vector<memory_transfer_cmd> deferred_cmds;
+		// This thread's, until it asks for another texture's
+		std::span<const memory_transfer_cmd> deferred_cmds;
 	};
 
 	struct texture_uploader_capabilities

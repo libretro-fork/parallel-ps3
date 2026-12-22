@@ -138,11 +138,16 @@ namespace
 			void* buf = m_index_buffer_ring_info.map(offset_in_index_buffer, upload_size);
 
 			std::span<std::byte> dst;
-			stx::single_ptr<std::byte[]> tmp;
+			thread_local rsx::simple_array<std::byte, 64> restart_scratch;
 			if (emulate_restart)
 			{
-				tmp = stx::make_single<std::byte[], false, 64>(upload_size);
-				dst = std::span<std::byte>(tmp.get(), upload_size);
+				// Read again below, which mapped memory is not to be: through memory of this thread's, kept
+				if (restart_scratch.size() < upload_size)
+				{
+					restart_scratch.resize(upload_size);
+				}
+
+				dst = std::span<std::byte>(restart_scratch.data(), upload_size);
 			}
 			else
 			{
@@ -173,11 +178,11 @@ namespace
 			{
 				if (index_type == rsx::index_array_type::u16)
 				{
-					index_count = rsx::remove_restart_index(static_cast<u16*>(buf), reinterpret_cast<u16*>(tmp.get()), index_count, u16{umax});
+					index_count = rsx::remove_restart_index(static_cast<u16*>(buf), reinterpret_cast<u16*>(restart_scratch.data()), index_count, u16{umax});
 				}
 				else
 				{
-					index_count = rsx::remove_restart_index(static_cast<u32*>(buf), reinterpret_cast<u32*>(tmp.get()), index_count, u32{umax});
+					index_count = rsx::remove_restart_index(static_cast<u32*>(buf), reinterpret_cast<u32*>(restart_scratch.data()), index_count, u32{umax});
 				}
 			}
 

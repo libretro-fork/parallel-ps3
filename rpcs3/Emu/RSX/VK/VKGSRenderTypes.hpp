@@ -215,7 +215,7 @@ namespace vk
 
 		void tag_frame_end()
 		{
-			heap_snapshot = data_heap_manager::get_heap_snapshot();
+			data_heap_manager::get_heap_snapshot(heap_snapshot);
 			last_frame_sync_time = rsx::get_shared_tag();
 		}
 

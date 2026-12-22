@@ -102,7 +102,8 @@ namespace gl
 			rsx_log.trace("[Performance warning] CPU readback of swizzled data");
 
 			// Read-modify-write to avoid corrupting already resident memory outside texture region
-			std::vector<u8> tmp_data(rsx_pitch * height);
+			thread_local rsx::simple_array<u8> tmp_data;
+			tmp_data.resize(rsx_pitch * height);
 			std::memcpy(tmp_data.data(), dst, tmp_data.size());
 
 			switch (type)

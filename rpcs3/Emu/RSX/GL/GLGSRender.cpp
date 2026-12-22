@@ -1275,6 +1275,7 @@ void GLGSRender::patch_transform_constants(rsx::context* ctx, u32 index, u32 cou
 
 	std::pair<u32, u32> data_range {};
 	void* data_source = nullptr;
+	std::pair<void*, u32> mapping {};
 	const auto bound_range = m_transform_constants_buffer->bound_range();
 
 	if (m_vertex_prog->has_indexed_constants)
@@ -1296,27 +1297,41 @@ void GLGSRender::patch_transform_constants(rsx::context* ctx, u32 index, u32 cou
 	}
 	else
 	{
+		// Gathered where the GPU copies them from
 		auto allocate_mem = [&](usz size) -> std::pair<void*, usz>
 		{
-			m_scratch_buffer.resize(size);
-			return { m_scratch_buffer.data(), size };
+			if (manually_flush_ring_buffers)
+			{
+				m_scratch_ring_buffer->reserve_storage_on_heap(static_cast<u32>(size));
+			}
+
+			mapping = m_scratch_ring_buffer->alloc_from_heap(static_cast<u32>(size), 16);
+			return { mapping.first, size };
 		};
 
 		rsx::io_buffer iobuf(allocate_mem);
 		upload_transform_constants(iobuf);
 
+		if (!mapping.first)
+		{
+			// A program with no constants
+			return;
+		}
+
 		data_range = { bound_range.first, ::size32(iobuf) };
-		data_source = iobuf.data();
 	}
 
-	// Move data to memory that the GPU can work with
-	if (manually_flush_ring_buffers)
+	if (data_source)
 	{
-		m_scratch_ring_buffer->reserve_storage_on_heap(data_range.second);
-	}
+		// Move data to memory that the GPU can work with
+		if (manually_flush_ring_buffers)
+		{
+			m_scratch_ring_buffer->reserve_storage_on_heap(data_range.second);
+		}
 
-	auto mapping = m_scratch_ring_buffer->alloc_from_heap(data_range.second, 16);
-	std::memcpy(mapping.first, data_source, data_range.second);
+		mapping = m_scratch_ring_buffer->alloc_from_heap(data_range.second, 16);
+		std::memcpy(mapping.first, data_source, data_range.second);
+	}
 
 	if (manually_flush_ring_buffers)
 	{

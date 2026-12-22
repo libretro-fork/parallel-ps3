@@ -674,9 +674,26 @@ namespace gl
 		return result;
 	}
 
+	// Where a level is made ready when it has to be, before OpenGL copies it: this thread's, as large as the largest
+	// so far and kept
+	static std::span<std::byte> staging_memory(usz size)
+	{
+		thread_local std::unique_ptr<std::byte[]> memory;
+		thread_local usz room = 0;
+
+		if (room < size)
+		{
+			memory.reset();
+			memory.reset(new std::byte[size]);
+			room = size;
+		}
+
+		return { memory.get(), size };
+	}
+
 	void fill_texture(gl::command_context& cmd, texture* dst, int format,
 			const std::vector<rsx::subresource_layout> &input_layouts,
-			bool is_swizzled, GLenum gl_format, GLenum gl_type, std::span<std::byte> staging_buffer)
+			bool is_swizzled, GLenum gl_format, GLenum gl_type, usz staging_size)
 	{
 		const auto& driver_caps = gl::get_driver_caps();
 		rsx::texture_uploader_capabilities caps
@@ -710,44 +727,52 @@ namespace gl
 					continue;
 				}
 
-				rsx::io_buffer io_buf = staging_buffer;
-				upload_texture_subresource(io_buf, layout, format, is_swizzled, caps);
+				// As OpenGL takes it already, and its rows with nothing between them: copied by OpenGL from where the
+				// game has it
+				u32 lent_pitch = 0;
+				const std::byte* level_data = rsx::get_unconverted_subresource(layout, format, is_swizzled, caps, &lent_pitch);
+
+				if (!level_data || lent_pitch != u32{layout.width_in_block} * format_block_size)
+				{
+					const auto staging_buffer = staging_memory(staging_size);
+					ensure(usz{layout.width_in_block} * layout.height_in_block * layout.depth * format_block_size <= staging_size);
+
+					rsx::io_buffer io_buf = staging_buffer;
+					upload_texture_subresource(io_buf, layout, format, is_swizzled, caps);
+					level_data = staging_buffer.data();
+				}
 
 				switch (dst->get_target())
 				{
 				case texture::target::texture1D:
 				{
 					const GLsizei size = layout.width_in_block * format_block_size;
-					ensure(usz(size) <= staging_buffer.size());
-					DSA_CALL(CompressedTextureSubImage1D, dst->id(), GL_TEXTURE_1D, layout.level, 0, layout.width_in_texel, gl_format, size, staging_buffer.data());
+					DSA_CALL(CompressedTextureSubImage1D, dst->id(), GL_TEXTURE_1D, layout.level, 0, layout.width_in_texel, gl_format, size, level_data);
 					break;
 				}
 				case texture::target::texture2D:
 				{
 					const GLsizei size = layout.width_in_block * layout.height_in_block * format_block_size;
-					ensure(usz(size) <= staging_buffer.size());
-					DSA_CALL(CompressedTextureSubImage2D, dst->id(), GL_TEXTURE_2D, layout.level, 0, 0, layout.width_in_texel, layout.height_in_texel, gl_format, size, staging_buffer.data());
+					DSA_CALL(CompressedTextureSubImage2D, dst->id(), GL_TEXTURE_2D, layout.level, 0, 0, layout.width_in_texel, layout.height_in_texel, gl_format, size, level_data);
 					break;
 				}
 				case texture::target::textureCUBE:
 				{
 					const GLsizei size = layout.width_in_block * layout.height_in_block * format_block_size;
-					ensure(usz(size) <= staging_buffer.size());
 					if (gl::get_driver_caps().ARB_direct_state_access_supported)
 					{
-						glCompressedTextureSubImage3D(dst->id(), layout.level, 0, 0, layout.layer, layout.width_in_texel, layout.height_in_texel, 1, gl_format, size, staging_buffer.data());
+						glCompressedTextureSubImage3D(dst->id(), layout.level, 0, 0, layout.layer, layout.width_in_texel, layout.height_in_texel, 1, gl_format, size, level_data);
 					}
 					else
 					{
-						glCompressedTextureSubImage2DEXT(dst->id(), GL_TEXTURE_CUBE_MAP_POSITIVE_X + layout.layer, layout.level, 0, 0, layout.width_in_texel, layout.height_in_texel, gl_format, size, staging_buffer.data());
+						glCompressedTextureSubImage2DEXT(dst->id(), GL_TEXTURE_CUBE_MAP_POSITIVE_X + layout.layer, layout.level, 0, 0, layout.width_in_texel, layout.height_in_texel, gl_format, size, level_data);
 					}
 					break;
 				}
 				case texture::target::texture3D:
 				{
 					const GLsizei size = layout.width_in_block * layout.height_in_block * layout.depth * format_block_size;
-					ensure(usz(size) <= staging_buffer.size());
-					DSA_CALL(CompressedTextureSubImage3D, dst->id(), GL_TEXTURE_3D, layout.level, 0, 0, 0, layout.width_in_texel, layout.height_in_texel, layout.depth, gl_format, size, staging_buffer.data());
+					DSA_CALL(CompressedTextureSubImage3D, dst->id(), GL_TEXTURE_3D, layout.level, 0, 0, 0, layout.width_in_texel, layout.height_in_texel, layout.depth, gl_format, size, level_data);
 					break;
 				}
 				default:
@@ -764,9 +789,11 @@ namespace gl
 		image_memory_requirements mem_info;
 		pixel_buffer_layout mem_layout;
 
-		std::span<std::byte> dst_buffer = staging_buffer;
+		// (with compute shaders a level goes into a buffer of OpenGL's instead)
+		std::span<std::byte> dst_buffer = driver_caps.ARB_compute_shader_supported ? std::span<std::byte>{} : staging_memory(staging_size);
+		const auto staging_buffer = dst_buffer;
 		u8 block_size_in_bytes = rsx::get_format_block_size_in_bytes(format);
-		u64 image_linear_size = staging_buffer.size();
+		u64 image_linear_size = staging_size;
 
 		const auto min_required_buffer_size = std::max<u64>(utils::align(image_linear_size * 4, 0x100000), 16 * 0x100000);
 
@@ -935,27 +962,25 @@ namespace gl
 	void upload_texture(gl::command_context& cmd, texture* dst, u32 gcm_format, bool is_swizzled, const std::vector<rsx::subresource_layout>& subresources_layout)
 	{
 		// Calculate staging buffer size
-		rsx::simple_array<std::byte, sizeof(u128)> data_upload_buf;
+		u32 texture_data_sz = 0;
 
 		rsx::texture_uploader_capabilities caps { .supports_dxt = gl::get_driver_caps().EXT_texture_compression_s3tc_supported };
 		if (rsx::is_compressed_host_format(caps, gcm_format))
 		{
 			const auto& desc = subresources_layout[0];
-			const u32 texture_data_sz = desc.width_in_block * desc.height_in_block * desc.depth * rsx::get_format_block_size_in_bytes(gcm_format);
-			data_upload_buf.resize(texture_data_sz);
+			texture_data_sz = desc.width_in_block * desc.height_in_block * desc.depth * rsx::get_format_block_size_in_bytes(gcm_format);
 		}
 		else
 		{
 			const auto aligned_pitch = utils::align<u32>(dst->pitch(), 4);
-			const u32 texture_data_sz = dst->depth() * dst->height() * aligned_pitch;
-			data_upload_buf.resize(texture_data_sz);
+			texture_data_sz = dst->depth() * dst->height() * aligned_pitch;
 		}
 
 		// TODO: GL drivers support byteswapping and this should be used instead of doing so manually
 		const auto format_type = get_format_type(gcm_format);
 		const GLenum gl_format = std::get<0>(format_type);
 		const GLenum gl_type = std::get<1>(format_type);
-		fill_texture(cmd, dst, gcm_format, subresources_layout, is_swizzled, gl_format, gl_type, data_upload_buf);
+		fill_texture(cmd, dst, gcm_format, subresources_layout, is_swizzled, gl_format, gl_type, texture_data_sz);
 
 		// Notify the renderer of the upload
 		auto renderer = static_cast<GLGSRender*>(rsx::get_current_renderer());

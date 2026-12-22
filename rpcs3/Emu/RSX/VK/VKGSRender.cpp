@@ -1380,7 +1380,9 @@ void VKGSRender::clear_surface(u32 mask)
 	u32   stencil_clear = 0;
 	u32   depth_stencil_mask = 0;
 
-	std::vector<VkClearAttachment> clear_descriptors;
+	// The four colour buffers and the depth buffer at most
+	std::array<VkClearAttachment, rsx::limits::color_buffers_count + 1> clear_descriptors;
+	u32 clear_count = 0;
 	VkClearValue depth_stencil_clear_values = {}, color_clear_values = {};
 
 	u16 scissor_x = static_cast<u16>(m_scissor.offset.x);
@@ -1546,7 +1548,7 @@ void VKGSRender::clear_surface(u32 mask)
 				{
 					for (u32 index = 0; index < m_draw_buffers.size(); ++index)
 					{
-						clear_descriptors.push_back({ VK_IMAGE_ASPECT_COLOR_BIT, index, color_clear_values });
+						clear_descriptors[clear_count++] = { VK_IMAGE_ASPECT_COLOR_BIT, index, color_clear_values };
 					}
 				}
 				else
@@ -1589,7 +1591,7 @@ void VKGSRender::clear_surface(u32 mask)
 
 		if (depth_stencil_mask)
 		{
-			clear_descriptors.push_back({ static_cast<VkImageAspectFlags>(depth_stencil_mask), 0, depth_stencil_clear_values });
+			clear_descriptors[clear_count++] = { static_cast<VkImageAspectFlags>(depth_stencil_mask), 0, depth_stencil_clear_values };
 		}
 
 		update_z = true;
@@ -1600,10 +1602,10 @@ void VKGSRender::clear_surface(u32 mask)
 		m_rtts.on_write({ update_color, update_color, update_color, update_color }, update_z);
 	}
 
-	if (!clear_descriptors.empty())
+	if (clear_count)
 	{
 		begin_render_pass();
-		vkCmdClearAttachments(*m_current_command_buffer, ::size32(clear_descriptors), clear_descriptors.data(), 1, &region);
+		vkCmdClearAttachments(*m_current_command_buffer, clear_count, clear_descriptors.data(), 1, &region);
 	}
 }
 

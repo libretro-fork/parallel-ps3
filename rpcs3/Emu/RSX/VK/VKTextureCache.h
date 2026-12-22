@@ -357,7 +357,8 @@ namespace vk
 
 				// Read-modify-write to avoid corrupting already resident memory outside texture region
 				void* data = get_ptr(range.start);
-				rsx::simple_array<u8> tmp_data(rsx_pitch * height);
+				thread_local rsx::simple_array<u8> tmp_data;
+				tmp_data.resize(rsx_pitch * height);
 				std::memcpy(tmp_data.data(), data, tmp_data.size());
 
 				switch (gcm_format)

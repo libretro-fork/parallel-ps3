@@ -1,4 +1,5 @@
 #pragma once
+#include "Emu/RSX/Common/vertex_ranges.h"
 #include "../system_config.h"
 #include "Utilities/File.h"
 #include "Utilities/object_pack.h"
@@ -669,67 +670,54 @@ namespace rsx
 			uptr local_address;
 			u32 offset_in_heap;
 			u32 data_length;
-			u64 fingerprint;
 		};
 
-		// A weak vertex cache with no data checks or memory range locks
-		// Of limited use since contents are only guaranteed to be valid once per frame
-		// Supports upto 1GiB block lengths if typed and full 4GiB otherwise.
-		// Using a 1:1 hash-value with robin-hood is 2x faster than what we had before with std-map-of-arrays.
+		// A weak vertex cache with no memory range locks: what is found is of this frame, and a few words of its
+		// data are looked at. The ranges are in a table of a fixed size (Common/vertex_ranges.h): nothing is
+		// allocated as they are stored, and a purge is one addition.
 		class weak_vertex_cache : public default_vertex_cache<uploaded_range>
 		{
-			using storage_type = uploaded_range;
-
-		private:
-			rsx::unordered_map<uptr, storage_type> vertex_ranges;
-
-			FORCE_INLINE u64 hash(u32 local_addr, u32 data_length) const
-			{
-				return u64(local_addr) | (u64(data_length) << 32);
-			}
+			rsx_vertex_ranges m_ranges{};
+			uploaded_range m_found{};
 
 		public:
-
-			const storage_type* find_vertex_range(u32 local_addr, u32 data_length) override
+			weak_vertex_cache()
 			{
-				const auto key = hash(local_addr, data_length);
-				const auto found = vertex_ranges.find(key);
+				rsx_vertex_ranges_make(&m_ranges);
+			}
 
-				if (found == vertex_ranges.end())
+			weak_vertex_cache(const weak_vertex_cache&) = delete;
+			weak_vertex_cache& operator=(const weak_vertex_cache&) = delete;
+
+			~weak_vertex_cache() override
+			{
+				rsx_vertex_ranges_free(&m_ranges);
+			}
+
+			// What is returned is the cache's until it is asked again
+			const uploaded_range* find_vertex_range(u32 local_addr, u32 data_length) override
+			{
+				u32 offset = 0;
+
+				if (!rsx_vertex_ranges_find(&m_ranges, local_addr, data_length, vm::get_super_ptr<char>(local_addr), 0, &offset))
 				{
 					return nullptr;
 				}
 
-				// Check if data in local_address changed vs what was stored in the vertex_cache
-				if (auto sudo_ptr = vm::get_super_ptr<char>(local_addr);
-					data_length >= 8 && found->second.fingerprint != *utils::bless<u64>(sudo_ptr))
-				{
-					vertex_ranges.erase(key);
-					return nullptr;
-				}
-
-				return std::addressof(found->second);
+				m_found.local_address = local_addr;
+				m_found.offset_in_heap = offset;
+				m_found.data_length = data_length;
+				return &m_found;
 			}
 
 			void store_range(u32 local_addr, u32 data_length, u32 offset_in_heap) override
 			{
-				storage_type v = {};
-				v.data_length = data_length;
-				v.local_address = local_addr;
-				v.offset_in_heap = offset_in_heap;
-
-				if (auto sudo_ptr = vm::get_super_ptr<char>(local_addr); data_length >= 8)
-				{
-					v.fingerprint = *utils::bless<u64>(sudo_ptr);
-				}
-
-				const auto key = hash(local_addr, data_length);
-				vertex_ranges[key] = v;
+				rsx_vertex_ranges_keep(&m_ranges, local_addr, data_length, vm::get_super_ptr<char>(local_addr), 0, offset_in_heap);
 			}
 
 			void purge() override
 			{
-				vertex_ranges.clear();
+				rsx_vertex_ranges_next(&m_ranges);
 			}
 		};
 	}

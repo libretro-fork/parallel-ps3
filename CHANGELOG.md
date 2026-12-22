@@ -4,6 +4,15 @@ What changed in the libretro core of this fork, newest first. Changes that come 
 
 ## Unreleased
 
+- **Vulkan and OpenGL renderers: fewer copies, and nothing allocated by the renderer from frame to frame.** What was done for the Direct3D renderers, for these two - this time with every allocation the core makes counted while a program draws, by where it is made. Not yet run on a game.
+  - In a test program that draws every frame, Vulkan made 14 allocations a frame of its own and OpenGL 4; both make none now. Vulkan's: the list of its heaps' places taken at each flip (a hash table built anew each time) and the list of what a clear clears. OpenGL's: the names of the last pass's settings, made into strings to be looked up.
+  - **OpenGL: compressed textures (DXT) are lent**: copied by OpenGL from where the game has them. They were copied into a buffer first, and that buffer was allocated for every texture, of whatever format, though with compute shaders only compressed ones used it.
+  - OpenGL: vertex constants changed between the parts of a draw are gathered where the GPU copies them from, not in a buffer copied there after. This one no test program goes through.
+  - Vulkan: the list of copies of each texture level uploaded, and the indices of a draw whose strips have to be joined by hand, use the same memory again. Both renderers: a texture's list of levels, and what a swizzled picture read back passes through.
+  - Both: the table of vertex data already uploaded this frame is the one the Direct3D renderers got (`Common/vertex_ranges.c`): it allocates nothing, forgets a frame with one addition, and looks at three words of the data where it looked at one, so that a mesh the game changed within the frame is less often taken for the one before.
+  - Tested on Linux with Mesa's software Vulkan and OpenGL: every picture is the same to the last bit, on OpenGL also with compute shaders switched off; both Direct3D renderers' are as before. This is the first time the OpenGL renderer has been run here on a context of its own. How much a game gains is not measured.
+  - Seen on the way, and left: with compute shaders switched off, OpenGL shows four 16-bit formats wrongly, before this change as after it. Every OpenGL version the renderer accepts has them.
+
 - **2D copies made in memory into a swizzled texture: garbage and reads past the end of a buffer, in every renderer.** When the console's 2D unit writes a texture in its swizzled order and the copy is made in memory, sizes that are not powers of two were padded into a buffer with rows of one length and then read with rows of another; and a clipped copy had a buffer for the clipped rows alone, of which all the picture's rows were read. The texture came out scrambled, with whatever lay after the buffer in it, and differently each time. Not yet seen in a game.
   - Tested with 700 random swizzled copies, each held against the plain copy of the same picture put in the swizzled order texel by texel: 531 were wrong before, none now. Copies that are not swizzled leave the same bytes as before.
 
