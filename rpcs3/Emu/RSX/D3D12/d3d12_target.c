@@ -122,15 +122,30 @@ void rsx_d3d12_target_state(struct rsx_d3d12_commands *commands, struct rsx_d3d1
    target->target_state = state;
 }
 
+/* As a buffer is before anything is drawn to it */
+static void rsx_d3d12_target_nothing(struct rsx_d3d12_commands *commands, struct rsx_d3d12_target *target, bool is_depth)
+{
+   static const float nothing[4] = { 0.0f, 0.0f, 0.0f, 0.0f };
+   if (!commands->commands_list)
+      return;
+   rsx_d3d12_target_state(commands, target, is_depth ? D3D12_RESOURCE_STATE_DEPTH_WRITE : D3D12_RESOURCE_STATE_RENDER_TARGET);
+   if (is_depth)
+      ID3D12GraphicsCommandList_ClearDepthStencilView(commands->commands_list, target->target_view,
+            D3D12_CLEAR_FLAG_DEPTH | D3D12_CLEAR_FLAG_STENCIL, 1.0f, 0, 0, NULL);
+   else
+      ID3D12GraphicsCommandList_ClearRenderTargetView(commands->commands_list, target->target_view, nothing, 0, NULL);
+}
+
 /* The buffer of a kind at address and of that size: found, or made in the
- * place of the one unused longest. NULL when it cannot be made. */
+ * place of another (below). NULL when it cannot be made. */
 static struct rsx_d3d12_target *rsx_d3d12_target_get(struct rsx_d3d12_targets *targets,
       struct rsx_d3d12_target *of_kind, bool is_depth, struct rsx_d3d12_commands *commands,
       uint32_t address, uint32_t width, uint32_t height, DXGI_FORMAT format)
 {
-   static const float nothing[4] = { 0.0f, 0.0f, 0.0f, 0.0f };
    struct rsx_d3d12_target *found  = NULL;
    struct rsx_d3d12_target *oldest = &of_kind[0];
+   struct rsx_d3d12_target *taken = NULL;
+   bool oldest_gone = false;
    D3D12_HEAP_PROPERTIES heap;
    D3D12_RESOURCE_DESC desc;
    D3D12_CLEAR_VALUE cleared;
@@ -139,27 +154,51 @@ static struct rsx_d3d12_target *rsx_d3d12_target_get(struct rsx_d3d12_targets *t
    for (i = 0; i < RSX_D3D12_TARGETS_MAX; i++)
    {
       struct rsx_d3d12_target *target = &of_kind[i];
-      if (target->target_texture && target->target_address == address)
+      const uint32_t at = target->target_address ? target->target_address : target->target_was;
+      bool gone;
+
+      if (target->target_texture && at == address)
       {
-         found = target;
-         break;
+         if (target->target_width == width && target->target_height == height && (is_depth || target->target_format == format))
+            found = target;
+         else if (target->target_address)
+         {
+            /* The game draws something else there: this one is what no
+             * lookup finds, and is kept for when it is drawn again */
+            target->target_was     = address;
+            target->target_address = 0;
+            target->target_stale   = true;
+            taken = target;
+         }
       }
-      /* an empty one first, then the one unused longest (the clock's
-       * distance, so that it may wrap) */
-      if (oldest->target_texture && (!target->target_texture
-               || targets->targets_clock - target->target_used > targets->targets_clock - oldest->target_used))
-         oldest = target;
+
+      /* What gives way: an empty one first, then of those whose place was
+       * taken - not just now: it may well be drawn again next - then of
+       * all, the one unused longest (the clock's distance, so that it may
+       * wrap) */
+      gone = target->target_was != 0 && target != taken;
+      if (oldest->target_texture && (!target->target_texture || gone > oldest_gone
+               || (gone == oldest_gone
+                  && targets->targets_clock - target->target_used > targets->targets_clock - oldest->target_used)))
+      {
+         oldest      = target;
+         oldest_gone = gone;
+      }
    }
 
-   if (found && found->target_width == width && found->target_height == height && (is_depth || found->target_format == format))
+   if (found)
    {
+      if (found->target_was)
+      {
+         found->target_was     = 0;
+         found->target_address = address;
+         rsx_d3d12_target_nothing(commands, found, is_depth);
+      }
       found->target_used = targets->targets_clock;
       return found;
    }
 
-   /* Another size at the same place: the game draws something else there */
-   if (!found)
-      found = oldest;
+   found = oldest;
    if (found == targets->targets_now_colour)
    {
       targets->targets_now_colour = NULL;
@@ -203,17 +242,12 @@ static struct rsx_d3d12_target *rsx_d3d12_target_get(struct rsx_d3d12_targets *t
       found->target_view = rsx_d3d12_targets_view_at(targets->targets_device, targets->targets_depth_views,
             D3D12_DESCRIPTOR_HEAP_TYPE_DSV, i);
       ID3D12Device_CreateDepthStencilView(targets->targets_device, found->target_texture, &view, found->target_view);
-      if (commands->commands_list)
-         ID3D12GraphicsCommandList_ClearDepthStencilView(commands->commands_list, found->target_view,
-               D3D12_CLEAR_FLAG_DEPTH | D3D12_CLEAR_FLAG_STENCIL, 1.0f, 0, 0, NULL);
    }
    else
    {
       found->target_view = rsx_d3d12_targets_view_at(targets->targets_device, targets->targets_colour_views,
             D3D12_DESCRIPTOR_HEAP_TYPE_RTV, i);
       ID3D12Device_CreateRenderTargetView(targets->targets_device, found->target_texture, NULL, found->target_view);
-      if (commands->commands_list)
-         ID3D12GraphicsCommandList_ClearRenderTargetView(commands->commands_list, found->target_view, nothing, 0, NULL);
    }
 
    {
@@ -227,6 +261,8 @@ static struct rsx_d3d12_target *rsx_d3d12_target_get(struct rsx_d3d12_targets *t
             D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV, i + (is_depth ? RSX_D3D12_TARGETS_MAX : 0));
       ID3D12Device_CreateShaderResourceView(targets->targets_device, found->target_texture, &read, found->target_read_view);
    }
+
+   rsx_d3d12_target_nothing(commands, found, is_depth);
 
    found->target_is_depth = is_depth;
    found->target_address  = address;

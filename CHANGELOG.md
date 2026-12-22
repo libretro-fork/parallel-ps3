@@ -4,6 +4,11 @@ What changed in the libretro core of this fork, newest first. Changes that come 
 
 ## Unreleased
 
+- **Direct3D 11 and 12 renderers: no new texture each time a game draws at another size where it drew before.** Games use the same memory for several pictures in one frame, a shadow map and then a smaller one, say. For each change of size or format the renderers gave the texture back and made another, every frame. Now each is kept, hidden while another has its place, and cleared when it is drawn to again, as a new one was. Not run on Windows and not yet run on a game.
+  - There is room for 32 buffers of each kind, for 16 before. When it is full, one whose place was taken goes before one that is still what the game would find.
+  - It can hold more graphics memory than before: up to those 32.
+  - Tested under wine: a buffer made smaller in its place and larger again each frame made two textures a frame and makes none now; the pictures are the same. `test_d3d12_target` draws at two sizes in turn at one place.
+
 - **Direct3D 11 and 12 renderers: 2D copies within one buffer, and between 16-bit and 32-bit pixels, on the GPU.** The first were skipped, the second were made in the console's memory, where what the GPU drew is not. Not run on Windows and not yet run on a game.
   - A copy from one place of a buffer to another, also over itself, and one that puts a picture of another size where it was made from. They go through a buffer on the side, which is made at the first of them and kept.
   - R5G6B5 to A8R8G8B8 and back, at any size. The other 16-bit formats, which this unit of the console does not know, stay in memory.

@@ -20,7 +20,7 @@
 #include "test_common.h"
 
 #define ROUNDS 1200
-#define PLACES 24      /* more than RSX_D3D12_TARGETS_MAX */
+#define PLACES 41      /* more than RSX_D3D12_TARGETS_MAX */
 #define SIDE   16
 #define PITCH  256     /* a copied row's place: a multiple of 256 */
 
@@ -172,7 +172,23 @@ int main(void)
       TEST_CHECK(targets.targets_made == k + 1 && targets.targets_now_colour->target_format == DXGI_FORMAT_R16G16B16A16_FLOAT);
       TEST_CHECK(rsx_d3d12_targets_copy_out(&targets, &c, many[0], shown, D3D12_RESOURCE_STATE_COPY_SOURCE, SIDE, SIDE) == 0);
       TEST_CHECK(rsx_d3d12_targets_set_many(&targets, &c, many, 3, RSX_D3D12_TARGET_COLOUR_FORMAT, 0x940000u, SIDE, SIDE));
-      TEST_CHECK(targets.targets_made == k + 2 && targets.targets_now_colours_count == 3);
+      TEST_CHECK(targets.targets_made == k + 1 && targets.targets_now_colours_count == 3);
+      /* a place drawn to in turn at two sizes has two buffers, and none is
+       * made again; the one that is not there now is not found */
+      TEST_CHECK(rsx_d3d12_targets_set(&targets, &c, many[0], 0x940000u, SIDE / 2, SIDE / 2) && targets.targets_made == k + 3);
+      {
+         unsigned turn;
+         for (turn = 0; turn < 8; turn++)
+         {
+            uint32_t w = 0, h = 0;
+            const uint32_t now = (turn & 1u) ? SIDE / 2 : SIDE;
+            TEST_CHECK(rsx_d3d12_targets_set(&targets, &c, many[0], 0x940000u, now, now) && targets.targets_made == k + 3);
+            TEST_CHECK(rsx_d3d12_targets_size_at(&targets, many[0], &w, &h) && w == now && h == now);
+            TEST_CHECK(rsx_d3d12_targets_depth_at(&targets, 0x940000u) == targets.targets_now_depth);
+         }
+      }
+      TEST_CHECK(rsx_d3d12_targets_set_many(&targets, &c, many, 3, RSX_D3D12_TARGET_COLOUR_FORMAT, 0x940000u, SIDE, SIDE));
+      TEST_CHECK(targets.targets_made == k + 3 && targets.targets_now_colours_count == 3);
       rsx_d3d12_targets_bind(&targets, &c);
       rsx_d3d12_targets_clear(&targets, &c, 0, 0, SIDE, SIDE, both, true, 1.0f, false, 0);
       for (k = 0; k < 3; k++)

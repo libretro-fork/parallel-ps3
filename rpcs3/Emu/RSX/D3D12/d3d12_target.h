@@ -28,7 +28,7 @@
 extern "C" {
 #endif
 
-#define RSX_D3D12_TARGETS_MAX 16
+#define RSX_D3D12_TARGETS_MAX 32
 /* how many colour buffers one draw writes at most */
 #define RSX_D3D12_TARGETS_DRAWN 4
 
@@ -48,6 +48,8 @@ struct rsx_d3d12_target
    uint32_t                    target_width;
    uint32_t                    target_height;
    uint32_t                    target_used;     /* targets_clock when it was last drawn to */
+   uint32_t                    target_was;      /* another took its place there: where it was, and target_address is 0. Used again,
+                                 * cleared, when a buffer like it is drawn to there. */
    uint32_t                    target_made;     /* which of all the buffers made it is: another buffer, another number */
    uint32_t                    target_first;    /* the user's: the memory it stands for, first byte */
    uint32_t                    target_last;     /* to last, */

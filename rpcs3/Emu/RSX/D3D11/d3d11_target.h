@@ -32,9 +32,9 @@
 extern "C" {
 #endif
 
-/* How many buffers of each kind are kept; the one unused longest gives way
- * to a new one */
-#define RSX_D3D11_TARGETS_MAX 16
+/* How many buffers of each kind are kept; to a new one gives way one whose
+ * place another took, or else the one unused longest */
+#define RSX_D3D11_TARGETS_MAX 32
 /* how many colour buffers one draw writes at most */
 #define RSX_D3D11_TARGETS_DRAWN 4
 
@@ -47,6 +47,8 @@ struct rsx_d3d11_target
    uint32_t         target_width;
    uint32_t         target_height;
    uint32_t         target_used;     /* targets_clock when it was last drawn to */
+   uint32_t         target_was;      /* another took its place there: where it was, and target_address is 0. Used again,
+                                 * cleared, when a buffer like it is drawn to there. */
    uint32_t         target_first;    /* the user's: the memory it stands for, first byte */
    uint32_t         target_last;     /* to last, */
    DXGI_FORMAT      target_format;   /* a colour buffer's texels */

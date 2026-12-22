@@ -26,15 +26,27 @@ static void rsx_d3d11_target_release(struct rsx_d3d11_targets *targets, struct r
    memset(target, 0, sizeof(*target));
 }
 
+/* As a buffer is before anything is drawn to it */
+static void rsx_d3d11_target_nothing(ID3D11DeviceContext *context, const struct rsx_d3d11_target *target, bool is_depth)
+{
+   static const float nothing[4] = { 0.0f, 0.0f, 0.0f, 0.0f };
+   if (is_depth)
+      ID3D11DeviceContext_ClearDepthStencilView(context, (ID3D11DepthStencilView*)target->target_view,
+            D3D11_CLEAR_DEPTH | D3D11_CLEAR_STENCIL, 1.0f, 0);
+   else
+      ID3D11DeviceContext_ClearRenderTargetView(context, (ID3D11RenderTargetView*)target->target_view, nothing);
+}
+
 /* The buffer of a kind at address and of that size: found, or made in the
- * place of the one unused longest. NULL when it cannot be made. */
+ * place of another (below). NULL when it cannot be made. */
 static struct rsx_d3d11_target *rsx_d3d11_target_get(struct rsx_d3d11_targets *targets,
       struct rsx_d3d11_target *of_kind, bool is_depth, ID3D11Device *device, ID3D11DeviceContext *context,
       uint32_t address, uint32_t width, uint32_t height, DXGI_FORMAT format)
 {
-   static const float nothing[4] = { 0.0f, 0.0f, 0.0f, 0.0f };
    struct rsx_d3d11_target *found = NULL;
    struct rsx_d3d11_target *oldest = &of_kind[0];
+   struct rsx_d3d11_target *taken = NULL;
+   bool oldest_gone = false;
    D3D11_TEXTURE2D_DESC desc;
    HRESULT made;
    unsigned i;
@@ -42,27 +54,51 @@ static struct rsx_d3d11_target *rsx_d3d11_target_get(struct rsx_d3d11_targets *t
    for (i = 0; i < RSX_D3D11_TARGETS_MAX; i++)
    {
       struct rsx_d3d11_target *target = &of_kind[i];
-      if (target->target_texture && target->target_address == address)
+      const uint32_t at = target->target_address ? target->target_address : target->target_was;
+      bool gone;
+
+      if (target->target_texture && at == address)
       {
-         found = target;
-         break;
+         if (target->target_width == width && target->target_height == height && (is_depth || target->target_format == format))
+            found = target;
+         else if (target->target_address)
+         {
+            /* The game draws something else there: this one is what no
+             * lookup finds, and is kept for when it is drawn again */
+            target->target_was     = address;
+            target->target_address = 0;
+            target->target_stale   = true;
+            taken = target;
+         }
       }
-      /* an empty one first, then the one unused longest (the clock's
-       * distance, so that it may wrap) */
-      if (oldest->target_texture && (!target->target_texture
-               || targets->targets_clock - target->target_used > targets->targets_clock - oldest->target_used))
-         oldest = target;
+
+      /* What gives way: an empty one first, then of those whose place was
+       * taken - not just now: it may well be drawn again next - then of
+       * all, the one unused longest (the clock's distance, so that it may
+       * wrap) */
+      gone = target->target_was != 0 && target != taken;
+      if (oldest->target_texture && (!target->target_texture || gone > oldest_gone
+               || (gone == oldest_gone
+                  && targets->targets_clock - target->target_used > targets->targets_clock - oldest->target_used)))
+      {
+         oldest      = target;
+         oldest_gone = gone;
+      }
    }
 
-   if (found && found->target_width == width && found->target_height == height && (is_depth || found->target_format == format))
+   if (found)
    {
+      if (found->target_was)
+      {
+         found->target_was     = 0;
+         found->target_address = address;
+         rsx_d3d11_target_nothing(context, found, is_depth);
+      }
       found->target_used = targets->targets_clock;
       return found;
    }
 
-   /* Another size at the same place: the game draws something else there */
-   if (!found)
-      found = oldest;
+   found = oldest;
    if (found == targets->targets_now_colour || found == targets->targets_now_depth)
    {
       /* nothing of what goes stays bound */
@@ -118,11 +154,7 @@ static struct rsx_d3d11_target *rsx_d3d11_target_get(struct rsx_d3d11_targets *t
       return NULL;
    }
 
-   if (is_depth)
-      ID3D11DeviceContext_ClearDepthStencilView(context, (ID3D11DepthStencilView*)found->target_view,
-            D3D11_CLEAR_DEPTH | D3D11_CLEAR_STENCIL, 1.0f, 0);
-   else
-      ID3D11DeviceContext_ClearRenderTargetView(context, (ID3D11RenderTargetView*)found->target_view, nothing);
+   rsx_d3d11_target_nothing(context, found, is_depth);
 
    found->target_address = address;
    found->target_format  = is_depth ? DXGI_FORMAT_UNKNOWN : format;
