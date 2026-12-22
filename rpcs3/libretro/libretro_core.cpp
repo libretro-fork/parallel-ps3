@@ -66,6 +66,7 @@
 // libretro_d3d11_device.h, without Direct3D's headers in this file
 extern "C" bool lr_d3d11_device_open_alone(void);
 extern "C" void lr_d3d11_device_close(void);
+#include "libretro_d3d11_present.h"
 #endif
 #include "Emu/IdManager.h"
 #include "Emu/Cell/PPUThread.h"
@@ -215,6 +216,9 @@ bool g_libretro_vulkan_hw = false;
 // The Direct3D 11 renderer (Windows): for now on a device of its own, its
 // frames read back through memory (g_libretro_software_present with it).
 bool g_libretro_d3d11 = false;
+// The frontend's Direct3D 11 context was asked for: the game boots at its
+// context_reset
+static bool s_d3d11_context_asked = false;
 
 // Core state
 static bool core_initialized = false;
@@ -993,6 +997,10 @@ static void libretro_apply_core_options()
 static void init_emu_callbacks();
 static void context_reset();
 static void context_destroy();
+#ifdef _WIN32
+static void d3d11_context_reset();
+static void d3d11_context_destroy();
+#endif
 
 #ifdef _WIN32
 static void* g_lrcore_vectored_handler = nullptr;
@@ -1998,10 +2006,23 @@ void retro_init(void)
 #ifdef _WIN32
     if (get_option_value("rpcs3_renderer", "vulkan") == "d3d11")
     {
-        // A device of the renderer's own, and no context asked of the
-        // frontend: its frames come back through memory until they are
-        // shared with the frontend's device.
-        if (lr_d3d11_device_open_alone())
+        // The frontend's Direct3D 11 context first: the renderer's own
+        // device is then made beside the frontend's (d3d11_context_reset),
+        // and a frame reaches the frontend as a texture both have open.
+        // RPCS3_D3D11_READBACK=1 keeps the copy through memory, for
+        // comparing the two.
+        const char* readback = std::getenv("RPCS3_D3D11_READBACK");
+        if (!(readback && *readback == '1') && lr_d3d11_present_request(environ_cb, d3d11_context_reset, d3d11_context_destroy))
+        {
+            g_libretro_d3d11 = true;
+            s_d3d11_context_asked = true;
+            if (log_cb)
+                log_cb(RETRO_LOG_INFO, "RPCS3: Direct3D 11 context requested\n");
+        }
+        // No context from the frontend (it draws with something else): a
+        // device of the renderer's own alone, its frames copied back
+        // through memory.
+        else if (lr_d3d11_device_open_alone())
         {
             g_libretro_d3d11 = true;
             g_libretro_software_present = true;
@@ -2033,7 +2054,7 @@ void retro_init(void)
         log_cb(RETRO_LOG_WARN, "RPCS3: this core was built without Vulkan - using OpenGL\n");
 #endif
 
-    if (!g_libretro_software_present && !g_libretro_vulkan_hw && !setup_hw_render())
+    if (!g_libretro_software_present && !g_libretro_vulkan_hw && !s_d3d11_context_asked && !setup_hw_render())
     {
         // Every context this asked for was refused. Carrying on as if one had
         // been given is how a frontend with no OpenGL ends up with a core that
@@ -2149,7 +2170,9 @@ void retro_deinit(void)
     if (g_libretro_d3d11)
     {
         lr_d3d11_device_close();
+        lr_d3d11_present_forget();
         g_libretro_d3d11 = false;
+        s_d3d11_context_asked = false;
         g_libretro_software_present = false;
     }
 #endif
@@ -2231,6 +2254,53 @@ static void context_destroy()
 {
     libretro_video_deinit();
 }
+
+#ifdef _WIN32
+// ---- Direct3D 11 hardware context --------------------------------------------
+//
+// The renderer draws on a device of its own; the frontend's device is where
+// its frames are shown (libretro_d3d11_present.c).
+static void d3d11_context_reset()
+{
+    switch (lr_d3d11_present_reset(environ_cb))
+    {
+    case 1:
+        if (log_cb)
+            log_cb(RETRO_LOG_INFO, "RPCS3: Direct3D 11: frames go to the frontend as shared textures\n");
+        break;
+    case 0:
+        // The renderer has its device, but no texture both devices can open
+        g_libretro_software_present = true;
+        if (log_cb)
+            log_cb(RETRO_LOG_WARN, "RPCS3: Direct3D 11: frames are copied back through memory\n");
+        break;
+    default:
+        if (log_cb)
+            log_cb(RETRO_LOG_ERROR, "RPCS3: no Direct3D 11 device could be made for the renderer\n");
+        libretro_show_message("Direct3D 11 could not start here; use the Vulkan renderer", 600);
+        pending_game_boot = false;
+        return;
+    }
+
+    if (pending_game_boot && !game_loaded)
+    {
+        if (do_boot_game(game_path))
+        {
+            game_loaded = true;
+        }
+        pending_game_boot = false;
+    }
+}
+
+static void d3d11_context_destroy()
+{
+    // The renderer goes on, on its own device: its frames are read back
+    // from here on
+    lr_d3d11_present_destroy();
+    if (g_libretro_d3d11)
+        g_libretro_software_present = true;
+}
+#endif
 
 static bool setup_hw_render()
 {
@@ -3442,6 +3512,17 @@ void retro_run(void)
     if (g_libretro_vulkan_hw)
     {
         vk_present_frame();
+        return;
+    }
+#endif
+
+#ifdef _WIN32
+    if (g_libretro_d3d11 && !g_libretro_software_present)
+    {
+        // The newest finished frame, as the texture it is in
+        static unsigned s_d3d11_width = 1280, s_d3d11_height = 720;
+        if (lr_d3d11_present_frame(video_cb, &s_d3d11_width, &s_d3d11_height))
+            report_frame_size(s_d3d11_width, s_d3d11_height);
         return;
     }
 #endif

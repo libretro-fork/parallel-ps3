@@ -17,6 +17,8 @@
 
 #include <dynamic/dylib.h>
 
+#include <retro_atomic.h>
+
 #include "libretro_d3d11_device.h"
 #include "libretro_d3d11_frames.h"
 #include "libretro_sw_frames.h"
@@ -33,7 +35,8 @@ struct lr_d3d11_slot
     * be closed */
    HANDLE                  shared;
    /* The frontend's device's */
-   ID3D11Texture2D        *show_texture;
+   ID3D11Texture2D          *show_texture;
+   ID3D11ShaderResourceView *show_view;
 };
 
 static struct
@@ -52,6 +55,9 @@ static struct
    ID3D11Fence          *shown_own;
    ID3D11Fence          *shown_front;
    struct lr_d3d11_slot  slots[LR_D3D11_FRAMES_SLOTS];
+   /* Nonzero while frames go to the frontend in shared textures; read by
+    * the renderer's thread at every frame */
+   retro_atomic_int_t    shared;
    /* Read back: the frame, and the copy of it the CPU can read */
    ID3D11Texture2D        *readback_texture;
    ID3D11RenderTargetView *readback_target;
@@ -148,8 +154,15 @@ static bool lr_d3d11_op_show_open(void *ud, unsigned slot)
 {
    struct lr_d3d11_slot *s = &lr_d3d11.slots[slot];
    (void)ud;
+   LR_D3D11_RELEASE(ID3D11ShaderResourceView, s->show_view);
    LR_D3D11_RELEASE(ID3D11Texture2D, s->show_texture);
-   return s->shared && lr_d3d11_open_shared(s->shared, &s->show_texture);
+   if (!s->shared || !lr_d3d11_open_shared(s->shared, &s->show_texture))
+      return false;
+   /* For a frontend that takes a frame as a view bound to its context */
+   if (FAILED(ID3D11Device_CreateShaderResourceView(lr_d3d11.front_device,
+               (ID3D11Resource*)s->show_texture, NULL, &s->show_view)))
+      s->show_view = NULL;
+   return true;
 }
 
 static void lr_d3d11_op_show_wait(void *ud, uint64_t value)
@@ -277,6 +290,7 @@ bool lr_d3d11_device_open(ID3D11Device *frontend_device, ID3D11DeviceContext *fr
    LR_D3D11_RELEASE(IDXGIAdapter, adapter);
    LR_D3D11_RELEASE(IDXGIDevice, dxgi_device);
    lr_d3d11_frames_set_ops(&ops, NULL);
+   retro_atomic_store_release_int(&lr_d3d11.shared, 1);
    return true;
 
 fail:
@@ -400,12 +414,14 @@ void lr_d3d11_device_close(void)
    for (i = 0; i < LR_D3D11_FRAMES_SLOTS; i++)
    {
       struct lr_d3d11_slot *s = &lr_d3d11.slots[i];
+      LR_D3D11_RELEASE(ID3D11ShaderResourceView, s->show_view);
       LR_D3D11_RELEASE(ID3D11Texture2D, s->show_texture);
       LR_D3D11_RELEASE(ID3D11RenderTargetView, s->draw_target);
       LR_D3D11_RELEASE(ID3D11Texture2D, s->draw_texture);
       s->shared = NULL;
    }
    lr_d3d11_frames_reset();
+   retro_atomic_store_release_int(&lr_d3d11.shared, 0);
 
    LR_D3D11_RELEASE(ID3D11Fence, lr_d3d11.drawn_front);
    LR_D3D11_RELEASE(ID3D11Fence, lr_d3d11.drawn_own);
@@ -443,6 +459,41 @@ ID3D11RenderTargetView *lr_d3d11_device_slot_target(int slot)
 ID3D11Texture2D *lr_d3d11_device_slot_texture(int slot)
 {
    return slot >= 0 && slot < LR_D3D11_FRAMES_SLOTS ? lr_d3d11.slots[slot].show_texture : NULL;
+}
+
+ID3D11ShaderResourceView *lr_d3d11_device_slot_view(int slot)
+{
+   return slot >= 0 && slot < LR_D3D11_FRAMES_SLOTS ? lr_d3d11.slots[slot].show_view : NULL;
+}
+
+ID3D11Texture2D *lr_d3d11_device_slot_draw_texture(int slot)
+{
+   return slot >= 0 && slot < LR_D3D11_FRAMES_SLOTS ? lr_d3d11.slots[slot].draw_texture : NULL;
+}
+
+bool lr_d3d11_device_shared(void)
+{
+   return retro_atomic_load_acquire_int(&lr_d3d11.shared) != 0;
+}
+
+void lr_d3d11_device_front_lost(void)
+{
+   unsigned i;
+
+   /* The renderer's thread goes on, on its own device: from its next frame
+    * it reads them back */
+   retro_atomic_store_release_int(&lr_d3d11.shared, 0);
+
+   for (i = 0; i < LR_D3D11_FRAMES_SLOTS; i++)
+   {
+      struct lr_d3d11_slot *s = &lr_d3d11.slots[i];
+      LR_D3D11_RELEASE(ID3D11ShaderResourceView, s->show_view);
+      LR_D3D11_RELEASE(ID3D11Texture2D, s->show_texture);
+   }
+   LR_D3D11_RELEASE(ID3D11Fence, lr_d3d11.drawn_front);
+   LR_D3D11_RELEASE(ID3D11Fence, lr_d3d11.shown_front);
+   LR_D3D11_RELEASE(ID3D11DeviceContext4, lr_d3d11.front_context4);
+   LR_D3D11_RELEASE(ID3D11Device, lr_d3d11.front_device);
 }
 
 #endif /* _WIN32 */

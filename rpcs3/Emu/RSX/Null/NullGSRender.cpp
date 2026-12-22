@@ -38,6 +38,7 @@ void NullGSRender::end()
 #include <retro_atomic.h>
 #include <encodings/xxh3.h>
 #include "libretro/libretro_d3d11_device.h"
+#include "libretro/libretro_d3d11_frames.h"
 #include "libretro/rsx_fp_patch.h"
 #include "Emu/system_config.h"
 
@@ -1659,11 +1660,21 @@ void D3D11GSRender::flip(const rsx::display_flip_info_t& info)
 			height = avconfig.resolution_y;
 		}
 
-		if (ID3D11RenderTargetView* target = lr_d3d11_device_readback_target(static_cast<int>(width), static_cast<int>(height)))
-		{
-			auto* context = lr_d3d11_device_context();
-			auto* draw = m_d3d11.get();
+		auto* context = lr_d3d11_device_context();
+		auto* draw = m_d3d11.get();
 
+		// The frame: into a texture the frontend's device has open too,
+		// which is all the frontend is given; or, where the two devices
+		// share none, into one that is read back into memory
+		const bool shared = lr_d3d11_device_shared();
+		const int slot = shared ? lr_d3d11_frames_draw_slot(static_cast<int>(width), static_cast<int>(height)) : -1;
+
+		ID3D11RenderTargetView* target = shared
+			? lr_d3d11_device_slot_target(slot)
+			: lr_d3d11_device_readback_target(static_cast<int>(width), static_cast<int>(height));
+
+		if (target)
+		{
 			// The buffer the game shows, when it was drawn here; the
 			// colour of the game's last clear around it, and alone when
 			// it was not
@@ -1679,12 +1690,19 @@ void D3D11GSRender::flip(const rsx::display_flip_info_t& info)
 				if (shown) shown->Release();
 			}
 
-			lr_d3d11_device_readback_publish();
-
-			if (draw)
+			if (shared)
 			{
-				draw->frame++;
+				lr_d3d11_frames_publish();
 			}
+			else
+			{
+				lr_d3d11_device_readback_publish();
+			}
+		}
+
+		if (draw)
+		{
+			draw->frame++;
 		}
 	}
 

@@ -59,6 +59,25 @@ ID3D11RenderTargetView *lr_d3d11_device_slot_target(int slot);
  * lr_d3d11_frames_take gave, to hand to the frontend */
 ID3D11Texture2D *lr_d3d11_device_slot_texture(int slot);
 
+/* retro_run: the same as a view, for a frontend that takes a frame as the
+ * view bound to its context (NULL when it could not be made) */
+ID3D11ShaderResourceView *lr_d3d11_device_slot_view(int slot);
+
+/* The renderer's thread: the texture lr_d3d11_device_slot_target draws
+ * into, to copy a frame into */
+ID3D11Texture2D *lr_d3d11_device_slot_draw_texture(int slot);
+
+/* Either thread: whether frames go to the frontend in shared textures
+ * (lr_d3d11_device_open, until lr_d3d11_device_front_lost); else they are
+ * read back */
+bool lr_d3d11_device_shared(void);
+
+/* retro_run, where the frontend takes its device away (context_destroy)
+ * while the renderer's thread runs on: everything of the frontend's device
+ * is let go of, and frames are read back from the renderer's next on. The
+ * renderer's device stays as it is. */
+void lr_d3d11_device_front_lost(void);
+
 /* --- read back, where the frames cannot be shared with the frontend ----- */
 
 /* The renderer's thread: what to draw the next frame into, width x height

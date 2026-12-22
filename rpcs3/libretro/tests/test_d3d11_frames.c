@@ -61,7 +61,10 @@ static unsigned s_makes;
 /* retro_run's side */
 static uint64_t s_show_waited;
 static unsigned s_opens;
-static int      s_show_slot = -1;
+/* the slot each of the frontend's holders has, and the holder at work */
+static int      s_show_slots[LR_D3D11_FRAMES_HOLDERS];
+static unsigned s_holder;
+#define s_show_slot s_show_slots[s_holder]
 static int      s_fail_open;
 
 static retro_atomic_int_t s_done;
@@ -174,6 +177,13 @@ int main(void)
    for (round = 0; round < 2; round++)
    {
       int finished = 0;
+      /* one texture at the frontend at a time, then three */
+      unsigned holders = round ? 3 : 1;
+      unsigned h;
+
+      for (h = 0; h < LR_D3D11_FRAMES_HOLDERS; h++)
+         s_show_slots[h] = -1;
+      s_holder = 0;
 
       lr_d3d11_frames_set_ops(&ops, NULL);
       TEST_CHECK(lr_d3d11_frames_take(&width, &height) == -1);
@@ -191,7 +201,8 @@ int main(void)
          if (shown == 500 && !refused)
             s_fail_open = 1;
 
-         slot = lr_d3d11_frames_take(&width, &height);
+         slot = holders == 1 ? lr_d3d11_frames_take(&width, &height)
+            : lr_d3d11_frames_take_for(s_holder, &width, &height);
          if (slot == -1)
          {
             sched_yield();
@@ -222,6 +233,23 @@ int main(void)
             shown++;
          }
          s_show_slot = slot;
+
+         /* What the other holders have is still whole, each its own frame,
+          * while the renderer draws on: it is in none of them */
+         for (h = 0; h < holders; h++)
+         {
+            const struct fake_texture *t;
+            int i, frame;
+            if (s_show_slots[h] < 0)
+               continue;
+            TEST_CHECK(h == s_holder || s_show_slots[h] != slot);
+            t     = &s_tex[s_show_slots[h]];
+            frame = t->cells[0];
+            TEST_CHECK(frame > 0);
+            for (i = 0; i < CELLS; i++)
+               TEST_CHECK(t->cells[i] == frame);
+         }
+         s_holder = (s_holder + 1) % holders;
       }
       pthread_join(thread, NULL);
 

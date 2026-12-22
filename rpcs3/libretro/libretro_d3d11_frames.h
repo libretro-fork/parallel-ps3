@@ -3,10 +3,12 @@
  * The renderer draws on a device of its own, so its thread has that device's
  * immediate context to itself: it takes no lock of the frontend's, and no
  * state of its is ever the frontend's to change. A frame reaches the frontend
- * in a texture both devices have open (a shared texture): three of them, the
- * renderer drawing into one, the frontend showing another, the third the
- * newest finished - handed between the two threads with one atomic exchange
- * each, as the OpenGL renderer's are (libretro_gl_frames.h).
+ * in a texture both devices have open (a shared texture): the renderer
+ * drawing into one, the frontend showing another (or one for each of its
+ * sync indices), one more the newest finished - handed between the two
+ * threads with one atomic exchange each, as the OpenGL renderer's are
+ * (libretro_gl_frames.h). A texture is made when a frame is first drawn
+ * into it: with one holder, three are ever made.
  *
  * Between the two devices the order is kept by the GPU, not by a thread
  * waiting: the renderer's context signals a fence after a frame's last draw
@@ -34,7 +36,14 @@
 extern "C" {
 #endif
 
-#define LR_D3D11_FRAMES_SLOTS 3
+/* How many textures the frontend can have at a time: one, where it is past
+ * a frame's texture when it is given the next; one for each of its sync
+ * indices, where it reads a texture on a thread of its own until it is
+ * given the next for the same index (libretro_d3d11.h, version 2) */
+#define LR_D3D11_FRAMES_HOLDERS 8
+
+/* The renderer's, the newest finished and the holders' */
+#define LR_D3D11_FRAMES_SLOTS (LR_D3D11_FRAMES_HOLDERS + 2)
 
 struct lr_d3d11_frames_ops
 {
@@ -85,6 +94,12 @@ void lr_d3d11_frames_publish(void);
  * the frontend is to be given none (set_texture(NULL)) before the context
  * is let go. */
 int lr_d3d11_frames_take(int *width, int *height);
+
+/* The same for one of the frontend's holders (0 to LR_D3D11_FRAMES_HOLDERS
+ * - 1): what the holder had so far goes back to the renderer, so the
+ * frontend is to be done with that one (wait_sync_index, for the holder's
+ * sync index) before this is called. lr_d3d11_frames_take is holder 0's. */
+int lr_d3d11_frames_take_for(unsigned holder, int *width, int *height);
 
 /* Both threads stopped (the renderer's has ended): starts over as at first.
  * The textures and fences are the caller's to release. */
