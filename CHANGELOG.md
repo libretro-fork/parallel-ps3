@@ -4,6 +4,13 @@ What changed in the libretro core of this fork, newest first. Changes that come 
 
 ## Unreleased
 
+- **Direct3D 11 and 12 renderers: clears of some channels, and of a part of the depth buffer.** Direct3D has no clear for these, and they were left out or lost. They are now drawn, as a rectangle of the clear's colour or depth. Not run on Windows and not yet run on a game.
+  - **Clears of some of the colour channels** (red, green and blue without alpha is a common one) were skipped by both renderers, and the last frame's picture stayed in the buffer. Which channels are cleared is the blend factor of the draw, so that the pipelines for it are two, made when the renderer starts.
+  - **Direct3D 11: clears of a part of the depth buffer did nothing on Windows.** They used a call that Windows takes only for depth buffers without stencil, and drops without a word for others; all of the renderer's have stencil. DXVK, with which the renderer is tested here, does take it, so it was not seen. Clears of a part of the stencil buffer were left out altogether.
+  - Direct3D 11 without 11.1 gets the clears of a part of a colour buffer this way too; it had none.
+  - A clear of the stencil buffer is left out while the game has writes to it switched off, as the Vulkan renderer does.
+  - Tested under wine with a build that fills the buffers with something else before each frame and then clears them in halves and two channels at a time: the picture is the same as from one clear, for four channels and for two. On Direct3D 11 the depth and stencil values were read back: each clear changed its half and its part alone.
+
 - **Direct3D 11 and 12 renderers: colour buffers in the format the game asked for.** Every colour buffer was made with 8 bits a channel, whatever the game set. A game that draws its lighting in half floats (HDR) lost everything brighter than white and most of the dark, and when it read the buffer back as the half-float texture it is, the buffer was not found and the picture came from the console's memory, where it is not. Not run on Windows and not yet run on a game.
   - Half float and full float of four channels, a single float, two bytes and one byte a pixel are now made as such. The 16-bit formats (R5G6B5, X1R5G5B5) are drawn with 8 bits a channel and found again as the texture they are read as. Alpha reads as one or as nothing where the format says so. It is what the Vulkan renderer does, except that the 16-bit ones have more precision than there.
   - Clears follow: the console's clear leaves float buffers alone, and the others get the colour with the channels where their format has them. Clearing only some of the channels is still not done.

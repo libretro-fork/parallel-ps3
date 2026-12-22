@@ -310,12 +310,13 @@ void rsx_d3d11_targets_free(struct rsx_d3d11_targets *targets, ID3D11DeviceConte
    targets->targets_now_height = 0;
 }
 
-void rsx_d3d11_targets_clear(const struct rsx_d3d11_targets *targets, ID3D11DeviceContext *context,
+unsigned rsx_d3d11_targets_clear(const struct rsx_d3d11_targets *targets, ID3D11DeviceContext *context,
       ID3D11DeviceContext1 *context1, int32_t x, int32_t y, int32_t width, int32_t height,
       const float *colour, bool clear_depth, float depth, bool clear_stencil, uint8_t stencil)
 {
    D3D11_RECT rect;
    bool       whole;
+   unsigned   left = 0;
    unsigned   i;
 
    rect.left   = x < 0 ? 0 : x;
@@ -327,7 +328,7 @@ void rsx_d3d11_targets_clear(const struct rsx_d3d11_targets *targets, ID3D11Devi
    if (rect.bottom > (LONG)targets->targets_now_height)
       rect.bottom = (LONG)targets->targets_now_height;
    if (rect.right <= rect.left || rect.bottom <= rect.top)
-      return;
+      return 0;
 
    whole = rect.left == 0 && rect.top == 0 && rect.right == (LONG)targets->targets_now_width
       && rect.bottom == (LONG)targets->targets_now_height;
@@ -339,6 +340,8 @@ void rsx_d3d11_targets_clear(const struct rsx_d3d11_targets *targets, ID3D11Devi
                (ID3D11RenderTargetView*)targets->targets_now_colours[i]->target_view, colour);
       else if (context1)
          ID3D11DeviceContext1_ClearView(context1, targets->targets_now_colours[i]->target_view, colour, &rect, 1);
+      else
+         left |= RSX_D3D11_CLEAR_LEFT_COLOUR;
    }
 
    if ((clear_depth || clear_stencil) && targets->targets_now_depth)
@@ -348,16 +351,10 @@ void rsx_d3d11_targets_clear(const struct rsx_d3d11_targets *targets, ID3D11Devi
                (ID3D11DepthStencilView*)targets->targets_now_depth->target_view,
                (clear_depth ? D3D11_CLEAR_DEPTH : 0) | (clear_stencil ? D3D11_CLEAR_STENCIL : 0),
                depth, stencil);
-      else if (context1 && clear_depth)
-      {
-         /* ClearView of a depth and stencil view clears its depth alone,
-          * to the first of the four values */
-         float value[4];
-         value[0] = depth;
-         value[1] = value[2] = value[3] = 0.0f;
-         ID3D11DeviceContext1_ClearView(context1, targets->targets_now_depth->target_view, value, &rect, 1);
-      }
+      else
+         left |= RSX_D3D11_CLEAR_LEFT_DEPTH;
    }
+   return left;
 }
 
 bool rsx_d3d11_targets_copy_out(const struct rsx_d3d11_targets *targets, ID3D11DeviceContext *context,

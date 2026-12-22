@@ -128,10 +128,12 @@ void rsx_d3d11_targets_free(struct rsx_d3d11_targets *targets, ID3D11DeviceConte
 /* Clears the rectangle x, y, width, height (clipped) of what was set.
  * colour is red, green, blue, alpha, or NULL to leave the colour buffer;
  * depth and stencil are cleared when their flag is set. A rectangle short
- * of the whole buffer needs Direct3D 11.1 (context1) for colour and for
- * depth alone; stencil is then left as it is, as is everything without
- * 11.1. */
-void rsx_d3d11_targets_clear(const struct rsx_d3d11_targets *targets, ID3D11DeviceContext *context,
+ * of the whole buffer needs Direct3D 11.1 (context1) for colour, and there
+ * is no such clear of a buffer that has stencil. What was not done, for the
+ * caller to draw: */
+#define RSX_D3D11_CLEAR_LEFT_COLOUR 1u
+#define RSX_D3D11_CLEAR_LEFT_DEPTH  2u   /* depth, stencil or both, as asked */
+unsigned rsx_d3d11_targets_clear(const struct rsx_d3d11_targets *targets, ID3D11DeviceContext *context,
       ID3D11DeviceContext1 *context1, int32_t x, int32_t y, int32_t width, int32_t height,
       const float *colour, bool clear_depth, float depth, bool clear_stencil, uint8_t stencil);
 

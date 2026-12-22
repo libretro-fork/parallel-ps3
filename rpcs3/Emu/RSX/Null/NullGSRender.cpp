@@ -246,6 +246,72 @@ namespace
 		"	image_to = textureLod(image_from, image_at, 0.);\n"
 		"}\n";
 
+	// The program that clears what Direct3D has no clear for - some of the
+	// channels, or a part of a buffer: a rectangle over the viewport, of
+	// the colour in the push block's place. Which channels is the blend
+	// factor's, one or nothing in each, so that one pipeline does for all;
+	// depth is the viewport's
+	const char* const s_fill_vertex_text =
+		"#version 450\n"
+		"layout(push_constant) uniform fill_block\n"
+		"{\n"
+		"	float fill_red;\n"
+		"	float fill_green;\n"
+		"	float fill_blue;\n"
+		"	float fill_alpha;\n"
+		"};\n"
+		"layout(location=0) out vec4 fill_colour;\n"
+		"void main()\n"
+		"{\n"
+		"	vec2 at = vec2(float((gl_VertexIndex << 1) & 2), float(gl_VertexIndex & 2));\n"
+		"	fill_colour = vec4(fill_red, fill_green, fill_blue, fill_alpha);\n"
+		"	gl_Position = vec4(at.x * 2. - 1., 1. - at.y * 2., 0., 1.);\n"
+		"}\n";
+	const char* const s_fill_fragment_text =
+		"#version 450\n"
+		"layout(location=0) in vec4 fill_colour;\n"
+		"layout(location=0) out vec4 fill_to;\n"
+		"void main()\n"
+		"{\n"
+		"	fill_to = fill_colour;\n"
+		"}\n";
+
+	rsx_d3d11_blend_key d3d_fill_blend()
+	{
+		rsx_d3d11_blend_key key;
+		std::memset(&key, 0, sizeof(key));
+		key.blend_targets = 1;
+		key.blend_enabled = 1;
+		key.blend_write[0] = 15;
+		key.blend_sfactor_rgb = CELL_GCM_CONSTANT_COLOR;
+		key.blend_sfactor_a = CELL_GCM_CONSTANT_ALPHA;
+		key.blend_dfactor_rgb = CELL_GCM_ONE_MINUS_CONSTANT_COLOR;
+		key.blend_dfactor_a = CELL_GCM_ONE_MINUS_CONSTANT_ALPHA;
+		key.blend_equation_rgb = key.blend_equation_a = CELL_GCM_FUNC_ADD;
+		return key;
+	}
+
+	// What a clear is to clear of the colour buffers
+	struct d3d_clear
+	{
+		f32 colour[4]{};
+		f32 channels[4]{};  // 1 in those that are cleared
+		bool any = false;
+		bool whole = false; // all that the format has
+	};
+
+	// The part of the buffers a clear is of
+	template <typename Targets, typename Rect>
+	bool d3d_clear_rect(const Targets& targets, Rect& rect)
+	{
+		const auto& regs = rsx::method_registers;
+		rect.left = regs.scissor_origin_x();
+		rect.top = regs.scissor_origin_y();
+		rect.right = std::min<LONG>(rect.left + regs.scissor_width(), targets.targets_now_width);
+		rect.bottom = std::min<LONG>(rect.top + regs.scissor_height(), targets.targets_now_height);
+		return rect.right > rect.left && rect.bottom > rect.top;
+	}
+
 	// The part of a picture a copy takes, as that program is told it
 	void d3d_image_words(const rsx_image_region& region, u32 width, u32 height, f32* words)
 	{
@@ -869,6 +935,105 @@ struct D3D11GSRender::draw_state
 		}
 	}
 
+	// ---- clears Direct3D has not (clear_surface) ----
+
+	ID3D11VertexShader* fill_vertex = nullptr;
+	ID3D11PixelShader* fill_fragment = nullptr;
+
+	void fill_init()
+	{
+		const u8* bytes = nullptr;
+		usz size = 0;
+		u64 hash = 0;
+		bool lent = false;
+
+		if (!d3d_bytecode('v', s_fill_vertex_text, ::glsl::glsl_vertex_program, ::glsl::glsl_bytecode_dxbc, bytes, size, hash, lent) ||
+			FAILED(device->CreateVertexShader(bytes, size, nullptr, &fill_vertex)))
+		{
+			fill_vertex = nullptr;
+		}
+
+		if (!d3d_bytecode('f', s_fill_fragment_text, ::glsl::glsl_fragment_program, ::glsl::glsl_bytecode_dxbc, bytes, size, hash, lent) ||
+			FAILED(device->CreatePixelShader(bytes, size, nullptr, &fill_fragment)))
+		{
+			fill_fragment = nullptr;
+		}
+
+		if (!fill_vertex || !fill_fragment)
+		{
+			rsx_log.warning("Direct3D 11: the program for clears of a part could not be made; they are left out");
+		}
+	}
+
+	// Clears the scissor's part of the buffers that are drawn to by drawing
+	// over it: colour (when it is not null), depth and stencil. Every draw
+	// of the game's sets all of this again
+	void fill(const d3d_clear* colour, bool clear_depth, f32 depth_value, bool clear_stencil, u8 stencil_value)
+	{
+		D3D11_RECT rect{};
+		u32 words_at = 0;
+
+		if (!fill_vertex || !fill_fragment || !d3d_clear_rect(targets, rect))
+		{
+			return;
+		}
+
+		f32* words = static_cast<f32*>(rsx_d3d11_heap_alloc(&draw_index, context, 16, RSX_D3D11_HEAP_WINDOW_ALIGN, &words_at));
+		if (!words)
+		{
+			return;
+		}
+
+		const d3d_clear none{};
+		const d3d_clear& to = colour ? *colour : none;
+		std::memcpy(words, to.colour, 16);
+		rsx_d3d11_heap_flush(&draw_index, context);
+
+		const D3D11_VIEWPORT viewport{ static_cast<f32>(rect.left), static_cast<f32>(rect.top),
+			static_cast<f32>(rect.right - rect.left), static_cast<f32>(rect.bottom - rect.top), depth_value, depth_value };
+		const rsx_d3d11_blend_key blend = d3d_fill_blend();
+		rsx_d3d11_depth_key keep;
+		rsx_d3d11_depth_key set;
+		rsx_d3d11_raster_key raster;
+		std::memset(&keep, 0, sizeof(keep));
+		std::memset(&raster, 0, sizeof(raster));
+		std::memset(&set, 0, sizeof(set));
+		set.depth_func = CELL_GCM_ALWAYS;
+		set.depth_test = set.depth_write = clear_depth;
+		set.depth_stencil_test = clear_stencil;
+		set.depth_stencil_read = set.depth_stencil_write = 0xFF;
+		set.depth_front = { CELL_GCM_ALWAYS, CELL_GCM_REPLACE, CELL_GCM_REPLACE, CELL_GCM_REPLACE };
+		set.depth_back = set.depth_front;
+
+		context->RSSetViewports(1, &viewport);
+		context->RSSetScissorRects(1, &rect);
+		context->OMSetBlendState(rsx_d3d11_state_blend(&states, &blend), to.channels, 0xFFFFFFFFu);
+		context->RSSetState(rsx_d3d11_state_raster(&states, &raster));
+		context->VSSetShader(fill_vertex, nullptr, 0);
+		context->PSSetShader(fill_fragment, nullptr, 0);
+		rsx_d3d11_heap_bind_window(&draw_index, &caps, context, 0, 1, words_at, 16);
+		context->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+
+		if (colour)
+		{
+			context->OMSetDepthStencilState(rsx_d3d11_state_depth(&states, &keep), 0);
+
+			for (u32 i = 0; i < targets.targets_now_colours_count; ++i)
+			{
+				auto* view = static_cast<ID3D11RenderTargetView*>(targets.targets_now_colours[i]->target_view);
+				context->OMSetRenderTargets(1, &view, nullptr);
+				context->Draw(3, 0);
+			}
+		}
+
+		if ((clear_depth || clear_stencil) && targets.targets_now_depth)
+		{
+			context->OMSetDepthStencilState(rsx_d3d11_state_depth(&states, &set), stencil_value);
+			context->OMSetRenderTargets(0, nullptr, static_cast<ID3D11DepthStencilView*>(targets.targets_now_depth->target_view));
+			context->Draw(3, 0);
+		}
+	}
+
 	target_type* image_make(u32 address, u32 width, u32 height, DXGI_FORMAT format, target_type* keep)
 	{
 		return rsx_d3d11_targets_colour_make(&targets, device, context, address, width, height, format, keep);
@@ -1010,6 +1175,8 @@ struct D3D11GSRender::draw_state
 		rsx_vertex_ranges_free(&vertex_ranges);
 		if (image_vertex) image_vertex->Release();
 		if (image_fragment) image_fragment->Release();
+		if (fill_vertex) fill_vertex->Release();
+		if (fill_fragment) fill_fragment->Release();
 		rsx_d3d11_targets_free(&targets, context);
 		rsx_d3d11_textures_free(&textures);
 		rsx_d3d11_states_free(&states);
@@ -1085,6 +1252,7 @@ void D3D11GSRender::on_init_thread()
 	if (draw->ready)
 	{
 		draw->image_init();
+		draw->fill_init();
 	}
 
 	if (!g_cfg.video.disable_vertex_cache)
@@ -1183,11 +1351,10 @@ namespace
 		}
 	}
 
-	// What a clear of the colour buffers sets them to; false when it is not
-	// a clear of all that they have, which Direct3D clears no part of. The
-	// float formats are not cleared by the console's clear.
-	bool d3d_clear_colour(u32 arg, f32* colour)
+	// The float formats are not cleared by the console's clear.
+	d3d_clear d3d_clear_of(u32 arg)
 	{
+		d3d_clear clear{};
 		u8 a = rsx::method_registers.clear_color_a();
 		u8 r = rsx::method_registers.clear_color_r();
 		u8 g = rsx::method_registers.clear_color_g();
@@ -1200,7 +1367,7 @@ namespace
 		case rsx::surface_color_format::x32:
 		case rsx::surface_color_format::w16z16y16x16:
 		case rsx::surface_color_format::w32z32y32x32:
-			return false;
+			return clear;
 		case rsx::surface_color_format::b8:
 			rsx::get_b8_clear_color(r, g, b, a);
 			mask = rsx::get_b8_clearmask(mask);
@@ -1231,11 +1398,18 @@ namespace
 			break;
 		}
 
-		colour[0] = r / 255.f;
-		colour[1] = g / 255.f;
-		colour[2] = b / 255.f;
-		colour[3] = a / 255.f;
-		return (mask & whole) == whole;
+		mask &= whole;
+		clear.colour[0] = r / 255.f;
+		clear.colour[1] = g / 255.f;
+		clear.colour[2] = b / 255.f;
+		clear.colour[3] = a / 255.f;
+		clear.channels[0] = mask & RSX_GCM_CLEAR_RED_BIT ? 1.f : 0.f;
+		clear.channels[1] = mask & RSX_GCM_CLEAR_GREEN_BIT ? 1.f : 0.f;
+		clear.channels[2] = mask & RSX_GCM_CLEAR_BLUE_BIT ? 1.f : 0.f;
+		clear.channels[3] = mask & RSX_GCM_CLEAR_ALPHA_BIT ? 1.f : 0.f;
+		clear.any = !!mask;
+		clear.whole = mask == whole;
+		return clear;
 	}
 }
 
@@ -1265,22 +1439,29 @@ void D3D11GSRender::clear_surface(u32 arg)
 		return;
 	}
 
-	// A colour buffer is cleared when all of its channels are: Direct3D
-	// clears no single one
-	f32 color[4]{};
-	const bool clear_color = d3d_clear_colour(arg, color);
+	const d3d_clear clear = d3d_clear_of(arg);
 	const bool clear_depth = !!(arg & RSX_GCM_CLEAR_DEPTH_BIT);
-	const bool clear_stencil = !!(arg & RSX_GCM_CLEAR_STENCIL_BIT);
+	const bool clear_stencil = (arg & RSX_GCM_CLEAR_STENCIL_BIT) && rsx::method_registers.stencil_mask();
 
 	const u32 max_depth = rsx::method_registers.surface_depth_fmt() == rsx::surface_depth_format2::z16_uint ||
 		rsx::method_registers.surface_depth_fmt() == rsx::surface_depth_format2::z16_float ? 0xFFFFu : 0xFFFFFFu;
 
-	rsx_d3d11_targets_clear(&draw->targets, draw->context, draw->caps.caps_context1,
+	const f32 depth_value = static_cast<f32>(rsx::method_registers.z_clear_value(max_depth == 0xFFFFFFu)) / static_cast<f32>(max_depth);
+
+	const u32 left = rsx_d3d11_targets_clear(&draw->targets, draw->context, draw->caps.caps_context1,
 		rsx::method_registers.scissor_origin_x(), rsx::method_registers.scissor_origin_y(),
 		rsx::method_registers.scissor_width(), rsx::method_registers.scissor_height(),
-		clear_color ? color : nullptr,
-		clear_depth, static_cast<f32>(rsx::method_registers.z_clear_value(max_depth == 0xFFFFFFu)) / static_cast<f32>(max_depth),
+		clear.whole ? clear.colour : nullptr, clear_depth, depth_value,
 		clear_stencil, rsx::method_registers.stencil_clear_value());
+
+	const bool draw_colour = (clear.any && !clear.whole) || (left & RSX_D3D11_CLEAR_LEFT_COLOUR);
+	const bool draw_depth = !!(left & RSX_D3D11_CLEAR_LEFT_DEPTH);
+
+	if (draw_colour || draw_depth)
+	{
+		draw->fill(draw_colour ? &clear : nullptr, draw_depth && clear_depth, depth_value,
+			draw_depth && clear_stencil, rsx::method_registers.stencil_clear_value());
+	}
 }
 
 namespace
@@ -3785,8 +3966,8 @@ struct D3D12GSRender::draw_state
 	u32 tables_vertex_serials[RSX_D3D12_BIND_VS_VIEWS]{};
 
 	// A rectangle over all of the viewport drawn with a program of the
-	// renderer's own, that reads count textures (at most two) through one
-	// sampler: what is drawn to is the open list's already
+	// renderer's own, that reads count textures (none, or at most two)
+	// through one sampler: what is drawn to is the open list's already
 	bool own_draw(ID3D12PipelineState* pipeline, u32 count, const D3D12_CPU_DESCRIPTOR_HANDLE* from, const rsx_d3d11_sampler_key& sampler_key, const f32* words)
 	{
 		auto* list = commands.commands_list;
@@ -3803,7 +3984,7 @@ struct D3D12GSRender::draw_state
 		D3D12_GPU_DESCRIPTOR_HANDLE views_table{};
 		D3D12_CPU_DESCRIPTOR_HANDLE samplers{};
 		D3D12_GPU_DESCRIPTOR_HANDLE samplers_table{};
-		bool drawn = false;
+		bool drawn = !count;
 
 		for (u32 tries = 0; tries < 2 && !drawn; ++tries)
 		{
@@ -3820,7 +4001,7 @@ struct D3D12GSRender::draw_state
 			drawn = epoch == bind.bind_epoch || tries;
 		}
 
-		if (drawn)
+		if (drawn && count)
 		{
 			const D3D12_CPU_DESCRIPTOR_HANDLE sampler = rsx_d3d12_sampler(&textures, &sampler_key);
 			const D3D12_CPU_DESCRIPTOR_HANDLE sampler_sources[2] = { sampler, sampler };
@@ -3831,6 +4012,10 @@ struct D3D12GSRender::draw_state
 
 			list->SetGraphicsRootDescriptorTable(RSX_D3D12_ROOT_PS_VIEWS, views_table);
 			list->SetGraphicsRootDescriptorTable(RSX_D3D12_ROOT_PS_SAMPLERS, samplers_table);
+		}
+
+		if (drawn)
+		{
 			if (words)
 			{
 				list->SetGraphicsRoot32BitConstants(RSX_D3D12_ROOT_VS_DRAW, 4, words, 0);
@@ -3885,6 +4070,81 @@ struct D3D12GSRender::draw_state
 		if (!image_pipeline)
 		{
 			rsx_log.warning("Direct3D 12: the program for scaled copies could not be made; they are made in memory");
+		}
+	}
+
+	// ---- clears Direct3D has not (clear_surface) ----
+
+	// For the formats of more than one channel that can be cleared at all
+	static constexpr DXGI_FORMAT fill_formats[2] = { RSX_D3D12_TARGET_COLOUR_FORMAT, DXGI_FORMAT_R8G8_UNORM };
+	ID3D12PipelineState* fill_pipelines[2]{};
+
+	void fill_init()
+	{
+		rsx_d3d12_pipeline_key key;
+		std::memset(&key, 0, sizeof(key));
+		const u8* bytes = nullptr;
+		usz size = 0;
+		bool lent = false;
+		std::vector<u8> vertex;
+
+		if (d3d_bytecode('V', s_fill_vertex_text, ::glsl::glsl_vertex_program, ::glsl::glsl_bytecode_dxil, bytes, size, key.pipeline_vertex, lent))
+		{
+			// the compiler's until it compiles again
+			vertex.assign(bytes, bytes + size);
+		}
+
+		if (!vertex.empty() &&
+			d3d_bytecode('F', s_fill_fragment_text, ::glsl::glsl_fragment_program, ::glsl::glsl_bytecode_dxil, bytes, size, key.pipeline_fragment, lent))
+		{
+			key.pipeline_blend = d3d_fill_blend();
+			key.pipeline_depth_format = u32{DXGI_FORMAT_UNKNOWN};
+			key.pipeline_topology = D3D12_PRIMITIVE_TOPOLOGY_TYPE_TRIANGLE;
+			key.pipeline_samples = 1;
+
+			for (u32 i = 0; i < 2; ++i)
+			{
+				key.pipeline_formats[0] = static_cast<u32>(fill_formats[i]);
+				fill_pipelines[i] = rsx_d3d12_pipeline(&pipelines, &key, vertex.data(), vertex.size(), bytes, size);
+			}
+		}
+
+		if (!fill_pipelines[0] || !fill_pipelines[1])
+		{
+			rsx_log.warning("Direct3D 12: the program for clears of some channels could not be made; they are left out");
+		}
+	}
+
+	// Clears some channels of the scissor's part of the colour buffers that
+	// are drawn to, by drawing over it
+	void fill(const d3d_clear& clear)
+	{
+		auto* list = commands.commands_list;
+		D3D12_RECT rect{};
+
+		if (!d3d_clear_rect(targets, rect))
+		{
+			return;
+		}
+
+		const D3D12_VIEWPORT viewport{ static_cast<f32>(rect.left), static_cast<f32>(rect.top),
+			static_cast<f32>(rect.right - rect.left), static_cast<f32>(rect.bottom - rect.top), 0.f, 1.f };
+
+		for (u32 i = 0; i < targets.targets_now_colours_count; ++i)
+		{
+			auto* target = targets.targets_now_colours[i];
+			ID3D12PipelineState* pipeline = fill_pipelines[target->target_format == fill_formats[0] ? 0 : 1];
+			if (!pipeline)
+			{
+				continue;
+			}
+
+			rsx_d3d12_target_state(&commands, target, D3D12_RESOURCE_STATE_RENDER_TARGET);
+			list->OMSetRenderTargets(1, &target->target_view, FALSE, nullptr);
+			list->RSSetViewports(1, &viewport);
+			list->RSSetScissorRects(1, &rect);
+			list->OMSetBlendFactor(clear.channels);
+			own_draw(pipeline, 0, nullptr, {}, clear.colour);
 		}
 	}
 
@@ -4879,6 +5139,7 @@ void D3D12GSRender::on_init_thread()
 	if (draw->ready)
 	{
 		draw->image_init();
+		draw->fill_init();
 	}
 
 	if (!g_cfg.video.disable_vertex_cache)
@@ -5130,12 +5391,9 @@ void D3D12GSRender::clear_surface(u32 arg)
 		return;
 	}
 
-	// A colour buffer is cleared when all of its channels are: Direct3D
-	// clears no single one
-	f32 color[4]{};
-	const bool clear_color = d3d_clear_colour(arg, color);
+	const d3d_clear clear = d3d_clear_of(arg);
 	const bool clear_depth = !!(arg & RSX_GCM_CLEAR_DEPTH_BIT);
-	const bool clear_stencil = !!(arg & RSX_GCM_CLEAR_STENCIL_BIT);
+	const bool clear_stencil = (arg & RSX_GCM_CLEAR_STENCIL_BIT) && rsx::method_registers.stencil_mask();
 
 	const u32 max_depth = rsx::method_registers.surface_depth_fmt() == rsx::surface_depth_format2::z16_uint ||
 		rsx::method_registers.surface_depth_fmt() == rsx::surface_depth_format2::z16_float ? 0xFFFFu : 0xFFFFFFu;
@@ -5143,9 +5401,14 @@ void D3D12GSRender::clear_surface(u32 arg)
 	rsx_d3d12_targets_clear(&draw->targets, &draw->commands,
 		rsx::method_registers.scissor_origin_x(), rsx::method_registers.scissor_origin_y(),
 		rsx::method_registers.scissor_width(), rsx::method_registers.scissor_height(),
-		clear_color ? color : nullptr,
+		clear.whole ? clear.colour : nullptr,
 		clear_depth, static_cast<f32>(rsx::method_registers.z_clear_value(max_depth == 0xFFFFFFu)) / static_cast<f32>(max_depth),
 		clear_stencil, rsx::method_registers.stencil_clear_value());
+
+	if (clear.any && !clear.whole)
+	{
+		draw->fill(clear);
+	}
 }
 
 void D3D12GSRender::d3d12_set_state()
