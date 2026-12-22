@@ -2651,6 +2651,11 @@ namespace
 	// of those as states the program is drawn in.
 	// The bytecode is lent from the file an earlier run left it in, or -
 	// compiled in this run - kept here.
+	// The renderer's pipelines when their worker runs: a program no earlier
+	// run compiled is then compiled by it, and nothing is drawn with the
+	// program until it is.
+	rsx_d3d12_pipelines* s_d3d12_worker = nullptr;
+
 	struct d3d12_bytecode
 	{
 		const u8* dxil = nullptr;
@@ -2660,13 +2665,88 @@ namespace
 		u64 dxil_hash = 0;
 		std::vector<u8> dxil_own;
 
-		bool usable() const { return dxil_size != 0; }
+		// Given to the worker: what it compiles, and how far it is - 1 it
+		// has it, 2 the bytecode is there, 3 the compiler did not take the
+		// text. The bytecode is the worker's until 2 is read here.
+		bool dxil_given = false;
+		mutable bool dxil_unsaved = false;
+		char dxil_kind = 0;
+		::glsl::program_domain dxil_domain{};
+		const std::string* dxil_text = nullptr;
+		mutable retro_atomic_int_t dxil_worker;
 
+		d3d12_bytecode()
+		{
+			retro_atomic_store_release_int(&dxil_worker, 0);
+		}
+
+		bool usable() const
+		{
+			return dxil_given ? retro_atomic_load_acquire_int(&dxil_worker) == 2 : dxil_size != 0;
+		}
+
+		// What the worker compiled, into the file for the next run: asked
+		// where a pipeline is made of the program
+		void keep(d3d_pack& pack) const
+		{
+			if (dxil_unsaved)
+			{
+				pack.put(dxil_kind, &dxil_hash, 8, dxil, dxil_size);
+				dxil_unsaved = false;
+			}
+		}
+
+		// The worker's thread
+		static void compile_given(void* arg)
+		{
+			d3d12_bytecode* program = static_cast<d3d12_bytecode*>(arg);
+			std::string text = *program->dxil_text;
+			const u8* bytes = nullptr;
+			usz size = 0;
+
+			if (spirv::compile_glsl_bytecode_lent(bytes, size, text, program->dxil_domain, ::glsl::glsl_bytecode_dxil) && size)
+			{
+				program->dxil_own.assign(bytes, bytes + size);
+				program->dxil = program->dxil_own.data();
+				program->dxil_size = size;
+				retro_atomic_store_release_int(&program->dxil_worker, 2);
+			}
+			else
+			{
+				retro_atomic_store_release_int(&program->dxil_worker, 3);
+			}
+		}
+
+		// source: to stay where it is for as long as the program does
 		bool compile(char kind, const std::string& source, ::glsl::program_domain domain)
 		{
 			const u8* bytes = nullptr;
 			usz size = 0;
 			bool lent = false;
+
+			if (s_d3d12_worker)
+			{
+				dxil_hash = xxh3_64(source.data(), source.size(), static_cast<u64>(kind));
+
+				if (!s_d3d_pack || !s_d3d_pack->find(kind, &dxil_hash, 8, &size))
+				{
+					dxil_kind = kind;
+					dxil_domain = domain;
+					dxil_text = &source;
+					retro_atomic_store_release_int(&dxil_worker, 1);
+
+					if (rsx_d3d12_pipelines_call(s_d3d12_worker, &compile_given, this))
+					{
+						dxil_given = true;
+						dxil_unsaved = true;
+						return true;
+					}
+
+					// It has all it can hold: compiled here
+					retro_atomic_store_release_int(&dxil_worker, 0);
+				}
+			}
+
 			if (!d3d_bytecode(kind, source, domain, ::glsl::glsl_bytecode_dxil, bytes, size, dxil_hash, lent))
 			{
 				return false;
@@ -3653,6 +3733,8 @@ struct D3D12GSRender::draw_state
 			// at one of its asynchronous settings. With the others the
 			// draw waits for it here.
 			const u32 made = pipelines.pipelines_used;
+			vertex_program->keep(pack);
+			fragment_program->keep(pack);
 			set_pipeline = pipelines_wait
 				? rsx_d3d12_pipeline(&pipelines, &key,
 					vertex_program->dxil, vertex_program->dxil_size,
@@ -4041,6 +4123,8 @@ void D3D12GSRender::on_init_thread()
 		const auto mode = g_cfg.video.shadermode.get();
 		draw->pipelines_wait = !(mode == shader_mode::async_recompiler || mode == shader_mode::async_with_interpreter) ||
 			!rsx_d3d12_pipelines_worker_start(&draw->pipelines);
+		// The programs themselves are compiled by it as well
+		s_d3d12_worker = draw->pipelines_wait ? nullptr : &draw->pipelines;
 	}
 
 	m_d3d12 = std::move(draw);
@@ -4058,7 +4142,9 @@ void D3D12GSRender::on_exit()
 		draw->upscaler_ready = false;
 		rsx_d3d12_targets_free(&draw->targets, nullptr);
 		rsx_d3d12_textures_free(&draw->textures, nullptr);
+		// The worker goes with them: no program is with it past here
 		rsx_d3d12_pipelines_free(&draw->pipelines);
+		s_d3d12_worker = nullptr;
 		rsx_d3d12_bind_free(&draw->bind);
 		rsx_d3d12_heap_free(&draw->attributes);
 		rsx_d3d12_heap_free(&draw->parameters);
@@ -4070,6 +4156,7 @@ void D3D12GSRender::on_exit()
 	}
 
 	s_d3d_pack = nullptr;
+	s_d3d12_worker = nullptr;
 	m_d3d12.reset();
 	GSRender::on_exit();
 }

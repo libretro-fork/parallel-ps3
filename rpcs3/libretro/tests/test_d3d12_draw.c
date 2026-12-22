@@ -100,6 +100,20 @@ static void draw_values(uint32_t i, float tints[16], float scale[4], uint32_t *t
    *texel      = (uint8_t)((i * 5) % 64);
 }
 
+/* What the pipelines' worker is given that is not a pipeline */
+static retro_atomic_int_t test_calls_made;
+static retro_atomic_int_t test_calls_out_of_order;
+static DWORD test_calls_thread;
+static int test_call_args[100];
+
+static void test_worker_call(void *arg)
+{
+   int made = retro_atomic_load_acquire_int(&test_calls_made);
+   if (!arg || *(int*)arg != made || GetCurrentThreadId() == test_calls_thread)
+      retro_atomic_store_release_int(&test_calls_out_of_order, 1);
+   retro_atomic_store_release_int(&test_calls_made, made + 1);
+}
+
 int main(void)
 {
    struct rsx_d3d12_commands c;
@@ -443,6 +457,8 @@ int main(void)
       uint32_t used = pipelines.pipelines_used, refused = pipelines.pipelines_refused;
       static const uint8_t rubbish[64] = { 1, 2, 3 };
 
+      /* no worker yet: the caller is told to do it */
+      TEST_CHECK(!rsx_d3d12_pipelines_call(&pipelines, test_worker_call, NULL));
       TEST_CHECK(rsx_d3d12_pipelines_worker_start(&pipelines));
       for (i = 0; i < 420; i++)
       {
@@ -501,6 +517,30 @@ int main(void)
       }
       TEST_CHECK(there == 360);
       TEST_CHECK(pipelines.pipelines_used == used + 401);
+
+      /* Something else given to it between pipelines: each done once, in
+       * the order given, on its thread */
+      {
+         unsigned asked = 0;
+         retro_atomic_store_release_int(&test_calls_made, 0);
+         retro_atomic_store_release_int(&test_calls_out_of_order, 0);
+         test_calls_thread = GetCurrentThreadId();
+         for (i = 0; i < 100; i++)
+         {
+            test_call_args[i] = (int)i;
+            if (rsx_d3d12_pipelines_call(&pipelines, test_worker_call, &test_call_args[i]))
+               asked++;
+            rsx_d3d12_pipeline_async(&pipelines, &keys[i], vs.spirv, vs.spirv_len * 4, fs.spirv, fs.spirv_len * 4);
+         }
+         TEST_CHECK(asked == 100);
+         for (waited = 0; (unsigned)retro_atomic_load_acquire_int(&test_calls_made) < asked && waited < 60000; waited++)
+            Sleep(1);
+         TEST_CHECK((unsigned)retro_atomic_load_acquire_int(&test_calls_made) == asked);
+         TEST_CHECK(retro_atomic_load_acquire_int(&test_calls_out_of_order) == 0);
+         TEST_CHECK(rsx_d3d12_pipeline_async(&pipelines, &keys[5], vs.spirv, vs.spirv_len * 4, fs.spirv, fs.spirv_len * 4) == got[5]);
+         TEST_CHECK(pipelines.pipelines_used == used + 401);
+         printf("test_d3d12_draw: the worker made %u calls between pipelines: %s\n", asked, test_failures ? "FAIL" : "ok");
+      }
 
       /* and some it is left with */
       for (i = 401; i < 420; i++)

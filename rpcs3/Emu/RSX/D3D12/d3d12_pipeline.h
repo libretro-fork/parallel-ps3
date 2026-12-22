@@ -58,6 +58,10 @@ struct rsx_d3d12_pipeline_job
    const void          *job_fragment;
    size_t               job_fragment_size;
    ID3D12PipelineState *job_made;          /* the worker's answer: NULL, Direct3D did not make it */
+   /* Not a pipeline when set: something else of the renderer's for the
+    * worker to do, in its turn among the pipelines */
+   void               (*job_call)(void *job_arg);
+   void                *job_arg;
 };
 
 #define RSX_D3D12_PIPELINE_JOBS 256        /* a power of two */
@@ -111,6 +115,13 @@ bool rsx_d3d12_pipelines_worker_start(struct rsx_d3d12_pipelines *pipelines);
 ID3D12PipelineState *rsx_d3d12_pipeline_async(struct rsx_d3d12_pipelines *pipelines,
       const struct rsx_d3d12_pipeline_key *key,
       const void *vertex, size_t vertex_size, const void *fragment, size_t fragment_size);
+
+/* Gives the worker something else to do in its turn: call(arg), once, on
+ * its thread - what a pipeline is made of, so that it is there before the
+ * pipeline is asked for. What it leaves is the caller's to look for; a
+ * call given when the renderer ends may never be made. False with no
+ * worker, or with more given than the ring holds: the caller does it. */
+bool rsx_d3d12_pipelines_call(struct rsx_d3d12_pipelines *pipelines, void (*call)(void *arg), void *arg);
 
 #ifdef __cplusplus
 }
