@@ -477,6 +477,20 @@ test_d3d12_heap: test_d3d12_heap.c test_common.h ../../Emu/RSX/D3D12/d3d12_heap.
 		../libretro_d3d12_device.c ../libretro_d3d11_frames.c ../libretro_sw_frames.c \
 		$(LRC)/dynamic/dylib.c $(LRC)/encodings/encoding_utf.c $(LRC)/compat/compat_strl.c $(LDFLAGS) -ld3d12
 
+# The Direct3D 12 renderer's draws - root signature, tables, pipelines, heaps
+# and lists - on a Direct3D 12 driver, with stages rslc compiles here to
+# DXIL. Windows only, and not part of `check`:
+#   make test_d3d12_draw && ./test_d3d12_draw.exe
+D3D12_DRAW_SRC := ../../Emu/RSX/D3D12/d3d12_commands.c ../../Emu/RSX/D3D12/d3d12_heap.c ../../Emu/RSX/D3D12/d3d12_bind.c \
+	../../Emu/RSX/D3D12/d3d12_pipeline.c ../../Emu/RSX/D3D11/d3d11_state.c
+test_d3d12_draw: test_d3d12_draw.c test_common.h $(D3D12_DRAW_SRC) ../libretro_d3d12_device.c $(D3D11_HEAP_RSLC) $(D3D11_FRAMES_DEPS)
+	$(CC) $(CFLAGS) $(LRC_STD) -w -DRSLC_EXTENDED -DRSLC_NO_TEXT -c $(D3D11_HEAP_RSLC)
+	$(CC) $(CFLAGS) $(TEST_STD) -Wno-long-long -DHAVE_DYLIB -o $@ test_d3d12_draw.c $(D3D12_DRAW_SRC) \
+		../libretro_d3d12_device.c ../libretro_d3d11_frames.c ../libretro_sw_frames.c \
+		$(LRC)/dynamic/dylib.c $(LRC)/encodings/encoding_utf.c $(LRC)/compat/compat_strl.c \
+		rslc_front.o rslc_ir.o rslc_dxbc.o rslc_dxil.o $(LDFLAGS) -ld3d12 -ld3d11 -lm
+	rm -f rslc_front.o rslc_ir.o rslc_dxbc.o rslc_dxil.o
+
 # Draws the cases `make d3d11-shader-cases` writes (the core's Makefile) on
 # Direct3D 11. Windows only, and not part of `check`:
 #   make shader_runner_d3d11 && ./shader_runner_d3d11.exe <the cases' directory>
@@ -506,19 +520,19 @@ dxil-cpu-cases: dxil_bitcode
 # The Direct3D 11 renderer's heaps on a Direct3D 11 driver, with stages rslc
 # compiles here. Windows only, and not part of `check`:
 #   make test_d3d11_heap && ./test_d3d11_heap.exe
-D3D11_HEAP_RSLC := $(LRC)/gfx/shaders/rslc_front.c $(LRC)/gfx/shaders/rslc_ir.c $(LRC)/gfx/shaders/rslc_dxbc.c
+D3D11_HEAP_RSLC := $(LRC)/gfx/shaders/rslc_front.c $(LRC)/gfx/shaders/rslc_ir.c $(LRC)/gfx/shaders/rslc_dxbc.c $(LRC)/gfx/shaders/rslc_dxil.c
 test_d3d11_heap: test_d3d11_heap.c test_common.h ../../Emu/RSX/D3D11/d3d11_heap.c ../../Emu/RSX/D3D11/d3d11_heap.h $(D3D11_HEAP_RSLC)
 	$(CC) $(CFLAGS) $(LRC_STD) -w -DRSLC_EXTENDED -DRSLC_NO_TEXT -c $(D3D11_HEAP_RSLC)
-	$(CC) $(CFLAGS) $(TEST_STD) -Wno-long-long -o $@ test_d3d11_heap.c ../../Emu/RSX/D3D11/d3d11_heap.c rslc_front.o rslc_ir.o rslc_dxbc.o $(LDFLAGS) -ld3d11 -lm
-	rm -f rslc_front.o rslc_ir.o rslc_dxbc.o
+	$(CC) $(CFLAGS) $(TEST_STD) -Wno-long-long -o $@ test_d3d11_heap.c ../../Emu/RSX/D3D11/d3d11_heap.c rslc_front.o rslc_ir.o rslc_dxbc.o rslc_dxil.o $(LDFLAGS) -ld3d11 -lm
+	rm -f rslc_front.o rslc_ir.o rslc_dxbc.o rslc_dxil.o
 
 # The Direct3D 11 renderer's state objects on a Direct3D 11 driver. Windows
 # only, and not part of `check`:
 #   make test_d3d11_state && ./test_d3d11_state.exe
 test_d3d11_state: test_d3d11_state.c test_common.h ../../Emu/RSX/D3D11/d3d11_state.c ../../Emu/RSX/D3D11/d3d11_state.h $(D3D11_HEAP_RSLC)
 	$(CC) $(CFLAGS) $(LRC_STD) -w -DRSLC_EXTENDED -DRSLC_NO_TEXT -c $(D3D11_HEAP_RSLC)
-	$(CC) $(CFLAGS) $(TEST_STD) -Wno-long-long -o $@ test_d3d11_state.c ../../Emu/RSX/D3D11/d3d11_state.c rslc_front.o rslc_ir.o rslc_dxbc.o $(LDFLAGS) -ld3d11 -lm
-	rm -f rslc_front.o rslc_ir.o rslc_dxbc.o
+	$(CC) $(CFLAGS) $(TEST_STD) -Wno-long-long -o $@ test_d3d11_state.c ../../Emu/RSX/D3D11/d3d11_state.c rslc_front.o rslc_ir.o rslc_dxbc.o rslc_dxil.o $(LDFLAGS) -ld3d11 -lm
+	rm -f rslc_front.o rslc_ir.o rslc_dxbc.o rslc_dxil.o
 
 test_gl_fallback: test_gl_fallback.c test_common.h ../libretro_gl_fallback.c ../libretro_gl_fallback.h ../libretro_gl_frames.h
 	$(CC) $(CFLAGS) -std=gnu99 -I../../../3rdparty/GL $(SANITIZE) -o $@ test_gl_fallback.c ../libretro_gl_fallback.c $(LDFLAGS) $(LDLIBS) -lEGL -lpthread -ldl

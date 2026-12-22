@@ -210,40 +210,44 @@ void rsx_d3d11_state_blend_constant(const struct rsx_d3d11_blend_key *key, const
    factor[3] = colour[3];
 }
 
+void rsx_d3d11_state_blend_desc(const struct rsx_d3d11_blend_key *key, D3D11_BLEND_DESC *out)
+{
+   uint32_t i;
+   /* A logic operation has no form here: Direct3D 11.1 has them for
+    * targets of unsigned integers only, which the console's are not.
+    * The draw writes plainly, unblended. */
+   memset(out, 0, sizeof(*out));
+   out->AlphaToCoverageEnable  = key->blend_alpha_to_coverage != 0;
+   out->IndependentBlendEnable = TRUE;
+   for (i = 0; i < 8; i++)
+   {
+      D3D11_RENDER_TARGET_BLEND_DESC *rt = &out->RenderTarget[i];
+      bool on = i < 4 && i < key->blend_targets && (key->blend_enabled & (1u << i)) && !key->blend_logic;
+      rt->BlendEnable           = on;
+      rt->SrcBlend              = on ? rsx_d3d11_blend_factor(key->blend_sfactor_rgb, false) : D3D11_BLEND_ONE;
+      rt->DestBlend             = on ? rsx_d3d11_blend_factor(key->blend_dfactor_rgb, false) : D3D11_BLEND_ZERO;
+      rt->BlendOp               = on ? rsx_d3d11_blend_op(key->blend_equation_rgb) : D3D11_BLEND_OP_ADD;
+      rt->SrcBlendAlpha         = on ? rsx_d3d11_blend_factor(key->blend_sfactor_a, true) : D3D11_BLEND_ONE;
+      rt->DestBlendAlpha        = on ? rsx_d3d11_blend_factor(key->blend_dfactor_a, true) : D3D11_BLEND_ZERO;
+      rt->BlendOpAlpha          = on ? rsx_d3d11_blend_op(key->blend_equation_a) : D3D11_BLEND_OP_ADD;
+      rt->RenderTargetWriteMask = i < 4 && i < key->blend_targets ? key->blend_write[i] & 15 : 0;
+   }
+}
+
 ID3D11BlendState *rsx_d3d11_state_blend(struct rsx_d3d11_states *states, const struct rsx_d3d11_blend_key *key)
 {
    struct rsx_d3d11_state_table *t = &states->states_blend;
-   uint32_t slot = rsx_d3d11_table_slot(t, key), i;
+   uint32_t slot = rsx_d3d11_table_slot(t, key);
+   D3D11_BLEND_DESC desc;
    ID3D11BlendState *state = NULL;
 
    if (t->table_objects[slot])
       return (ID3D11BlendState*)t->table_objects[slot];
    slot = rsx_d3d11_table_room(states, t, key, slot);
 
-   {
-      /* A logic operation has no form here: Direct3D 11.1 has them for
-       * targets of unsigned integers only, which the console's are not.
-       * The draw writes plainly, unblended. */
-      D3D11_BLEND_DESC desc;
-      memset(&desc, 0, sizeof(desc));
-      desc.AlphaToCoverageEnable  = key->blend_alpha_to_coverage != 0;
-      desc.IndependentBlendEnable = TRUE;
-      for (i = 0; i < 8; i++)
-      {
-         D3D11_RENDER_TARGET_BLEND_DESC *rt = &desc.RenderTarget[i];
-         bool on = i < 4 && i < key->blend_targets && (key->blend_enabled & (1u << i)) && !key->blend_logic;
-         rt->BlendEnable           = on;
-         rt->SrcBlend              = on ? rsx_d3d11_blend_factor(key->blend_sfactor_rgb, false) : D3D11_BLEND_ONE;
-         rt->DestBlend             = on ? rsx_d3d11_blend_factor(key->blend_dfactor_rgb, false) : D3D11_BLEND_ZERO;
-         rt->BlendOp               = on ? rsx_d3d11_blend_op(key->blend_equation_rgb) : D3D11_BLEND_OP_ADD;
-         rt->SrcBlendAlpha         = on ? rsx_d3d11_blend_factor(key->blend_sfactor_a, true) : D3D11_BLEND_ONE;
-         rt->DestBlendAlpha        = on ? rsx_d3d11_blend_factor(key->blend_dfactor_a, true) : D3D11_BLEND_ZERO;
-         rt->BlendOpAlpha          = on ? rsx_d3d11_blend_op(key->blend_equation_a) : D3D11_BLEND_OP_ADD;
-         rt->RenderTargetWriteMask = i < 4 && i < key->blend_targets ? key->blend_write[i] & 15 : 0;
-      }
-      if (FAILED(ID3D11Device_CreateBlendState(states->states_device, &desc, &state)))
-         return NULL;
-   }
+   rsx_d3d11_state_blend_desc(key, &desc);
+   if (FAILED(ID3D11Device_CreateBlendState(states->states_device, &desc, &state)))
+      return NULL;
 
    rsx_d3d11_table_put(states, t, slot, key, (IUnknown*)state);
    return state;
@@ -282,6 +286,25 @@ static void rsx_d3d11_stencil_face_of(D3D11_DEPTH_STENCILOP_DESC *out, const str
    out->StencilPassOp      = rsx_d3d11_stencil_op(face->stencil_zpass);
 }
 
+void rsx_d3d11_state_depth_desc(const struct rsx_d3d11_depth_key *key, D3D11_DEPTH_STENCIL_DESC *out)
+{
+   memset(out, 0, sizeof(*out));
+   out->DepthEnable      = key->depth_test != 0;
+   out->DepthWriteMask   = key->depth_test && key->depth_write ? D3D11_DEPTH_WRITE_MASK_ALL : D3D11_DEPTH_WRITE_MASK_ZERO;
+   out->DepthFunc        = key->depth_test ? rsx_d3d11_compare(key->depth_func) : D3D11_COMPARISON_ALWAYS;
+   out->StencilEnable    = key->depth_stencil_test != 0;
+   out->StencilReadMask  = key->depth_stencil_read;
+   out->StencilWriteMask = key->depth_stencil_write;
+   rsx_d3d11_stencil_face_of(&out->FrontFace, &key->depth_front);
+   rsx_d3d11_stencil_face_of(&out->BackFace, &key->depth_back);
+   if (!key->depth_stencil_test)
+   {
+      out->FrontFace.StencilFunc = out->BackFace.StencilFunc = D3D11_COMPARISON_ALWAYS;
+      out->FrontFace.StencilFailOp = out->FrontFace.StencilDepthFailOp = out->FrontFace.StencilPassOp = D3D11_STENCIL_OP_KEEP;
+      out->BackFace = out->FrontFace;
+   }
+}
+
 ID3D11DepthStencilState *rsx_d3d11_state_depth(struct rsx_d3d11_states *states, const struct rsx_d3d11_depth_key *key)
 {
    struct rsx_d3d11_state_table *t = &states->states_depth;
@@ -293,21 +316,7 @@ ID3D11DepthStencilState *rsx_d3d11_state_depth(struct rsx_d3d11_states *states, 
       return (ID3D11DepthStencilState*)t->table_objects[slot];
    slot = rsx_d3d11_table_room(states, t, key, slot);
 
-   memset(&desc, 0, sizeof(desc));
-   desc.DepthEnable      = key->depth_test != 0;
-   desc.DepthWriteMask   = key->depth_test && key->depth_write ? D3D11_DEPTH_WRITE_MASK_ALL : D3D11_DEPTH_WRITE_MASK_ZERO;
-   desc.DepthFunc        = key->depth_test ? rsx_d3d11_compare(key->depth_func) : D3D11_COMPARISON_ALWAYS;
-   desc.StencilEnable    = key->depth_stencil_test != 0;
-   desc.StencilReadMask  = key->depth_stencil_read;
-   desc.StencilWriteMask = key->depth_stencil_write;
-   rsx_d3d11_stencil_face_of(&desc.FrontFace, &key->depth_front);
-   rsx_d3d11_stencil_face_of(&desc.BackFace, &key->depth_back);
-   if (!key->depth_stencil_test)
-   {
-      desc.FrontFace.StencilFunc = desc.BackFace.StencilFunc = D3D11_COMPARISON_ALWAYS;
-      desc.FrontFace.StencilFailOp = desc.FrontFace.StencilDepthFailOp = desc.FrontFace.StencilPassOp = D3D11_STENCIL_OP_KEEP;
-      desc.BackFace = desc.FrontFace;
-   }
+   rsx_d3d11_state_depth_desc(key, &desc);
    if (FAILED(ID3D11Device_CreateDepthStencilState(states->states_device, &desc, &state)))
       return NULL;
 
@@ -316,6 +325,22 @@ ID3D11DepthStencilState *rsx_d3d11_state_depth(struct rsx_d3d11_states *states, 
 }
 
 /* --- rasterizer ----------------------------------------------------------- */
+
+void rsx_d3d11_state_raster_desc(const struct rsx_d3d11_raster_key *key, D3D11_RASTERIZER_DESC *out)
+{
+   memset(out, 0, sizeof(*out));
+   out->FillMode              = key->raster_wireframe ? D3D11_FILL_WIREFRAME : D3D11_FILL_SOLID;
+   /* both faces culled is no state of the rasterizer's: the draw is left
+    * out by its caller */
+   out->CullMode              = key->raster_cull == GCM_FRONT ? D3D11_CULL_FRONT
+                              : key->raster_cull == GCM_BACK ? D3D11_CULL_BACK : D3D11_CULL_NONE;
+   out->FrontCounterClockwise = key->raster_front_ccw != 0;
+   out->DepthBias             = key->raster_depth_bias;
+   out->SlopeScaledDepthBias  = key->raster_slope_bias;
+   out->DepthClipEnable       = key->raster_depth_clip != 0;
+   out->ScissorEnable         = TRUE;
+   out->MultisampleEnable     = key->raster_multisample != 0;
+}
 
 ID3D11RasterizerState *rsx_d3d11_state_raster(struct rsx_d3d11_states *states, const struct rsx_d3d11_raster_key *key)
 {
@@ -328,18 +353,7 @@ ID3D11RasterizerState *rsx_d3d11_state_raster(struct rsx_d3d11_states *states, c
       return (ID3D11RasterizerState*)t->table_objects[slot];
    slot = rsx_d3d11_table_room(states, t, key, slot);
 
-   memset(&desc, 0, sizeof(desc));
-   desc.FillMode              = key->raster_wireframe ? D3D11_FILL_WIREFRAME : D3D11_FILL_SOLID;
-   /* both faces culled is no state of the rasterizer's: the draw is left
-    * out by its caller */
-   desc.CullMode              = key->raster_cull == GCM_FRONT ? D3D11_CULL_FRONT
-                              : key->raster_cull == GCM_BACK ? D3D11_CULL_BACK : D3D11_CULL_NONE;
-   desc.FrontCounterClockwise = key->raster_front_ccw != 0;
-   desc.DepthBias             = key->raster_depth_bias;
-   desc.SlopeScaledDepthBias  = key->raster_slope_bias;
-   desc.DepthClipEnable       = key->raster_depth_clip != 0;
-   desc.ScissorEnable         = TRUE;
-   desc.MultisampleEnable     = key->raster_multisample != 0;
+   rsx_d3d11_state_raster_desc(key, &desc);
    if (FAILED(ID3D11Device_CreateRasterizerState(states->states_device, &desc, &state)))
       return NULL;
 
@@ -365,12 +379,8 @@ static D3D11_TEXTURE_ADDRESS_MODE rsx_d3d11_address(uint8_t wrap)
    }
 }
 
-ID3D11SamplerState *rsx_d3d11_state_sampler(struct rsx_d3d11_states *states, const struct rsx_d3d11_sampler_key *key)
+void rsx_d3d11_state_sampler_desc(const struct rsx_d3d11_sampler_key *key, D3D11_SAMPLER_DESC *out)
 {
-   struct rsx_d3d11_state_table *t = &states->states_sampler;
-   uint32_t slot = rsx_d3d11_table_slot(t, key);
-   D3D11_SAMPLER_DESC desc;
-   ID3D11SamplerState *state = NULL;
    /* LINEAR, LINEAR_NEAREST, LINEAR_LINEAR and the convolution are linear
     * within a level; NEAREST_LINEAR, LINEAR_LINEAR and the convolution
     * between levels */
@@ -378,10 +388,6 @@ ID3D11SamplerState *rsx_d3d11_state_sampler(struct rsx_d3d11_states *states, con
    bool mip_linear = key->sampler_min >= 5;
    bool mag_linear = key->sampler_mag != 1;
    unsigned filter;
-
-   if (t->table_objects[slot])
-      return (ID3D11SamplerState*)t->table_objects[slot];
-   slot = rsx_d3d11_table_room(states, t, key, slot);
 
    /* D3D11_FILTER's bits: 0x10 minification linear, 0x04 magnification,
     * 0x01 between levels, 0x55 anisotropic, 0x80 comparing */
@@ -392,20 +398,34 @@ ID3D11SamplerState *rsx_d3d11_state_sampler(struct rsx_d3d11_states *states, con
    if (key->sampler_compare)
       filter |= 0x80;
 
-   memset(&desc, 0, sizeof(desc));
-   desc.Filter         = (D3D11_FILTER)filter;
-   desc.AddressU       = rsx_d3d11_address(key->sampler_wrap_s);
-   desc.AddressV       = rsx_d3d11_address(key->sampler_wrap_t);
-   desc.AddressW       = rsx_d3d11_address(key->sampler_wrap_r);
-   desc.MipLODBias     = key->sampler_lod_bias;
-   desc.MaxAnisotropy  = key->sampler_anisotropy > 16 ? 16 : key->sampler_anisotropy ? key->sampler_anisotropy : 1;
-   desc.ComparisonFunc = key->sampler_compare ? rsx_d3d11_compare(key->sampler_compare) : D3D11_COMPARISON_NEVER;
-   desc.BorderColor[0] = (float)(key->sampler_border & 255) / 255.0f;
-   desc.BorderColor[1] = (float)((key->sampler_border >> 8) & 255) / 255.0f;
-   desc.BorderColor[2] = (float)((key->sampler_border >> 16) & 255) / 255.0f;
-   desc.BorderColor[3] = (float)(key->sampler_border >> 24) / 255.0f;
-   desc.MinLOD         = key->sampler_min_lod;
-   desc.MaxLOD         = key->sampler_max_lod;
+   memset(out, 0, sizeof(*out));
+   out->Filter         = (D3D11_FILTER)filter;
+   out->AddressU       = rsx_d3d11_address(key->sampler_wrap_s);
+   out->AddressV       = rsx_d3d11_address(key->sampler_wrap_t);
+   out->AddressW       = rsx_d3d11_address(key->sampler_wrap_r);
+   out->MipLODBias     = key->sampler_lod_bias;
+   out->MaxAnisotropy  = key->sampler_anisotropy > 16 ? 16 : key->sampler_anisotropy ? key->sampler_anisotropy : 1;
+   out->ComparisonFunc = key->sampler_compare ? rsx_d3d11_compare(key->sampler_compare) : D3D11_COMPARISON_NEVER;
+   out->BorderColor[0] = (float)(key->sampler_border & 255) / 255.0f;
+   out->BorderColor[1] = (float)((key->sampler_border >> 8) & 255) / 255.0f;
+   out->BorderColor[2] = (float)((key->sampler_border >> 16) & 255) / 255.0f;
+   out->BorderColor[3] = (float)(key->sampler_border >> 24) / 255.0f;
+   out->MinLOD         = key->sampler_min_lod;
+   out->MaxLOD         = key->sampler_max_lod;
+}
+
+ID3D11SamplerState *rsx_d3d11_state_sampler(struct rsx_d3d11_states *states, const struct rsx_d3d11_sampler_key *key)
+{
+   struct rsx_d3d11_state_table *t = &states->states_sampler;
+   uint32_t slot = rsx_d3d11_table_slot(t, key);
+   D3D11_SAMPLER_DESC desc;
+   ID3D11SamplerState *state = NULL;
+
+   if (t->table_objects[slot])
+      return (ID3D11SamplerState*)t->table_objects[slot];
+   slot = rsx_d3d11_table_room(states, t, key, slot);
+
+   rsx_d3d11_state_sampler_desc(key, &desc);
    if (FAILED(ID3D11Device_CreateSamplerState(states->states_device, &desc, &state)))
       return NULL;
 

@@ -806,6 +806,7 @@ SOURCES_LIBRETRO_D3D11 := $(CORE_DIR)/rpcs3/libretro/libretro_d3d11_frames.c $(C
 	$(CORE_DIR)/rpcs3/libretro/libretro_d3d11_present.c \
 	$(CORE_DIR)/rpcs3/libretro/libretro_d3d12_device.c $(CORE_DIR)/rpcs3/libretro/libretro_d3d12_present.c \
 	$(CORE_DIR)/rpcs3/Emu/RSX/D3D12/d3d12_commands.c $(CORE_DIR)/rpcs3/Emu/RSX/D3D12/d3d12_heap.c \
+	$(CORE_DIR)/rpcs3/Emu/RSX/D3D12/d3d12_bind.c $(CORE_DIR)/rpcs3/Emu/RSX/D3D12/d3d12_pipeline.c \
 	$(CORE_DIR)/rpcs3/Emu/RSX/D3D11/d3d11_heap.c $(CORE_DIR)/rpcs3/Emu/RSX/D3D11/d3d11_state.c \
 	$(CORE_DIR)/rpcs3/Emu/RSX/D3D11/d3d11_target.c \
 	$(CORE_DIR)/rpcs3/Emu/RSX/D3D11/d3d11_texture.c

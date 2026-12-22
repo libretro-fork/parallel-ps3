@@ -137,6 +137,14 @@ ID3D11DepthStencilState *rsx_d3d11_state_depth(struct rsx_d3d11_states *states, 
 ID3D11RasterizerState   *rsx_d3d11_state_raster(struct rsx_d3d11_states *states, const struct rsx_d3d11_raster_key *key);
 ID3D11SamplerState      *rsx_d3d11_state_sampler(struct rsx_d3d11_states *states, const struct rsx_d3d11_sampler_key *key);
 
+/* What a key is as Direct3D has it, with no object made: the Direct3D 12
+ * renderer puts the same into its pipelines and samplers, whose structures
+ * are these under other names. */
+void rsx_d3d11_state_blend_desc(const struct rsx_d3d11_blend_key *key, D3D11_BLEND_DESC *out);
+void rsx_d3d11_state_depth_desc(const struct rsx_d3d11_depth_key *key, D3D11_DEPTH_STENCIL_DESC *out);
+void rsx_d3d11_state_raster_desc(const struct rsx_d3d11_raster_key *key, D3D11_RASTERIZER_DESC *out);
+void rsx_d3d11_state_sampler_desc(const struct rsx_d3d11_sampler_key *key, D3D11_SAMPLER_DESC *out);
+
 /* What OMSetBlendState is given as the blend factor, from the console's
  * blend colour (red, green, blue, alpha): the colour, or its alpha in every
  * component where the draw's colour factors use the constant alpha */

@@ -1,0 +1,399 @@
+/* The Direct3D 12 renderer's draws on a Direct3D 12 driver, with its
+ * programs' registers as the root signature has them (Emu/RSX/D3D12/
+ * d3d12_bind.c), its pipelines (d3d12_pipeline.c), its heaps (d3d12_heap.c)
+ * and its lists (d3d12_commands.c), and stages rslc compiles here to DXIL.
+ *
+ * Every draw has blocks of its own - constants for the vertex stage (b3)
+ * and the fragment stage (b0), its parameters read by offset (t2), a byte
+ * of a vertex stream (t0) and the index of them all (b1) - and reads a
+ * texture through a sampler (t5, s5). It fills a small target with a colour
+ * that is worked out from all of them, and the target is copied out. The
+ * lists are run sixteen draws at a time and never waited for; at the end
+ * every draw's colour is what its blocks say.
+ *
+ * Windows only (built and run there, or under wine with a Direct3D 12).
+ *
+ * Usage: test_d3d12_draw.exe */
+
+#define COBJMACROS
+#include <windows.h>
+#include <d3d12.h>
+
+#include <gfx/shaders/rslc.h>
+
+#include "../libretro_d3d12_device.h"
+#include "../../Emu/RSX/D3D12/d3d12_commands.h"
+#include "../../Emu/RSX/D3D12/d3d12_heap.h"
+#include "../../Emu/RSX/D3D12/d3d12_bind.h"
+#include "../../Emu/RSX/D3D12/d3d12_pipeline.h"
+#include "test_common.h"
+
+#define DRAWS 3000
+#define SIDE  4
+
+static const char vs_source[] =
+   "#version 450\n"
+   "layout(std430, set=0, binding=3) uniform Contexts { vec4 tint[4]; };\n"
+   "layout(push_constant) uniform push_block { uint draw; };\n"
+   "struct draw_t { uint tint_index; uint texel_at; uint unused0; uint unused1; };\n"
+   "layout(std430, set=0, binding=2) readonly buffer Draws { draw_t draws[]; };\n"
+   "layout(set=0, binding=0) uniform usamplerBuffer stream;\n"
+   "layout(location=5) out vec4 colour;\n"
+   "void main()\n"
+   "{\n"
+   "   vec2 p = vec2((gl_VertexIndex << 1) & 2, gl_VertexIndex & 2);\n"
+   "   gl_Position = vec4(p * 2.0 - 1.0, 0.5, 1.0);\n"
+   "   uint texel = texelFetch(stream, int(draws[draw].texel_at)).x;\n"
+   "   colour = tint[draws[draw].tint_index] + vec4(float(texel) / 255.0, 0.0, 0.0, 0.0);\n"
+   "}\n";
+
+static const char fs_source[] =
+   "#version 450\n"
+   "layout(std430, set=1, binding=0) uniform Fragment { vec4 scale; };\n"
+   "layout(set=1, binding=5) uniform sampler2D tex;\n"
+   "layout(location=5) in vec4 colour;\n"
+   "layout(location=0) out vec4 o;\n"
+   "void main() { o = colour * scale * texture(tex, vec2(0.5)); }\n";
+
+static bool compiled(const char *source, enum rslc_stage stage, struct rslc_result *result)
+{
+   struct rslc_opts opts;
+   char err[256];
+   memset(&opts, 0, sizeof(opts));
+   memset(result, 0, sizeof(*result));
+   err[0]                   = 0;
+   opts.dst                 = RSLC_DST_DXIL;
+   opts.version             = 50;
+   opts.err                 = err;
+   opts.err_cap             = sizeof(err);
+   opts.dx_link_by_location = true;
+   if (!rslc_compile(source, strlen(source), stage, &opts, result))
+   {
+      fprintf(stderr, "test_d3d12_draw: %s\n", err);
+      return false;
+   }
+   return true;
+}
+
+static ID3D12Resource *resource_of(const D3D12_RESOURCE_DESC *desc, D3D12_HEAP_TYPE type, D3D12_RESOURCE_STATES state)
+{
+   D3D12_HEAP_PROPERTIES props;
+   ID3D12Resource *made = NULL;
+   memset(&props, 0, sizeof(props));
+   props.Type = type;
+   if (FAILED(ID3D12Device_CreateCommittedResource(lr_d3d12_device(), &props, D3D12_HEAP_FLAG_NONE, desc, state,
+               NULL, &IID_ID3D12Resource, (void**)&made)))
+      return NULL;
+   return made;
+}
+
+/* The numbers a draw is made of */
+static void draw_values(uint32_t i, float tints[16], float scale[4], uint32_t *tint_index, uint8_t *texel)
+{
+   uint32_t k;
+   for (k = 0; k < 16; k++)
+      tints[k] = (float)((i * 7 + k * 13) % 32) / 255.0f;
+   for (k = 0; k < 4; k++)
+      scale[k] = (float)(1 + (i + k) % 3);
+   *tint_index = i % 4;
+   *texel      = (uint8_t)((i * 5) % 64);
+}
+
+int main(void)
+{
+   struct rsx_d3d12_commands c;
+   struct rsx_d3d12_heap constants, parameters, stream;
+   struct rsx_d3d12_bind bind;
+   struct rsx_d3d12_pipelines pipelines;
+   struct rsx_d3d12_pipeline_key key;
+   struct rslc_result vs, fs;
+   ID3D12PipelineState *pipeline;
+   ID3D12Resource *target, *out, *texture, *upload;
+   ID3D12DescriptorHeap *rtv_heap = NULL;
+   D3D12_DESCRIPTOR_HEAP_DESC heap_desc;
+   D3D12_CPU_DESCRIPTOR_HANDLE rtv;
+   D3D12_RESOURCE_DESC desc;
+   D3D12_VIEWPORT viewport;
+   D3D12_RECT scissor;
+   D3D12_SAMPLER_DESC sampler;
+   uint8_t *read = NULL, *texels = NULL;
+   uint32_t i, wrong = 0, epoch_seen = 0;
+   bool fresh_list = true;
+
+   setvbuf(stdout, NULL, _IONBF, 0);
+   if (!lr_d3d12_device_open_alone())
+   {
+      printf("test_d3d12_draw: no Direct3D 12 device here: skipped\n");
+      return 0;
+   }
+   if (!compiled(vs_source, RSLC_STAGE_VERTEX, &vs) || !compiled(fs_source, RSLC_STAGE_FRAGMENT, &fs))
+      return 1;
+
+   TEST_CHECK(rsx_d3d12_commands_make(&c, lr_d3d12_device(), lr_d3d12_device_queue()));
+   TEST_CHECK(rsx_d3d12_heap_make(&constants, lr_d3d12_device(), 65536));
+   TEST_CHECK(rsx_d3d12_heap_make(&parameters, lr_d3d12_device(), 16384));
+   TEST_CHECK(rsx_d3d12_heap_make(&stream, lr_d3d12_device(), 4096));
+   TEST_CHECK(rsx_d3d12_bind_make(&bind, lr_d3d12_device()));
+   TEST_CHECK(rsx_d3d12_pipelines_make(&pipelines, lr_d3d12_device(), bind.bind_root));
+   if (test_failures)
+      return 1;
+
+   /* The pipeline: one target, written whole, nothing culled or tested */
+   memset(&key, 0, sizeof(key));
+   key.pipeline_vertex                = 1;
+   key.pipeline_fragment              = 2;
+   key.pipeline_blend.blend_targets   = 1;
+   key.pipeline_blend.blend_write[0]  = 15;
+   key.pipeline_raster.raster_depth_clip = 1;
+   key.pipeline_formats[0]            = DXGI_FORMAT_R8G8B8A8_UNORM;
+   key.pipeline_topology              = D3D12_PRIMITIVE_TOPOLOGY_TYPE_TRIANGLE;
+   pipeline = rsx_d3d12_pipeline(&pipelines, &key, vs.spirv, vs.spirv_len * 4, fs.spirv, fs.spirv_len * 4);
+   TEST_CHECK(pipeline != NULL);
+   /* the same key is the same pipeline, and no second one is made */
+   TEST_CHECK(rsx_d3d12_pipeline(&pipelines, &key, vs.spirv, vs.spirv_len * 4, fs.spirv, fs.spirv_len * 4) == pipeline);
+   TEST_CHECK(pipelines.pipelines_used == 1);
+   if (!pipeline)
+   {
+      printf("test_d3d12_draw: Direct3D 12 does not take the stages: FAIL\n");
+      return 1;
+   }
+
+   memset(&desc, 0, sizeof(desc));
+   desc.Dimension        = D3D12_RESOURCE_DIMENSION_TEXTURE2D;
+   desc.Width            = SIDE;
+   desc.Height           = SIDE;
+   desc.DepthOrArraySize = 1;
+   desc.MipLevels        = 1;
+   desc.Format           = DXGI_FORMAT_R8G8B8A8_UNORM;
+   desc.SampleDesc.Count = 1;
+   desc.Flags            = D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET;
+   target = resource_of(&desc, D3D12_HEAP_TYPE_DEFAULT, D3D12_RESOURCE_STATE_RENDER_TARGET);
+   /* the texture every draw reads: one texel, half of everything but alpha */
+   desc.Width  = 1;
+   desc.Height = 1;
+   desc.Flags  = D3D12_RESOURCE_FLAG_NONE;
+   texture = resource_of(&desc, D3D12_HEAP_TYPE_DEFAULT, D3D12_RESOURCE_STATE_COPY_DEST);
+   memset(&desc, 0, sizeof(desc));
+   desc.Dimension        = D3D12_RESOURCE_DIMENSION_BUFFER;
+   desc.Width            = (UINT64)DRAWS * 1024;
+   desc.Height           = 1;
+   desc.DepthOrArraySize = 1;
+   desc.MipLevels        = 1;
+   desc.SampleDesc.Count = 1;
+   desc.Layout           = D3D12_TEXTURE_LAYOUT_ROW_MAJOR;
+   out = resource_of(&desc, D3D12_HEAP_TYPE_READBACK, D3D12_RESOURCE_STATE_COPY_DEST);
+   desc.Width = 256;
+   upload = resource_of(&desc, D3D12_HEAP_TYPE_UPLOAD, D3D12_RESOURCE_STATE_GENERIC_READ);
+   memset(&heap_desc, 0, sizeof(heap_desc));
+   heap_desc.Type           = D3D12_DESCRIPTOR_HEAP_TYPE_RTV;
+   heap_desc.NumDescriptors = 1;
+   TEST_CHECK(SUCCEEDED(ID3D12Device_CreateDescriptorHeap(lr_d3d12_device(), &heap_desc, &IID_ID3D12DescriptorHeap, (void**)&rtv_heap)));
+   TEST_CHECK(target && texture && out && upload && rtv_heap);
+   if (test_failures)
+      return 1;
+   ((void (STDMETHODCALLTYPE*)(ID3D12DescriptorHeap*, D3D12_CPU_DESCRIPTOR_HANDLE*))rtv_heap->lpVtbl->GetCPUDescriptorHandleForHeapStart)(rtv_heap, &rtv);
+   ID3D12Device_CreateRenderTargetView(lr_d3d12_device(), target, NULL, rtv);
+
+   TEST_CHECK(SUCCEEDED(ID3D12Resource_Map(upload, 0, NULL, (void**)&texels)) && texels);
+   if (texels)
+   {
+      D3D12_TEXTURE_COPY_LOCATION dst, src;
+      texels[0] = texels[1] = texels[2] = 128;
+      texels[3] = 255;
+      memset(&dst, 0, sizeof(dst));
+      memset(&src, 0, sizeof(src));
+      dst.pResource = texture;
+      dst.Type      = D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX;
+      src.pResource = upload;
+      src.Type      = D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT;
+      src.PlacedFootprint.Footprint.Format   = DXGI_FORMAT_R8G8B8A8_UNORM;
+      src.PlacedFootprint.Footprint.Width    = 1;
+      src.PlacedFootprint.Footprint.Height   = 1;
+      src.PlacedFootprint.Footprint.Depth    = 1;
+      src.PlacedFootprint.Footprint.RowPitch = 256;
+      ID3D12GraphicsCommandList_CopyTextureRegion(c.commands_list, &dst, 0, 0, 0, &src, NULL);
+      rsx_d3d12_commands_transition(&c, texture, D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
+      rsx_d3d12_commands_run(&c);
+   }
+
+   memset(&viewport, 0, sizeof(viewport));
+   viewport.Width    = (FLOAT)SIDE;
+   viewport.Height   = (FLOAT)SIDE;
+   viewport.MaxDepth = 1.0f;
+   scissor.left   = scissor.top = 0;
+   scissor.right  = scissor.bottom = SIDE;
+   memset(&sampler, 0, sizeof(sampler));
+   sampler.Filter         = D3D12_FILTER_MIN_MAG_MIP_POINT;
+   sampler.AddressU       = sampler.AddressV = sampler.AddressW = D3D12_TEXTURE_ADDRESS_MODE_WRAP;
+   sampler.ComparisonFunc = D3D12_COMPARISON_FUNC_NEVER;
+   sampler.MaxLOD         = 1000.0f;
+
+   for (i = 0; i < DRAWS && c.commands_list; i++)
+   {
+      ID3D12GraphicsCommandList *list = c.commands_list;
+      D3D12_SHADER_RESOURCE_VIEW_DESC view;
+      D3D12_CPU_DESCRIPTOR_HANDLE cpu, at;
+      D3D12_GPU_DESCRIPTOR_HANDLE vs_views, ps_views, ps_samplers;
+      D3D12_TEXTURE_COPY_LOCATION dst, src;
+      float tints[16], scale[4];
+      uint32_t tint_index, tint_at = 0, scale_at = 0, index_at = 0, draw_at = 0, texel_at = 0;
+      uint32_t *index, *parameter;
+      uint8_t texel, *byte;
+      void *block;
+
+      if (fresh_list)
+      {
+         rsx_d3d12_bind_begin(&bind, list);
+         ID3D12GraphicsCommandList_SetPipelineState(list, pipeline);
+         ID3D12GraphicsCommandList_IASetPrimitiveTopology(list, D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+         ID3D12GraphicsCommandList_RSSetViewports(list, 1, &viewport);
+         ID3D12GraphicsCommandList_RSSetScissorRects(list, 1, &scissor);
+         ID3D12GraphicsCommandList_OMSetRenderTargets(list, 1, &rtv, FALSE, NULL);
+         fresh_list = false;
+      }
+
+      draw_values(i, tints, scale, &tint_index, &texel);
+
+      /* the draw's blocks */
+      block = rsx_d3d12_heap_alloc(&constants, &c, 256, RSX_D3D12_HEAP_CONSTANTS_ALIGN, &tint_at);
+      TEST_CHECK(block != NULL);
+      if (!block)
+         break;
+      memcpy(block, tints, sizeof(tints));
+      ID3D12GraphicsCommandList_SetGraphicsRootConstantBufferView(list, RSX_D3D12_ROOT_VS_CONSTANTS + 3,
+            rsx_d3d12_heap_address(&constants, tint_at));
+      block = rsx_d3d12_heap_alloc(&constants, &c, 256, RSX_D3D12_HEAP_CONSTANTS_ALIGN, &scale_at);
+      TEST_CHECK(block != NULL);
+      if (!block)
+         break;
+      memcpy(block, scale, sizeof(scale));
+      ID3D12GraphicsCommandList_SetGraphicsRootConstantBufferView(list, RSX_D3D12_ROOT_PS_CONSTANTS + 0,
+            rsx_d3d12_heap_address(&constants, scale_at));
+      /* its parameters are the third of a run of them: the index says which */
+      parameter = (uint32_t*)rsx_d3d12_heap_alloc(&parameters, &c, 48, 4, &draw_at);
+      byte      = (uint8_t*)rsx_d3d12_heap_alloc(&stream, &c, 16, 1, &texel_at);
+      index     = (uint32_t*)rsx_d3d12_heap_alloc(&constants, &c, 256, RSX_D3D12_HEAP_CONSTANTS_ALIGN, &index_at);
+      TEST_CHECK(parameter && byte && index);
+      if (!parameter || !byte || !index)
+         break;
+      memset(parameter, 0xEE, 48);
+      parameter[8] = tint_index;
+      parameter[9] = 5;           /* which byte of the stream's block */
+      memset(byte, 0xEE, 16);
+      byte[5]  = texel;
+      index[0] = 2;
+      ID3D12GraphicsCommandList_SetGraphicsRootConstantBufferView(list, RSX_D3D12_ROOT_VS_CONSTANTS + 1,
+            rsx_d3d12_heap_address(&constants, index_at));
+
+      /* the tables: the stream's bytes at t0 and the parameters' words at
+       * t2, each view starting where the block does; the texture at t5 and
+       * its sampler at s5 */
+      do
+      {
+      epoch_seen = bind.bind_epoch;
+      TEST_CHECK(rsx_d3d12_bind_views(&bind, &c, RSX_D3D12_BIND_VS_VIEWS, &cpu, &vs_views));
+      memset(&view, 0, sizeof(view));
+      view.ViewDimension           = D3D12_SRV_DIMENSION_BUFFER;
+      view.Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;
+      view.Format                  = DXGI_FORMAT_R8_UINT;
+      view.Buffer.FirstElement     = texel_at;
+      view.Buffer.NumElements      = 16;
+      ID3D12Device_CreateShaderResourceView(lr_d3d12_device(), rsx_d3d12_heap_page(&stream), &view, cpu);
+      view.Format              = DXGI_FORMAT_R32_TYPELESS;
+      view.Buffer.FirstElement = draw_at / 4;
+      view.Buffer.NumElements  = 12;
+      view.Buffer.Flags        = D3D12_BUFFER_SRV_FLAG_RAW;
+      at.ptr = cpu.ptr + (SIZE_T)bind.bind_views.ring_step * 2;
+      ID3D12Device_CreateShaderResourceView(lr_d3d12_device(), rsx_d3d12_heap_page(&parameters), &view, at);
+
+      TEST_CHECK(rsx_d3d12_bind_views(&bind, &c, RSX_D3D12_BIND_PS_VIEWS, &cpu, &ps_views));
+      at.ptr = cpu.ptr + (SIZE_T)bind.bind_views.ring_step * 5;
+      ID3D12Device_CreateShaderResourceView(lr_d3d12_device(), texture, NULL, at);
+      TEST_CHECK(rsx_d3d12_bind_samplers(&bind, &c, RSX_D3D12_BIND_PS_SAMPLERS, &cpu, &ps_samplers));
+      at.ptr = cpu.ptr + (SIZE_T)bind.bind_samplers.ring_step * 5;
+      ID3D12Device_CreateSampler(lr_d3d12_device(), &sampler, at);
+      /* a table went on in another page while these were made: the ones
+       * made before it are in a heap the list no longer has, and all of
+       * them are made again */
+      } while (bind.bind_epoch != epoch_seen);
+      ID3D12GraphicsCommandList_SetGraphicsRootDescriptorTable(list, RSX_D3D12_ROOT_VS_VIEWS, vs_views);
+      ID3D12GraphicsCommandList_SetGraphicsRootDescriptorTable(list, RSX_D3D12_ROOT_PS_VIEWS, ps_views);
+      ID3D12GraphicsCommandList_SetGraphicsRootDescriptorTable(list, RSX_D3D12_ROOT_PS_SAMPLERS, ps_samplers);
+
+      ID3D12GraphicsCommandList_DrawInstanced(list, 3, 1, 0, 0);
+
+      /* what it drew, out to where it is read at the end */
+      memset(&dst, 0, sizeof(dst));
+      memset(&src, 0, sizeof(src));
+      src.pResource = target;
+      src.Type      = D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX;
+      dst.pResource = out;
+      dst.Type      = D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT;
+      dst.PlacedFootprint.Offset             = (UINT64)i * 1024;
+      dst.PlacedFootprint.Footprint.Format   = DXGI_FORMAT_R8G8B8A8_UNORM;
+      dst.PlacedFootprint.Footprint.Width    = SIDE;
+      dst.PlacedFootprint.Footprint.Height   = SIDE;
+      dst.PlacedFootprint.Footprint.Depth    = 1;
+      dst.PlacedFootprint.Footprint.RowPitch = 256;
+      rsx_d3d12_commands_transition(&c, target, D3D12_RESOURCE_STATE_RENDER_TARGET, D3D12_RESOURCE_STATE_COPY_SOURCE);
+      ID3D12GraphicsCommandList_CopyTextureRegion(list, &dst, 0, 0, 0, &src, NULL);
+      rsx_d3d12_commands_transition(&c, target, D3D12_RESOURCE_STATE_COPY_SOURCE, D3D12_RESOURCE_STATE_RENDER_TARGET);
+
+      if ((i % 16) == 15)
+      {
+         rsx_d3d12_commands_run(&c);
+         fresh_list = true;
+      }
+   }
+   rsx_d3d12_commands_wait(&c, rsx_d3d12_commands_run(&c));
+
+   TEST_CHECK(SUCCEEDED(ID3D12Resource_Map(out, 0, NULL, (void**)&read)) && read);
+   if (read)
+   {
+      for (i = 0; i < DRAWS; i++)
+      {
+         float tints[16], scale[4];
+         uint32_t tint_index, k;
+         uint8_t texel;
+         int bad = 0;
+         draw_values(i, tints, scale, &tint_index, &texel);
+         for (k = 0; k < 4; k++)
+         {
+            /* (tint + the stream's byte in red) * scale * the texture's half (alpha whole) */
+            float v = (tints[tint_index * 4 + k] + (k == 0 ? (float)texel / 255.0f : 0.0f)) * scale[k]
+               * (k == 3 ? 1.0f : 128.0f / 255.0f);
+            int want = (int)(v * 255.0f + 0.5f);
+            int first = read[(size_t)i * 1024 + k];
+            int last  = read[(size_t)i * 1024 + 3 * 256 + 3 * 4 + k];
+            if (want > 255)
+               want = 255;
+            if (first < want - 1 || first > want + 1 || last != first)
+               bad = 1;
+         }
+         if (bad && !wrong)
+            printf("test_d3d12_draw: draw %u: %u %u %u %u read\n", (unsigned)i, read[(size_t)i * 1024],
+                  read[(size_t)i * 1024 + 1], read[(size_t)i * 1024 + 2], read[(size_t)i * 1024 + 3]);
+         wrong += bad;
+      }
+      TEST_CHECK(wrong == 0);
+   }
+   TEST_CHECK(bind.bind_epoch > 0);
+   TEST_CHECK(constants.heap_epoch > 0);
+
+   printf("test_d3d12_draw: %d draws, each with its own blocks and tables: %u drew wrong; the tables went on in another page %u times, the constants %u: %s\n",
+         DRAWS, (unsigned)wrong, (unsigned)bind.bind_epoch, (unsigned)constants.heap_epoch, test_failures ? "FAIL" : "ok");
+
+   ID3D12DescriptorHeap_Release(rtv_heap);
+   ID3D12Resource_Release(upload);
+   ID3D12Resource_Release(out);
+   ID3D12Resource_Release(texture);
+   ID3D12Resource_Release(target);
+   rsx_d3d12_pipelines_free(&pipelines);
+   rsx_d3d12_bind_free(&bind);
+   rsx_d3d12_heap_free(&stream);
+   rsx_d3d12_heap_free(&parameters);
+   rsx_d3d12_heap_free(&constants);
+   rsx_d3d12_commands_free(&c);
+   lr_d3d12_device_close();
+   return test_failures ? 1 : 0;
+}
