@@ -282,14 +282,6 @@ private:
 		// Whether the pipeline's state has the motion buffer's attachment
 		bool props_motion = false;
 
-		// What the vertex program runs with - scale and offset, then its
-		// constants - and what names its contents
-		std::vector<u8> block;
-		u32 block_size = 0;
-		u64 block_tag = 0;
-		bool constants_valid = false;
-		u32 constants_size = 0;
-		const void* constants_program = nullptr;
 		// What the same draw ran with the frame before, on the ring
 		const u8* before = nullptr;
 		u64 before_tag = 0;

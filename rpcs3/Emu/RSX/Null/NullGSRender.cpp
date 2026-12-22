@@ -2882,32 +2882,20 @@ void D3DGSRender::d3d_load_program_env(Backend& backend)
 	{
 		if (draw->motion_now)
 		{
-			u8* block = draw->motion_block.data();
 			u8 scale_offset[64];
 			m_draw_processor.fill_scale_offset_data(scale_offset, true);
-			bool changed = std::memcmp(block, scale_offset, 64) != 0;
-			std::memcpy(block, scale_offset, 64);
 
-			if (vertex_constants_size &&
-				((m_graphics_state & rsx::pipeline_state::transform_constants_dirty) ||
-				 !draw->motion_constants_valid ||
-				 draw->motion_constants_size != vertex_constants_size ||
-				 draw->motion_constants_program != draw->vertex_program))
+			// Gathered where the history keeps it
+			bool gather = false;
+			u8* block = rsx_draw_history_block(&draw->history, scale_offset, 64, vertex_constants_size, draw->vertex_program,
+				!!(m_graphics_state & rsx::pipeline_state::transform_constants_dirty), &gather, &draw->motion_tag);
+
+			if (gather)
 			{
 				const auto constant_ids = (vertex_constants_size == 8192)
 					? std::span<const u16>{}
 					: std::span<const u16>(vertex_program.constant_ids);
 				m_draw_processor.fill_vertex_program_constants_data(block + 64, constant_ids);
-				draw->motion_constants_valid = true;
-				draw->motion_constants_size = vertex_constants_size;
-				draw->motion_constants_program = draw->vertex_program;
-				changed = true;
-			}
-
-			if (changed || draw->motion_block_size != 64 + vertex_constants_size)
-			{
-				draw->motion_block_size = 64 + vertex_constants_size;
-				draw->motion_tag++;
 			}
 
 			// The same draw of the frame before: the one of these programs
@@ -2922,9 +2910,9 @@ void D3DGSRender::d3d_load_program_env(Backend& backend)
 			u32 before_size = 0;
 			motion_block = block;
 			motion_before = static_cast<const u8*>(rsx_draw_history_draw(&draw->history, signature,
-				block, draw->motion_block_size, draw->motion_tag, &before_size));
+				block, 64 + vertex_constants_size, draw->motion_tag, &before_size));
 
-			if (!motion_before || before_size != draw->motion_block_size)
+			if (!motion_before || before_size != 64 + vertex_constants_size)
 			{
 				// A draw the frame before did not have: nothing of it moved
 				motion_before = block;
@@ -2933,7 +2921,7 @@ void D3DGSRender::d3d_load_program_env(Backend& backend)
 		}
 		else if (m_graphics_state & rsx::pipeline_state::transform_constants_dirty)
 		{
-			draw->motion_constants_valid = false;
+			rsx_draw_history_body_gone(&draw->history);
 		}
 	}
 
@@ -4166,14 +4154,9 @@ struct D3D12GSRender::draw_state
 	// The program that draws a slot's copies where the scene is not of
 	// the picture's size
 	ID3D12PipelineState* upscaler_scale_pipeline = nullptr;
-	// What the vertex program runs with - scale and offset, constants -
-	// and what names its contents
-	std::vector<u8> motion_block;
-	u32 motion_block_size = 0;
+	// What names the contents of what the vertex program runs with - scale
+	// and offset, constants - as the history keeps it
 	u64 motion_tag = 0;
-	bool motion_constants_valid = false;
-	u32 motion_constants_size = 0;
-	const void* motion_constants_program = nullptr;
 	// What the block of the frame before was last written from
 	const u8* motion_before = nullptr;
 	u64 motion_before_tag = 0;
@@ -5467,7 +5450,6 @@ void D3D12GSRender::on_init_thread()
 
 	// What a temporal upscaler in the frontend is given; without it the
 	// frames are drawn as they always were
-	draw->motion_block.resize(64 + 8192);
 	draw->upscaler_ready = draw->ready &&
 		rsx_d3d12_upscaler_make(&draw->upscaler, draw->device) &&
 		rsx_draw_history_make(&draw->history);

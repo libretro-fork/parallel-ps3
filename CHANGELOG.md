@@ -4,6 +4,9 @@ What changed in the libretro core of this fork, newest first. Changes that come 
 
 ## Unreleased
 
+- **Vulkan and Direct3D 12 renderers with a temporal upscaler: one copy fewer for each draw.** What each draw's vertex program ran with, up to 8 KB, is kept for the frame after, which is how the upscaler is told what moved. It was gathered into a block of the renderer's and copied from there to where it is kept. It is now gathered where it is kept (`Common/draw_history.c`), and gathered only when it can have changed since the draw before. The two renderers no longer have this each for themselves. With no upscaler nothing of it runs, as before. Not yet run on a game, and the gain is not measured.
+  - Tested: `test_draw_history` with 127000 more draws, each handed what its draw of the frame before ran with. On Linux's software Vulkan and on Direct3D 12 under wine the upscaler's inputs of a scene that stands still say that nothing moved; the pictures of all four renderers are as before.
+
 - **Direct3D 11 and 12 renderers: logic operations.** A game can have what it draws combined with what is there bit by bit (and, or, exclusive or, inverted, ...) in place of blending. Direct3D has that for buffers of whole numbers only, and such draws were written plainly. Now the fragment program does it, with a copy of the colour buffer made before the draw. Not run on Windows and not yet run on a game.
   - All sixteen, on every colour format that is not a float. The three that need no look at what is there (nothing drawn, the colour itself, zero) are done without a copy.
   - One program does for every operation: which one it is, it is told. A game that uses none has the programs it had.

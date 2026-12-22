@@ -416,7 +416,6 @@ VKGSRender::VKGSRender(utils::serial* ar) noexcept : GSRender(ar)
 
 	// What a temporal upscaler in the frontend is given; without one the
 	// frames are drawn as they always were
-	m_temporal.block.resize(64 + 8192);
 	m_temporal.images.reserve(8);
 	m_temporal.history_ready = rsx_draw_history_make(&m_temporal.history);
 
@@ -2375,7 +2374,7 @@ void VKGSRender::load_program_env()
 	}
 	else if (update_transform_constants)
 	{
-		m_temporal.constants_valid = false;
+		rsx_draw_history_body_gone(&m_temporal.history);
 	}
 
 	if (m_shader_interpreter.is_interpreter(m_program))
@@ -3401,30 +3400,22 @@ void VKGSRender::temporal_load_env(bool constants_dirty)
 	// constants - is kept for the frame after, and what the same draw of
 	// the frame before ran with is given to the program beside it
 	const u32 constants_size = m_vertex_prog->has_indexed_constants ? 8192u : ::size32(m_vertex_prog->constant_ids) * 16u;
-	u8* block = t.block.data();
+	const u32 block_size = 64 + constants_size;
 
 	u8 scale_offset[64];
 	m_draw_processor.fill_scale_offset_data(scale_offset, false);
-	bool changed = std::memcmp(block, scale_offset, 64) != 0;
-	std::memcpy(block, scale_offset, 64);
 
-	if (constants_size &&
-		(constants_dirty || !t.constants_valid || t.constants_size != constants_size || t.constants_program != m_vertex_prog))
+	// Gathered where the history keeps it
+	bool gather = false;
+	u64 block_tag = 0;
+	u8* block = rsx_draw_history_block(&t.history, scale_offset, 64, constants_size, m_vertex_prog, constants_dirty, &gather, &block_tag);
+
+	if (gather)
 	{
 		const auto constant_ids = (constants_size == 8192)
 			? std::span<const u16>{}
 			: std::span<const u16>(m_vertex_prog->constant_ids);
 		m_draw_processor.fill_vertex_program_constants_data(block + 64, constant_ids);
-		t.constants_valid = true;
-		t.constants_size = constants_size;
-		t.constants_program = m_vertex_prog;
-		changed = true;
-	}
-
-	if (changed || t.block_size != 64 + constants_size)
-	{
-		t.block_size = 64 + constants_size;
-		t.block_tag++;
 	}
 
 	// The same draw of the frame before: the one of these programs and
@@ -3437,22 +3428,22 @@ void VKGSRender::temporal_load_env(bool constants_dirty)
 
 	u32 before_size = 0;
 	u64 before_tag = 0;
-	auto before = static_cast<const u8*>(rsx_draw_history_draw(&t.history, signature, block, t.block_size, t.block_tag, &before_size));
+	auto before = static_cast<const u8*>(rsx_draw_history_draw(&t.history, signature, block, block_size, block_tag, &before_size));
 
-	if (!before || before_size != t.block_size)
+	if (!before || before_size != block_size)
 	{
 		// A draw the frame before did not have: nothing of it moved
 		before = block;
-		before_tag = t.block_tag;
+		before_tag = block_tag;
 	}
 
 	if (t.before != before || t.before_tag != before_tag || t.before_epoch != m_heap_epoch)
 	{
-		const usz at = m_transform_constants_allocator->alloc_bytes(t.block_size);
-		std::memcpy(m_transform_constants_ring_info.map(at, t.block_size), before, t.block_size);
+		const usz at = m_transform_constants_allocator->alloc_bytes(block_size);
+		std::memcpy(m_transform_constants_ring_info.map(at, block_size), before, block_size);
 		m_transform_constants_ring_info.unmap();
 
-		t.before_info = m_transform_constants_ring_info.window<16>(at, t.block_size, m_device->gpu().get_limits().maxUniformBufferRange);
+		t.before_info = m_transform_constants_ring_info.window<16>(at, block_size, m_device->gpu().get_limits().maxUniformBufferRange);
 		t.before_at = static_cast<u32>(at - t.before_info.offset) / 16u;
 		t.before = before;
 		t.before_tag = before_tag;

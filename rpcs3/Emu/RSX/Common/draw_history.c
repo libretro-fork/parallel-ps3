@@ -100,6 +100,7 @@ void rsx_draw_history_next(struct rsx_draw_history *history)
    rsx_draw_history_frame_empty(&history->history_frames[history->history_now]);
    history->history_last_tag   = 0;
    history->history_last_block = 0;
+   history->history_last_body  = NULL;
    history->history_draws      = 0;
    history->history_matched    = 0;
 }
@@ -112,6 +113,57 @@ void rsx_draw_history_reset(struct rsx_draw_history *history)
    rsx_draw_history_frame_empty(&history->history_frames[1]);
    history->history_last_tag   = 0;
    history->history_last_block = 0;
+   history->history_last_body  = NULL;
+}
+
+/* Room for need bytes after what the frame has: a larger frame than any
+ * before has its memory grow, and stay. False when there is none. */
+static bool rsx_draw_history_frame_room(struct rsx_draw_history_frame *frame, size_t need)
+{
+   if (frame->frame_room - frame->frame_used < need)
+   {
+      size_t room    = frame->frame_room * 2 > frame->frame_used + need ? frame->frame_room * 2 : frame->frame_used + need;
+      uint8_t *grown = (uint8_t*)realloc(frame->frame_blocks, room);
+      if (!grown)
+         return false;
+      frame->frame_blocks = grown;
+      frame->frame_room   = room;
+   }
+   return frame->frame_used + need < 0xFFFFFFFFu;
+}
+
+void rsx_draw_history_body_gone(struct rsx_draw_history *history)
+{
+   history->history_last_body = NULL;
+}
+
+uint8_t *rsx_draw_history_block(struct rsx_draw_history *history, const void *head, uint32_t head_size,
+      uint32_t body_size, const void *body_of, bool body_changed, bool *body_wanted, uint64_t *tag)
+{
+   struct rsx_draw_history_frame *now = &history->history_frames[history->history_now];
+   const uint32_t size = head_size + body_size;
+   const bool     same = !body_changed && body_of && history->history_last_body == body_of
+      && history->history_last_block && history->history_last_tag == history->history_tag
+      && history->history_last_size == size;
+   uint8_t *block;
+
+   *body_wanted = body_size && !same;
+   if (!now->frame_blocks)
+      return NULL;
+   if (same && !memcmp(now->frame_blocks + (history->history_last_block - 1), head, head_size))
+   {
+      *tag = history->history_tag;
+      return now->frame_blocks + (history->history_last_block - 1);
+   }
+
+   block = rsx_draw_history_frame_room(now, ((size_t)size + 15u) & ~(size_t)15u)
+      ? now->frame_blocks + now->frame_used : now->frame_blocks;
+   if (same && body_size)
+      memmove(block + head_size, now->frame_blocks + (history->history_last_block - 1) + head_size, body_size);
+   memcpy(block, head, head_size);
+   history->history_last_body = body_of;
+   *tag = ++history->history_tag;
+   return block;
 }
 
 const void *rsx_draw_history_draw(struct rsx_draw_history *history, uint64_t signature,
@@ -145,23 +197,22 @@ const void *rsx_draw_history_draw(struct rsx_draw_history *history, uint64_t sig
          at = history->history_last_block;   /* the block the draw before kept */
       else
       {
-         size_t need = ((size_t)size + 15u) & ~(size_t)15u;
-         if (now->frame_room - now->frame_used < need)
+         const size_t need = ((size_t)size + 15u) & ~(size_t)15u;
+         if (block == now->frame_blocks + now->frame_used || block == now->frame_blocks)
          {
-            /* a larger frame than any before: its memory grows, and stays */
-            size_t room    = now->frame_room * 2 > now->frame_used + need ? now->frame_room * 2 : now->frame_used + need;
-            uint8_t *grown = (uint8_t*)realloc(now->frame_blocks, room);
-            if (grown)
-            {
-               now->frame_blocks = grown;
-               now->frame_room   = room;
-            }
+            /* written where it stays (rsx_draw_history_block) */
+            at = (uint32_t)((const uint8_t*)block - now->frame_blocks) + 1;
+            if (now->frame_used < at - 1 + need)
+               now->frame_used = at - 1 + need;
          }
-         if (now->frame_room - now->frame_used >= need && now->frame_used + need < 0xFFFFFFFFu)
+         else if (rsx_draw_history_frame_room(now, need))
          {
             memcpy(now->frame_blocks + now->frame_used, block, size);
             at = (uint32_t)now->frame_used + 1;
             now->frame_used += need;
+         }
+         if (at)
+         {
             history->history_last_tag   = tag;
             history->history_last_block = at;
             history->history_last_size  = size;
