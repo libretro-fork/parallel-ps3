@@ -561,6 +561,16 @@ void VKFragmentDecompilerThread::insertGlobalFunctions(fmt::text_writer &OS)
 		"#define TEX_PARAM(index) texture_parameters_##index\n\n";
 
 	glsl::insert_glsl_legacy_function(OS, m_shader_props);
+
+	if (m_shader_props.require_depth_conversion && glsl::g_glsl_bytecode != glsl::glsl_bytecode_spirv)
+	{
+		// Direct3D samples no integers, which the stencil is: it is read by
+		// texel. Its view has it in green
+		OS <<
+			"#undef ZS_READ\n"
+			"#define ZS_READ(index, coord) vec2(texture(TEX_NAME(index), coord).r, float(texelFetch(TEX_NAME_STENCIL(index), "
+			"ivec2(clamp(coord, vec2(0.), vec2(0.999999)) * vec2(textureSize(TEX_NAME_STENCIL(index), 0))), 0).y))\n\n";
+	}
 }
 
 void VKFragmentDecompilerThread::insertMainStart(fmt::text_writer & OS)

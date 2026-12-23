@@ -43,6 +43,7 @@ struct rsx_d3d12_target
    ID3D12Resource             *target_texture;
    D3D12_CPU_DESCRIPTOR_HANDLE target_view;     /* a render target view, or a depth and stencil view */
    D3D12_CPU_DESCRIPTOR_HANDLE target_read_view; /* to read it as a texture (a depth buffer's depth, in red): copied into a table */
+   D3D12_CPU_DESCRIPTOR_HANDLE target_stencil_view; /* a depth buffer's stencil, an integer in green */
    D3D12_RESOURCE_STATES       target_state;    /* what the list now open leaves it in */
    uint32_t                    target_address;  /* where the buffer is in the console's memory */
    uint32_t                    target_width;
@@ -57,6 +58,10 @@ struct rsx_d3d12_target
    uint8_t                     target_texel;    /* the user's: bytes of a texel in the console's memory, */
    uint8_t                     target_surface;  /* and which of the console's surface formats it is */
    uint32_t                    target_pitch;    /* the user's: bytes from one row to the next there, 0 when it is not known */
+   uint8_t                     target_across;   /* the user's: how many of the console's texels one of the buffer's is, across */
+   uint8_t                     target_down;     /* and down: more than one where the game draws with several samples */
+   uint32_t                    target_writes;   /* the user's: greater the later it was drawn to; 0 for a buffer nothing was drawn to
+                                 * since it was made or, its place taken, used again */
    bool                        target_watched;  /* whether writes there are being told of, */
    bool                        target_stale;    /* and whether the game has written there since it was drawn to */
    bool                        target_unsure;   /* the user's: stale to be safe, not for a write that was seen */
@@ -68,7 +73,7 @@ struct rsx_d3d12_targets
    ID3D12Device         *targets_device;
    ID3D12DescriptorHeap *targets_colour_views;
    ID3D12DescriptorHeap *targets_depth_views;
-   ID3D12DescriptorHeap *targets_read_views;    /* the colour buffers', then the depth buffers' */
+   ID3D12DescriptorHeap *targets_read_views;    /* the colour buffers', then the depth buffers' and their stencils' */
    struct rsx_d3d12_target targets_colour[RSX_D3D12_TARGETS_MAX];
    struct rsx_d3d12_target targets_depth[RSX_D3D12_TARGETS_MAX];
    /* What is drawn to now: NULL for none */

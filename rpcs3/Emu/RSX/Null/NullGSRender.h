@@ -48,6 +48,14 @@ protected:
 	// The memory the buffers now drawn to stand for, watched for writes
 	template <typename Backend> void d3d_watch_targets(Backend& draw);
 	template <typename Backend> bool d3d_logic_targets(Backend& draw);
+	// What is drawn to now is what is there from here on
+	template <typename Backend> void d3d_targets_written(Backend& draw, bool colour, bool depth);
+	template <typename Backend> void d3d_draw_writes(Backend& draw);
+	// The buffer that holds what the game would find where a texture is
+	template <typename Backend> auto d3d_drawn_at(Backend& draw, const rsx::fragment_texture& tex);
+	// Copies of the buffers a draw both reads and writes. True when there
+	// are any new ones: what is drawn to is then to be set again
+	template <typename Backend> bool d3d_read_targets(Backend& draw);
 	template <typename Backend> void d3d_choose_instances(Backend& draw, bool can);
 	template <typename Backend> bool d3d_load_instances(Backend& draw);
 	// What guest threads wrote to since the last draw, taken note of
@@ -77,6 +85,10 @@ protected:
 	template <typename Backend> bool d3d_load_programs(Backend& draw);
 	template <typename Backend> void d3d_load_program_env(Backend& draw);
 	template <typename Backend> void d3d_emit_geometry(Backend& draw, u32 sub_index);
+
+	// How many times anything was drawn to a buffer: of two over the same
+	// memory, the one with the later number is what is there
+	u32 m_d3d_writes = 0;
 
 	// The places of the colour buffers the game draws to, in the order of
 	// the fragment program's outputs: how many, at most four

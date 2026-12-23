@@ -19,6 +19,8 @@ static void rsx_d3d11_target_release(struct rsx_d3d11_targets *targets, struct r
       targets->targets_release(targets->targets_release_user, target);
    if (target->target_resource_view)
       ID3D11ShaderResourceView_Release(target->target_resource_view);
+   if (target->target_stencil_view)
+      ID3D11ShaderResourceView_Release(target->target_stencil_view);
    if (target->target_view)
       ID3D11View_Release(target->target_view);
    if (target->target_texture)
@@ -32,7 +34,7 @@ static void rsx_d3d11_target_nothing(ID3D11DeviceContext *context, const struct 
    static const float nothing[4] = { 0.0f, 0.0f, 0.0f, 0.0f };
    if (is_depth)
       ID3D11DeviceContext_ClearDepthStencilView(context, (ID3D11DepthStencilView*)target->target_view,
-            D3D11_CLEAR_DEPTH | D3D11_CLEAR_STENCIL, 1.0f, 0);
+            D3D11_CLEAR_DEPTH | D3D11_CLEAR_STENCIL, 1.0f, 255);
    else
       ID3D11DeviceContext_ClearRenderTargetView(context, (ID3D11RenderTargetView*)target->target_view, nothing);
 }
@@ -91,6 +93,7 @@ static struct rsx_d3d11_target *rsx_d3d11_target_get(struct rsx_d3d11_targets *t
       if (found->target_was)
       {
          found->target_was     = 0;
+         found->target_writes  = 0;
          found->target_address = address;
          rsx_d3d11_target_nothing(context, found, is_depth);
       }
@@ -141,6 +144,10 @@ static struct rsx_d3d11_target *rsx_d3d11_target_get(struct rsx_d3d11_targets *t
       if (SUCCEEDED(made))
          made = ID3D11Device_CreateShaderResourceView(device, (ID3D11Resource*)found->target_texture, &read_desc,
                &found->target_resource_view);
+      read_desc.Format              = DXGI_FORMAT_X24_TYPELESS_G8_UINT;
+      if (SUCCEEDED(made))
+         made = ID3D11Device_CreateShaderResourceView(device, (ID3D11Resource*)found->target_texture, &read_desc,
+               &found->target_stencil_view);
    }
    else
       made = ID3D11Device_CreateRenderTargetView(device, (ID3D11Resource*)found->target_texture, NULL,

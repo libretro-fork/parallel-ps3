@@ -43,6 +43,7 @@ struct rsx_d3d11_target
    ID3D11Texture2D *target_texture;
    ID3D11View      *target_view;     /* a render target view, or a depth and stencil view */
    ID3D11ShaderResourceView *target_resource_view;   /* to read it as a texture (a depth buffer's depth, in red) */
+   ID3D11ShaderResourceView *target_stencil_view;    /* a depth buffer's stencil, an integer in green */
    uint32_t         target_address;  /* where the buffer is in the console's memory */
    uint32_t         target_width;
    uint32_t         target_height;
@@ -55,6 +56,10 @@ struct rsx_d3d11_target
    uint8_t          target_texel;    /* the user's: bytes of a texel in the console's memory, */
    uint8_t          target_surface;  /* and which of the console's surface formats it is */
    uint32_t         target_pitch;    /* the user's: bytes from one row to the next there, 0 when it is not known */
+   uint8_t          target_across;   /* the user's: how many of the console's texels one of the buffer's is, across */
+   uint8_t          target_down;     /* and down: more than one where the game draws with several samples */
+   uint32_t         target_writes;   /* the user's: greater the later it was drawn to; 0 for a buffer nothing was drawn to
+                                 * since it was made or, its place taken, used again */
    bool             target_watched;  /* whether writes there are being told of, */
    bool             target_stale;    /* and whether the game has written there since it was drawn to */
    bool             target_unsure;   /* the user's: stale to be safe, not for a write that was seen */

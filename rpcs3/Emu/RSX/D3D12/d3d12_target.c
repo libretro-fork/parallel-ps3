@@ -27,9 +27,9 @@ static bool rsx_d3d12_targets_views(ID3D12Device *device, D3D12_DESCRIPTOR_HEAP_
    D3D12_DESCRIPTOR_HEAP_DESC desc;
    memset(&desc, 0, sizeof(desc));
    desc.Type           = type;
-   /* twice as many of the views buffers are read through: one heap for
-    * both kinds */
-   desc.NumDescriptors = type == D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV ? RSX_D3D12_TARGETS_MAX * 2 : RSX_D3D12_TARGETS_MAX;
+   /* three times as many of the views buffers are read through: one heap
+    * for both kinds and the stencil of the one */
+   desc.NumDescriptors = type == D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV ? RSX_D3D12_TARGETS_MAX * 3 : RSX_D3D12_TARGETS_MAX;
    return SUCCEEDED(ID3D12Device_CreateDescriptorHeap(device, &desc, &IID_ID3D12DescriptorHeap, (void**)heap));
 }
 
@@ -131,7 +131,7 @@ static void rsx_d3d12_target_nothing(struct rsx_d3d12_commands *commands, struct
    rsx_d3d12_target_state(commands, target, is_depth ? D3D12_RESOURCE_STATE_DEPTH_WRITE : D3D12_RESOURCE_STATE_RENDER_TARGET);
    if (is_depth)
       ID3D12GraphicsCommandList_ClearDepthStencilView(commands->commands_list, target->target_view,
-            D3D12_CLEAR_FLAG_DEPTH | D3D12_CLEAR_FLAG_STENCIL, 1.0f, 0, 0, NULL);
+            D3D12_CLEAR_FLAG_DEPTH | D3D12_CLEAR_FLAG_STENCIL, 1.0f, 255, 0, NULL);
    else
       ID3D12GraphicsCommandList_ClearRenderTargetView(commands->commands_list, target->target_view, nothing, 0, NULL);
 }
@@ -191,6 +191,7 @@ static struct rsx_d3d12_target *rsx_d3d12_target_get(struct rsx_d3d12_targets *t
       if (found->target_was)
       {
          found->target_was     = 0;
+         found->target_writes  = 0;
          found->target_address = address;
          rsx_d3d12_target_nothing(commands, found, is_depth);
       }
@@ -260,6 +261,15 @@ static struct rsx_d3d12_target *rsx_d3d12_target_get(struct rsx_d3d12_targets *t
       found->target_read_view = rsx_d3d12_targets_view_at(targets->targets_device, targets->targets_read_views,
             D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV, i + (is_depth ? RSX_D3D12_TARGETS_MAX : 0));
       ID3D12Device_CreateShaderResourceView(targets->targets_device, found->target_texture, &read, found->target_read_view);
+
+      if (is_depth)
+      {
+         read.Format               = DXGI_FORMAT_X24_TYPELESS_G8_UINT;
+         read.Texture2D.PlaneSlice = 1;
+         found->target_stencil_view = rsx_d3d12_targets_view_at(targets->targets_device, targets->targets_read_views,
+               D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV, i + RSX_D3D12_TARGETS_MAX * 2);
+         ID3D12Device_CreateShaderResourceView(targets->targets_device, found->target_texture, &read, found->target_stencil_view);
+      }
    }
 
    rsx_d3d12_target_nothing(commands, found, is_depth);

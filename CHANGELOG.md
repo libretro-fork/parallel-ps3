@@ -4,6 +4,16 @@ What changed in the libretro core of this fork, newest first. Changes that come 
 
 ## Unreleased
 
+- **Direct3D 11 and 12 renderers: pictures a game draws and then reads as textures.** Most effects of a game are made this way, and several of its ways gave a wrong picture or none:
+  - Drawn with several samples a pixel (the console's anti-aliasing): the texture, or the copy that makes a plain picture of it, was a part of the picture at twice the size. It is now the whole. The renderers still draw one sample a pixel.
+  - A texture that begins somewhere within a buffer, as with several pictures in one: it was read from the game's memory, where nothing is.
+  - A buffer that is read while it is drawn to, such as the depth buffer by soft particles: there was no texture. The program now reads a copy, made again only after something was drawn there.
+  - Depth read as colour: it could come out as one value all over, and its lowest byte (the stencil) was missing.
+  - A buffer that was set but not drawn to hid the texture the game has at the same place. Of two over the same memory, the one drawn to last is now read.
+  - The part of a buffer that a texture is, is told to the program again when it changes.
+  - A picture that is used every frame but was drawn once no longer gives way to newer ones.
+  - Not run on Windows and not yet run on a game. Tested under wine with a build that draws a test program's pictures into other buffers first and then reads them, in twelve ways: before, 19 of its 25 pictures were not Vulkan's. Now they are, but for where a texel's edge falls on a pixel's middle, and where a picture is read while it is drawn to, for which Vulkan and OpenGL do not agree with each other either. Without the forcing all pictures are as before.
+
 - **Vulkan renderer: a flicker when the vertex buffer goes on elsewhere in the middle of a draw.** The renderer puts vertex data in one large buffer after another draw's, and starts over at its front when it is full. When that came between two parts of one draw, the parts after it were drawn with what the old place had: objects torn apart for one frame, now and then. Seen by reading, and with a build that makes the parts of the buffer small; not yet run on a game.
   - Tested with it: draws that change where their vertices are four times on the way, in five ways, against the same as draws of their own. With small parts some 40000 pixels were wrong, none now. Draws that change it so were right on the other three renderers.
 
