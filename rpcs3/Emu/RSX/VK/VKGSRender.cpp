@@ -2580,6 +2580,17 @@ void VKGSRender::patch_transform_constants(rsx::context* /*ctx*/, u32 index, u32
 	if (!iobuf.empty())
 	{
 		m_transform_constants_ring_info.unmap();
+
+		// The program counts from where the part of the ring it has bound
+		// starts, which is not the ring's start on a GPU that binds no more
+		// than a part; the new place can also be in the part after
+		m_vertex_constants_buffer_info = m_transform_constants_ring_info.window<16>(m_xform_constants_dynamic_offset, iobuf.size(), m_device->gpu().get_limits().maxUniformBufferRange);
+		m_xform_constants_dynamic_offset -= m_vertex_constants_buffer_info.offset;
+
+		if (m_vs_binding_table->cbuf_location != umax)
+		{
+			m_program->bind_uniform(m_vertex_constants_buffer_info, vk::glsl::binding_set_index_vertex, m_vs_binding_table->cbuf_location);
+		}
 	}
 }
 

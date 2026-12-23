@@ -4,6 +4,8 @@ What changed in the libretro core of this fork, newest first. Changes that come 
 
 ## Unreleased
 
+- **Vulkan renderer: constants changed within a draw are read from the right place.** For such draws that cannot be made as instances (their parts are of different vertices), the new constants are put after the old ones in a buffer. A GPU that lets a program see no more than a part of that buffer - 64 KB on some - was told their place counted from the buffer's start and not the part's: the objects after the first were drawn with whatever that place had, or not at all. GPUs that show the whole buffer had it right. Seen on Mesa's software Vulkan, which shows 64 KB; not yet run on a game.
+
 - **Instanced draws: an object's constants set in more than one step are all kept, on every renderer.** A game draws many of one object in one draw by changing the vertex program's constants in between: where each stands, its colour. The renderers draw them as instances of one draw. When the constants of one object were set in two writes or more, only the last was kept, and the object stood where the one before did, or had its colour. Not yet run on a game.
 
 - **Direct3D 12 renderer: the pipelines of earlier runs are made by all the shader compiler threads when a game starts.** The core keeps which pipelines a game needed, and makes them before it draws so that it does not stop for them later. It made them one after another. Now the threads that make pipelines while the game runs make these too, with the renderer's own beside them, and the game goes on when the last is there. Nothing changes for a game's first run. Not run on Windows, and the gain is not measured: it grows with the number of pipelines and of processor cores.
