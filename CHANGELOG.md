@@ -4,6 +4,9 @@ What changed in the libretro core of this fork, newest first. Changes that come 
 
 ## Unreleased
 
+- **Vulkan renderer: a flicker when the vertex buffer goes on elsewhere in the middle of a draw.** The renderer puts vertex data in one large buffer after another draw's, and starts over at its front when it is full. When that came between two parts of one draw, the parts after it were drawn with what the old place had: objects torn apart for one frame, now and then. Seen by reading, and with a build that makes the parts of the buffer small; not yet run on a game.
+  - Tested with it: draws that change where their vertices are four times on the way, in five ways, against the same as draws of their own. With small parts some 40000 pixels were wrong, none now. Draws that change it so were right on the other three renderers.
+
 - **Every renderer: vertex data in video memory and in main memory is no longer taken for one block.** A game can have an object's positions in the one and its colours or texture coordinates in the other. When they were at nearly the same place in each, the renderers read both from the first: the object had the wrong colours or textures, or was torn apart. Not yet run on a game.
   - Tested on all four renderers with a build that puts a test program's colours in main memory at the place its positions have in video memory: every shape has the right colours. Before, on Vulkan and OpenGL, where that was looked at, every one was wrong.
 
