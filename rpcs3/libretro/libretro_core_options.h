@@ -10,7 +10,7 @@
 /* The Direct3D renderers' values, where there are any: in every language's
  * list at the same place, as the lists are matched by position */
 #ifdef _WIN32
-#define RPCS3_OPTION_VAL_D3D11 {"d3d11", "Direct3D 11 (unfinished)"}, {"d3d12", "Direct3D 12 (unfinished)"},
+#define RPCS3_OPTION_VAL_D3D11 {"d3d11", "Direct3D 11 (new)"}, {"d3d12", "Direct3D 12 (new)"},
 #else
 #define RPCS3_OPTION_VAL_D3D11
 #endif
@@ -193,10 +193,10 @@ struct retro_core_option_v2_definition option_defs_us[] = {
     // ==================== GPU ====================
     {
         "rpcs3_renderer", "Renderer", NULL,
-        "Vulkan renders on the frontend's Vulkan device and hands it each finished frame as an image; when the frontend is not running its Vulkan video driver, the frame is copied back through memory instead. OpenGL draws straight into the frontend's OpenGL context. Direct3D 11 and Direct3D 12 (Windows) are new and do not draw everything yet; with the frontend on the video driver of the same name each finished frame is handed over as a texture, else it is copied back through memory. Pick the renderer that goes with the video driver. (Restart required)",
+        "What the game is drawn with. Auto goes by the frontend's video driver: Vulkan, Direct3D 12, Direct3D 11 or OpenGL, whichever that is, so that each finished frame is handed over on the GPU. A renderer that does not go with the video driver is replaced by the one that does; only where there is none are frames copied through memory. Direct3D 11 and Direct3D 12 (Windows) are new and do not draw everything yet; for Vulkan, set the frontend's video driver to vulkan. (Restart required)",
         NULL, "gpu",
-        { {"opengl", "OpenGL"}, {"vulkan", "Vulkan"}, RPCS3_OPTION_VAL_D3D11 {"null", "Null (No Video)"}, {NULL, NULL} },
-        "vulkan"
+        { {"auto", "Auto"}, {"opengl", "OpenGL"}, {"vulkan", "Vulkan"}, RPCS3_OPTION_VAL_D3D11 {"null", "Null (No Video)"}, {NULL, NULL} },
+        "auto"
     },
     {
         "rpcs3_aspect_ratio", "Aspect Ratio", NULL,

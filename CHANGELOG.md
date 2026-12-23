@@ -4,6 +4,18 @@ What changed in the libretro core of this fork, newest first. Changes that come 
 
 ## Unreleased
 
+- **Renderer is "Auto" by default, and follows the frontend's video driver.**
+  With RetroArch's d3d12 driver the core draws with Direct3D 12, with d3d11
+  Direct3D 11, with gl or glcore OpenGL, otherwise Vulkan. A Vulkan, Direct3D
+  11 or Direct3D 12 choice whose context the frontend refuses no longer goes
+  through memory: the core asks for the other kinds, and only when none is
+  given are frames copied. The renderer is the one the context was given for,
+  whatever a config.yml or a game's own configuration file names. Run in
+  RetroArch itself (built from its master, under wine with vkd3d-proton) with
+  the d3d12 driver, threaded video on and driver switching off: frames are
+  handed over as textures and none is copied, at 1280x720 and at 5120x2880.
+  Not run on Windows and not yet run on a game.
+
 - **Direct3D 11 and 12 renderers: frames stay textures when the frontend makes its video driver anew.** A change to full screen or of a video setting can do that in the middle of a game. From then on every frame was copied to memory and back to the GPU, for the rest of the session (in the frontend's statistics "copied" and not "hw", and a handoff of over a millisecond at high resolutions). The renderer now goes on with the frontend's new driver as it did with the first. Direct3D 12 has one device for a GPU, so that only the frontend's queue is another; for Direct3D 11 the textures and fences the two share are opened on the new device. On another GPU than before, frames are still copied. Not run on Windows and not yet run on a game.
   - With Renderer set to Vulkan and the frontend's video driver d3d12 or d3d11, frames can only go through memory: a message says so when the game starts, and which option to set. The Renderer option's text on both Direct3D renderers is brought up to date.
   - Tested under wine for Direct3D 12: a test frontend that makes its driver anew three times while a program runs is given every frame as a texture, with version 1 and 2 of the interface (142 and 139 of them), and with an upscaler each with its own depth. Direct3D 11 devices share no textures under wine: there only the hand-over was tested, `test_d3d11_frames`, with the frontend's device another some hundred times while the renderer draws.

@@ -1832,6 +1832,151 @@ static bool setup_hw_render();
 static bool setup_vulkan_hw_render();
 #endif
 
+#ifdef _WIN32
+// The frontend's Direct3D 11 context: the renderer's own device is then made
+// beside the frontend's (d3d11_context_reset), and a frame reaches the
+// frontend as a texture both have open.
+static bool ask_d3d11_context()
+{
+    if (!lr_d3d11_present_request(environ_cb, d3d11_context_reset, d3d11_context_destroy))
+        return false;
+
+    g_libretro_d3d11 = true;
+    s_d3d11_context_asked = true;
+    if (log_cb)
+        log_cb(RETRO_LOG_INFO, "RPCS3: Direct3D 11 context requested\n");
+    return true;
+}
+
+// The frontend's Direct3D 12 context: the renderer then draws on the
+// frontend's own device (d3d12_context_reset) and a frame reaches the
+// frontend as the texture it is in.
+static bool ask_d3d12_context()
+{
+    if (!lr_d3d12_present_request(environ_cb, d3d12_context_reset, d3d12_context_destroy))
+        return false;
+
+    // The frontend is told that this core can draw for its temporal upscaler,
+    // so that it makes the context for one: it answers false here, and gives
+    // the interface once the context is there (d3d12_context_reset)
+    const struct retro_hw_render_upscaler_interface* upscaler = nullptr;
+    environ_cb(RETRO_ENVIRONMENT_GET_HW_RENDER_UPSCALER_INTERFACE, &upscaler);
+
+    g_libretro_d3d12 = true;
+    s_d3d11_context_asked = true;
+    if (log_cb)
+        log_cb(RETRO_LOG_INFO, "RPCS3: Direct3D 12 context requested\n");
+    return true;
+}
+#endif
+
+// Which renderer runs, and how its frames reach the frontend. On return
+// OpenGL's context is still to be asked for when nothing here is set.
+static void choose_renderer()
+{
+    const std::string option = get_option_value("rpcs3_renderer", "auto");
+    std::string first = option;
+
+    if (option == "auto")
+    {
+        // What the frontend's video driver draws with. (RetroArch says it and
+        // returns false with driver switching off: it is what it says that
+        // counts.)
+        unsigned driver = RETRO_HW_CONTEXT_NONE;
+        environ_cb(RETRO_ENVIRONMENT_GET_PREFERRED_HW_RENDER, &driver);
+
+        switch (driver)
+        {
+        case RETRO_HW_CONTEXT_D3D12: first = "d3d12"; break;
+        case RETRO_HW_CONTEXT_D3D11: first = "d3d11"; break;
+#ifndef WITHOUT_OPENGL
+        case RETRO_HW_CONTEXT_OPENGL:
+        case RETRO_HW_CONTEXT_OPENGL_CORE: first = "opengl"; break;
+#endif
+        default: first = "vulkan"; break;
+        }
+    }
+
+    if (first == "opengl" || first == "null")
+        return;
+
+    const auto readback = [](const char* name)
+    {
+        // Set to 1, frames are copied through memory all the same, for
+        // comparing the two
+        const char* value = std::getenv(name);
+        return value && *value == '1';
+    };
+
+    if (!readback("RPCS3_VK_READBACK") && !readback("RPCS3_D3D12_READBACK") && !readback("RPCS3_D3D11_READBACK"))
+    {
+        const char* granted = nullptr;
+        const auto ask = [&](const std::string& name)
+        {
+            if (granted)
+                return;
+#ifdef HAVE_VULKAN
+            if (name == "vulkan" && setup_vulkan_hw_render())
+            {
+                g_libretro_vulkan_hw = true;
+                granted = "Vulkan";
+            }
+#endif
+#ifdef _WIN32
+            if (name == "d3d12" && ask_d3d12_context())
+                granted = "Direct3D 12";
+            else if (name == "d3d11" && ask_d3d11_context())
+                granted = "Direct3D 11";
+#endif
+        };
+
+        ask(first);
+
+        const bool as_asked = !!granted;
+        for (const char* name : { "vulkan", "d3d12", "d3d11" })
+        {
+            if (name != first)
+                ask(name);
+        }
+
+        if (granted)
+        {
+            if (!as_asked && option != "auto" && log_cb)
+                log_cb(RETRO_LOG_WARN, "RPCS3: the frontend's video driver does not take the frames of the renderer chosen (%s) - using %s, which it does\n", option.c_str(), granted);
+            return;
+        }
+    }
+
+    // No context of any kind here: a device by itself, its frames copied back
+#ifdef _WIN32
+    if (first == "d3d11" && lr_d3d11_device_open_alone())
+    {
+        g_libretro_d3d11 = true;
+        g_libretro_software_present = true;
+        if (log_cb)
+            log_cb(RETRO_LOG_INFO, "RPCS3: Direct3D 11 on a device of its own - frames are copied back through memory\n");
+        return;
+    }
+
+    if (first == "d3d12" && lr_d3d12_device_open_alone())
+    {
+        g_libretro_d3d12 = true;
+        g_libretro_software_present = true;
+        if (log_cb)
+            log_cb(RETRO_LOG_INFO, "RPCS3: Direct3D 12 on a device by itself - frames are copied back through memory\n");
+        return;
+    }
+#endif
+#ifdef HAVE_VULKAN
+    if (log_cb)
+        log_cb(RETRO_LOG_INFO, "RPCS3: Vulkan without a hardware context - frames are copied back through memory\n");
+    g_libretro_software_present = true;
+#else
+    if (log_cb)
+        log_cb(RETRO_LOG_WARN, "RPCS3: this core was built without Vulkan - using OpenGL\n");
+#endif
+}
+
 void retro_init(void)
 {
     if (core_initialized)
@@ -2020,109 +2165,11 @@ void retro_init(void)
     // Set up hardware rendering (OpenGL context). Skipped without one: there is
     // no context to reset, so the boot below must not wait for one either.
     //
-    // The renderer option decides whether one is asked for. OpenGL draws into
-    // the frontend's context; Vulkan has none to draw into here, so it finishes
-    // each frame into memory and retro_run hands the pixels over - the same
-    // path Android and the Apple embedded systems already take.
-#ifdef _WIN32
-    if (get_option_value("rpcs3_renderer", "vulkan") == "d3d11")
-    {
-        // The frontend's Direct3D 11 context first: the renderer's own
-        // device is then made beside the frontend's (d3d11_context_reset),
-        // and a frame reaches the frontend as a texture both have open.
-        // RPCS3_D3D11_READBACK=1 keeps the copy through memory, for
-        // comparing the two.
-        const char* readback = std::getenv("RPCS3_D3D11_READBACK");
-        if (!(readback && *readback == '1') && lr_d3d11_present_request(environ_cb, d3d11_context_reset, d3d11_context_destroy))
-        {
-            g_libretro_d3d11 = true;
-            s_d3d11_context_asked = true;
-            if (log_cb)
-                log_cb(RETRO_LOG_INFO, "RPCS3: Direct3D 11 context requested\n");
-        }
-        // No context from the frontend (it draws with something else): a
-        // device of the renderer's own alone, its frames copied back
-        // through memory.
-        else if (lr_d3d11_device_open_alone())
-        {
-            g_libretro_d3d11 = true;
-            g_libretro_software_present = true;
-            if (log_cb)
-                log_cb(RETRO_LOG_INFO, "RPCS3: Direct3D 11 on a device of its own - frames are copied back through memory\n");
-        }
-        else if (log_cb)
-            log_cb(RETRO_LOG_WARN, "RPCS3: no Direct3D 11 device to be had - using OpenGL\n");
-    }
-#endif
-
-#ifdef _WIN32
-    if (get_option_value("rpcs3_renderer", "vulkan") == "d3d12")
-    {
-        // The frontend's Direct3D 12 context first: the renderer then
-        // draws on the frontend's own device (d3d12_context_reset) and a
-        // frame reaches the frontend as the texture it is in.
-        // RPCS3_D3D12_READBACK=1 keeps the copy through memory, for
-        // comparing the two.
-        const char* readback = std::getenv("RPCS3_D3D12_READBACK");
-        if (!(readback && *readback == '1') && lr_d3d12_present_request(environ_cb, d3d12_context_reset, d3d12_context_destroy))
-        {
-            // The frontend is told that this core can draw for its
-            // temporal upscaler, so that it makes the context for one: it
-            // answers false here, and gives the interface once the context
-            // is there (d3d12_context_reset)
-            const struct retro_hw_render_upscaler_interface* upscaler = nullptr;
-            environ_cb(RETRO_ENVIRONMENT_GET_HW_RENDER_UPSCALER_INTERFACE, &upscaler);
-
-            g_libretro_d3d12 = true;
-            s_d3d11_context_asked = true;
-            if (log_cb)
-                log_cb(RETRO_LOG_INFO, "RPCS3: Direct3D 12 context requested\n");
-        }
-        // No context from the frontend (it draws with something else): a
-        // device by itself, its frames copied back through memory.
-        else if (lr_d3d12_device_open_alone())
-        {
-            g_libretro_d3d12 = true;
-            g_libretro_software_present = true;
-            if (log_cb)
-                log_cb(RETRO_LOG_INFO, "RPCS3: Direct3D 12 on a device by itself - frames are copied back through memory\n");
-        }
-        else if (log_cb)
-            log_cb(RETRO_LOG_WARN, "RPCS3: no Direct3D 12 device to be had - using OpenGL\n");
-    }
-#endif
-
-#ifdef HAVE_VULKAN
-    if (get_option_value("rpcs3_renderer", "vulkan") == "vulkan")
-    {
-        // The frontend's hardware context first: no copy through the CPU.
-        // RPCS3_VK_READBACK=1 keeps the copy, for comparing the two.
-        const char* readback = std::getenv("RPCS3_VK_READBACK");
-        if (!(readback && *readback == '1') && setup_vulkan_hw_render())
-            g_libretro_vulkan_hw = true;
-        else
-        {
-            if (log_cb)
-                log_cb(RETRO_LOG_INFO, "RPCS3: Vulkan without a hardware context - frames are copied back through memory\n");
-            g_libretro_software_present = true;
-#ifdef _WIN32
-            // Said where the player can do something about it: every frame
-            // is copied twice for want of an option
-            unsigned driver = RETRO_HW_CONTEXT_NONE;
-            if (!(readback && *readback == '1') && environ_cb(RETRO_ENVIRONMENT_GET_PREFERRED_HW_RENDER, &driver))
-            {
-                if (driver == RETRO_HW_CONTEXT_D3D12)
-                    libretro_show_message("Renderer is Vulkan and the video driver is d3d12: frames are copied through memory. Set Renderer to Direct3D 12, or the video driver to vulkan", 600);
-                else if (driver == RETRO_HW_CONTEXT_D3D11)
-                    libretro_show_message("Renderer is Vulkan and the video driver is d3d11: frames are copied through memory. Set Renderer to Direct3D 11, or the video driver to vulkan", 600);
-            }
-#endif
-        }
-    }
-#else
-    if (get_option_value("rpcs3_renderer", "vulkan") == "vulkan" && log_cb)
-        log_cb(RETRO_LOG_WARN, "RPCS3: this core was built without Vulkan - using OpenGL\n");
-#endif
+    // The renderer is the one whose frames the frontend can take as they
+    // are: a context is asked for of each kind until the frontend grants one,
+    // the option's first, and with the option on Auto the video driver's own.
+    // Only when it grants none does a frame go through memory.
+    choose_renderer();
 
     if (!g_libretro_software_present && !g_libretro_vulkan_hw && !s_d3d11_context_asked && !setup_hw_render())
     {
@@ -3245,7 +3292,7 @@ bool retro_load_game(const struct retro_game_info* game)
     // can finish a frame into memory, which is what the software path reads.
     // Null is the option saying not to draw at all, which is worth having when
     // the question is whether the emulator runs rather than what it looks like.
-    if (get_option_value("rpcs3_renderer", "vulkan") == "null")
+    if (get_option_value("rpcs3_renderer", "auto") == "null")
         g_cfg.video.renderer.set(video_renderer::null);
     else if (g_libretro_d3d11)
         g_cfg.video.renderer.set(video_renderer::d3d11);
@@ -3255,6 +3302,14 @@ bool retro_load_game(const struct retro_game_info* game)
         g_cfg.video.renderer.set(video_renderer::vulkan);
     else
         g_cfg.video.renderer.set(video_renderer::opengl);
+
+    // The context decides, not a configuration file read later: a renderer
+    // named there (another run's config.yml that could not be written, a
+    // game's own file) would draw where the frontend does not look. RPCS3 puts
+    // the default in place of a renderer that is not supported, after each
+    // file it reads.
+    Emu.SetSupportedRenderers({g_cfg.video.renderer.get()});
+    Emu.SetDefaultRenderer(g_cfg.video.renderer.get());
 
     // Configure PPU decoder - use LLVM for best performance
     g_cfg.core.ppu_decoder.set(ppu_decoder_type::llvm);
