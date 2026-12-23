@@ -4,6 +4,11 @@ What changed in the libretro core of this fork, newest first. Changes that come 
 
 ## Unreleased
 
+- **Direct3D 11 and 12 renderers: cube maps, smaller texture levels and partly drawn textures at the raised resolution.** What a game draws to a side of a cube (a reflection), to a smaller level of a texture or to a part of one was put together at the game's own resolution when Resolution Scale was raised. It is now put together at the raised one, as on Vulkan and OpenGL. At 100% nothing changes. Not run on Windows and not yet run on a game.
+  - Such a texture is there twice: as the game has it in memory, and enlarged with what was drawn. The enlarged one is made only for textures that were drawn to, and again only when something was drawn or the memory changed. A side or level that was drawn whole is copied straight into it, with no buffer between.
+  - Three-dimensional textures, and those smaller than Resolution Scale Threshold, stay at the game's resolution.
+  - Tested under wine with builds that draw such textures in 24 ways: at 200% the same as Vulkan but for the smallest step in five of them; at 150%, of which 15 were tried, in three; at 100% in three. Changed from 100 to 200% on the way as well. Known and not changed by this: at 200% a buffer that is drawn with several samples a pixel and then without, or the other way round, at the same place in memory differs from Vulkan at edges.
+
 - **Direct3D 11 and 12 renderers: the Resolution Scale option.** They drew at the game's own resolution whatever it was set to, while the programs were told the raised one, which put effects that go by a pixel's place in the wrong one. They now draw at it, and the frontend is given frames of that size; a frame the game writes itself, such as a video, keeps its own. Resolution Scale Threshold goes for them too, and both can be changed while a game runs. At 100% nothing changes. Not run on Windows and not yet run on a game.
   - A buffer goes by the game's pixels in everything the renderers work out, and has its scale beside it: only where Direct3D is told a size or a place is that made the raised one. Between buffers of two scales a copy is drawn.
   - The sides of a cube, the smaller levels of a texture, and a texture of which a small part was drawn are put together at the game's own resolution. Vulkan and OpenGL have these at the raised one too.

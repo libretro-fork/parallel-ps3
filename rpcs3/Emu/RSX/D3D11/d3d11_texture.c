@@ -13,6 +13,7 @@
 #include <string.h>
 
 #include "d3d11_texture.h"
+#include "../Common/image_copy.h"
 
 /* the console's formats (CELL_GCM_TEXTURE_*) */
 enum
@@ -268,8 +269,8 @@ struct rsx_d3d11_texture *rsx_d3d11_textures_add(struct rsx_d3d11_textures *text
    {
       D3D11_TEXTURE2D_DESC desc;
       memset(&desc, 0, sizeof(desc));
-      desc.Width            = key->key_width;
-      desc.Height           = key->key_height;
+      desc.Width            = key->key_scale ? rsx_image_scaled_side(key->key_width, key->key_scale) : key->key_width;
+      desc.Height           = key->key_scale ? rsx_image_scaled_side(key->key_height, key->key_scale) : key->key_height;
       desc.MipLevels        = key->key_levels;
       desc.ArraySize        = key->key_kind == RSX_D3D11_TEXTURE_CUBE ? 6 : 1;
       desc.Format           = format;
@@ -345,6 +346,14 @@ void rsx_d3d11_texture_write(const struct rsx_d3d11_texture *texture, ID3D11Devi
       return;
    ID3D11DeviceContext_UpdateSubresource(context, texture->texture_resource,
          level + face * texture->texture_levels, NULL, texels, row_pitch, slice_pitch);
+}
+
+void rsx_d3d11_texture_copy_out(const struct rsx_d3d11_texture *texture, ID3D11DeviceContext *context,
+      unsigned level, unsigned face, ID3D11Texture2D *to)
+{
+   if (level < texture->texture_levels)
+      ID3D11DeviceContext_CopySubresourceRegion(context, (ID3D11Resource*)to, 0, 0, 0, 0,
+            texture->texture_resource, level + face * texture->texture_levels, NULL);
 }
 
 void rsx_d3d11_texture_copy(const struct rsx_d3d11_texture *texture, ID3D11DeviceContext *context,

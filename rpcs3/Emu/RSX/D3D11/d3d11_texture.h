@@ -113,6 +113,9 @@ struct rsx_d3d11_texture_key
    uint16_t key_depth;
    uint8_t  key_levels;
    uint8_t  key_kind;        /* enum rsx_d3d11_texture_kind */
+   uint32_t key_scale;       /* 0, or for one that is made larger than the
+                              * console has it: how large, in percent (2D
+                              * and cubes) */
 };
 
 struct rsx_d3d11_texture
@@ -169,6 +172,11 @@ struct rsx_d3d11_texture *rsx_d3d11_textures_add(struct rsx_d3d11_textures *text
  * row_pitch bytes, slice_pitch bytes to a slice of a volume */
 void rsx_d3d11_texture_write(const struct rsx_d3d11_texture *texture, ID3D11DeviceContext *context,
       unsigned level, unsigned face, const void *texels, uint32_t row_pitch, uint32_t slice_pitch);
+
+/* All of one level of one face into the upper left of a texture of the same
+ * format */
+void rsx_d3d11_texture_copy_out(const struct rsx_d3d11_texture *texture, ID3D11DeviceContext *context,
+      unsigned level, unsigned face, ID3D11Texture2D *to);
 
 /* A rectangle of a texture of the same format into one level of one face,
  * at slice z of a volume; with a width of 0 all of one of the level's size,

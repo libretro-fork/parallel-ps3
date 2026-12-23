@@ -136,6 +136,11 @@ void rsx_d3d12_texture_level_cancel(struct rsx_d3d12_textures *textures);
 void rsx_d3d12_texture_level_done(struct rsx_d3d12_textures *textures, struct rsx_d3d12_commands *commands,
       struct rsx_d3d12_texture *texture);
 
+/* All of one level of one face into the upper left of a texture of the same
+ * format, which is a copy's destination in the open list */
+void rsx_d3d12_texture_copy_out(struct rsx_d3d12_commands *commands, struct rsx_d3d12_texture *texture,
+      unsigned level, unsigned face, ID3D12Resource *to);
+
 /* A rectangle of a texture of the same format, which is a copy's source in
  * the open list, into one level of one face, at slice z of a volume; with a
  * width of 0 all of one of the level's size, as depth is copied */

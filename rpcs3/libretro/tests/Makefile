@@ -507,7 +507,7 @@ test_d3d12_target: test_d3d12_target.c test_common.h ../../Emu/RSX/D3D12/d3d12_t
 # still to run. Windows only, and not part of `check`:
 #   make test_d3d12_texture && ./test_d3d12_texture.exe
 D3D12_TEXTURE_SRC := ../../Emu/RSX/D3D12/d3d12_texture.c ../../Emu/RSX/D3D12/d3d12_heap.c ../../Emu/RSX/D3D12/d3d12_commands.c \
-	../../Emu/RSX/D3D11/d3d11_texture.c ../../Emu/RSX/D3D11/d3d11_state.c
+	../../Emu/RSX/D3D11/d3d11_texture.c ../../Emu/RSX/D3D11/d3d11_state.c ../../Emu/RSX/Common/image_copy.c
 test_d3d12_texture: test_d3d12_texture.c test_common.h $(D3D12_TEXTURE_SRC) ../../Emu/RSX/D3D12/d3d12_texture.h ../libretro_d3d12_device.c $(D3D11_FRAMES_DEPS)
 	$(CC) $(CFLAGS) $(TEST_STD) -Wno-long-long -DHAVE_DYLIB -o $@ test_d3d12_texture.c $(D3D12_TEXTURE_SRC) \
 		../libretro_d3d12_device.c ../libretro_d3d11_frames.c ../libretro_sw_frames.c \

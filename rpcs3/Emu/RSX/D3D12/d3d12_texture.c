@@ -14,6 +14,7 @@
 #include <string.h>
 
 #include "d3d12_texture.h"
+#include "../Common/image_copy.h"
 
 /* The interface identifiers, defined in libretro_d3d12_device.c */
 EXTERN_C const GUID IID_ID3D12Resource;
@@ -188,8 +189,9 @@ struct rsx_d3d12_texture *rsx_d3d12_textures_add(struct rsx_d3d12_textures *text
    memset(&desc, 0, sizeof(desc));
    desc.Dimension        = key->key_kind == RSX_D3D11_TEXTURE_3D ? D3D12_RESOURCE_DIMENSION_TEXTURE3D
       : (key->key_kind == RSX_D3D11_TEXTURE_1D ? D3D12_RESOURCE_DIMENSION_TEXTURE1D : D3D12_RESOURCE_DIMENSION_TEXTURE2D);
-   desc.Width            = key->key_width;
-   desc.Height           = key->key_kind == RSX_D3D11_TEXTURE_1D ? 1 : key->key_height;
+   desc.Width            = key->key_scale ? rsx_image_scaled_side(key->key_width, key->key_scale) : key->key_width;
+   desc.Height           = key->key_kind == RSX_D3D11_TEXTURE_1D ? 1
+      : (key->key_scale ? rsx_image_scaled_side(key->key_height, key->key_scale) : key->key_height);
    desc.DepthOrArraySize = key->key_kind == RSX_D3D11_TEXTURE_3D ? (key->key_depth ? key->key_depth : 1)
       : (key->key_kind == RSX_D3D11_TEXTURE_CUBE ? 6 : 1);
    desc.MipLevels        = key->key_levels;
@@ -366,6 +368,31 @@ void rsx_d3d12_texture_level_done(struct rsx_d3d12_textures *textures, struct rs
       textures->textures_level_own = NULL;
    }
    textures->textures_level_from = NULL;
+}
+
+void rsx_d3d12_texture_copy_out(struct rsx_d3d12_commands *commands, struct rsx_d3d12_texture *texture,
+      unsigned level, unsigned face, ID3D12Resource *to)
+{
+   D3D12_TEXTURE_COPY_LOCATION dst, src;
+
+   if (level >= texture->texture_levels || !commands->commands_list)
+      return;
+
+   if (texture->texture_state != D3D12_RESOURCE_STATE_COPY_SOURCE)
+   {
+      rsx_d3d12_commands_transition(commands, texture->texture_resource, texture->texture_state,
+            D3D12_RESOURCE_STATE_COPY_SOURCE);
+      texture->texture_state = D3D12_RESOURCE_STATE_COPY_SOURCE;
+   }
+
+   memset(&dst, 0, sizeof(dst));
+   memset(&src, 0, sizeof(src));
+   dst.pResource        = to;
+   dst.Type             = D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX;
+   src.pResource        = texture->texture_resource;
+   src.Type             = D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX;
+   src.SubresourceIndex = level + face * texture->texture_levels;
+   ID3D12GraphicsCommandList_CopyTextureRegion(commands->commands_list, &dst, 0, 0, 0, &src, NULL);
 }
 
 void rsx_d3d12_texture_copy(struct rsx_d3d12_commands *commands, struct rsx_d3d12_texture *texture,

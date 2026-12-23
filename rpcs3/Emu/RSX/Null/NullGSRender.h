@@ -101,9 +101,11 @@ protected:
 	template <typename Backend, typename Texture, typename Sampled>
 	void d3d_load_texture(Backend& draw, u32 index, const Texture& tex, Sampled* sampled, bool vertex);
 	// What the game drew to a part of such a texture - a face of a cube, a
-	// level, one of several pictures in it - copied in
+	// level, one of several pictures in it - copied in.
+	// The texture to read is returned: that one, or one of a raised
+	// resolution
 	template <typename Backend, typename Texture>
-	void d3d_texture_drawn(Backend& draw, const Texture& tex, typename Backend::texture_type* texture,
+	typename Backend::texture_type* d3d_texture_drawn(Backend& draw, const Texture& tex, typename Backend::texture_type* texture,
 		const rsx_d3d11_texture_format& format, u32 gcm_format, u8* alpha);
 	template <typename Backend> bool d3d_load_programs(Backend& draw);
 	template <typename Backend> void d3d_load_program_env(Backend& draw);
