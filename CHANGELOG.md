@@ -4,6 +4,10 @@ What changed in the libretro core of this fork, newest first. Changes that come 
 
 ## Unreleased
 
+- **Direct3D 11 and 12 renderers: sides of cubes and smaller levels of textures that were drawn as depth, in 16 bits or with several samples a pixel.** What a game draws to a side of a cube or to a level of a texture is copied into it on the GPU, but only when the buffer was of just the texture's kind; of the others the memory was read, which has nothing of it, or the first level alone. They are now drawn into the texture's kind on the way. Not run on Windows and not yet run on a game.
+  - These are a cube or a texture with levels made of depth, read as depth (24 and 16 bits) or as colour; of 16-bit colour; and with 2 or 4 samples.
+  - Tested under wine with a build that draws such cubes and textures in eight ways: all eight were wrong before, and are now what Vulkan gives, all but one to the last bit and that one off by 1 of 255 in places. Where one level is of two depth pictures Vulkan does not show that level, and Direct3D now does.
+
 - **Vulkan and OpenGL renderers: a depth picture that is read without a comparison is read as it is.** A game sets how a depth texture is compared with a distance, for shadows. With two of the settings (never and always) nothing is compared, and the programs read the depth itself, but the sampler was still set to compare. What that gives is not defined, and is up to the driver: on Mesa's software Vulkan and OpenGL it was plain white or black. It is now the depth, as on Direct3D. Not yet run on a game.
 
 - **Vulkan renderer: nothing is drawn wrong when one of its buffers has to grow.** What the draws of a frame need - vertices, constants, layouts - is put into a few large buffers, and one that is full goes on in a larger one, in the middle of a frame. Found by reading the code; whether a game has shown it is not known. Not run on Windows and not yet run on a game.

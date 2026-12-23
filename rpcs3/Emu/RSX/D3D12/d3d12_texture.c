@@ -398,7 +398,7 @@ void rsx_d3d12_texture_copy(struct rsx_d3d12_commands *commands, struct rsx_d3d1
    box.right  = from_x + width;
    box.bottom = from_y + height;
    box.back   = 1;
-   ID3D12GraphicsCommandList_CopyTextureRegion(commands->commands_list, &dst, x, y, z, &src, &box);
+   ID3D12GraphicsCommandList_CopyTextureRegion(commands->commands_list, &dst, x, y, z, &src, width ? &box : NULL);
 }
 
 void rsx_d3d12_texture_read(struct rsx_d3d12_commands *commands, struct rsx_d3d12_texture *texture)

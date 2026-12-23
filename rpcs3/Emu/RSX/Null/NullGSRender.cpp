@@ -1088,6 +1088,11 @@ struct D3D11GSRender::draw_state
 	bool image_ready() const { return image_vertex && image_fragment; }
 	bool image_depth_ready() const { return image_vertex && image_depth && image_stencil; }
 	bool image_kinds_ready() const { return image_vertex && image_depth_colour && image_colour_depth && image_colour_stencil; }
+	// Whether a buffer can be drawn into one of that format (one Direct3D
+	// has no such buffers of is not made)
+	bool image_into(DXGI_FORMAT) const { return image_ready(); }
+
+	bool textures_drew = false; // whether a draw's textures needed any drawing
 
 	void image_init()
 	{
@@ -1272,7 +1277,7 @@ struct D3D11GSRender::draw_state
 	// Every draw of the game's sets all of this again
 	void image_draw(target_type* from, target_type* to, u32 to_x, u32 to_y, const rsx_image_region& region, bool interpolate)
 	{
-		image_pass(from, static_cast<ID3D11RenderTargetView*>(to->target_view), nullptr, to_x, to_y, region, interpolate);
+		image_pass(from, static_cast<ID3D11RenderTargetView*>(to->target_view), nullptr, to_x, to_y, region, interpolate, 8, to->target_format);
 	}
 
 	target_type* image_make_depth(u32 address, u32 width, u32 height, target_type* keep)
@@ -1296,9 +1301,11 @@ struct D3D11GSRender::draw_state
 	}
 
 	// Into the one or the other. bit: of the stencil, or 8 for the depth
-	void image_pass(target_type* from, ID3D11RenderTargetView* target, ID3D11DepthStencilView* target_depth, u32 to_x, u32 to_y, const rsx_image_region& region, bool interpolate, u32 bit = 8)
+	void image_pass(target_type* from, ID3D11RenderTargetView* target, ID3D11DepthStencilView* target_depth, u32 to_x, u32 to_y, const rsx_image_region& region, bool interpolate, u32 bit = 8, DXGI_FORMAT to_format = DXGI_FORMAT_B8G8R8A8_UNORM)
 	{
 		const bool from_depth = d3d_is_depth(*from);
+		// Depth of 16 bits is one channel of them as it is read
+		const bool as_colour = from_depth && to_format != DXGI_FORMAT_R16_UNORM;
 		u32 words_at = 0;
 		void* words = rsx_d3d11_heap_alloc(&draw_index, context, 16, RSX_D3D11_HEAP_WINDOW_ALIGN, &words_at);
 		if (!words)
@@ -1337,7 +1344,7 @@ struct D3D11GSRender::draw_state
 		context->OMSetDepthStencilState(rsx_d3d11_state_depth(&states, &depth), bit < 8 ? 0xFF : 0);
 		context->RSSetState(rsx_d3d11_state_raster(&states, &raster));
 		context->VSSetShader(image_vertex, nullptr, 0);
-		context->PSSetShader(!target_depth ? (from_depth ? image_depth_colour : image_fragment)
+		context->PSSetShader(!target_depth ? (as_colour ? image_depth_colour : image_fragment)
 			: bit < 8 ? (from_depth ? image_stencil : image_colour_stencil)
 			: (from_depth ? image_depth : image_colour_depth), nullptr, 0);
 		rsx_d3d11_heap_bind_window(&draw_index, &caps, context, 0, 1, words_at, 16);
@@ -2452,6 +2459,10 @@ namespace
 
 	// and the place of a picture that is brought from memory
 	constexpr u32 d3d_memory_address = 10;
+
+	// and, from here on, of what is drawn on its way into a texture: one
+	// for each format there is
+	constexpr u32 d3d_texture_address = 11;
 }
 
 // One buffer of width by height texels at address, made of all those that
@@ -3188,13 +3199,38 @@ namespace
 	void d3d_texture_format_ex(rsx::sampled_image_descriptor_base*, const rsx::vertex_texture&) {}
 }
 
+namespace
+{
+	// Whether what is in a buffer can be put into a texture of that format:
+	// as it is, or drawn into one of the texture's format first
+	template <typename Backend, typename Target>
+	bool d3d_texture_takes(const Backend& backend, const Target& target, bool is_depth, const rsx_d3d11_texture_format& format, u32 gcm_format)
+	{
+		if (is_depth)
+		{
+			switch (gcm_format)
+			{
+			case CELL_GCM_TEXTURE_DEPTH24_D8: return target.target_texel == 4 && backend.image_depth_ready();
+			case CELL_GCM_TEXTURE_DEPTH16: return target.target_texel == 2 && backend.image_into(format.format_dxgi);
+			case CELL_GCM_TEXTURE_A8R8G8B8:
+			case CELL_GCM_TEXTURE_D8R8G8B8: return target.target_texel == 4 && backend.image_kinds_ready();
+			default: return false;
+			}
+		}
+
+		return d3d_surface_reads_as(static_cast<rsx::surface_color_format>(target.target_surface), gcm_format) &&
+			((target.target_format == format.format_dxgi && d3d_across(target) == 1 && d3d_down(target) == 1) || backend.image_into(format.format_dxgi));
+	}
+}
+
 template <typename Backend, typename Texture>
 void D3DGSRender::d3d_texture_drawn(Backend& backend, const Texture& tex, typename Backend::texture_type* texture,
 	const rsx_d3d11_texture_format& format, u32 gcm_format, u8* alpha)
 {
 	auto* draw = &backend;
-	typename Backend::target_type* pieces[RSX_D3D11_TARGETS_MAX];
+	typename Backend::target_type* pieces[RSX_D3D11_TARGETS_MAX * 2];
 	u32 count = 0;
+	const bool reads_depth = gcm_format == CELL_GCM_TEXTURE_DEPTH24_D8;
 
 	if (texture->texture_first >= texture->texture_last)
 	{
@@ -3203,13 +3239,13 @@ void D3DGSRender::d3d_texture_drawn(Backend& backend, const Texture& tex, typena
 
 	// The buffers over the texture's memory that hold what is there, in the
 	// order they were drawn to
-	for (u32 i = 0; i < RSX_D3D11_TARGETS_MAX; ++i)
+	for (u32 i = 0; i < RSX_D3D11_TARGETS_MAX * 2; ++i)
 	{
-		auto& target = draw->targets.targets_colour[i];
-		if (!d3d_holds(target) || d3d_place(target) > texture->texture_last || target.target_format != format.format_dxgi ||
-			d3d_across(target) != 1 || d3d_down(target) != 1 ||
-			u64{d3d_place(target)} + u64{target.target_pitch} * target.target_height <= texture->texture_first ||
-			!d3d_surface_reads_as(static_cast<rsx::surface_color_format>(target.target_surface), gcm_format))
+		const bool is_depth = i >= RSX_D3D11_TARGETS_MAX;
+		auto& target = is_depth ? draw->targets.targets_depth[i - RSX_D3D11_TARGETS_MAX] : draw->targets.targets_colour[i];
+		if (!d3d_holds(target) || d3d_place(target) > texture->texture_last ||
+			u64{d3d_place(target)} + u64{target.target_pitch} * target.target_height * d3d_down(target) <= texture->texture_first ||
+			!d3d_texture_takes(backend, target, is_depth, format, gcm_format))
 		{
 			continue;
 		}
@@ -3238,7 +3274,8 @@ void D3DGSRender::d3d_texture_drawn(Backend& backend, const Texture& tex, typena
 	// copied)
 	mark = (mark << 2) | 1;
 
-	const u8 alpha_drawn = d3d_surface_alpha(static_cast<rsx::surface_color_format>(pieces[count - 1]->target_surface));
+	const u8 alpha_drawn = d3d_is_depth(*pieces[count - 1]) ? u8{RSX_D3D11_SWIZZLE_A}
+		: d3d_surface_alpha(static_cast<rsx::surface_color_format>(pieces[count - 1]->target_surface));
 
 	if ((texture->texture_drawn & ~2ull) == mark)
 	{
@@ -3272,6 +3309,7 @@ void D3DGSRender::d3d_texture_drawn(Backend& backend, const Texture& tex, typena
 		for (u32 z = 0; z < layout.depth; ++z)
 		{
 			const u32 address = static_cast<u32>(first + u64{pitch} * height * z);
+			typename Backend::target_type* whole = nullptr;
 
 			for (u32 i = 0; i < count; ++i)
 			{
@@ -3282,25 +3320,114 @@ void D3DGSRender::d3d_texture_drawn(Backend& backend, const Texture& tex, typena
 				u32 from_y = 0;
 
 				const u32 from_address = d3d_place(*from);
+				const u32 from_width = from->target_width * d3d_across(*from);
+				const u32 from_height = from->target_height * d3d_down(*from);
 
 				if (address == from_address)
 				{
-					if (from->target_pitch != pitch && (linear || from->target_width != width))
+					if (from->target_pitch != pitch && (linear || from_width != width))
 					{
 						continue;
 					}
 				}
 				else if (!linear || from->target_pitch != pitch ||
 					!(address > from_address
-						? rsx_image_texel_at(address, from_address, pitch, texel, from->target_width, from->target_height, &from_x, &from_y)
+						? rsx_image_texel_at(address, from_address, pitch, texel, from_width, from_height, &from_x, &from_y)
 						: rsx_image_texel_at(from_address, address, pitch, texel, width, height, &x, &y)))
 				{
 					// In a swizzled texture a part is not a rectangle's rows
 					continue;
 				}
 
-				draw->texture_copy(texture, layout.level, layout.layer, x, y, z, from, from_x, from_y,
-					std::min(width - x, from->target_width - from_x), std::min(height - y, from->target_height - from_y));
+				const u32 part_width = std::min(width - x, from_width - from_x);
+				const u32 part_height = std::min(height - y, from_height - from_y);
+
+				if (!reads_depth && from->target_format == format.format_dxgi && d3d_across(*from) == 1 && d3d_down(*from) == 1)
+				{
+					draw->texture_copy(texture, layout.level, layout.layer, x, y, z, from, from_x, from_y, part_width, part_height);
+					copied = true;
+					continue;
+				}
+
+				// Of another format, or of several samples a pixel: drawn
+				// into a buffer of the texture's own format, and copied
+				// from there. Direct3D copies depth as a whole alone, so
+				// all of a level's parts are put together first; a game has
+				// none in memory
+				rsx_image_copy part{};
+				rsx_image_region region{};
+				part.copy_width = part.copy_scaled_width = part.copy_clip_width = part_width;
+				part.copy_height = part.copy_scaled_height = part.copy_clip_height = part_height;
+
+				if (!rsx_image_region_of(&part, from_x, from_y, from_width, from_height, &region))
+				{
+					continue;
+				}
+
+				d3d_image_samples(*from, region);
+
+				if (reads_depth)
+				{
+					if (part_width == width && part_height == height && from->target_width == width && from->target_height == height)
+					{
+						whole = from;
+						continue;
+					}
+
+					auto* parts = draw->image_make_depth(d3d_texture_address, width, height, from);
+					if (!parts)
+					{
+						continue;
+					}
+
+					draw->textures_drew = true;
+					parts->target_stale = true;
+					parts->target_pitch = 0;
+
+					if (whole != parts)
+					{
+						rsx_image_region all{};
+						if (whole && d3d_image_whole(width, height, width, height, all))
+						{
+							draw->image_copy(whole, parts, 0, 0, all);
+						}
+						else
+						{
+							draw->image_clear_depth(parts, 0.f, 0);
+						}
+						whole = parts;
+					}
+
+					draw->image_draw_depth(from, parts, x, y, region);
+					continue;
+				}
+
+				// As large as it has been
+				const u32 through_address = d3d_texture_address + (texel == 4 ? 0 : texel != 2 ? 4 : format.format_dxgi == DXGI_FORMAT_B5G6R5_UNORM ? 1 : format.format_dxgi == DXGI_FORMAT_R16_UNORM ? 2 : 3);
+				const auto* before = draw->target_colour_at(through_address);
+				if (before && before->target_format != format.format_dxgi)
+				{
+					before = nullptr;
+				}
+
+				auto* through = draw->image_make(through_address, before ? std::max(part_width, before->target_width) : part_width,
+					before ? std::max(part_height, before->target_height) : part_height, format.format_dxgi, from);
+				if (!through)
+				{
+					continue;
+				}
+
+				draw->textures_drew = true;
+				through->target_stale = true;
+				through->target_pitch = 0;
+				draw->image_draw(from, through, 0, 0, region, false);
+				draw->texture_copy(texture, layout.level, layout.layer, x, y, z, through, 0, 0, part_width, part_height);
+				copied = true;
+			}
+
+			if (whole)
+			{
+				draw->texture_copy(texture, layout.level, layout.layer, 0, 0, z, whole, 0, 0, 0, 0);
 				copied = true;
 			}
 		}
@@ -3386,21 +3513,20 @@ auto D3DGSRender::d3d_drawn_at(Backend& backend, const rsx::fragment_texture& te
 			// A texture much larger than the buffer is of several of them,
 			// or of what is in memory as well; and one of several levels
 			// may have had more than the first drawn (d3d_texture_drawn)
-			if (!is_depth && target.target_format == format.format_dxgi && d3d_across(target) == 1 && d3d_down(target) == 1)
+			if (!is_depth && target.target_format == format.format_dxgi && d3d_across(target) == 1 && d3d_down(target) == 1 && part)
 			{
-				if (part)
+				return;
+			}
+
+			if (tex.get_exact_mipmap_count() > 1 && target.target_width * d3d_across(target) == width && target.target_height * d3d_down(target) == height &&
+				d3d_texture_takes(backend, target, is_depth, format, gcm_format))
+			{
+				const u32 next_address = address + target.target_pitch * height;
+				const auto* next = is_depth ? draw->target_depth_at(next_address) : draw->target_colour_at(next_address);
+				if (next && !next->target_stale && next->target_writes && next->target_texel == texel &&
+					next->target_width * d3d_across(*next) == std::max(width / 2, 1u) && next->target_height * d3d_down(*next) == std::max(height / 2, 1u))
 				{
 					return;
-				}
-
-				if (tex.get_exact_mipmap_count() > 1 && target.target_width == width && target.target_height == height)
-				{
-					const auto* next = draw->target_colour_at(address + target.target_pitch * height);
-					if (next && !next->target_stale && next->target_writes && next->target_texel == texel &&
-						next->target_width == std::max(width / 2, 1u) && next->target_height == std::max(height / 2, 1u))
-					{
-						return;
-					}
 				}
 			}
 		}
@@ -5085,7 +5211,13 @@ void D3D11GSRender::end()
 		have_targets = d3d11_set_targets();
 	}
 
+	draw->textures_drew = false;
 	d3d_load_textures(*draw);
+
+	if (have_targets && draw->textures_drew)
+	{
+		have_targets = d3d11_set_targets();
+	}
 
 	draw->wide_mode = d3d_wide_mode();
 	d3d_choose_instances(*draw, have_targets);
@@ -5732,6 +5864,26 @@ struct D3D12GSRender::draw_state
 	bool image_depth_ready() const { return image_depth_pipelines[0][0] && image_depth_pipelines[0][8]; }
 	bool image_kinds_ready() const { return image_colour_pipeline && image_depth_pipelines[1][0] && image_depth_pipelines[1][8]; }
 
+	// The formats a buffer is drawn into beside the common one, on its way
+	// into a texture
+	static constexpr DXGI_FORMAT image_formats[4] = { DXGI_FORMAT_B5G6R5_UNORM, DXGI_FORMAT_B5G5R5A1_UNORM, DXGI_FORMAT_R16_UNORM, DXGI_FORMAT_R16G16B16A16_FLOAT };
+	ID3D12PipelineState* image_format_pipelines[4]{};
+
+	ID3D12PipelineState* image_into(DXGI_FORMAT format) const
+	{
+		for (u32 i = 0; i < 4; ++i)
+		{
+			if (format == image_formats[i])
+			{
+				return image_format_pipelines[i];
+			}
+		}
+
+		return format == RSX_D3D12_TARGET_COLOUR_FORMAT ? image_pipeline : nullptr;
+	}
+
+	bool textures_drew = false; // whether a draw's textures needed any drawing
+
 	void image_init()
 	{
 		rsx_d3d12_pipeline_key key;
@@ -5757,6 +5909,13 @@ struct D3D12GSRender::draw_state
 			key.pipeline_topology = D3D12_PRIMITIVE_TOPOLOGY_TYPE_TRIANGLE;
 			key.pipeline_samples = 1;
 			image_pipeline = rsx_d3d12_pipeline(&pipelines, &key, vertex.data(), vertex.size(), bytes, size);
+
+			for (u32 i = 0; i < 4; ++i)
+			{
+				key.pipeline_formats[0] = static_cast<u32>(image_formats[i]);
+				image_format_pipelines[i] = rsx_d3d12_pipeline(&pipelines, &key, vertex.data(), vertex.size(), bytes, size);
+			}
+			key.pipeline_formats[0] = u32{RSX_D3D12_TARGET_COLOUR_FORMAT};
 
 			if (d3d_bytecode('F', s_image_depth_colour_text, ::glsl::glsl_fragment_program, ::glsl::glsl_bytecode_dxil, bytes, size, key.pipeline_fragment, lent))
 			{
@@ -5917,7 +6076,7 @@ struct D3D12GSRender::draw_state
 	{
 		const D3D12_RESOURCE_STATES to_was = to->target_state;
 		rsx_d3d12_target_state(&commands, to, D3D12_RESOURCE_STATE_RENDER_TARGET);
-		image_pass(from, to->target_view, to_x, to_y, region, interpolate);
+		image_pass(from, to->target_view, to_x, to_y, region, interpolate, false, 8, to->target_format);
 		rsx_d3d12_target_state(&commands, to, to_was);
 	}
 
@@ -5961,10 +6120,10 @@ struct D3D12GSRender::draw_state
 		}
 	}
 
-	// target: of RSX_D3D12_TARGET_COLOUR_FORMAT and a render target already,
+	// target: of to_format and a render target already,
 	// or a depth buffer that is written to already. bit: of the stencil, or
 	// 8 for the depth
-	void image_pass(rsx_d3d12_target* from, D3D12_CPU_DESCRIPTOR_HANDLE target, u32 to_x, u32 to_y, const rsx_image_region& region, bool interpolate, bool into_depth = false, u32 bit = 8)
+	void image_pass(rsx_d3d12_target* from, D3D12_CPU_DESCRIPTOR_HANDLE target, u32 to_x, u32 to_y, const rsx_image_region& region, bool interpolate, bool into_depth = false, u32 bit = 8, DXGI_FORMAT to_format = RSX_D3D12_TARGET_COLOUR_FORMAT)
 	{
 		auto* list = commands.commands_list;
 		const D3D12_RESOURCE_STATES from_was = from->target_state;
@@ -5986,8 +6145,10 @@ struct D3D12GSRender::draw_state
 
 		const bool from_depth = from->target_is_depth;
 		const D3D12_CPU_DESCRIPTOR_HANDLE views[2] = { bit < 8 && from_depth ? from->target_stencil_view : from->target_read_view, from->target_stencil_view };
-		own_draw(into_depth ? image_depth_pipelines[from_depth ? 0 : 1][bit] : from_depth ? image_colour_pipeline : image_pipeline,
-			from_depth && !into_depth ? 2 : 1, views, d3d_image_sampler(interpolate), words);
+		// Depth of 16 bits is one channel of them as it is read
+		const bool as_colour = from_depth && !into_depth && to_format != DXGI_FORMAT_R16_UNORM;
+		own_draw(into_depth ? image_depth_pipelines[from_depth ? 0 : 1][bit] : as_colour ? image_colour_pipeline : image_into(to_format),
+			as_colour ? 2 : 1, views, d3d_image_sampler(interpolate), words);
 		rsx_d3d12_target_state(&commands, from, from_was);
 	}
 
@@ -7353,7 +7514,13 @@ void D3D12GSRender::end()
 		have_targets = d3d12_set_targets();
 	}
 
+	draw->textures_drew = false;
 	d3d_load_textures(*draw);
+
+	if (have_targets && draw->textures_drew)
+	{
+		have_targets = d3d12_set_targets();
+	}
 
 	draw->wide_mode = d3d_wide_mode();
 

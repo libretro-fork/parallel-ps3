@@ -361,7 +361,7 @@ void rsx_d3d11_texture_copy(const struct rsx_d3d11_texture *texture, ID3D11Devic
    box.bottom = from_y + height;
    box.back   = 1;
    ID3D11DeviceContext_CopySubresourceRegion(context, texture->texture_resource,
-         level + face * texture->texture_levels, x, y, z, (ID3D11Resource*)from, 0, &box);
+         level + face * texture->texture_levels, x, y, z, (ID3D11Resource*)from, 0, width ? &box : NULL);
 }
 
 #endif
