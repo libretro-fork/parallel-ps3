@@ -3479,6 +3479,35 @@ auto D3DGSRender::d3d_drawn_at(Backend& backend, const rsx::fragment_texture& te
 	const u32 width = tex.width();
 	const u32 height = tex.height();
 
+	// Whether most of the texture's second level was drawn as well, in one
+	// buffer or in several
+	const auto level_drawn = [&](u32 pitch) -> bool
+	{
+		const u32 next = address + pitch * height;
+		const u32 next_width = std::max(width / 2, 1u);
+		const u32 next_height = std::max(height / 2, 1u);
+		u64 covered = 0;
+
+		for (u32 i = 0; i < RSX_D3D11_TARGETS_MAX * 2; ++i)
+		{
+			const bool is_depth = i >= RSX_D3D11_TARGETS_MAX;
+			const auto& target = is_depth ? draw->targets.targets_depth[i - RSX_D3D11_TARGETS_MAX] : draw->targets.targets_colour[i];
+			const u32 place = d3d_place(target);
+			u32 x = 0;
+			u32 y = 0;
+
+			if (d3d_holds(target) && target.target_pitch == pitch && target.target_texel == texel && place >= next &&
+				target.target_width * d3d_across(target) <= next_width && target.target_height * d3d_down(target) <= next_height &&
+				d3d_texture_takes(backend, target, is_depth, format, gcm_format) &&
+				rsx_image_texel_at(place, next, pitch, texel, next_width, next_height, &x, &y))
+			{
+				covered += u64{std::min(target.target_width * d3d_across(target), next_width - x)} * std::min(target.target_height * d3d_down(target), next_height - y);
+			}
+		}
+
+		return covered * 4 >= u64{next_width} * next_height * 3;
+	};
+
 	const auto look = [&](auto& target, bool is_depth)
 	{
 		const u32 place = d3d_place(target);
@@ -3518,16 +3547,10 @@ auto D3DGSRender::d3d_drawn_at(Backend& backend, const rsx::fragment_texture& te
 				return;
 			}
 
-			if (tex.get_exact_mipmap_count() > 1 && target.target_width * d3d_across(target) == width && target.target_height * d3d_down(target) == height &&
-				d3d_texture_takes(backend, target, is_depth, format, gcm_format))
+			if (tex.get_exact_mipmap_count() > 1 && target.target_width * d3d_across(target) <= width && target.target_height * d3d_down(target) <= height &&
+				d3d_texture_takes(backend, target, is_depth, format, gcm_format) && level_drawn(target.target_pitch))
 			{
-				const u32 next_address = address + target.target_pitch * height;
-				const auto* next = is_depth ? draw->target_depth_at(next_address) : draw->target_colour_at(next_address);
-				if (next && !next->target_stale && next->target_writes && next->target_texel == texel &&
-					next->target_width * d3d_across(*next) == std::max(width / 2, 1u) && next->target_height * d3d_down(*next) == std::max(height / 2, 1u))
-				{
-					return;
-				}
+				return;
 			}
 		}
 		else

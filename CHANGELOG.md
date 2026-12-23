@@ -4,6 +4,8 @@ What changed in the libretro core of this fork, newest first. Changes that come 
 
 ## Unreleased
 
+- **Direct3D 11 and 12 renderers: the levels of a texture whose first or second level was drawn in several parts.** Such a texture was taken for a picture of one level alone, and when it was the first that was in parts, for the first of them. Tested under wine: now the same as Vulkan and OpenGL. Not run on Windows and not yet run on a game.
+
 - **Vulkan and OpenGL renderers: a texture's smaller levels are shown when one was drawn in several parts.** A game can draw each level of a texture itself. When one of them was made of more than one picture, that level and all below it were left out, and when the first was, all but the first: far away, the texture was then read from a level that is too large. The parts are now put together into the level on the GPU, at a raised internal resolution as well. A level of which a part was not drawn at all is still left out. Seen on Mesa's software Vulkan and OpenGL with a build that draws such textures; not yet run on a game.
 
 - **Direct3D 11 and 12 renderers: sides of cubes and smaller levels of textures that were drawn as depth, in 16 bits or with several samples a pixel.** What a game draws to a side of a cube or to a level of a texture is copied into it on the GPU, but only when the buffer was of just the texture's kind; of the others the memory was read, which has nothing of it, or the first level alone. They are now drawn into the texture's kind on the way. Not run on Windows and not yet run on a game.
