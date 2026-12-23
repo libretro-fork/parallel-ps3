@@ -75,6 +75,14 @@ void VKVertexDecompilerThread::prepareBindingTable()
 	}
 }
 
+bool VKVertexDecompilerThread::instanced_direct3d() const
+{
+	// Direct3D 11 has no view of a buffer from a place that is another at
+	// every draw: it is given all of the buffer, and the program the place
+	return glsl::g_glsl_bytecode != glsl::glsl_bytecode_spirv &&
+		(m_prog.ctrl & RSX_SHADER_CONTROL_INSTANCED_CONSTANTS);
+}
+
 bool VKVertexDecompilerThread::upscaler_motion()
 {
 	// Where a vertex was the frame before is the program run with that
@@ -170,6 +178,13 @@ void VKVertexDecompilerThread::insertHeader(fmt::text_writer& OS)
 			"	uint wide_list_offset;\n"
 			"	float wide_extent_x;\n"
 			"	float wide_extent_y;\n";
+	}
+	else if (instanced_direct3d())
+	{
+		// Where the draw's are in the two buffers of all such draws
+		OS <<
+			"	uint instance_lookup_offset;\n"
+			"	uint instance_constants_offset;\n";
 	}
 
 	OS <<
@@ -405,7 +420,7 @@ void VKVertexDecompilerThread::insertMainStart(fmt::text_writer& OS)
 	// Direct3D bytecode: the depth range worked out in floats (it has no
 	// doubles in shader model 5.0 without an optional feature), and none of
 	// what one Vulkan driver wants
-	properties2.require_instanced_render = !!(m_prog.ctrl & RSX_SHADER_CONTROL_INSTANCED_CONSTANTS);
+	properties2.require_instanced_render = !!(m_prog.ctrl & RSX_SHADER_CONTROL_INSTANCED_CONSTANTS) && !instanced_direct3d();
 
 	if (upscaler_motion())
 	{
@@ -429,6 +444,22 @@ void VKVertexDecompilerThread::insertMainStart(fmt::text_writer& OS)
 	}
 
 	glsl::insert_glsl_legacy_function(OS, properties2);
+
+	if (instanced_direct3d() && vk_prog->binding_table.instanced_cbuf_location != umax)
+	{
+		// As the prologue has it for Vulkan, from the draw's places on
+		OS <<
+			"#undef _fetch_constant\n"
+			"vec4 _fetch_constant(const in int base_offset)\n"
+			"{\n"
+			"	const int at = constants_addressing_lookup[int(instance_lookup_offset) + (gl_InstanceIndex * CONSTANTS_ARRAY_LENGTH) + base_offset];\n"
+			"	return instanced_constants_array[int(instance_constants_offset) + at];\n"
+			"}\n\n"
+			"vec4 _fetch_constant(const in uint base_offset)\n"
+			"{\n"
+			"	return _fetch_constant(int(base_offset));\n"
+			"}\n\n";
+	}
 
 	if (wide_primitives())
 	{

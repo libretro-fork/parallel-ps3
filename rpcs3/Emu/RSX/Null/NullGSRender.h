@@ -38,9 +38,18 @@ protected:
 	// for the renderer by the thread that writes (any thread)
 	bool on_access_violation(u32 address, bool is_writing) override;
 
+	// The vertex program's constants changed between two ranges of a draw:
+	// the range after is to be drawn with the new ones
+	void patch_transform_constants(rsx::context* /*ctx*/, u32 /*index*/, u32 /*count*/) override
+	{
+		m_graphics_state |= rsx::pipeline_state::transform_constants_dirty;
+	}
+
 	// The memory the buffers now drawn to stand for, watched for writes
 	template <typename Backend> void d3d_watch_targets(Backend& draw);
 	template <typename Backend> bool d3d_logic_targets(Backend& draw);
+	template <typename Backend> void d3d_choose_instances(Backend& draw, bool can);
+	template <typename Backend> bool d3d_load_instances(Backend& draw);
 	// What guest threads wrote to since the last draw, taken note of
 	template <typename Backend> void d3d_sync_texture_writes(Backend& draw);
 	// Memory that is unmapped: what was made from it is watched no more

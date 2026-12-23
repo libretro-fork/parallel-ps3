@@ -603,6 +603,8 @@ namespace
 		bool game_indices;
 		u32 index_offset;
 		u32 index_count;
+		// How often it is drawn, each with its own constants
+		u32 instances;
 	};
 
 	// One draw's parameters, as the vertex program reads them (std430)
@@ -705,6 +707,12 @@ struct D3D11GSRender::draw_state
 	rsx_d3d11_heap draw_index{};
 	// The polygon stipple pattern, read as words by the fragment program
 	rsx_d3d11_heap stipple{};
+	// The instanced draws': where each constant of each instance is, and
+	// the constants
+	rsx_d3d11_heap instance_lookup{};
+	rsx_d3d11_heap instance_constants{};
+	u32 instance_lookup_offset = 0;
+	u32 instance_constants_offset = 0;
 
 	d3d_block vertex_env_block;
 	d3d_block vertex_constants_block;
@@ -905,6 +913,17 @@ struct D3D11GSRender::draw_state
 	d3d_draw_parameters* parameters_alloc()
 	{
 		return static_cast<d3d_draw_parameters*>(rsx_d3d11_heap_alloc(&parameters, context, 168u, 8, &parameters_offset));
+	}
+
+	// What an instanced draw's program reads: see d3d_load_instances
+	void* instance_lookup_alloc(u32 bytes)
+	{
+		return rsx_d3d11_heap_alloc(&instance_lookup, context, bytes, 16, &instance_lookup_offset);
+	}
+
+	void* instance_constants_alloc(u32 bytes)
+	{
+		return rsx_d3d11_heap_alloc(&instance_constants, context, bytes, 16, &instance_constants_offset);
 	}
 
 	// The block that says which parameters, and where a wide draw's list is
@@ -1164,6 +1183,14 @@ struct D3D11GSRender::draw_state
 		context->VSSetShaderResources(streams, 3, views);
 		rsx_d3d11_heap_bind_window(&draw_index, &caps, context, 0, 1, draw_index_offset, 16);
 
+		if (const auto& at = vertex_program->binding_table; at.instanced_cbuf_location != umax)
+		{
+			rsx_d3d11_heap_flush(&instance_lookup, context);
+			rsx_d3d11_heap_flush(&instance_constants, context);
+			context->VSSetShaderResources(at.instanced_lut_buffer_location, 1, &instance_lookup.heap_view);
+			context->VSSetShaderResources(at.instanced_cbuf_location, 1, &instance_constants.heap_view);
+		}
+
 		if (geometry.wide)
 		{
 			context->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
@@ -1175,11 +1202,20 @@ struct D3D11GSRender::draw_state
 
 		if (!geometry.indexed)
 		{
-			context->Draw(geometry.index_count, 0);
+			if (geometry.instances > 1)
+				context->DrawInstanced(geometry.index_count, geometry.instances, 0, 0);
+			else
+				context->Draw(geometry.index_count, 0);
 			return;
 		}
 
 		context->IASetIndexBuffer(indices.heap_buffer, geometry.index_short ? DXGI_FORMAT_R16_UINT : DXGI_FORMAT_R32_UINT, geometry.index_offset);
+
+		if (geometry.instances > 1)
+		{
+			context->DrawIndexedInstanced(geometry.index_count, geometry.instances, 0, 0, 0);
+			return;
+		}
 
 		if (draw_call.is_single_draw())
 		{
@@ -1213,6 +1249,8 @@ struct D3D11GSRender::draw_state
 		rsx_d3d11_heap_free(&texture_params);
 		rsx_d3d11_heap_free(&draw_index);
 		rsx_d3d11_heap_free(&stipple);
+		rsx_d3d11_heap_free(&instance_lookup);
+		rsx_d3d11_heap_free(&instance_constants);
 		rsx_d3d11_frame_free(&frame_upload);
 		rsx_vertex_ranges_free(&vertex_ranges);
 		if (image_vertex) image_vertex->Release();
@@ -1289,7 +1327,9 @@ void D3D11GSRender::on_init_thread()
 			rsx_d3d11_heap_make(&draw->fragment_constants, draw->device, &draw->caps, RSX_D3D11_HEAP_CONSTANTS, constants_size) &&
 			rsx_d3d11_heap_make(&draw->texture_params, draw->device, &draw->caps, RSX_D3D11_HEAP_CONSTANTS, constants_size) &&
 			rsx_d3d11_heap_make(&draw->draw_index, draw->device, &draw->caps, RSX_D3D11_HEAP_CONSTANTS, constants_size) &&
-			rsx_d3d11_heap_make(&draw->stipple, draw->device, &draw->caps, RSX_D3D11_HEAP_RAW, 0x10000u);
+			rsx_d3d11_heap_make(&draw->stipple, draw->device, &draw->caps, RSX_D3D11_HEAP_RAW, 0x10000u) &&
+			rsx_d3d11_heap_make(&draw->instance_lookup, draw->device, &draw->caps, RSX_D3D11_HEAP_RAW, 0x200000u) &&
+			rsx_d3d11_heap_make(&draw->instance_constants, draw->device, &draw->caps, RSX_D3D11_HEAP_RAW, 0x800000u);
 	}
 
 	if (draw->ready)
@@ -2867,7 +2907,9 @@ void D3DGSRender::d3d_load_program_env(Backend& backend)
 	const auto& vertex_program = *draw->vertex_program;
 	const auto& fragment_program = *draw->fragment_program;
 
-	const u32 vertex_constants_size = vertex_program.has_indexed_constants ? 8192u : ::size32(vertex_program.constant_ids) * 16u;
+	// (an instanced draw's are where d3d_load_instances put them)
+	const bool instanced = rsx::method_registers.current_draw_clause.is_trivial_instanced_draw;
+	const u32 vertex_constants_size = instanced ? 0u : vertex_program.has_indexed_constants ? 8192u : ::size32(vertex_program.constant_ids) * 16u;
 	const u32 fragment_constants_size = current_fp_metadata.program_constants_buffer_length;
 
 	// For a temporal upscaler: what the vertex program runs with - the
@@ -3061,9 +3103,15 @@ void D3DGSRender::d3d_load_program_env(Backend& backend)
 	m_graphics_state.clear(
 		rsx::pipeline_state::fragment_state_dirty |
 		rsx::pipeline_state::vertex_state_dirty |
-		rsx::pipeline_state::transform_constants_dirty |
 		rsx::pipeline_state::fragment_constants_dirty |
 		rsx::pipeline_state::fragment_texture_state_dirty);
+
+	if (!instanced)
+	{
+		// An instanced draw leaves what is on the constants' own heap as
+		// it was
+		m_graphics_state.clear(rsx::pipeline_state::transform_constants_dirty);
+	}
 }
 
 u32 D3DGSRender::d3d_wide_mode() const
@@ -3242,6 +3290,83 @@ void D3D11GSRender::d3d11_set_state()
 	context->OMSetBlendState(rsx_d3d11_state_blend(&draw->states, &blend), blend_factor, 0xFFFFFFFFu);
 	context->OMSetDepthStencilState(rsx_d3d11_state_depth(&draw->states, &depth), stencil_ref);
 	context->RSSetState(rsx_d3d11_state_raster(&draw->states, &raster));
+}
+
+// A draw whose ranges are the same vertices with other constants can be one
+// draw of as many instances: whether it is, before its programs are asked
+// for, as the vertex program for that is another. can: nothing else about
+// the draw stands against it.
+template <typename Backend>
+void D3DGSRender::d3d_choose_instances(Backend& backend, bool can)
+{
+	auto& draw_call = rsx::method_registers.current_draw_clause;
+
+	if (draw_call.is_trivial_instanced_draw)
+	{
+		// As many as have room for certain, each with every constant there
+		// is changed: a draw of more is drawn range by range
+		const u64 passes = draw_call.pass_count();
+		draw_call.is_trivial_instanced_draw = can && !backend.wide_mode &&
+			passes * 512 * 4 <= backend.instance_lookup.heap_size &&
+			(passes + 1) * 544 * 16 <= backend.instance_constants.heap_size;
+	}
+
+	if (draw_call.is_trivial_instanced_draw != is_current_vertex_program_instanced())
+	{
+		m_graphics_state |= rsx::pipeline_state::xform_instancing_state_dirty;
+	}
+}
+
+// The constants of such a draw's instances, and for each instance where
+// each of its constants is among them. False when there is no room: the
+// draw is then not made.
+template <typename Backend>
+bool D3DGSRender::d3d_load_instances(Backend& backend)
+{
+	auto* draw = &backend;
+	auto& draw_call = rsx::method_registers.current_draw_clause;
+
+	draw->instance_lookup_offset = 0;
+	draw->instance_constants_offset = 0;
+
+	if (draw->vertex_program->binding_table.instanced_cbuf_location == umax)
+	{
+		// The program reads no constant: they are but set, for the draws after
+		draw_call.begin();
+		while (draw_call.next())
+		{
+			draw_call.execute_pipeline_dependencies(m_ctx);
+		}
+
+		return true;
+	}
+
+	bool there = true;
+	const auto place = [&](void* at, usz size) -> std::pair<void*, usz>
+	{
+		if (!at)
+		{
+			// Written all the same: the console's registers are brought to
+			// where the draw leaves them on the way
+			there = false;
+			draw->wide_stream.resize(std::max<usz>(draw->wide_stream.size(), size / 4u + 1u));
+			at = draw->wide_stream.data();
+		}
+
+		return { at, size };
+	};
+
+	auto lookup_alloc = [&](usz size) { return place(draw->instance_lookup_alloc(static_cast<u32>(size)), size); };
+	auto constants_alloc = [&](usz size) { return place(draw->instance_constants_alloc(static_cast<u32>(size)), size); };
+
+	rsx::io_buffer lookup(lookup_alloc);
+	rsx::io_buffer constants(constants_alloc);
+	m_draw_processor.fill_constants_instancing_buffer(lookup, constants, draw->vertex_program);
+
+	// The registers are the last instance's now, which no other draw's
+	// constants were gathered from
+	m_graphics_state |= rsx::pipeline_state::transform_constants_dirty;
+	return there;
 }
 
 template <typename Backend>
@@ -3642,6 +3767,12 @@ void D3DGSRender::d3d_emit_geometry(Backend& backend, u32 sub_index)
 		buf[0] = draw->parameters_offset / 168u;
 		buf[1] = buf[2] = buf[3] = 0;
 
+		if (draw_call.is_trivial_instanced_draw)
+		{
+			buf[1] = draw->instance_lookup_offset / 4u;
+			buf[2] = draw->instance_constants_offset / 16u;
+		}
+
 		if (wide)
 		{
 			// Where the list is, and a pixel of a point's size (which the
@@ -3672,6 +3803,7 @@ void D3DGSRender::d3d_emit_geometry(Backend& backend, u32 sub_index)
 	geometry.game_indices = index_rebase;
 	geometry.index_offset = index_offset;
 	geometry.index_count = index_count;
+	geometry.instances = draw_call.is_trivial_instanced_draw ? draw_call.pass_count() : 1u;
 	draw->submit(geometry, draw_call);
 }
 
@@ -3686,10 +3818,6 @@ void D3D11GSRender::end()
 		rsx::thread::end();
 		return;
 	}
-
-	// Each range of a draw is drawn by itself: the ranges that differ only
-	// in their constants are not yet drawn as instances of one
-	draw_call.is_trivial_instanced_draw = false;
 
 	analyse_current_rsx_pipeline();
 
@@ -3710,6 +3838,7 @@ void D3D11GSRender::end()
 	d3d_load_textures(*draw);
 
 	draw->wide_mode = d3d_wide_mode();
+	d3d_choose_instances(*draw, have_targets);
 
 	if (!d3d_load_programs(*draw) || !have_targets)
 	{
@@ -3722,6 +3851,12 @@ void D3D11GSRender::end()
 	draw->context->VSSetShader(draw->vertex_program->d3d_handle, nullptr, 0);
 	draw->context->PSSetShader(draw->fragment_program->d3d_handle, nullptr, 0);
 
+	if (draw_call.is_trivial_instanced_draw && !d3d_load_instances(*draw))
+	{
+		rsx::thread::end();
+		return;
+	}
+
 	d3d_load_program_env(*draw);
 	d3d11_set_state();
 	d3d11_bind_textures();
@@ -3731,6 +3866,12 @@ void D3D11GSRender::end()
 	do
 	{
 		d3d_emit_geometry(*draw, sub_index++);
+
+		if (draw_call.is_trivial_instanced_draw)
+		{
+			// All of its ranges
+			draw_call.end();
+		}
 	}
 	while (draw_call.next());
 
@@ -4110,6 +4251,12 @@ struct D3D12GSRender::draw_state
 	rsx_d3d12_heap indices{};
 	rsx_d3d12_heap constants{};
 	rsx_d3d12_heap stipple{};
+	// The instanced draws': where each constant of each instance is, and
+	// the constants
+	rsx_d3d12_heap instance_lookup{};
+	rsx_d3d12_heap instance_constants{};
+	u32 instance_lookup_offset = 0;
+	u32 instance_constants_offset = 0;
 
 	d3d_block env_blocks[static_cast<u32>(d3d_env::count)];
 	d3d_block stipple_block;
@@ -4233,6 +4380,9 @@ struct D3D12GSRender::draw_state
 	ID3D12Resource* tables_parameters = nullptr;
 	ID3D12Resource* tables_stipple = nullptr;
 	u32 tables_streams = umax;
+	ID3D12Resource* tables_instance_lookup = nullptr;
+	ID3D12Resource* tables_instance_constants = nullptr;
+	u32 tables_instances_at = umax;
 	u32 tables_stipple_at = umax;
 	u32 tables_epoch = umax;
 	bool tables_valid = false;
@@ -4944,6 +5094,17 @@ struct D3D12GSRender::draw_state
 		return static_cast<d3d_draw_parameters*>(alloc(parameters, 168u, 8, &parameters_offset));
 	}
 
+	// What an instanced draw's program reads: see d3d_load_instances
+	void* instance_lookup_alloc(u32 bytes)
+	{
+		return alloc(instance_lookup, bytes, 16, &instance_lookup_offset);
+	}
+
+	void* instance_constants_alloc(u32 bytes)
+	{
+		return alloc(instance_constants, bytes, 16, &instance_constants_offset);
+	}
+
 	// The words that say which parameters, and where a wide draw's list is:
 	// they go in the list with the draw
 	u32* draw_index_alloc()
@@ -4972,10 +5133,17 @@ struct D3D12GSRender::draw_state
 			return false;
 		}
 
+		// An instanced draw's two buffers, for a program that reads them
+		const u32 lookup_at = vertex_program->binding_table.instanced_lut_buffer_location;
+		const u32 constants_at = vertex_program->binding_table.instanced_cbuf_location;
+		ID3D12Resource* lookup_page = constants_at != umax ? rsx_d3d12_heap_page(&instance_lookup) : nullptr;
+		ID3D12Resource* constants_page = constants_at != umax ? rsx_d3d12_heap_page(&instance_constants) : nullptr;
+
 		const bool moved = !tables_valid || tables_epoch != bind.bind_epoch;
 
 		bool vertex_changed = moved ||
 			tables_attributes != attributes_page || tables_parameters != parameters_page || tables_streams != streams ||
+			tables_instance_lookup != lookup_page || tables_instance_constants != constants_page || tables_instances_at != constants_at ||
 			tables_samplers_epoch != textures.textures_samplers_epoch ||
 			std::memcmp(tables_vertex_views, want_vertex_views, sizeof(tables_vertex_views)) ||
 			std::memcmp(tables_vertex_serials, want_vertex_serials, sizeof(tables_vertex_serials)) ||
@@ -5041,6 +5209,16 @@ struct D3D12GSRender::draw_state
 					{
 						words.Buffer.NumElements = parameters.heap_size / 4u;
 						device->CreateShaderResourceView(parameters_page, &words, at);
+					}
+					else if (constants_page && i == lookup_at)
+					{
+						words.Buffer.NumElements = instance_lookup.heap_size / 4u;
+						device->CreateShaderResourceView(lookup_page, &words, at);
+					}
+					else if (constants_page && i == constants_at)
+					{
+						words.Buffer.NumElements = instance_constants.heap_size / 4u;
+						device->CreateShaderResourceView(constants_page, &words, at);
 					}
 					else
 					{
@@ -5108,6 +5286,9 @@ struct D3D12GSRender::draw_state
 		tables_parameters = parameters_page;
 		tables_stipple = stipple_page;
 		tables_streams = streams;
+		tables_instance_lookup = lookup_page;
+		tables_instance_constants = constants_page;
+		tables_instances_at = constants_at;
 		tables_stipple_at = stipple_at;
 		tables_epoch = bind.bind_epoch;
 		tables_samplers_epoch = textures.textures_samplers_epoch;
@@ -5355,7 +5536,7 @@ struct D3D12GSRender::draw_state
 		}
 		else if (!geometry.indexed)
 		{
-			list->DrawInstanced(geometry.index_count, 1, 0, 0);
+			list->DrawInstanced(geometry.index_count, geometry.instances, 0, 0);
 		}
 		else
 		{
@@ -5367,9 +5548,9 @@ struct D3D12GSRender::draw_state
 			view.Format = geometry.index_short ? DXGI_FORMAT_R16_UINT : DXGI_FORMAT_R32_UINT;
 			list->IASetIndexBuffer(&view);
 
-			if (draw_call.is_single_draw())
+			if (geometry.instances > 1 || draw_call.is_single_draw())
 			{
-				list->DrawIndexedInstanced(geometry.index_count, 1, 0, 0, 0);
+				list->DrawIndexedInstanced(geometry.index_count, geometry.instances, 0, 0, 0);
 			}
 			else
 			{
@@ -5441,7 +5622,9 @@ void D3D12GSRender::on_init_thread()
 		rsx_d3d12_heap_make(&draw->parameters, draw->device, 168u * 0x2000u) &&
 		rsx_d3d12_heap_make(&draw->indices, draw->device, 0x800000u) &&
 		rsx_d3d12_heap_make(&draw->constants, draw->device, 0x100000u) &&
-		rsx_d3d12_heap_make(&draw->stipple, draw->device, 0x10000u);
+		rsx_d3d12_heap_make(&draw->stipple, draw->device, 0x10000u) &&
+		rsx_d3d12_heap_make(&draw->instance_lookup, draw->device, 0x200000u) &&
+		rsx_d3d12_heap_make(&draw->instance_constants, draw->device, 0x800000u);
 
 	if (!draw->ready)
 	{
@@ -5609,6 +5792,8 @@ void D3D12GSRender::on_exit()
 		rsx_d3d12_heap_free(&draw->indices);
 		rsx_d3d12_heap_free(&draw->constants);
 		rsx_d3d12_heap_free(&draw->stipple);
+		rsx_d3d12_heap_free(&draw->instance_lookup);
+		rsx_d3d12_heap_free(&draw->instance_constants);
 		rsx_d3d12_commands_free(&draw->commands);
 		draw->ready = false;
 	}
@@ -5808,10 +5993,6 @@ void D3D12GSRender::end()
 		return;
 	}
 
-	// Each range of a draw is drawn by itself: the ranges that differ only
-	// in their constants are not yet drawn as instances of one
-	draw_call.is_trivial_instanced_draw = false;
-
 	analyse_current_rsx_pipeline();
 
 	// The targets before the textures: a texture can be a buffer the game
@@ -5871,10 +6052,20 @@ void D3D12GSRender::end()
 		}
 	}
 
+	// Where an instance was the frame before is not known: what an upscaler
+	// is told of is drawn range by range
+	d3d_choose_instances(*draw, have_targets && !draw->motion_wanted);
+
 	if (!d3d_load_programs(*draw) || !have_targets)
 	{
 		// A program that could not be compiled, or no target: not drawn
 		execute_nop_draw();
+		rsx::thread::end();
+		return;
+	}
+
+	if (draw_call.is_trivial_instanced_draw && !d3d_load_instances(*draw))
+	{
 		rsx::thread::end();
 		return;
 	}
@@ -5891,6 +6082,12 @@ void D3D12GSRender::end()
 	do
 	{
 		d3d_emit_geometry(*draw, sub_index++);
+
+		if (draw_call.is_trivial_instanced_draw)
+		{
+			// All of its ranges
+			draw_call.end();
+		}
 	}
 	while (draw_call.next());
 

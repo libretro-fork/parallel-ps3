@@ -53,6 +53,7 @@ public:
 	void insertFSExport(fmt::text_writer& OS);
 	u32 wide_primitives() const;
 	bool upscaler_motion();
+	bool instanced_direct3d() const;
 };
 
 class VKVertexProgram : public rsx::VertexProgramBase
