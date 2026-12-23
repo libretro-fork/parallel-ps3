@@ -240,6 +240,21 @@ vk::vertex_upload_info VKGSRender::upload_vertex_data()
 	u32 persistent_range_base = -1, volatile_range_base = -1;
 	usz persistent_offset = -1, volatile_offset = -1;
 
+	// A ring that grows goes on in another buffer, and what the vertex cache knows of is not in that one
+	const auto attrib_buffer_changed = [&]()
+	{
+		if (m_vertex_cache_buffer == m_attrib_ring_info.heap->value) [[ likely ]]
+		{
+			return false;
+		}
+
+		m_vertex_cache_buffer = m_attrib_ring_info.heap->value;
+		m_vertex_cache->purge();
+		return true;
+	};
+
+	attrib_buffer_changed();
+
 	if (required.first > 0)
 	{
 		//Check if cacheable
@@ -276,6 +291,7 @@ vk::vertex_upload_info VKGSRender::upload_vertex_data()
 
 			persistent_offset = static_cast<u32>(m_attrib_ring_info.alloc<256>(required.first));
 			persistent_range_base = static_cast<u32>(persistent_offset);
+			attrib_buffer_changed();
 
 			if (to_store)
 			{
@@ -289,6 +305,14 @@ vk::vertex_upload_info VKGSRender::upload_vertex_data()
 	{
 		volatile_offset = static_cast<u32>(m_attrib_ring_info.alloc<256>(required.second));
 		volatile_range_base = static_cast<u32>(volatile_offset);
+
+		if (attrib_buffer_changed() && required.first > 0 && persistent_offset == umax)
+		{
+			// The other block was found in the buffer before: it is written again, into this one
+			persistent_offset = static_cast<u32>(m_attrib_ring_info.alloc<256>(required.first));
+			persistent_range_base = static_cast<u32>(persistent_offset);
+			attrib_buffer_changed();
+		}
 	}
 
 	//Write all the data once if possible
@@ -335,13 +359,8 @@ vk::vertex_upload_info VKGSRender::upload_vertex_data()
 			vk::get_resource_manager()->dispose(m_volatile_attribute_storage);
 		}
 
-		m_vertex_env_buffer_info = { *m_vertex_env_ring_info.heap, 0, VK_WHOLE_SIZE };
-		m_vertex_constants_buffer_info = { *m_transform_constants_ring_info.heap, 0, VK_WHOLE_SIZE };
-		m_fragment_env_buffer_info = { *m_fragment_env_ring_info.heap, 0, VK_WHOLE_SIZE };
-		m_fragment_texture_params_buffer_info = { *m_fragment_texture_params_ring_info.heap, 0, VK_WHOLE_SIZE };
-		m_raster_env_buffer_info = { *m_raster_env_ring_info.heap, 0, VK_WHOLE_SIZE };
-		m_vertex_layout_stream_info = { *m_vertex_layout_ring_info.heap, 0, VK_WHOLE_SIZE };
-		m_fragment_constants_buffer_info = { *m_fragment_constants_ring_info.heap, 0, VK_WHOLE_SIZE };
+		// (The other rings' buffers are taken note of where they are allocated from. What a program is told is
+		// counted from the start of a window of them, so that one is not to be exchanged for the whole here)
 
 		vk::clear_status_interrupt(vk::heap_changed);
 	}

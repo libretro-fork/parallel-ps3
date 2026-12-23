@@ -4,6 +4,13 @@ What changed in the libretro core of this fork, newest first. Changes that come 
 
 ## Unreleased
 
+- **Vulkan renderer: nothing is drawn wrong when one of its buffers has to grow.** What the draws of a frame need - vertices, constants, layouts - is put into a few large buffers, and one that is full goes on in a larger one, in the middle of a frame. Found by reading the code; whether a game has shown it is not known. Not run on Windows and not yet run on a game.
+  - The draw for which the buffer of the vertex layouts grew was drawn with what was in the one before.
+  - Vertices that were put into the vertex buffer earlier in the frame were looked for in the new one, where they are not.
+  - With an upscaler on, the constants of a draw could be looked for in the new buffer without having been put there.
+  - On GPUs that show a program only a part of such a buffer at once, constants that had not changed could be read from the wrong place afterwards. This one does not show on the software Vulkan it was tested on.
+  - Tested with a build that makes the buffers grow in every frame: the first three gave wrong pictures before (the third was imitated, without an upscaler), and now the pictures are the same as without, to the last bit. Nothing is added to a draw but a few comparisons.
+
 - **Vulkan and OpenGL renderers: the console's 2D copies no longer lose what was drawn.** Games copy pictures with two units of the graphics chip, beside drawing. With the options to write the colour and depth buffers to memory off, as they are by default, what is drawn is on the GPU alone, and several copies looked for it in memory. Seen on Mesa's software Vulkan and OpenGL; not yet run on a game.
   - A copy of a picture gave nothing when a smaller one was drawn over a part of it later, or when the picture was drawn in several parts.
   - A picture brought from memory into a part of what was drawn - a video or a mark over the scene - took the rest of it away.

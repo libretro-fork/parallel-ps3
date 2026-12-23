@@ -119,6 +119,7 @@ private:
 public:
 	//vk::fbo draw_fbo;
 	std::unique_ptr<vk::vertex_cache> m_vertex_cache;
+	VkBuffer m_vertex_cache_buffer = VK_NULL_HANDLE;         // The ring's buffer what it knows of is in
 	std::unique_ptr<vk::shader_cache> m_shaders_cache;
 
 private:

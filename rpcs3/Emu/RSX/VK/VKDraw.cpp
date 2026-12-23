@@ -1078,6 +1078,13 @@ void VKGSRender::emit_geometry(u32 sub_index)
 		// Allocate stream layout memory for this batch
 		const u64 alloc_size = rsx::method_registers.current_draw_clause.pass_count() * 168;
 		m_vertex_layout_dynamic_offset = m_vertex_layout_ring_info.alloc<8>(alloc_size);
+
+		if (m_vertex_layout_stream_info.buffer != m_vertex_layout_ring_info.heap->value)
+		{
+			// The ring grew into another buffer, and the one before is bound for this draw
+			m_vertex_layout_stream_info = { *m_vertex_layout_ring_info.heap, 0, VK_WHOLE_SIZE };
+			m_program->bind_uniform(m_vertex_layout_stream_info, vk::glsl::binding_set_index_vertex, m_vs_binding_table->vertex_buffers_location + 2);
+		}
 	}
 
 	// Update vertex fetch parameters

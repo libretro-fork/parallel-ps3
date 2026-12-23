@@ -2137,7 +2137,15 @@ void VKGSRender::load_program_env()
 	const u32 fragment_constants_size = current_fp_metadata.program_constants_buffer_length;
 	const bool is_interpreter = m_shader_interpreter.is_interpreter(m_program);
 
-	const bool update_transform_constants = !!(m_graphics_state & rsx::pipeline_state::transform_constants_dirty);
+	// What else goes on the constants' ring can have made it grow into another buffer: the one before is only
+	// kept for the draws that are recorded, and the constants are put into this one
+	const bool transform_constants_gone = m_vertex_constants_buffer_info.buffer != m_transform_constants_ring_info.heap->value;
+	if (transform_constants_gone) [[ unlikely ]]
+	{
+		m_vertex_constants_buffer_info = m_transform_constants_ring_info.window<16>(0, 8192, gpu_limits.maxUniformBufferRange);
+	}
+
+	const bool update_transform_constants = transform_constants_gone || !!(m_graphics_state & rsx::pipeline_state::transform_constants_dirty);
 	const bool update_fragment_constants = !!(m_graphics_state & rsx::pipeline_state::fragment_constants_dirty);
 	const bool update_vertex_env = !!(m_graphics_state & rsx::pipeline_state::vertex_state_dirty);
 	const bool update_fragment_env = !!(m_graphics_state & rsx::pipeline_state::fragment_state_dirty);
@@ -2295,6 +2303,7 @@ void VKGSRender::load_program_env()
 	if (update_raster_env)
 	{
 		m_stipple_array_dynamic_offset = m_raster_env_ring_info.static_alloc<128>();
+		m_raster_env_buffer_info = { *m_raster_env_ring_info.heap, 0, VK_WHOLE_SIZE }; // another one, if it grew
 		auto buf = m_raster_env_ring_info.map(m_stipple_array_dynamic_offset, 128);
 
 		std::memcpy(buf, ctx->polygon_stipple_pattern(), 128);
@@ -3461,7 +3470,8 @@ void VKGSRender::temporal_load_env(bool constants_dirty)
 		before_tag = block_tag;
 	}
 
-	if (t.before != before || t.before_tag != before_tag || t.before_epoch != m_heap_epoch)
+	if (t.before != before || t.before_tag != before_tag || t.before_epoch != m_heap_epoch ||
+		t.before_info.buffer != m_transform_constants_ring_info.heap->value)
 	{
 		const usz at = m_transform_constants_allocator->alloc_bytes(block_size);
 		std::memcpy(m_transform_constants_ring_info.map(at, block_size), before, block_size);
