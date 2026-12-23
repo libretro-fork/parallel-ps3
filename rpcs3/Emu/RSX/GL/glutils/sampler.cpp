@@ -152,8 +152,11 @@ namespace gl
 		set_parameteri(GL_TEXTURE_MAG_FILTER, tex_mag_filter(tex.mag_filter()));
 
 		const u32 texture_format = tex.format() & ~(CELL_GCM_TEXTURE_UN | CELL_GCM_TEXTURE_LN);
-		if (texture_format == CELL_GCM_TEXTURE_DEPTH16 || texture_format == CELL_GCM_TEXTURE_DEPTH24_D8 ||
-			texture_format == CELL_GCM_TEXTURE_DEPTH16_FLOAT || texture_format == CELL_GCM_TEXTURE_DEPTH24_D8_FLOAT)
+		// Only where the program compares (the shadow_textures of its state): with the functions that need no
+		// comparison it reads the depth itself, which a sampler that compares gives nothing defined for
+		if ((texture_format == CELL_GCM_TEXTURE_DEPTH16 || texture_format == CELL_GCM_TEXTURE_DEPTH24_D8 ||
+			texture_format == CELL_GCM_TEXTURE_DEPTH16_FLOAT || texture_format == CELL_GCM_TEXTURE_DEPTH24_D8_FLOAT) &&
+			!tex.alpha_kill_enabled() && tex.zfunc() > rsx::comparison_function::never && tex.zfunc() < rsx::comparison_function::always)
 		{
 			//NOTE: The stored texture function is reversed wrt the textureProj compare function
 			GLenum compare_mode = static_cast<GLenum>(tex.zfunc()) | GL_NEVER;

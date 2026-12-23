@@ -396,7 +396,10 @@ void VKGSRender::load_texture_env()
 		VkBool32 compare_enabled = VK_FALSE;
 		VkCompareOp depth_compare_mode = VK_COMPARE_OP_NEVER;
 
-		if (texture_format >= CELL_GCM_TEXTURE_DEPTH24_D8 && texture_format <= CELL_GCM_TEXTURE_DEPTH16_FLOAT)
+		// Only where the program compares (the shadow_textures of its state): with the functions that need no
+		// comparison it reads the depth itself, which a sampler that compares gives nothing defined for
+		if (texture_format >= CELL_GCM_TEXTURE_DEPTH24_D8 && texture_format <= CELL_GCM_TEXTURE_DEPTH16_FLOAT &&
+			!tex.alpha_kill_enabled() && tex.zfunc() > rsx::comparison_function::never && tex.zfunc() < rsx::comparison_function::always)
 		{
 			compare_enabled = VK_TRUE;
 			depth_compare_mode = vk::get_compare_func(tex.zfunc(), true);

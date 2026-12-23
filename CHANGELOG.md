@@ -4,6 +4,8 @@ What changed in the libretro core of this fork, newest first. Changes that come 
 
 ## Unreleased
 
+- **Vulkan and OpenGL renderers: a depth picture that is read without a comparison is read as it is.** A game sets how a depth texture is compared with a distance, for shadows. With two of the settings (never and always) nothing is compared, and the programs read the depth itself, but the sampler was still set to compare. What that gives is not defined, and is up to the driver: on Mesa's software Vulkan and OpenGL it was plain white or black. It is now the depth, as on Direct3D. Not yet run on a game.
+
 - **Vulkan renderer: nothing is drawn wrong when one of its buffers has to grow.** What the draws of a frame need - vertices, constants, layouts - is put into a few large buffers, and one that is full goes on in a larger one, in the middle of a frame. Found by reading the code; whether a game has shown it is not known. Not run on Windows and not yet run on a game.
   - The draw for which the buffer of the vertex layouts grew was drawn with what was in the one before.
   - Vertices that were put into the vertex buffer earlier in the frame were looked for in the new one, where they are not.
