@@ -184,7 +184,26 @@ namespace gl
 
 	void texture_cache::initialize_subresource_from_memory(gl::command_context& cmd, gl::texture* dst, const deferred_subresource& desc, rsx::texture_dimension_extended type) const
 	{
-		const auto subresources_layout = rsx::get_subresources_layout(desc, type);
+		if (desc.is_upscaled())
+		{
+			// Each picture as it is in memory first, and from there at the size it has in dst
+			std::unique_ptr<gl::texture> image;
+			desc.upload_memory_pictures(type, [&](const rsx::subresource_layout& picture, copy_region_descriptor& region)
+			{
+				if (!image || image->width() != region.src_w || image->height() != region.src_h)
+				{
+					image = std::make_unique<gl::texture>(GL_TEXTURE_2D, region.src_w, region.src_h, 1, 1, 1,
+						static_cast<GLenum>(dst->get_internal_format()), dst->format_class());
+				}
+
+				gl::upload_texture(cmd, image.get(), desc.gcm_format, desc.swizzled, { picture });
+				region.src = image.get();
+				copy_transfer_regions_impl(cmd, dst, { region });
+			});
+			return;
+		}
+
+		const auto subresources_layout = desc.memory_layout(type);
 		gl::upload_texture(cmd, dst, desc.gcm_format, desc.swizzled, subresources_layout);
 	}
 

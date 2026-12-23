@@ -158,6 +158,12 @@ namespace rsx
 			bool do_not_cache = false;
 			bool force_bg_load = false;
 
+			// For what memory is read for: the texture's size as the game has it, where width and height are that of
+			// a picture at a raised resolution (else 0), and the levels it is read for
+			u16 guest_width = 0;
+			u16 guest_height = 0;
+			u32 bg_load_levels = umax;
+
 			using section_array_type = rsx::simple_array<copy_region_descriptor>;
 
 			deferred_subresource() = default;
@@ -346,6 +352,61 @@ namespace rsx
 				}
 
 				return 1 + sections_to_copy.reduce(0, FN(std::max<u8>(x, y.level)));
+			}
+
+			bool is_upscaled() const
+			{
+				return guest_width && guest_height && (guest_width != width || guest_height != height);
+			}
+
+			// What is read from memory, where force_bg_load is set
+			std::vector<rsx::subresource_layout> memory_layout(rsx::texture_dimension_extended type) const
+			{
+				image_section_attributes_t attr = *this;
+				if (is_upscaled())
+				{
+					attr.width = guest_width;
+					attr.height = guest_height;
+				}
+
+				auto layouts = rsx::get_subresources_layout(attr, type);
+				const u32 levels = exact_mip_count();
+				std::erase_if(layouts, [&](const rsx::subresource_layout& layout)
+				{
+					return layout.level >= levels || (layout.level < 32 && !((bg_load_levels >> layout.level) & 1));
+				});
+				return layouts;
+			}
+
+			// With is_upscaled(): one after the other each picture memory_layout() is of, as one of a single level, and
+			// where it goes in the gathered image; its source is what upload returns
+			template <typename F>
+			void upload_memory_pictures(rsx::texture_dimension_extended type, F&& upload) const
+			{
+				for (const auto& layout : memory_layout(type))
+				{
+					const auto [data, size] = layout.data.raw();
+					const usz slice_size = size / std::max<u16>(layout.depth, 1);
+
+					for (u16 z = 0; z < layout.depth; ++z)
+					{
+						auto picture = layout;
+						picture.data = rsx::io_buffer(static_cast<const std::byte*>(data) + slice_size * z, slice_size);
+						picture.depth = 1;
+						picture.level = 0;
+						picture.layer = 0;
+
+						copy_region_descriptor region{};
+						region.xform = rsx::surface_transform::identity;
+						region.level = static_cast<u8>(layout.level);
+						region.dst_z = layout.layer + z;
+						region.src_w = layout.width_in_texel;
+						region.src_h = layout.height_in_texel;
+						region.dst_w = std::max<u16>(width >> layout.level, 1);
+						region.dst_h = std::max<u16>(height >> layout.level, 1);
+						upload(picture, region);
+					}
+				}
 			}
 
 		private:
@@ -3430,6 +3491,7 @@ namespace rsx
 
 				u8 levels_found = 1;
 				bool do_not_cache = !result.image_handle && result.external_subresource_desc.do_not_cache;
+				u32 bg_load_levels = !result.image_handle && result.external_subresource_desc.force_bg_load ? 1 : 0;
 
 				for (u8 subsurface = 1; subsurface < subsurface_count; ++subsurface)
 				{
@@ -3456,6 +3518,7 @@ namespace rsx
 
 					levels_found++;
 					do_not_cache |= !ret.image_handle && ret.external_subresource_desc.do_not_cache;
+					bg_load_levels |= !ret.image_handle && ret.external_subresource_desc.force_bg_load ? 1u << subsurface : 0u;
 				}
 
 				if (levels_found == 1) [[unlikely]]
@@ -3468,8 +3531,11 @@ namespace rsx
 					result.image_handle = 0;
 					result.format_class = rsx::classify_format(attributes.gcm_format);
 					result.external_subresource_desc = deferred_subresource::create_mipmap_gather(
-						attributes, std::move(sections), tex.decoded_remap());
+						attributes, std::move(sections), tex.decoded_remap(), bg_load_levels != 0);
 					result.external_subresource_desc.do_not_cache = do_not_cache;
+					result.external_subresource_desc.bg_load_levels = bg_load_levels;
+					result.external_subresource_desc.guest_width = attributes.width;
+					result.external_subresource_desc.guest_height = attributes.height;
 
 					if (result.texcoord_xform.clamp)
 					{

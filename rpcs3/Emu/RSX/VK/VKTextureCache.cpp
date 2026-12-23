@@ -935,12 +935,7 @@ namespace vk
 		VkImageSubresourceRange dst_range = { dst_aspect, 0, mipmaps, 0, 1 };
 		vk::change_image_layout(cmd, image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, dst_range);
 
-		if (desc.force_bg_load)
-		{
-			// The memory load covers the whole image, no need to clear it first
-			initialize_subresource_from_memory(cmd, image, desc, rsx::texture_dimension_extended::texture_dimension_2d);
-		}
-		else if (!(dst_aspect & VK_IMAGE_ASPECT_DEPTH_BIT))
+		if (!(dst_aspect & VK_IMAGE_ASPECT_DEPTH_BIT))
 		{
 			VkClearColorValue clear = {};
 			vkCmdClearColorImage(cmd, image->value, image->current_layout, &clear, 1, &dst_range);
@@ -951,13 +946,25 @@ namespace vk
 			vkCmdClearDepthStencilImage(cmd, image->value, image->current_layout, &clear, 1, &dst_range);
 		}
 
-		vk::insert_image_memory_barrier(
-			cmd,
-			image->handle(),
-			image->current_layout, image->current_layout,
-			VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT,
-			VK_ACCESS_TRANSFER_WRITE_BIT, VK_ACCESS_TRANSFER_WRITE_BIT,
-			dst_range);
+		const auto wait_for_writes = [&]()
+		{
+			vk::insert_image_memory_barrier(
+				cmd,
+				image->handle(),
+				image->current_layout, image->current_layout,
+				VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT,
+				VK_ACCESS_TRANSFER_WRITE_BIT, VK_ACCESS_TRANSFER_WRITE_BIT,
+				dst_range);
+		};
+
+		wait_for_writes();
+
+		if (desc.force_bg_load)
+		{
+			// The levels that were not drawn whole
+			initialize_subresource_from_memory(cmd, image, desc, rsx::texture_dimension_extended::texture_dimension_2d);
+			wait_for_writes();
+		}
 
 		copy_transfer_regions_impl(cmd, image, sections_to_copy);
 
@@ -977,7 +984,24 @@ namespace vk
 
 	void texture_cache::initialize_subresource_from_memory(vk::command_buffer& cmd, vk::image* dst, const deferred_subresource& desc, rsx::texture_dimension_extended type) const
 	{
-		const auto subresources_layout = rsx::get_subresources_layout(desc, type);
+		if (desc.is_upscaled())
+		{
+			// Each picture as it is in memory first, and from there at the size it has in dst
+			desc.upload_memory_pictures(type, [&](const rsx::subresource_layout& picture, copy_region_descriptor& region)
+			{
+				auto image = vk::get_typeless_helper(dst->format(), dst->format_class(), region.src_w, region.src_h);
+				image->change_layout(cmd, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
+				vk::upload_image(cmd, image, { picture }, desc.gcm_format, desc.swizzled, 1,
+					image->aspect(), *vk::get_upload_heap(), desc.pitch, vk::upload_contents_inline);
+				image->change_layout(cmd, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
+
+				region.src = image;
+				copy_transfer_regions_impl(cmd, dst, { region });
+			});
+			return;
+		}
+
+		const auto subresources_layout = desc.memory_layout(type);
 		const u16 layer_count = (type == rsx::texture_dimension_extended::texture_dimension_cubemap) ? 6 : 1;
 		vk::upload_image(cmd, dst, subresources_layout, desc.gcm_format, desc.swizzled, layer_count,
 			dst->aspect(), *vk::get_upload_heap(), desc.pitch, vk::upload_contents_inline);

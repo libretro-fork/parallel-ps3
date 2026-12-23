@@ -4,6 +4,9 @@ What changed in the libretro core of this fork, newest first. Changes that come 
 
 ## Unreleased
 
+- **Vulkan and OpenGL renderers: what is read from memory beside what was drawn is right at a raised internal resolution.** A texture of which a game drew a part is that part and, around it, what is in memory. The memory was read as if the texture was as large as the raised resolution makes it: twice as many rows at 200%, past the end of the texture, and not in their place, or black. It is now read at the game's size and enlarged. At 100% nothing changes. Seen on Mesa's software Vulkan and OpenGL with a build that draws such textures; not yet run on a game.
+  - A smaller level of a texture that was drawn by half or more is shown, with the rest of it from memory; it was left out before, with all levels below it. Only the levels that need it are read from memory.
+
 - **Direct3D 11 and 12 renderers: the levels of a texture whose first or second level was drawn in several parts.** Such a texture was taken for a picture of one level alone, and when it was the first that was in parts, for the first of them. Tested under wine: now the same as Vulkan and OpenGL. Not run on Windows and not yet run on a game.
 
 - **Vulkan and OpenGL renderers: a texture's smaller levels are shown when one was drawn in several parts.** A game can draw each level of a texture itself. When one of them was made of more than one picture, that level and all below it were left out, and when the first was, all but the first: far away, the texture was then read from a level that is too large. The parts are now put together into the level on the GPU, at a raised internal resolution as well. A level of which a part was not drawn at all is still left out. Seen on Mesa's software Vulkan and OpenGL with a build that draws such textures; not yet run on a game.

@@ -901,6 +901,14 @@ namespace rsx
 			const auto format_class = classify_format(attr2.gcm_format);
 			const auto upload_context = (fbos.empty()) ? texture_upload_context::shader_read : texture_upload_context::framebuffer_storage;
 
+			// attr2 becomes the size at the internal resolution; what is read from memory is of the game's
+			const auto with_guest_size = [&attr](deferred_subresource_type&& desc)
+			{
+				desc.guest_width = attr.width;
+				desc.guest_height = attr.height;
+				return std::move(desc);
+			};
+
 			if (extended_dimension == rsx::texture_dimension_extended::texture_dimension_cubemap)
 			{
 				attr2.width = scaled_w;
@@ -911,7 +919,7 @@ namespace rsx
 
 				return
 				{
-					deferred_subresource_type::create_cubemap_gather(attr2, std::move(sections), decoded_remap, !complete),
+					with_guest_size(deferred_subresource_type::create_cubemap_gather(attr2, std::move(sections), decoded_remap, !complete)),
 					upload_context, format_class, scale,
 					rsx::texture_dimension_extended::texture_dimension_cubemap,
 					attr.address
@@ -927,7 +935,7 @@ namespace rsx
 
 				return
 				{
-					deferred_subresource_type::create_3d_gather(attr2, std::move(sections), decoded_remap, !complete),
+					with_guest_size(deferred_subresource_type::create_3d_gather(attr2, std::move(sections), decoded_remap, !complete)),
 					upload_context, format_class, scale,
 					rsx::texture_dimension_extended::texture_dimension_3d,
 					attr.address
@@ -950,7 +958,7 @@ namespace rsx
 
 			sampled_image_descriptor result =
 			{
-				deferred_subresource_type::create_atlas_gather(attr2, std::move(sections), decoded_remap, !complete),
+				with_guest_size(deferred_subresource_type::create_atlas_gather(attr2, std::move(sections), decoded_remap, !complete)),
 				upload_context, format_class, scale,
 				rsx::texture_dimension_extended::texture_dimension_2d,
 				attr.address
@@ -1062,9 +1070,10 @@ namespace rsx
 				}
 				case deferred_request_command::atlas_gather:
 				{
-					// Drawn in several parts. What memory has to be read for is left out, as a level that is not there
+					// Drawn in several parts. One of which less than half was drawn is more likely another picture's
+					// place than a level
 					const auto& desc = level.external_subresource_desc;
-					if (desc.force_bg_load || !desc.width || !desc.height || desc.sections_to_copy.empty())
+					if ((desc.force_bg_load && mipmap_level && !level.atlas_covers_target_area(50)) || !desc.width || !desc.height || desc.sections_to_copy.empty())
 					{
 						return false;
 					}
