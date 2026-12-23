@@ -4,6 +4,9 @@ What changed in the libretro core of this fork, newest first. Changes that come 
 
 ## Unreleased
 
+- **Every renderer: vertex data in video memory and in main memory is no longer taken for one block.** A game can have an object's positions in the one and its colours or texture coordinates in the other. When they were at nearly the same place in each, the renderers read both from the first: the object had the wrong colours or textures, or was torn apart. Not yet run on a game.
+  - Tested on all four renderers with a build that puts a test program's colours in main memory at the place its positions have in video memory: every shape has the right colours. Before, on Vulkan and OpenGL, where that was looked at, every one was wrong.
+
 - **Direct3D 11 and 12 renderers: objects drawn many at a time are all there, and drawn as instances.** When a game changed the vertex program's constants within a draw, the Direct3D renderers were not told, and drew every object with the first one's constants: one on top of the other. Now each has its own; and where the objects are the same vertices they go to the GPU as one draw of as many instances, as on the other renderers, with the constants of all of them put in once. Not run on Windows and not yet run on a game.
   - Draws of more than some 900 objects, wide lines and points, and, with a temporal upscaler, the draws whose motion it is told, are made one by one.
   - Tested on all four renderers with a build that makes five of everything a test program draws, each with its place, size and slant changed in two writes: drawn as instances and one by one the pictures are the same to the last bit, and Direct3D's are Vulkan's but for 20 pixels at the edges of lines. Without the forcing all pictures are as before.

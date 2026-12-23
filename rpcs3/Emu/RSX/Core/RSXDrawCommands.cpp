@@ -135,6 +135,13 @@ namespace rsx
 						continue;
 					}
 
+					if (block->memory_location != (info.offset() >> 31))
+					{
+						// One in video memory, one in main memory: near each
+						// other by their offsets alone
+						continue;
+					}
+
 					if (base_address > block->base_offset)
 					{
 						const u32 diff = base_address - block->base_offset;
