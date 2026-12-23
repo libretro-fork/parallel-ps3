@@ -1,5 +1,6 @@
 #pragma once
 
+#include "Common/draw_merge.h"
 #include "util/types.hpp"
 #include "Emu/RSX/gcm_enums.h"
 
@@ -107,6 +108,7 @@ namespace rsx
 			u32 deferred_primitive = 0;
 			u32 draw_count = 0;
 			bool in_begin_end = false;
+			rsx_draw_merge merge{};
 
 			bool enabled = false;
 			u32  num_collapsed = 0;

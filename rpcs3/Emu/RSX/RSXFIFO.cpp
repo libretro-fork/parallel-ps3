@@ -525,6 +525,7 @@ namespace rsx
 			enabled = _enabled;
 			num_collapsed = 0;
 			in_begin_end = false;
+			rsx_draw_merge_start(&merge);
 		}
 
 		void flattening_helper::force_disable()
@@ -613,11 +614,13 @@ namespace rsx
 					{
 						// New primitive block
 						deferred_primitive = command.value;
+						rsx_draw_merge_start(&merge);
 					}
 					else if (deferred_primitive == command.value)
 					{
 						// Same primitive can be chanined; do nothing
 						command.reg = FIFO_DISABLED_COMMAND;
+						rsx_draw_merge_block(&merge);
 					}
 					else
 					{
@@ -643,7 +646,17 @@ namespace rsx
 			case NV4097_DRAW_ARRAYS:
 			case NV4097_DRAW_INDEX_ARRAY:
 			{
-				// TODO: Check type
+				// Made with the ones before it only where that draws the same.
+				// (both commands have their range in the same bits)
+				const rsx::registers_decoder<NV4097_DRAW_ARRAYS>::decoded_type range(command.value);
+
+				if (!rsx_draw_merge_draw(&merge, deferred_primitive, reg, range.start(), range.count(), draw_count != 0))
+				{
+					num_collapsed += draw_count - 1;
+					draw_count = 0;
+					return EMIT_BARRIER;
+				}
+
 				break;
 			}
 			default:
@@ -676,6 +689,7 @@ namespace rsx
 				num_collapsed += draw_count? (draw_count - 1) : 0;
 				draw_count = 0;
 				deferred_primitive = flush_cmd;
+				rsx_draw_merge_start(&merge);
 
 				return in_begin_end ? EMIT_BARRIER : EMIT_END;
 			}

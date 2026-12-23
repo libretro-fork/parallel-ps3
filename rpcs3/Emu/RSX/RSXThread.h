@@ -113,6 +113,7 @@ namespace rsx
 		u64 m_cycles_counter = 0;
 
 		display_flip_info_t m_queued_flip{};
+		bool m_queued_flip_taken = false; // it waits for the next vertical blank: off the queue, not shown yet
 		flip_buffers_t m_queued_flip_buffers{};
 
 		void cpu_task() override;

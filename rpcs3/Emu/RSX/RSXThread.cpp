@@ -3533,7 +3533,12 @@ namespace rsx
 			return;
 		}
 
-		if (!flip_buffers_take(m_queued_flip_buffers, m_queued_flip, buffer))
+		if (std::exchange(m_queued_flip_taken, false) && m_queued_flip.buffer == buffer)
+		{
+			// The flip that was put off below: its frame has ended, and what
+			// is drawn since is the next one's
+		}
+		else if (!flip_buffers_take(m_queued_flip_buffers, m_queued_flip, buffer))
 		{
 			// Frame was not queued before flipping
 			on_frame_end(buffer, true);
@@ -3604,6 +3609,7 @@ namespace rsx
 				// Not yet signaled, handle it later
 				async_flip_requested |= flip_request::emu_requested;
 				async_flip_buffer = buffer;
+				m_queued_flip_taken = true;
 				attend();
 				return;
 			}
