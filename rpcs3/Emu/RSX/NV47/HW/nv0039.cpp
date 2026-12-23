@@ -114,9 +114,13 @@ namespace rsx
 			}
 
 			// Deferred write_barrier on RSX side
+			bool made_by_renderer = false;
 			utils::deferred_op deferred([&]()
 			{
-				RSX(ctx)->write_barrier(write_address, write_length);
+				if (!made_by_renderer)
+				{
+					RSX(ctx)->write_barrier(write_address, write_length);
+				}
 				// res->release(0);
 			});
 
@@ -125,7 +129,9 @@ namespace rsx
 			if (in_format == 1 && out_format == 1 && in_pitch >= 0 && out_pitch >= 0 && !g_cfg.video.force_cpu_blit_processing &&
 				RSX(ctx)->buffer_from_memory(read_address, in_pitch, write_address, out_pitch, line_length, line_count))
 			{
-				// The renderer has what is copied, and made the copy
+				// The renderer has what is copied, and made the copy: what
+				// it has there is not to be given up
+				made_by_renderer = true;
 				return;
 			}
 

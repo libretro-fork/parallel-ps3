@@ -1531,6 +1531,9 @@ namespace rsx
 					return {};
 				}
 
+				// Newer surfaces that have a part of the region alone
+				rsx::simple_array<typename surface_store_type::surface_overlap_info> newer;
+
 				for (auto It = list.rbegin(); It != list.rend(); ++It)
 				{
 					if (!(It->surface->memory_usage_flags & rsx::surface_usage_flags::attachment))
@@ -1550,6 +1553,20 @@ namespace rsx
 
 					if (!It->is_clipped || allow_clipped)
 					{
+						// The picture is this one with the newer ones over it
+						for (auto Newer = newer.rbegin(); Newer != newer.rend(); ++Newer)
+						{
+							if (Newer->is_depth == It->is_depth && Newer->surface->get_bpp() == It->surface->get_bpp())
+							{
+								It->surface->inherit_surface_contents(Newer->surface);
+							}
+						}
+
+						if (!newer.empty())
+						{
+							It->surface->memory_barrier(cmd, access);
+						}
+
 						return *It;
 					}
 
@@ -1570,7 +1587,13 @@ namespace rsx
 
 					// Some surface exists, but its size is questionable
 					// Opt to re-upload (needs WCB/WDB to work properly)
-					break;
+					if (It->is_depth ? !!g_cfg.video.write_depth_buffer : !!g_cfg.video.write_color_buffers)
+					{
+						break;
+					}
+
+					// Without them the memory has nothing of it: an older surface may have the whole
+					newer.push_back(*It);
 				}
 
 				return {};
@@ -3561,6 +3584,11 @@ namespace rsx
 			dst_subres = blit_engine_internals::rtt_lookup(m_rtts, cmd, dst_address, dst_w, dst_h, dst.pitch, dst_bpp, surface_access::transfer_write, false, scale_x, scale_y);
 			dst_is_render_target = dst_subres.surface != nullptr;
 
+			// Whether it has a picture that memory does not have
+			const bool dst_is_drawn = dst_is_render_target && dst_subres.surface->last_use_tag &&
+				!(dst_subres.surface->state_flags & rsx::surface_state_flags::erase_bkgnd) &&
+				!(dst_subres.is_depth ? !!g_cfg.video.write_depth_buffer : !!g_cfg.video.write_color_buffers);
+
 			if (!dst_is_render_target && get_location(dst_address) != CELL_GCM_LOCATION_LOCAL)
 			{
 				// Surface only exists in main memory.
@@ -3891,7 +3919,7 @@ namespace rsx
 					{
 						dst_subres.surface->state_flags &= ~(rsx::surface_state_flags::force_data_load | rsx::surface_state_flags::erase_bkgnd);
 					}
-					else
+					else if (!dst_is_drawn || (dst_subres.surface->state_flags & rsx::surface_state_flags::force_data_load))
 					{
 						dst_subres.surface->state_flags |= rsx::surface_state_flags::force_data_load | rsx::surface_state_flags::erase_bkgnd;
 					}

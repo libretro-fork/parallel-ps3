@@ -4,6 +4,12 @@ What changed in the libretro core of this fork, newest first. Changes that come 
 
 ## Unreleased
 
+- **Vulkan and OpenGL renderers: the console's 2D copies no longer lose what was drawn.** Games copy pictures with two units of the graphics chip, beside drawing. With the options to write the colour and depth buffers to memory off, as they are by default, what is drawn is on the GPU alone, and several copies looked for it in memory. Seen on Mesa's software Vulkan and OpenGL; not yet run on a game.
+  - A copy of a picture gave nothing when a smaller one was drawn over a part of it later, or when the picture was drawn in several parts.
+  - A picture brought from memory into a part of what was drawn - a video or a mark over the scene - took the rest of it away.
+  - A plain copy of memory, by the other of the two units, gave nothing when it was of something drawn, and when it was into something drawn took that away. It is now made on the GPU when it goes to video memory. What goes to main memory is as before.
+  - Tested with the same eight ways of copying: before, 20 of the 25 pictures were wrong on Vulkan, and on OpenGL the same in the three ways that were looked at there. Now all four renderers give the same to the last bit, on Vulkan with anti-aliasing on and off. Pictures without such copies are as before.
+
 - **Direct3D 11 and 12 renderers: the console's 2D copies of pictures in several buffers, and from memory.** Not run on Windows and not yet run on a game.
   - A picture brought from memory into a part of what was drawn - a video or a mark over the scene - took the rest of it away. It is now put into the buffer on the GPU, and into memory as before.
   - A copy of a picture that was drawn in several parts had the first alone, and one of a picture with a smaller one drawn over it later had it without that. A copied depth picture could make a colour picture at the same place vanish.

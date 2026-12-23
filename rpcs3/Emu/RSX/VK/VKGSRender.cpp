@@ -2942,12 +2942,25 @@ void VKGSRender::renderctl(u32 request_code, void* args)
 	}
 }
 
+bool VKGSRender::buffer_from_memory(u32 src_address, u32 src_pitch, u32 dst_address, u32 dst_pitch, u32 line_length, u32 line_count)
+{
+	rsx::blit_src_info src;
+	rsx::blit_dst_info dst;
+	return m_rtts.buffer_copy_as_blit(src_address, src_pitch, dst_address, dst_pitch, line_length, line_count, src, dst) &&
+		scaled_image_from_memory(src, dst, false);
+}
+
 bool VKGSRender::scaled_image_from_memory(const rsx::blit_src_info& src, const rsx::blit_dst_info& dst, bool interpolate)
 {
 	if (swapchain_unavailable)
 		return false;
 
-	if (m_texture_cache.blit(src, dst, interpolate, m_rtts, *m_current_command_buffer))
+	const auto blit = [&](const rsx::blit_src_info& from, const rsx::blit_dst_info& to) -> bool
+	{
+		return m_texture_cache.blit(from, to, interpolate, m_rtts, *m_current_command_buffer);
+	};
+
+	if (m_rtts.blit_in_parts(*m_current_command_buffer, src, dst, blit) || blit(src, dst))
 	{
 		retro_atomic_store_release_int(&m_samplers_dirty, 1);
 		m_current_command_buffer->set_flag(vk::command_buffer::cb_has_blit_transfer);

@@ -1458,10 +1458,23 @@ void GLGSRender::do_local_task(rsx::FIFO::state state)
 	}
 }
 
+bool GLGSRender::buffer_from_memory(u32 src_address, u32 src_pitch, u32 dst_address, u32 dst_pitch, u32 line_length, u32 line_count)
+{
+	rsx::blit_src_info src;
+	rsx::blit_dst_info dst;
+	return m_rtts.buffer_copy_as_blit(src_address, src_pitch, dst_address, dst_pitch, line_length, line_count, src, dst) &&
+		scaled_image_from_memory(src, dst, false);
+}
+
 bool GLGSRender::scaled_image_from_memory(const rsx::blit_src_info& src, const rsx::blit_dst_info& dst, bool interpolate)
 {
 	gl::command_context cmd{ gl_state };
-	if (m_gl_texture_cache.blit(cmd, src, dst, interpolate, m_rtts))
+	const auto blit = [&](const rsx::blit_src_info& from, const rsx::blit_dst_info& to) -> bool
+	{
+		return m_gl_texture_cache.blit(cmd, from, to, interpolate, m_rtts);
+	};
+
+	if (m_rtts.blit_in_parts(cmd, src, dst, blit) || blit(src, dst))
 	{
 		retro_atomic_store_release_int(&m_samplers_dirty, 1);
 		return true;

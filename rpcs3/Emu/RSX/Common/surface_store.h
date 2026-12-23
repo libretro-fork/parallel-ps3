@@ -1547,6 +1547,175 @@ namespace rsx
 			}
 		}
 
+		// The surface drawn to last of those that have the address in them, when the write buffers options leave
+		// what is drawn to the GPU alone. No side effects
+		surface_type find_drawn(u32 address)
+		{
+			const auto range = rsx::address_range32::start_length(address, 1);
+			surface_type found = nullptr;
+
+			const auto look = [&](surface_ranged_map& data, const rsx::address_range32& bounds)
+			{
+				if (!bounds.valid() || !range.overlaps(bounds))
+				{
+					return;
+				}
+
+				for (auto it = data.begin_range(range); it != data.end(); ++it)
+				{
+					auto* surface = it->second.get();
+					if (surface->last_use_tag && !(surface->state_flags & rsx::surface_state_flags::erase_bkgnd) &&
+						surface->get_memory_range().overlaps(range) && (!found || surface->last_use_tag > found->last_use_tag))
+					{
+						found = surface;
+					}
+				}
+			};
+
+			if (!g_cfg.video.write_color_buffers)
+			{
+				look(m_render_targets_storage, m_render_targets_memory_range);
+			}
+
+			if (!g_cfg.video.write_depth_buffer)
+			{
+				look(m_depth_stencil_storage, m_depth_stencil_memory_range);
+			}
+
+			return found;
+		}
+
+		// A copy whose source is in several surfaces, each with a part of it: blit is called for each part, in the order
+		// they were drawn to. False when it is not such a one, and is to be made as it is
+		template <typename Blit>
+		bool blit_in_parts(command_list_type cmd, const rsx::blit_src_info& src, const rsx::blit_dst_info& dst, Blit&& blit)
+		{
+			if (dst.scale_x != 1.f || dst.scale_y != 1.f || dst.clip_x || dst.clip_y || dst.swizzled || src.bpp != dst.bpp)
+			{
+				return false;
+			}
+
+			const u32 address = vm::get_addr(src.pixels);
+			const auto* first = find_drawn(address);
+
+			if (!first || first->get_rsx_pitch() != src.pitch)
+			{
+				return false;
+			}
+
+			const u32 offset = address - first->get_memory_range().start;
+			if (offset % src.pitch + dst.clip_width * src.bpp <= first->template get_surface_width<rsx::surface_metrics::bytes>() &&
+				offset / src.pitch + dst.clip_height <= first->template get_surface_height<rsx::surface_metrics::samples>())
+			{
+				// All of it in the one
+				return false;
+			}
+
+			const auto parts = get_merged_texture_memory_region(cmd, address, dst.clip_width, dst.clip_height, src.pitch, src.bpp, rsx::surface_access::transfer_read);
+			if (parts.size() < 2 || std::any_of(parts.begin(), parts.end(), [](const auto& part) { return !part.is_clipped; }))
+			{
+				return false;
+			}
+
+			bool made = false;
+			for (const auto& part : parts)
+			{
+				const u32 x = part.dst_area.x;
+				const u32 y = part.dst_area.y;
+
+				// Each a copy of its own, from and to its own place
+				auto from = src;
+				from.offset_x = from.offset_y = 0;
+				from.width = static_cast<u16>(part.dst_area.width);
+				from.height = static_cast<u16>(part.dst_area.height);
+				from.pixels += y * src.pitch + x * src.bpp;
+				from.rsx_address = vm::get_addr(from.pixels);
+
+				auto to = dst;
+				to.offset_x = to.offset_y = 0;
+				to.width = to.clip_width = from.width;
+				to.height = to.clip_height = from.height;
+				to.pixels += y * dst.pitch + x * dst.bpp;
+				to.rsx_address = vm::get_addr(to.pixels);
+
+				made |= blit(from, to);
+			}
+
+			return made;
+		}
+
+		// A copy of memory (NV0039) as one of the 2D unit's (NV3089), when it is from or to a surface that was drawn to: the
+		// memory has nothing of that. Into the console's video memory only: what goes to its main memory is for the CPU
+		bool buffer_copy_as_blit(u32 src_address, u32 src_pitch, u32 dst_address, u32 dst_pitch, u32 line_length, u32 line_count,
+			rsx::blit_src_info& src, rsx::blit_dst_info& dst)
+		{
+			if (rsx::get_location(dst_address) != CELL_GCM_LOCATION_LOCAL)
+			{
+				return false;
+			}
+
+			auto* surface = find_drawn(src_address);
+			const bool from_surface = !!surface;
+			if (!surface && !(surface = find_drawn(dst_address)))
+			{
+				return false;
+			}
+
+			const u32 bpp = surface->get_bpp();
+			const u32 offset = (from_surface ? src_address : dst_address) - surface->get_memory_range().start;
+
+			if (line_count == 1 || (src_pitch == line_length && dst_pitch == line_length))
+			{
+				// One piece: whole rows of it
+				const u64 length = u64{line_length} * line_count;
+				const u32 pitch = surface->get_rsx_pitch();
+				if (!pitch || offset % pitch || length % pitch)
+				{
+					return false;
+				}
+
+				src_pitch = dst_pitch = pitch;
+				line_length = surface->template get_surface_width<rsx::surface_metrics::bytes>();
+				line_count = static_cast<u32>(length / pitch);
+			}
+
+			if ((bpp != 2 && bpp != 4) || line_length % bpp || line_length / bpp > 4096 || line_count > 4096 || src_pitch > 0xFFFF || dst_pitch > 0xFFFF ||
+				(from_surface ? src_pitch : dst_pitch) != surface->get_rsx_pitch())
+			{
+				return false;
+			}
+
+			if (!from_surface && !offset && line_length >= surface->template get_surface_width<rsx::surface_metrics::bytes>() &&
+				line_count >= surface->template get_surface_height<rsx::surface_metrics::samples>())
+			{
+				// All of the surface: then the memory has all there is
+				return false;
+			}
+
+			src = {};
+			src.format = bpp == 4 ? rsx::blit_engine::transfer_source_format::a8r8g8b8 : rsx::blit_engine::transfer_source_format::r5g6b5;
+			src.origin = rsx::blit_engine::transfer_origin::corner;
+			src.width = static_cast<u16>(line_length / bpp);
+			src.height = static_cast<u16>(line_count);
+			src.pitch = src_pitch;
+			src.bpp = static_cast<u8>(bpp);
+			src.dma = rsx::get_location(src_address) == CELL_GCM_LOCATION_LOCAL ? CELL_GCM_CONTEXT_DMA_MEMORY_FRAME_BUFFER : CELL_GCM_CONTEXT_DMA_MEMORY_HOST_BUFFER;
+			src.rsx_address = src_address;
+			src.pixels = vm::_ptr<u8>(src_address);
+
+			dst = {};
+			dst.format = bpp == 4 ? rsx::blit_engine::transfer_destination_format::a8r8g8b8 : rsx::blit_engine::transfer_destination_format::r5g6b5;
+			dst.width = dst.clip_width = src.width;
+			dst.height = dst.clip_height = src.height;
+			dst.scale_x = dst.scale_y = 1.f;
+			dst.pitch = dst_pitch;
+			dst.bpp = src.bpp;
+			dst.dma = CELL_GCM_CONTEXT_DMA_MEMORY_FRAME_BUFFER;
+			dst.rsx_address = dst_address;
+			dst.pixels = vm::_ptr<u8>(dst_address);
+			return true;
+		}
+
 		void invalidate_range(const rsx::address_range32& range)
 		{
 			for (auto it = m_render_targets_storage.begin_range(range); it != m_render_targets_storage.end(); ++it)
