@@ -233,6 +233,16 @@ namespace rsx
 						return false;
 					}
 
+					if (instance_config->transform_constants_data_changed && instance_config->patch_load_count)
+					{
+						// More than one update between two ranges: from the first
+						// constant of them all to the last. What is between is
+						// read from the registers with them, and is current.
+						const u32 end = std::max<u32>(instance_config->patch_load_offset + instance_config->patch_load_count, load + count);
+						load = std::min<u32>(instance_config->patch_load_offset, load);
+						count = end - load;
+					}
+
 					instance_config->transform_constants_data_changed = true;
 					instance_config->patch_load_offset = load;
 					instance_config->patch_load_count = count;
