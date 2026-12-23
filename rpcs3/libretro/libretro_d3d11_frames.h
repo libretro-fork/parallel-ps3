@@ -101,6 +101,12 @@ int lr_d3d11_frames_take(int *width, int *height);
  * sync index) before this is called. lr_d3d11_frames_take is holder 0's. */
 int lr_d3d11_frames_take_for(unsigned holder, int *width, int *height);
 
+/* retro_run, where the frontend has another device or driver than it was given
+ * the frames so far on, with the renderer's thread running all the while: no
+ * holder has a frame any more (that frontend is past them all), and each
+ * slot's texture is opened again (show_open) when it is next shown. */
+void lr_d3d11_frames_show_again(void);
+
 /* Both threads stopped (the renderer's has ended): starts over as at first.
  * The textures and fences are the caller's to release. */
 void lr_d3d11_frames_reset(void);

@@ -33,8 +33,8 @@ bool lr_d3d12_present_request(retro_environment_t environ_cb,
 /* context_reset: the frontend's device is there.
  *  1: frames go to the frontend as textures (lr_d3d12_present_frame)
  *  0: the renderer has a device, but its frames are read back into memory
- *     and shown as software frames (the frontend gave no interface, or it
- *     took its context away once already)
+ *     and shown as software frames (the frontend gave no interface, or it is
+ *     there again on another GPU than the renderer is on)
  * -1: there is no Direct3D 12 device to be had */
 int lr_d3d12_present_reset(retro_environment_t environ_cb);
 

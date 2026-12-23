@@ -91,6 +91,14 @@ bool lr_d3d12_device_shared(void);
  * and frames are read back from the renderer's next on. The device stays. */
 void lr_d3d12_device_front_lost(void);
 
+/* retro_run, where the frontend is there again (context_reset) after that,
+ * the renderer's thread running all the while: frames go to it as textures
+ * again. Direct3D 12 has one device for a GPU for as long as anyone holds it,
+ * so that the frontend's new one is the renderer's. False when it is not (the
+ * frontend is on another GPU now): frames stay read back. */
+bool lr_d3d12_device_front_again(ID3D12Device *frontend_device, ID3D12CommandQueue *frontend_queue,
+      D3D12_RESOURCE_STATES required_state);
+
 /* --- read back, where the frames cannot go to the frontend as textures --- */
 
 /* The renderer's thread: the texture to draw the next frame into, width x

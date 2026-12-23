@@ -72,20 +72,22 @@ int lr_d3d12_present_reset(retro_environment_t environ_cb)
    lr_d3d12_present_iface = NULL;
    lr_d3d12_present_v2    = false;
 
-   if (lr_d3d12_device())
-   {
-      /* The frontend's context again, with the renderer running all the
-       * while: its frames stay read back */
-      return 0;
-   }
-
    if (     !environ_cb(RETRO_ENVIRONMENT_GET_HW_RENDER_INTERFACE, (void*)&iface)
          || !iface
          || iface->interface_type != RETRO_HW_RENDER_INTERFACE_D3D12
          || !iface->device
          || !iface->queue
-         || !iface->set_texture
-         || !lr_d3d12_device_open(iface->device, iface->queue, iface->required_state))
+         || !iface->set_texture)
+      iface = NULL;
+
+   if (lr_d3d12_device())
+   {
+      /* The frontend's context again - it made its video driver anew, for
+       * a full screen say - with the renderer running all the while */
+      if (!iface || !lr_d3d12_device_front_again(iface->device, iface->queue, iface->required_state))
+         return 0;
+   }
+   else if (!iface || !lr_d3d12_device_open(iface->device, iface->queue, iface->required_state))
       return lr_d3d12_device_open_alone() ? 0 : -1;
 
    lr_d3d12_present_iface = iface;

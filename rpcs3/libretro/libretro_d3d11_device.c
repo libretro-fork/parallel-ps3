@@ -58,6 +58,8 @@ static struct
    /* Nonzero while frames go to the frontend in shared textures; read by
     * the renderer's thread at every frame */
    retro_atomic_int_t    shared;
+   /* Whether they did at first: the frames' ops are set, and may again */
+   bool                  began_shared;
    /* Read back: the frame, and the copy of it the CPU can read */
    ID3D11Texture2D        *readback_texture;
    ID3D11RenderTargetView *readback_target;
@@ -292,6 +294,7 @@ bool lr_d3d11_device_open(ID3D11Device *frontend_device, ID3D11DeviceContext *fr
    LR_D3D11_RELEASE(IDXGIAdapter, adapter);
    LR_D3D11_RELEASE(IDXGIDevice, dxgi_device);
    lr_d3d11_frames_set_ops(&ops, NULL);
+   lr_d3d11.began_shared = true;
    retro_atomic_store_release_int(&lr_d3d11.shared, 1);
    return true;
 
@@ -496,6 +499,59 @@ void lr_d3d11_device_front_lost(void)
    LR_D3D11_RELEASE(ID3D11Fence, lr_d3d11.shown_front);
    LR_D3D11_RELEASE(ID3D11DeviceContext4, lr_d3d11.front_context4);
    LR_D3D11_RELEASE(ID3D11Device, lr_d3d11.front_device);
+}
+
+/* The renderer's fence, as the frontend's new device has it open */
+static bool lr_d3d11_open_fence(ID3D11Device5 *front, ID3D11Fence *own, ID3D11Fence **front_fence)
+{
+   HANDLE shared = NULL;
+   bool opened   = SUCCEEDED(ID3D11Fence_CreateSharedHandle(own, NULL, GENERIC_ALL, NULL, &shared))
+      && SUCCEEDED(ID3D11Device5_OpenSharedFence(front, shared, &IID_ID3D11Fence, (void**)front_fence));
+   if (shared)
+      CloseHandle(shared);
+   return opened && *front_fence;
+}
+
+bool lr_d3d11_device_front_again(ID3D11Device *frontend_device, ID3D11DeviceContext *frontend_context)
+{
+   ID3D11Texture2D *probe_own = NULL, *probe_front = NULL;
+   ID3D11Device5 *front       = NULL;
+   HANDLE probe_shared        = NULL;
+   bool again;
+
+   /* (a renderer that began on a device of its own alone shares nothing) */
+   if (!lr_d3d11.own_device || !lr_d3d11.began_shared || !frontend_device || !frontend_context)
+      return false;
+
+   lr_d3d11_device_front_lost();
+   lr_d3d11.front_device = frontend_device;
+   ID3D11Device_AddRef(frontend_device);
+
+   again = lr_d3d11_make_shared(1, 1, &probe_own, &probe_shared)
+      && lr_d3d11_open_shared(probe_shared, &probe_front);
+   LR_D3D11_RELEASE(ID3D11Texture2D, probe_front);
+   LR_D3D11_RELEASE(ID3D11Texture2D, probe_own);
+
+   /* Fences where the renderer has them: its context waits for the
+    * frontend's, and would wait for ever */
+   if (again && lr_d3d11.drawn_own)
+   {
+      again = SUCCEEDED(ID3D11Device_QueryInterface(frontend_device, &IID_ID3D11Device5, (void**)&front))
+         && SUCCEEDED(ID3D11DeviceContext_QueryInterface(frontend_context, &IID_ID3D11DeviceContext4, (void**)&lr_d3d11.front_context4))
+         && lr_d3d11_open_fence(front, lr_d3d11.drawn_own, &lr_d3d11.drawn_front)
+         && lr_d3d11_open_fence(front, lr_d3d11.shown_own, &lr_d3d11.shown_front);
+      LR_D3D11_RELEASE(ID3D11Device5, front);
+   }
+
+   if (!again)
+   {
+      lr_d3d11_device_front_lost();
+      return false;
+   }
+
+   lr_d3d11_frames_show_again();
+   retro_atomic_store_release_int(&lr_d3d11.shared, 1);
+   return true;
 }
 
 #endif /* _WIN32 */

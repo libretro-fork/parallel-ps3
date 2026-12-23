@@ -26,9 +26,6 @@ static const struct retro_hw_render_interface_d3d11 *lr_d3d11_present_iface;
 /* Version 2: the context is taken turns at, and a frame is a texture given
  * under its lock */
 static bool lr_d3d11_present_v2;
-/* The frontend took its device away while the renderer ran: its frames are
- * read back for the rest of the session */
-static bool lr_d3d11_present_lost;
 /* Which holder a sync index is: how many indices the frontend has below it */
 static unsigned char lr_d3d11_present_holder[32];
 
@@ -63,7 +60,6 @@ bool lr_d3d11_present_request(retro_environment_t environ_cb,
 
    lr_d3d11_present_iface = NULL;
    lr_d3d11_present_v2    = false;
-   lr_d3d11_present_lost  = false;
    return true;
 }
 
@@ -75,19 +71,21 @@ int lr_d3d11_present_reset(retro_environment_t environ_cb)
    lr_d3d11_present_iface = NULL;
    lr_d3d11_present_v2    = false;
 
-   if (lr_d3d11_device())
-   {
-      /* The frontend's device again, with the renderer on its own all the
-       * while: its frames stay read back */
-      return 0;
-   }
-
    if (     !environ_cb(RETRO_ENVIRONMENT_GET_HW_RENDER_INTERFACE, (void*)&iface)
          || !iface
          || iface->interface_type != RETRO_HW_RENDER_INTERFACE_D3D11
          || !iface->device
-         || !iface->context
-         || !lr_d3d11_device_open(iface->device, iface->context))
+         || !iface->context)
+      iface = NULL;
+
+   if (lr_d3d11_device())
+   {
+      /* The frontend's device again - it made its video driver anew, for a
+       * full screen say - with the renderer on its own all the while */
+      if (!iface || !lr_d3d11_device_front_again(iface->device, iface->context))
+         return 0;
+   }
+   else if (!iface || !lr_d3d11_device_open(iface->device, iface->context))
       return lr_d3d11_device_open_alone() ? 0 : -1;
 
    lr_d3d11_present_iface = iface;
@@ -119,7 +117,6 @@ void lr_d3d11_present_destroy(void)
    if (lr_d3d11_present_iface)
    {
       lr_d3d11_device_front_lost();
-      lr_d3d11_present_lost = true;
    }
    lr_d3d11_present_iface = NULL;
    lr_d3d11_present_v2    = false;
@@ -129,7 +126,6 @@ void lr_d3d11_present_forget(void)
 {
    lr_d3d11_present_iface = NULL;
    lr_d3d11_present_v2    = false;
-   lr_d3d11_present_lost  = false;
 }
 
 bool lr_d3d11_present_frame(retro_video_refresh_t video_cb, unsigned *width, unsigned *height)

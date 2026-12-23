@@ -78,6 +78,12 @@ bool lr_d3d11_device_shared(void);
  * renderer's device stays as it is. */
 void lr_d3d11_device_front_lost(void);
 
+/* retro_run, where the frontend is there again (context_reset) with a new
+ * device after that, the renderer's thread running all the while: what the
+ * two share is opened on the new one, and frames go to it as textures again.
+ * False when it cannot be (another GPU): frames stay read back. */
+bool lr_d3d11_device_front_again(ID3D11Device *frontend_device, ID3D11DeviceContext *frontend_context);
+
 /* --- read back, where the frames cannot be shared with the frontend ----- */
 
 /* The renderer's thread: what to draw the next frame into, width x height

@@ -24,6 +24,7 @@ struct d3d11_frame
     * fence's value after the frontend's last read of it (0: never shown
     * since the renderer last drew into it) */
    unsigned opened;
+   unsigned opened_for;   /* s_show_count then: on which of the frontend's devices */
    uint64_t shown;
 };
 
@@ -47,6 +48,8 @@ static uint64_t s_drawn_count;
 static uint64_t s_shown_count;
 /* retro_run's: whether a holder's slot holds a frame the frontend was given */
 static bool s_showing[LR_D3D11_FRAMES_HOLDERS];
+/* retro_run's: how many times the frontend's device was another */
+static unsigned s_show_count;
 
 static void d3d11_frames_show_slots(void)
 {
@@ -152,14 +155,15 @@ int lr_d3d11_frames_take_for(unsigned holder, int *width, int *height)
    if (!f->made)
       return -2;
 
-   if (f->opened != f->made)
+   if (f->opened != f->made || f->opened_for != s_show_count)
    {
       if (!s_ops.show_open(s_ops_ud, s_show[holder]))
       {
          f->opened = 0;
          return -2;
       }
-      f->opened = f->made;
+      f->opened     = f->made;
+      f->opened_for = s_show_count;
    }
 
    s_ops.show_wait(s_ops_ud, f->drawn);
@@ -167,6 +171,12 @@ int lr_d3d11_frames_take_for(unsigned holder, int *width, int *height)
    *width            = f->width;
    *height           = f->height;
    return (int)s_show[holder];
+}
+
+void lr_d3d11_frames_show_again(void)
+{
+   memset(s_showing, 0, sizeof(s_showing));
+   s_show_count++;
 }
 
 void lr_d3d11_frames_reset(void)
@@ -179,5 +189,6 @@ void lr_d3d11_frames_reset(void)
    memset(s_showing, 0, sizeof(s_showing));
    s_drawn_count = 0;
    s_shown_count = 0;
+   s_show_count  = 0;
    retro_atomic_store_release_int(&s_ready, 0);
 }

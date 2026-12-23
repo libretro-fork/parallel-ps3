@@ -2105,6 +2105,18 @@ void retro_init(void)
             if (log_cb)
                 log_cb(RETRO_LOG_INFO, "RPCS3: Vulkan without a hardware context - frames are copied back through memory\n");
             g_libretro_software_present = true;
+#ifdef _WIN32
+            // Said where the player can do something about it: every frame
+            // is copied twice for want of an option
+            unsigned driver = RETRO_HW_CONTEXT_NONE;
+            if (!(readback && *readback == '1') && environ_cb(RETRO_ENVIRONMENT_GET_PREFERRED_HW_RENDER, &driver))
+            {
+                if (driver == RETRO_HW_CONTEXT_D3D12)
+                    libretro_show_message("Renderer is Vulkan and the video driver is d3d12: frames are copied through memory. Set Renderer to Direct3D 12, or the video driver to vulkan", 600);
+                else if (driver == RETRO_HW_CONTEXT_D3D11)
+                    libretro_show_message("Renderer is Vulkan and the video driver is d3d11: frames are copied through memory. Set Renderer to Direct3D 11, or the video driver to vulkan", 600);
+            }
+#endif
         }
     }
 #else
@@ -2331,6 +2343,7 @@ static void d3d11_context_reset()
     switch (lr_d3d11_present_reset(environ_cb))
     {
     case 1:
+        g_libretro_software_present = false; // (d3d11_context_destroy)
         if (log_cb)
             log_cb(RETRO_LOG_INFO, "RPCS3: Direct3D 11: frames go to the frontend as shared textures\n");
         break;
@@ -2376,6 +2389,7 @@ static void d3d12_context_reset()
     switch (lr_d3d12_present_reset(environ_cb))
     {
     case 1:
+        g_libretro_software_present = false; // (d3d12_context_destroy)
         if (log_cb)
             log_cb(RETRO_LOG_INFO, "RPCS3: Direct3D 12: frames go to the frontend as textures\n");
         break;

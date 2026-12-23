@@ -292,6 +292,21 @@ void lr_d3d12_device_front_lost(void)
    LR_D3D12_RELEASE(ID3D12CommandQueue, lr_d3d12.front_queue);
 }
 
+bool lr_d3d12_device_front_again(ID3D12Device *frontend_device, ID3D12CommandQueue *frontend_queue,
+      D3D12_RESOURCE_STATES required_state)
+{
+   if (     !lr_d3d12.device || !lr_d3d12.own_queue || !frontend_queue
+         || frontend_device != lr_d3d12.device || required_state != lr_d3d12.frame_state)
+      return false;
+
+   lr_d3d12_device_front_lost();
+   lr_d3d12.front_queue = frontend_queue;
+   ID3D12CommandQueue_AddRef(frontend_queue);
+   lr_d3d11_frames_show_again();
+   retro_atomic_store_release_int(&lr_d3d12.shared, 1);
+   return true;
+}
+
 /* --- read back ----------------------------------------------------------- */
 
 ID3D12Resource *lr_d3d12_device_readback_target(int width, int height, D3D12_CPU_DESCRIPTOR_HANDLE *target)

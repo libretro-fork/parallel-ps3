@@ -43,6 +43,7 @@ struct fake_texture
    /* Made by the renderer, opened by retro_run: handed over with the slot */
    unsigned made;
    unsigned opened;
+   unsigned opened_on;  /* which of the frontend's devices, s_device then */
    /* The shown fence's value after the slot's last read; 0 when the
     * renderer has drawn into it since */
    uint64_t shown;
@@ -66,6 +67,8 @@ static int      s_show_slots[LR_D3D11_FRAMES_HOLDERS];
 static unsigned s_holder;
 #define s_show_slot s_show_slots[s_holder]
 static int      s_fail_open;
+/* the frontend's device, that it makes anew now and then */
+static unsigned s_device, s_devices;
 
 static retro_atomic_int_t s_done;
 
@@ -102,7 +105,8 @@ static bool op_show_open(void *ud, unsigned slot)
       s_fail_open = 0;
       return false;
    }
-   s_tex[slot].opened = s_tex[slot].made;
+   s_tex[slot].opened    = s_tex[slot].made;
+   s_tex[slot].opened_on = s_device;
    s_opens++;
    return true;
 }
@@ -197,6 +201,17 @@ int main(void)
          if (retro_atomic_load_acquire_int(&s_done))
             finished++;
 
+         /* The frontend made its driver anew, with the renderer at work: it
+          * is past all it had, and has none of it open */
+         if (shown && !(shown % 211) && s_devices != (unsigned)shown)
+         {
+            s_devices = (unsigned)shown;
+            s_device++;
+            lr_d3d11_frames_show_again();
+            for (h = 0; h < LR_D3D11_FRAMES_HOLDERS; h++)
+               s_show_slots[h] = -1;
+         }
+
          /* now and then the texture cannot be opened */
          if (shown == 500 && !refused)
             s_fail_open = 1;
@@ -222,7 +237,7 @@ int main(void)
             int frame = t->cells[0];
             int i;
 
-            TEST_CHECK(t->opened == t->made);
+            TEST_CHECK(t->opened == t->made && t->opened_on == s_device);
             TEST_CHECK(width == t->width && height == 8);
             TEST_CHECK(frame > last);
             for (i = 0; i < CELLS; i++)
@@ -271,9 +286,11 @@ int main(void)
    TEST_CHECK(refused == 1);
    TEST_CHECK(shown >= 100);
    /* three textures, made again at each of the sizes that came round */
-   TEST_CHECK(s_makes >= 6 && s_opens >= 6 && s_opens <= s_makes);
+   TEST_CHECK(s_makes >= 6 && s_opens >= 6);
+   TEST_CHECK(s_device ? s_opens <= s_makes + s_device * LR_D3D11_FRAMES_SLOTS : s_opens <= s_makes);
+   TEST_CHECK(s_device >= 1);
 
-   printf("test_d3d11_frames: %d frames shown of %d drawn, each whole and after its fence; %u textures made, %u opened, %d refused: %s\n",
-         shown, FRAMES * 2, s_makes, s_opens, refused, test_failures ? "FAIL" : "ok");
+   printf("test_d3d11_frames: %d frames shown of %d drawn, each whole and after its fence; %u textures made, %u opened on %u devices, %d refused: %s\n",
+         shown, FRAMES * 2, s_makes, s_opens, s_device + 1, refused, test_failures ? "FAIL" : "ok");
    return test_failures ? 1 : 0;
 }

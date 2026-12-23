@@ -33,7 +33,7 @@ bool lr_d3d11_present_request(retro_environment_t environ_cb,
  *  1: frames go to the frontend in shared textures (lr_d3d11_present_frame)
  *  0: the renderer has a device, but its frames are read back into memory
  *     and shown as software frames (the two devices share no texture, the
- *     frontend gave no interface, or it took its device away once already)
+ *     frontend gave no interface, or it is there again on another GPU)
  * -1: there is no Direct3D 11 device to be had */
 int lr_d3d11_present_reset(retro_environment_t environ_cb);
 
