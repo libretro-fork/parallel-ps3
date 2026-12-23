@@ -4,6 +4,10 @@ What changed in the libretro core of this fork, newest first. Changes that come 
 
 ## Unreleased
 
+- **Direct3D 11 and 12 renderers: one texture of several shadow maps, or of pictures drawn with several samples or in 16-bit colour.** A game can draw several depth pictures side by side and read them as one texture, as is done for shadows near and far. The first of them was read, over all of the texture. Pictures drawn with several samples a pixel and those of 16-bit colour gave the first alone as well, or what is in the game's memory. They are now put together in one buffer on the GPU, and of each only what was drawn since.
+  - Not yet: such pictures as the sides of a cube or the levels of a texture.
+  - Not run on Windows and not yet run on a game. Tested under wine with a build that draws a test program's pictures in parts, in six ways: before, none of its 25 pictures was Vulkan's. Now all are, but for those of 16-bit colour, which Direct3D draws with more bits: their colours differ by 7 of 255 at the most.
+
 - **Direct3D 11 and 12 renderers: depth written as colour, and colour over depth.** Some games fill or restore a depth buffer by drawing colour to its memory, or go on using a depth buffer's memory for a picture. The renderers keep the two in buffers of different kinds, and nothing came from the one into the other. Now it does, bit for bit: depth in the upper 24 bits of each word and stencil in the lowest eight, as the console has them.
   - The stencil now also comes along where depth is taken over between buffers of different sizes, and in 2D copies of a part of a depth buffer.
   - For 32-bit colour and 24-bit depth only.

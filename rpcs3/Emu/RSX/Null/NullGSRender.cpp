@@ -1263,9 +1263,9 @@ struct D3D11GSRender::draw_state
 		return rsx_d3d11_targets_depth_make(&targets, device, context, address, width, height, keep);
 	}
 
-	void image_clear_depth(target_type* to)
+	void image_clear_depth(target_type* to, f32 depth = 1.f, u8 stencil = 255)
 	{
-		context->ClearDepthStencilView(static_cast<ID3D11DepthStencilView*>(to->target_view), D3D11_CLEAR_DEPTH | D3D11_CLEAR_STENCIL, 1.f, 255);
+		context->ClearDepthStencilView(static_cast<ID3D11DepthStencilView*>(to->target_view), D3D11_CLEAR_DEPTH | D3D11_CLEAR_STENCIL, depth, stencil);
 	}
 
 	// The nearest texel always: between two depths there is nothing. From
@@ -2976,6 +2976,7 @@ namespace
 		u32 x = 0; // where in it the texture is, in the console's texels
 		u32 y = 0;
 		bool depth_as_colour = false;
+		bool part = false; // whether it has only a part of the texture
 	};
 }
 
@@ -3011,8 +3012,19 @@ auto D3DGSRender::d3d_drawn_at(Backend& backend, const rsx::fragment_texture& te
 			return;
 		}
 
-		// Of several over the same memory, the one drawn to last
-		if (drawn.target && m_d3d_writes - target.target_writes > m_d3d_writes - drawn.target->target_writes)
+		// One that has all of it before one that has a part, and of several
+		// the one drawn to last
+		const bool part = address == place && (tex.format() & CELL_GCM_TEXTURE_LN) && tex.pitch() == target.target_pitch &&
+			(target.target_width * d3d_across(target) * 4 < width * 3 || target.target_height * d3d_down(target) * 4 < height * 3);
+
+		if (drawn.target && part != drawn.part)
+		{
+			if (part)
+			{
+				return;
+			}
+		}
+		else if (drawn.target && m_d3d_writes - target.target_writes > m_d3d_writes - drawn.target->target_writes)
 		{
 			return;
 		}
@@ -3026,8 +3038,7 @@ auto D3DGSRender::d3d_drawn_at(Backend& backend, const rsx::fragment_texture& te
 			// may have had more than the first drawn (d3d_texture_drawn)
 			if (!is_depth && target.target_format == format.format_dxgi && d3d_across(target) == 1 && d3d_down(target) == 1)
 			{
-				if ((tex.format() & CELL_GCM_TEXTURE_LN) && tex.pitch() == target.target_pitch &&
-					(target.target_width * 4 < width * 3 || target.target_height * 4 < height * 3))
+				if (part)
 				{
 					return;
 				}
@@ -3058,7 +3069,7 @@ auto D3DGSRender::d3d_drawn_at(Backend& backend, const rsx::fragment_texture& te
 			}
 		}
 
-		drawn = { &target, x, y, is_depth && reads_argb8 };
+		drawn = { &target, x, y, is_depth && reads_argb8, part };
 	};
 
 	for (u32 i = 0; i < RSX_D3D11_TARGETS_MAX; ++i)
@@ -3075,6 +3086,128 @@ auto D3DGSRender::d3d_drawn_at(Backend& backend, const rsx::fragment_texture& te
 	}
 
 	return drawn;
+}
+
+template <typename Backend>
+bool D3DGSRender::d3d_gather_target(Backend& backend, const rsx::fragment_texture& tex)
+{
+	auto* draw = &backend;
+	const u32 gcm_format = tex.format() & ~(CELL_GCM_TEXTURE_LN | CELL_GCM_TEXTURE_UN);
+	const bool reads_argb8 = gcm_format == CELL_GCM_TEXTURE_A8R8G8B8 || gcm_format == CELL_GCM_TEXTURE_D8R8G8B8;
+	const bool reads_depth = gcm_format == CELL_GCM_TEXTURE_DEPTH24_D8 || gcm_format == CELL_GCM_TEXTURE_DEPTH16;
+	rsx_d3d11_texture_format format;
+
+	if (!tex.enabled() || !(tex.format() & CELL_GCM_TEXTURE_LN) || !draw->watch_textures || tex.get_exact_mipmap_count() > 1 ||
+		tex.get_extended_texture_dimension() != rsx::texture_dimension_extended::texture_dimension_2d ||
+		!rsx_d3d11_texture_format_of(gcm_format, &format) || (format.format_compressed && !reads_depth))
+	{
+		return false;
+	}
+
+	const u32 address = rsx::get_address(tex.offset(), tex.location());
+	const u32 texel = gcm_format == CELL_GCM_TEXTURE_DEPTH16 ? 2 : reads_depth ? 4 : u32{rsx::get_format_block_size_in_bytes(gcm_format)};
+	const u32 width = tex.width();
+	const u32 height = tex.height();
+	const u32 pitch = tex.pitch();
+	const u64 last = u64{address} + u64{pitch} * (height - 1) + u64{width} * texel - 1;
+
+	if (pitch < width * texel || last > 0xFFFFFFFFull)
+	{
+		return false;
+	}
+
+	// The buffers that have a part of it, and how much of it all have
+	typename Backend::target_type* newest = nullptr;
+	u64 covered = 0;
+	bool wanted = false;
+
+	for (u32 i = 0; i < RSX_D3D11_TARGETS_MAX * 2; ++i)
+	{
+		const bool is_depth = i >= RSX_D3D11_TARGETS_MAX;
+		auto& target = is_depth ? draw->targets.targets_depth[i - RSX_D3D11_TARGETS_MAX] : draw->targets.targets_colour[i];
+		const u32 place = d3d_place(target);
+		u32 x = 0;
+		u32 y = 0;
+		u32 to_x = 0;
+		u32 to_y = 0;
+
+		if (!d3d_holds(target) || target.target_texel != texel || target.target_pitch != pitch || place <= d3d_read_address + RSX_D3D11_TARGETS_DRAWN ||
+			place > last || (is_depth ? !(reads_depth || reads_argb8) : (reads_depth || target.target_format != DXGI_FORMAT_B8G8R8A8_UNORM ||
+				!d3d_surface_reads_as(static_cast<rsx::surface_color_format>(target.target_surface), gcm_format))))
+		{
+			continue;
+		}
+
+		const u32 target_width = target.target_width * d3d_across(target);
+		const u32 target_height = target.target_height * d3d_down(target);
+		if (!(place <= address
+			? rsx_image_texel_at(address, place, pitch, texel, target_width, target_height, &x, &y)
+			: rsx_image_texel_at(place, address, pitch, texel, width, height, &to_x, &to_y)))
+		{
+			continue;
+		}
+
+		covered += u64{std::min(width - to_x, target_width - x)} * std::min(height - to_y, target_height - y);
+		wanted = wanted || is_depth || target.target_format != format.format_dxgi || d3d_across(target) > 1 || d3d_down(target) > 1;
+
+		if (!newest || m_d3d_writes - target.target_writes < m_d3d_writes - newest->target_writes)
+		{
+			newest = &target;
+		}
+	}
+
+	const bool is_depth = newest && d3d_is_depth(*newest);
+
+	// (what is in memory besides is not read: of colour, most of it is to
+	// be there. A game has no depth in memory)
+	if (!wanted || (!is_depth && covered * 4 < u64{width} * height * 3) || !vm::check_addr(address, vm::page_readable, static_cast<u32>(last - address + 1)))
+	{
+		return false;
+	}
+
+	const u8 surface = newest->target_surface;
+	auto* all = is_depth
+		? draw->image_make_depth(address, width, height, newest)
+		: draw->image_make(address, width, height, DXGI_FORMAT_B8G8R8A8_UNORM, newest);
+
+	if (!all)
+	{
+		return true;
+	}
+
+	if (!all->target_writes || all->target_pitch != pitch || all->target_texel != texel || d3d_across(*all) != 1 || d3d_down(*all) != 1)
+	{
+		if (is_depth)
+		{
+			// as memory nothing was drawn to
+			draw->image_clear_depth(all, 0.f, 0);
+		}
+		else
+		{
+			draw->image_clear(all);
+		}
+
+		all->target_writes = 0;
+		all->target_seen = 0;
+	}
+
+	all->target_pitch = pitch;
+	all->target_texel = static_cast<u8>(texel);
+	all->target_surface = surface;
+	all->target_across = all->target_down = 1;
+	d3d_target_current(backend, all);
+
+	all->target_stale = false;
+	all->target_unsure = false;
+	all->target_writes = ++m_d3d_writes ? m_d3d_writes : ++m_d3d_writes;
+	all->target_seen = all->target_writes;
+
+	if (!all->target_watched)
+	{
+		d3d11_memory_watch(&all->target_first, &all->target_last, &all->target_watched, address, static_cast<u32>(last));
+	}
+
+	return true;
 }
 
 // A draw can read a buffer it writes to, which Direct3D has no way to: soft
@@ -3106,7 +3239,16 @@ bool D3DGSRender::d3d_read_targets(Backend& backend)
 			continue;
 		}
 
-		if (const auto* target = d3d_drawn_at(backend, rsx::method_registers.fragment_textures[i]).target)
+		const auto& tex = rsx::method_registers.fragment_textures[i];
+		auto drawn = d3d_drawn_at(backend, tex);
+
+		if ((!drawn.target || drawn.part) && d3d_gather_target(backend, tex))
+		{
+			copied = true;
+			drawn = d3d_drawn_at(backend, tex);
+		}
+
+		if (const auto* target = drawn.target)
 		{
 			depth_read |= target == depth;
 			for (u32 k = 0; k < count; ++k)
@@ -5507,10 +5649,10 @@ struct D3D12GSRender::draw_state
 		return rsx_d3d12_targets_depth_make(&targets, &commands, address, width, height, keep);
 	}
 
-	void image_clear_depth(rsx_d3d12_target* to)
+	void image_clear_depth(rsx_d3d12_target* to, f32 depth = 1.f, u8 stencil = 255)
 	{
 		rsx_d3d12_target_state(&commands, to, D3D12_RESOURCE_STATE_DEPTH_WRITE);
-		commands.commands_list->ClearDepthStencilView(to->target_view, D3D12_CLEAR_FLAG_DEPTH | D3D12_CLEAR_FLAG_STENCIL, 1.f, 255, 0, nullptr);
+		commands.commands_list->ClearDepthStencilView(to->target_view, D3D12_CLEAR_FLAG_DEPTH | D3D12_CLEAR_FLAG_STENCIL, depth, stencil, 0, nullptr);
 	}
 
 	// The nearest texel always: between two depths there is nothing. From

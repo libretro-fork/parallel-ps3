@@ -61,6 +61,10 @@ protected:
 	template <typename Backend> void d3d_draw_current(Backend& draw);   // by what the draw does to them
 	// The buffer that holds what the game would find where a texture is
 	template <typename Backend> auto d3d_drawn_at(Backend& draw, const rsx::fragment_texture& tex);
+	// One buffer for a texture that is of several, of a kind that is not
+	// copied into textures (d3d_texture_drawn). True when it was made: what
+	// is drawn to is then to be set again
+	template <typename Backend> bool d3d_gather_target(Backend& draw, const rsx::fragment_texture& tex);
 	// Copies of the buffers a draw both reads and writes. True when there
 	// are any new ones: what is drawn to is then to be set again
 	template <typename Backend> bool d3d_read_targets(Backend& draw);
