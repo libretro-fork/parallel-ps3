@@ -65,6 +65,11 @@ protected:
 	// copied into textures (d3d_texture_drawn). True when it was made: what
 	// is drawn to is then to be set again
 	template <typename Backend> bool d3d_gather_target(Backend& draw, const rsx::fragment_texture& tex);
+	template <typename Backend, typename Takes, typename Wants>
+	bool d3d_gather(Backend& draw, u32 address, u32 pitch, u32 texel, u32 width, u32 height, u64 already, Takes takes, Wants wants);
+	template <typename Backend>
+	typename Backend::target_type* d3d_memory_picture(Backend& draw, u32 src_address, u32 src_pitch,
+		u32 dst_address, u32 dst_pitch, rsx_image_copy& copy, u32& unit, u32& to_unit);
 	// Copies of the buffers a draw both reads and writes. True when there
 	// are any new ones: what is drawn to is then to be set again
 	template <typename Backend> bool d3d_read_targets(Backend& draw);
@@ -112,6 +117,9 @@ protected:
 	u32 m_d3d_current_writes = 0;
 	u32 m_d3d_current_clock = 0;
 	u32 m_d3d_current_kinds = 0;
+	// Whether there are buffers whose memory is to be watched again: it was
+	// not while the same was written there that was put into the buffers
+	bool m_d3d_watch_again = false;
 
 	// The places of the colour buffers the game draws to, in the order of
 	// the fragment program's outputs: how many, at most four

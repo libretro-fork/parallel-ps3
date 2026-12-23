@@ -4,6 +4,11 @@ What changed in the libretro core of this fork, newest first. Changes that come 
 
 ## Unreleased
 
+- **Direct3D 11 and 12 renderers: the console's 2D copies of pictures in several buffers, and from memory.** Not run on Windows and not yet run on a game.
+  - A picture brought from memory into a part of what was drawn - a video or a mark over the scene - took the rest of it away. It is now put into the buffer on the GPU, and into memory as before.
+  - A copy of a picture that was drawn in several parts had the first alone, and one of a picture with a smaller one drawn over it later had it without that. A copied depth picture could make a colour picture at the same place vanish.
+  - Tested under wine with a build that makes such copies of a test program's pictures, in eight ways: before, 21 of its 25 pictures were not what they are now, which is the same on all four renderers to the last bit.
+
 - **Direct3D 11 and 12 renderers: one texture of several shadow maps, or of pictures drawn with several samples or in 16-bit colour.** A game can draw several depth pictures side by side and read them as one texture, as is done for shadows near and far. The first of them was read, over all of the texture. Pictures drawn with several samples a pixel and those of 16-bit colour gave the first alone as well, or what is in the game's memory. They are now put together in one buffer on the GPU, and of each only what was drawn since.
   - Not yet: such pictures as the sides of a cube or the levels of a texture.
   - Not run on Windows and not yet run on a game. Tested under wine with a build that draws a test program's pictures in parts, in six ways: before, none of its 25 pictures was Vulkan's. Now all are, but for those of 16-bit colour, which Direct3D draws with more bits: their colours differ by 7 of 255 at the most.

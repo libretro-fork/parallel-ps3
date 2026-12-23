@@ -1241,6 +1241,23 @@ struct D3D11GSRender::draw_state
 		return rsx_d3d11_targets_colour_make(&targets, device, context, address, width, height, format, keep);
 	}
 
+	// width by height texels into its top left, from what write puts at a
+	// row's start and as far apart as it is told
+	template <typename Write>
+	bool image_fill(target_type* to, u32 width, u32 height, Write write)
+	{
+		const u32 row_pitch = width * 4;
+		if (texels.size() < usz{row_pitch} * height)
+		{
+			texels.resize(usz{row_pitch} * height);
+		}
+
+		write(texels.data(), row_pitch);
+		const D3D11_BOX box{ 0, 0, 0, width, height, 1 };
+		context->UpdateSubresource(to->target_texture, 0, &box, texels.data(), row_pitch, 0);
+		return true;
+	}
+
 	void image_clear(target_type* to)
 	{
 		const f32 nothing[4]{};
@@ -1942,6 +1959,12 @@ void D3DGSRender::d3d_target_current(Backend& backend, typename Backend::target_
 		return;
 	}
 
+	bool target_now = target == draw->targets.targets_now_depth;
+	for (u32 k = 0; k < draw->targets.targets_now_colours_count; ++k)
+	{
+		target_now = target_now || target == draw->targets.targets_now_colours[k];
+	}
+
 	const u32 across = d3d_across(*target);
 	const u32 down = d3d_down(*target);
 	const u32 width = target->target_width * across;
@@ -1966,10 +1989,10 @@ void D3DGSRender::d3d_target_current(Backend& backend, typename Backend::target_
 		}
 
 		// (two that are drawn to at once are left as they are)
-		bool now = &other == draw->targets.targets_now_depth;
+		bool now = target_now && &other == draw->targets.targets_now_depth;
 		for (u32 k = 0; k < draw->targets.targets_now_colours_count; ++k)
 		{
-			now = now || &other == draw->targets.targets_now_colours[k];
+			now = now || (target_now && &other == draw->targets.targets_now_colours[k]);
 		}
 
 		const u32 at = d3d_place(other);
@@ -2281,6 +2304,20 @@ void D3DGSRender::d3d_sync_texture_writes(Backend& backend)
 {
 	auto* draw = &backend;
 
+	if (m_d3d_watch_again) [[unlikely]]
+	{
+		m_d3d_watch_again = false;
+
+		for (u32 i = 0; i < RSX_D3D11_TARGETS_MAX * 2; ++i)
+		{
+			auto& target = i < RSX_D3D11_TARGETS_MAX ? draw->targets.targets_colour[i] : draw->targets.targets_depth[i - RSX_D3D11_TARGETS_MAX];
+			if (d3d_holds(target) && !target.target_watched && target.target_first < target.target_last)
+			{
+				d3d11_memory_watch(&target.target_first, &target.target_last, &target.target_watched, target.target_first, target.target_last);
+			}
+		}
+	}
+
 	if (retro_atomic_load_acquire_int(&s_d3d11_textures_all_written)) [[unlikely]]
 	{
 		retro_atomic_store_release_int(&s_d3d11_textures_all_written, 0);
@@ -2406,6 +2443,250 @@ void D3DGSRender::d3d_write_frame(void* to, u32 row_pitch, u32 address, u32 pitc
 	}
 }
 
+namespace
+{
+	// The first of the places, none of the console's, that the copies of
+	// what a draw both reads and writes are at: 1 is d3d_copy_image's, the
+	// four from 2 on d3d_logic_targets'
+	constexpr u32 d3d_read_address = 6;
+
+	// and the place of a picture that is brought from memory
+	constexpr u32 d3d_memory_address = 10;
+}
+
+// One buffer of width by height texels at address, made of all those that
+// have a part of it and that takes says yes to, when wants does to one of
+// them, and when it is more than already texels
+template <typename Backend, typename Takes, typename Wants>
+bool D3DGSRender::d3d_gather(Backend& backend, u32 address, u32 pitch, u32 texel, u32 width, u32 height, u64 already, Takes takes, Wants wants)
+{
+	auto* draw = &backend;
+	const u64 last = u64{address} + u64{pitch} * (height - 1) + u64{width} * texel - 1;
+
+	if (pitch < width * texel || last > 0xFFFFFFFFull || !draw->watch_textures)
+	{
+		return false;
+	}
+
+	// The buffers that have a part of it, and how much of it all have
+	typename Backend::target_type* newest = nullptr;
+	u64 covered = 0;
+	bool wanted = false;
+
+	for (u32 i = 0; i < RSX_D3D11_TARGETS_MAX * 2; ++i)
+	{
+		const bool is_depth = i >= RSX_D3D11_TARGETS_MAX;
+		auto& target = is_depth ? draw->targets.targets_depth[i - RSX_D3D11_TARGETS_MAX] : draw->targets.targets_colour[i];
+		const u32 place = d3d_place(target);
+		u32 x = 0;
+		u32 y = 0;
+		u32 to_x = 0;
+		u32 to_y = 0;
+
+		if (!d3d_holds(target) || target.target_texel != texel || target.target_pitch != pitch || place <= d3d_read_address + RSX_D3D11_TARGETS_DRAWN ||
+			place > last || !takes(target, is_depth))
+		{
+			continue;
+		}
+
+		const u32 target_width = target.target_width * d3d_across(target);
+		const u32 target_height = target.target_height * d3d_down(target);
+		if (!(place <= address
+			? rsx_image_texel_at(address, place, pitch, texel, target_width, target_height, &x, &y)
+			: rsx_image_texel_at(place, address, pitch, texel, width, height, &to_x, &to_y)))
+		{
+			continue;
+		}
+
+		covered += u64{std::min(width - to_x, target_width - x)} * std::min(height - to_y, target_height - y);
+		wanted = wanted || wants(target, is_depth);
+
+		if (!newest || m_d3d_writes - target.target_writes < m_d3d_writes - newest->target_writes)
+		{
+			newest = &target;
+		}
+	}
+
+	const bool is_depth = newest && d3d_is_depth(*newest);
+
+	// (what is in memory besides is not read: of colour, most of it is to
+	// be there. A game has no depth in memory)
+	if (!wanted || covered <= already || (!is_depth && covered * 4 < u64{width} * height * 3) || !vm::check_addr(address, vm::page_readable, static_cast<u32>(last - address + 1)))
+	{
+		return false;
+	}
+
+	const u8 surface = newest->target_surface;
+	auto* all = is_depth
+		? draw->image_make_depth(address, width, height, newest)
+		: draw->image_make(address, width, height, newest->target_format, newest);
+
+	if (!all)
+	{
+		return true;
+	}
+
+	if (!all->target_writes || all->target_pitch != pitch || all->target_texel != texel || d3d_across(*all) != 1 || d3d_down(*all) != 1)
+	{
+		if (is_depth)
+		{
+			// as memory nothing was drawn to
+			draw->image_clear_depth(all, 0.f, 0);
+		}
+		else
+		{
+			draw->image_clear(all);
+		}
+
+		all->target_writes = 0;
+		all->target_seen = 0;
+	}
+
+	all->target_pitch = pitch;
+	all->target_texel = static_cast<u8>(texel);
+	all->target_surface = surface;
+	all->target_across = all->target_down = 1;
+	d3d_target_current(backend, all);
+
+	all->target_stale = false;
+	all->target_unsure = false;
+	all->target_writes = ++m_d3d_writes ? m_d3d_writes : ++m_d3d_writes;
+	all->target_seen = all->target_writes;
+
+	if (!all->target_watched)
+	{
+		d3d11_memory_watch(&all->target_first, &all->target_last, &all->target_watched, address, static_cast<u32>(last));
+	}
+
+	return true;
+}
+
+// A picture the game has in memory, copied to a part of a buffer that was
+// drawn here: brought into a buffer of its own, for the copy to be made on
+// the GPU. Written into memory it would take the rest of the buffer's
+// picture with it, which memory has not. The copy is then counted in the
+// buffer's texels.
+template <typename Backend>
+typename Backend::target_type* D3DGSRender::d3d_memory_picture(Backend& backend, u32 src_address, u32 src_pitch, u32 dst_address, u32 dst_pitch, rsx_image_copy& copy, u32& unit, u32& to_unit)
+{
+	auto* draw = &backend;
+	typename Backend::target_type* to = nullptr;
+	u32 to_x = 0;
+	u32 to_y = 0;
+
+	if (copy.copy_mirror_y || !copy.copy_width || !copy.copy_height || copy.copy_width > 16384 || copy.copy_height > 16384)
+	{
+		return nullptr;
+	}
+
+	for (u32 i = 0; i < RSX_D3D11_TARGETS_MAX * 2; ++i)
+	{
+		auto& target = i < RSX_D3D11_TARGETS_MAX ? draw->targets.targets_colour[i] : draw->targets.targets_depth[i - RSX_D3D11_TARGETS_MAX];
+		u32 x = 0;
+		u32 y = 0;
+		if (d3d_holds(target) && target.target_pitch == dst_pitch && (!to || m_d3d_writes - target.target_writes < m_d3d_writes - to->target_writes) &&
+			rsx_image_texel_at(dst_address, d3d_place(target), dst_pitch, target.target_texel, target.target_width * d3d_across(target), target.target_height * d3d_down(target), &x, &y))
+		{
+			to = &target;
+			to_x = x;
+			to_y = y;
+		}
+	}
+
+	if (!to || to->target_format != DXGI_FORMAT_B8G8R8A8_UNORM ||
+		(to->target_texel == 2 && to->target_surface != static_cast<u8>(rsx::surface_color_format::r5g6b5)))
+	{
+		return nullptr;
+	}
+
+	rsx_image_copy as = copy;
+	u32 texel = unit;
+	if (unit == 1)
+	{
+		// bytes: a whole number of texels, one for one
+		texel = to->target_texel;
+		if (copy.copy_width % texel || copy.copy_scaled_width != copy.copy_width || copy.copy_scaled_height != copy.copy_height ||
+			copy.copy_clip_x || copy.copy_clip_width < copy.copy_width)
+		{
+			return nullptr;
+		}
+
+		as.copy_width = as.copy_scaled_width = as.copy_clip_width = copy.copy_width / texel;
+	}
+	else if (to->target_texel != to_unit)
+	{
+		return nullptr;
+	}
+
+	const u32 written_width = std::min(as.copy_clip_width, as.copy_scaled_width);
+	const u32 written_height = std::min(as.copy_clip_height, as.copy_scaled_height);
+	if (!to_x && !to_y && written_width >= to->target_width * d3d_across(*to) && written_height >= to->target_height * d3d_down(*to))
+	{
+		// All of it: what is in memory is then all there is
+		return nullptr;
+	}
+
+	const u64 size = u64{src_pitch} * (as.copy_height - 1) + u64{as.copy_width} * texel;
+	if (src_pitch < as.copy_width * texel || src_address + size > 0x100000000ull || !vm::check_addr(src_address, vm::page_readable, static_cast<u32>(size)))
+	{
+		return nullptr;
+	}
+
+	// As large as it has been; but no larger where it is read between
+	// texels
+	const auto* before = draw->target_colour_at(d3d_memory_address);
+	const bool scaled = as.copy_scaled_width != as.copy_width || as.copy_scaled_height != as.copy_height;
+	auto* picture = draw->image_make(d3d_memory_address,
+		scaled || !before ? as.copy_width : std::max(as.copy_width, before->target_width),
+		scaled || !before ? as.copy_height : std::max(as.copy_height, before->target_height), DXGI_FORMAT_B8G8R8A8_UNORM, to);
+
+	if (!picture)
+	{
+		return nullptr;
+	}
+
+	if (!draw->image_fill(picture, as.copy_width, as.copy_height, [&](u8* row, u32 row_pitch)
+	{
+		const u8* from = vm::_ptr<const u8>(src_address);
+		for (u32 y = 0; y < as.copy_height; ++y, row += row_pitch, from += src_pitch)
+		{
+			if (texel == 4)
+			{
+				copy_data_swap_u32(reinterpret_cast<u32*>(row), reinterpret_cast<const u32*>(from), as.copy_width);
+				continue;
+			}
+
+			const auto* texels = reinterpret_cast<const be_t<u16>*>(from);
+			for (u32 x = 0; x < as.copy_width; ++x)
+			{
+				// Each channel's upper bits again below it
+				const u32 value = texels[x];
+				const u32 red = value >> 11;
+				const u32 green = (value >> 5) & 63;
+				const u32 blue = value & 31;
+				reinterpret_cast<u32*>(row)[x] = 0xFF000000u | (((red << 3) | (red >> 2)) << 16) | (((green << 2) | (green >> 4)) << 8) | ((blue << 3) | (blue >> 2));
+			}
+		}
+	}))
+	{
+		return nullptr;
+	}
+
+	picture->target_stale = true;
+	picture->target_pitch = 0;
+	picture->target_texel = static_cast<u8>(texel);
+	picture->target_surface = static_cast<u8>(texel == 2 ? rsx::surface_color_format::r5g6b5 : rsx::surface_color_format::a8r8g8b8);
+	picture->target_across = picture->target_down = 1;
+
+	copy = as;
+	if (unit == 1)
+	{
+		unit = to_unit = texel;
+	}
+
+	return picture;
+}
+
 template <typename Backend>
 bool D3DGSRender::d3d_copy_image(Backend& backend, u32 src_address, u32 src_pitch, u32 dst_address, u32 dst_pitch, rsx_image_copy& copy, u32 unit, u32 to_unit, bool interpolate)
 {
@@ -2430,65 +2711,103 @@ bool D3DGSRender::d3d_copy_image(Backend& backend, u32 src_address, u32 src_pitc
 
 	// From texels of one size to the other: between R5G6B5 and the common
 	// format, which are both drawn as the latter
-	const bool converts = unit != to_unit;
+	bool converts = unit != to_unit;
 	const bool scaled = copy.copy_mirror_x || copy.copy_mirror_y || copy.copy_scaled_width != copy.copy_width || copy.copy_scaled_height != copy.copy_height;
 
-	for (auto* targets : { draw->targets.targets_colour, draw->targets.targets_depth })
+	// (and how many of its texels are in that buffer, and are not)
+	u64 has = 0;
+	bool part = false;
+
+	const auto find = [&]()
 	{
-		for (u32 i = 0; i < RSX_D3D11_TARGETS_MAX; ++i)
+		from = nullptr;
+		for (auto* targets : { draw->targets.targets_colour, draw->targets.targets_depth })
 		{
-			auto& target = targets[i];
-			const u32 texel = target.target_texel;
-			u32 x = 0;
-			u32 y = 0;
-			const u32 target_width = target.target_width * d3d_across(target);
-			const u32 target_height = target.target_height * d3d_down(target);
-			if (!d3d_holds(target) || !newer(target, from) || target.target_pitch != src_pitch ||
-				!rsx_image_texel_at(src_address, d3d_place(target), src_pitch, texel, target_width, target_height, &x, &y))
+			for (u32 i = 0; i < RSX_D3D11_TARGETS_MAX; ++i)
 			{
-				continue;
-			}
-
-			if (converts && (texel != unit || target.target_format != DXGI_FORMAT_B8G8R8A8_UNORM ||
-				(unit == 2 && target.target_surface != static_cast<u8>(rsx::surface_color_format::r5g6b5))))
-			{
-				continue;
-			}
-
-			rsx_image_copy whole = copy;
-			if (texel != unit)
-			{
-				// Counted in texels of another size than the buffer's: texel
-				// for texel, and a whole number of the buffer's
-				const u32 across = copy.copy_width * unit;
-				const u32 clip_x = copy.copy_clip_x * unit;
-				const u32 clip_width = copy.copy_clip_width * unit;
-
-				if (scaled || across % texel || clip_x % texel || clip_width % texel)
+				auto& target = targets[i];
+				const u32 texel = target.target_texel;
+				u32 x = 0;
+				u32 y = 0;
+				const u32 target_width = target.target_width * d3d_across(target);
+				const u32 target_height = target.target_height * d3d_down(target);
+				if (!d3d_holds(target) || !newer(target, from) || target.target_pitch != src_pitch ||
+					!rsx_image_texel_at(src_address, d3d_place(target), src_pitch, texel, target_width, target_height, &x, &y))
 				{
 					continue;
 				}
 
-				whole.copy_width = whole.copy_scaled_width = across / texel;
-				whole.copy_clip_x = clip_x / texel;
-				whole.copy_clip_width = clip_width / texel;
-			}
+				if (converts && (texel != unit || target.target_format != DXGI_FORMAT_B8G8R8A8_UNORM ||
+					(unit == 2 && target.target_surface != static_cast<u8>(rsx::surface_color_format::r5g6b5))))
+				{
+					continue;
+				}
 
-			if (rsx_image_region found{}; rsx_image_region_of(&whole, x, y, target_width, target_height, &found))
-			{
-				d3d_image_samples(target, found);
-				from = &target;
-				region = found;
+				rsx_image_copy whole = copy;
+				if (texel != unit)
+				{
+					// Counted in texels of another size than the buffer's: texel
+					// for texel, and a whole number of the buffer's
+					const u32 across = copy.copy_width * unit;
+					const u32 clip_x = copy.copy_clip_x * unit;
+					const u32 clip_width = copy.copy_clip_width * unit;
+
+					if (scaled || across % texel || clip_x % texel || clip_width % texel)
+					{
+						continue;
+					}
+
+					whole.copy_width = whole.copy_scaled_width = across / texel;
+					whole.copy_clip_x = clip_x / texel;
+					whole.copy_clip_width = clip_width / texel;
+				}
+
+				if (rsx_image_region found{}; rsx_image_region_of(&whole, x, y, target_width, target_height, &found))
+				{
+					d3d_image_samples(target, found);
+					from = &target;
+					region = found;
+					has = u64{std::min(whole.copy_width, target_width - x)} * std::min(whole.copy_height, target_height - y);
+					part = has < u64{whole.copy_width} * whole.copy_height;
+				}
 			}
+		}
+	};
+
+	find();
+
+	if (from && part && !copy.copy_mirror_x && !copy.copy_mirror_y)
+	{
+		// The rest of it may be in others beside that one
+		const u32 texel = from->target_texel;
+		const auto format = from->target_format;
+		const bool as_depth = d3d_is_depth(*from);
+		const u8 surface = from->target_surface;
+
+		if (!(copy.copy_width * unit % texel) && d3d_gather(backend, src_address, src_pitch, texel, copy.copy_width * unit / texel, copy.copy_height, has,
+			[&](const auto& target, bool is_depth) { return is_depth == as_depth && target.target_format == format && (is_depth || target.target_surface == surface); },
+			[](const auto&, bool) { return true; }))
+		{
+			find();
 		}
 	}
 
+	const bool from_memory = !from;
+
 	if (!from)
 	{
-		return false;
-	}
+		from = d3d_memory_picture(backend, src_address, src_pitch, dst_address, dst_pitch, copy, unit, to_unit);
+		if (!from || !rsx_image_region_of(&copy, 0, 0, from->target_width, from->target_height, &region))
+		{
+			return false;
+		}
 
-	d3d_target_current(backend, from);
+		converts = unit != to_unit;
+	}
+	else
+	{
+		d3d_target_current(backend, from);
+	}
 
 	// Where it goes: into a buffer that is there and holds the place, or
 	// one made for it - all of a buffer the game shows, though this copy
@@ -2705,14 +3024,7 @@ bool D3DGSRender::d3d_copy_image(Backend& backend, u32 src_address, u32 src_pitc
 		draw->image_draw(from, to, to_x, to_y, region, interpolate);
 	}
 
-	// What is there now is this, until the game writes there itself; and not
-	// what was drawn there as the other kind of buffer
-	if (auto* other = is_depth ? draw->target_colour_at(to->target_address) : draw->target_depth_at(to->target_address))
-	{
-		other->target_stale = true;
-		other->target_unsure = false;
-	}
-
+	// What is there now is this, until the game writes there itself
 	to->target_stale = false;
 	to->target_unsure = false;
 	to->target_writes = ++m_d3d_writes ? m_d3d_writes : ++m_d3d_writes;
@@ -2739,6 +3051,27 @@ bool D3DGSRender::d3d_copy_image(Backend& backend, u32 src_address, u32 src_pitc
 		{
 			d3d11_memory_watch(&to->target_first, &to->target_last, &to->target_watched, to->target_address, static_cast<u32>(last));
 		}
+	}
+
+	if (from_memory)
+	{
+		// It goes to memory as well, for whoever reads that as something
+		// else than the buffer. That is not a write the buffers are to be
+		// told of
+		const u64 first = dst_address;
+		const u64 last = first + u64{dst_pitch} * region.region_height;
+
+		for (u32 i = 0; i < RSX_D3D11_TARGETS_MAX * 2; ++i)
+		{
+			auto& target = i < RSX_D3D11_TARGETS_MAX ? draw->targets.targets_colour[i] : draw->targets.targets_depth[i - RSX_D3D11_TARGETS_MAX];
+			if (target.target_texture && target.target_watched && target.target_first <= last && target.target_last >= first)
+			{
+				d3d11_memory_unwatch(target.target_first, target.target_last, &target.target_watched, false);
+				m_d3d_watch_again = true;
+			}
+		}
+
+		return false;
 	}
 
 	return true;
@@ -2790,9 +3123,31 @@ bool D3DGSRender::d3d_buffer(Backend& backend, u32 src_address, u32 src_pitch, u
 			target = depth;
 		}
 
-		if (!target || !target->target_pitch || !target->target_texel)
+		if (!target || !target->target_pitch || !target->target_texel || !d3d_holds(*target))
 		{
-			return false;
+			// From memory: whole rows of a buffer that was drawn here
+			const auto* to = backend.target_colour_at(dst_address);
+			for (u32 i = 0; !to && i < RSX_D3D11_TARGETS_MAX; ++i)
+			{
+				auto& other = backend.targets.targets_colour[i];
+				u32 x = 0;
+				u32 y = 0;
+				if (d3d_holds(other) && rsx_image_texel_at(dst_address, d3d_place(other), other.target_pitch, other.target_texel, other.target_width, other.target_height * d3d_down(other), &x, &y) && !x)
+				{
+					to = &other;
+				}
+			}
+
+			const u64 length = u64{line_length} * line_count;
+			if (!to || !d3d_holds(*to) || !to->target_texel || length < to->target_pitch || length % to->target_pitch)
+			{
+				return false;
+			}
+
+			src_pitch = dst_pitch = to->target_pitch;
+			copy.copy_width = copy.copy_scaled_width = copy.copy_clip_width = to->target_width * d3d_across(*to) * to->target_texel;
+			copy.copy_height = copy.copy_scaled_height = copy.copy_clip_height = static_cast<u32>(length / to->target_pitch);
+			return d3d_copy_image(backend, src_address, src_pitch, dst_address, dst_pitch, copy, 1, 1, false);
 		}
 
 		src_pitch = dst_pitch = target->target_pitch;
@@ -2964,11 +3319,6 @@ void D3DGSRender::d3d_texture_drawn(Backend& backend, const Texture& tex, typena
 
 namespace
 {
-	// The first of the places, none of the console's, that the copies of
-	// what a draw both reads and writes are at: 1 is d3d_copy_image's, the
-	// four from 2 on d3d_logic_targets'
-	constexpr u32 d3d_read_address = 6;
-
 	template <typename Target>
 	struct d3d_drawn_texture
 	{
@@ -3109,105 +3459,15 @@ bool D3DGSRender::d3d_gather_target(Backend& backend, const rsx::fragment_textur
 	const u32 width = tex.width();
 	const u32 height = tex.height();
 	const u32 pitch = tex.pitch();
-	const u64 last = u64{address} + u64{pitch} * (height - 1) + u64{width} * texel - 1;
-
-	if (pitch < width * texel || last > 0xFFFFFFFFull)
+	return d3d_gather(backend, address, pitch, texel, width, height, 0, [&](const auto& target, bool is_depth)
 	{
-		return false;
-	}
-
-	// The buffers that have a part of it, and how much of it all have
-	typename Backend::target_type* newest = nullptr;
-	u64 covered = 0;
-	bool wanted = false;
-
-	for (u32 i = 0; i < RSX_D3D11_TARGETS_MAX * 2; ++i)
+		return is_depth ? reads_depth || reads_argb8 : !reads_depth && target.target_format == DXGI_FORMAT_B8G8R8A8_UNORM &&
+			d3d_surface_reads_as(static_cast<rsx::surface_color_format>(target.target_surface), gcm_format);
+	},
+	[&](const auto& target, bool is_depth)
 	{
-		const bool is_depth = i >= RSX_D3D11_TARGETS_MAX;
-		auto& target = is_depth ? draw->targets.targets_depth[i - RSX_D3D11_TARGETS_MAX] : draw->targets.targets_colour[i];
-		const u32 place = d3d_place(target);
-		u32 x = 0;
-		u32 y = 0;
-		u32 to_x = 0;
-		u32 to_y = 0;
-
-		if (!d3d_holds(target) || target.target_texel != texel || target.target_pitch != pitch || place <= d3d_read_address + RSX_D3D11_TARGETS_DRAWN ||
-			place > last || (is_depth ? !(reads_depth || reads_argb8) : (reads_depth || target.target_format != DXGI_FORMAT_B8G8R8A8_UNORM ||
-				!d3d_surface_reads_as(static_cast<rsx::surface_color_format>(target.target_surface), gcm_format))))
-		{
-			continue;
-		}
-
-		const u32 target_width = target.target_width * d3d_across(target);
-		const u32 target_height = target.target_height * d3d_down(target);
-		if (!(place <= address
-			? rsx_image_texel_at(address, place, pitch, texel, target_width, target_height, &x, &y)
-			: rsx_image_texel_at(place, address, pitch, texel, width, height, &to_x, &to_y)))
-		{
-			continue;
-		}
-
-		covered += u64{std::min(width - to_x, target_width - x)} * std::min(height - to_y, target_height - y);
-		wanted = wanted || is_depth || target.target_format != format.format_dxgi || d3d_across(target) > 1 || d3d_down(target) > 1;
-
-		if (!newest || m_d3d_writes - target.target_writes < m_d3d_writes - newest->target_writes)
-		{
-			newest = &target;
-		}
-	}
-
-	const bool is_depth = newest && d3d_is_depth(*newest);
-
-	// (what is in memory besides is not read: of colour, most of it is to
-	// be there. A game has no depth in memory)
-	if (!wanted || (!is_depth && covered * 4 < u64{width} * height * 3) || !vm::check_addr(address, vm::page_readable, static_cast<u32>(last - address + 1)))
-	{
-		return false;
-	}
-
-	const u8 surface = newest->target_surface;
-	auto* all = is_depth
-		? draw->image_make_depth(address, width, height, newest)
-		: draw->image_make(address, width, height, DXGI_FORMAT_B8G8R8A8_UNORM, newest);
-
-	if (!all)
-	{
-		return true;
-	}
-
-	if (!all->target_writes || all->target_pitch != pitch || all->target_texel != texel || d3d_across(*all) != 1 || d3d_down(*all) != 1)
-	{
-		if (is_depth)
-		{
-			// as memory nothing was drawn to
-			draw->image_clear_depth(all, 0.f, 0);
-		}
-		else
-		{
-			draw->image_clear(all);
-		}
-
-		all->target_writes = 0;
-		all->target_seen = 0;
-	}
-
-	all->target_pitch = pitch;
-	all->target_texel = static_cast<u8>(texel);
-	all->target_surface = surface;
-	all->target_across = all->target_down = 1;
-	d3d_target_current(backend, all);
-
-	all->target_stale = false;
-	all->target_unsure = false;
-	all->target_writes = ++m_d3d_writes ? m_d3d_writes : ++m_d3d_writes;
-	all->target_seen = all->target_writes;
-
-	if (!all->target_watched)
-	{
-		d3d11_memory_watch(&all->target_first, &all->target_last, &all->target_watched, address, static_cast<u32>(last));
-	}
-
-	return true;
+		return is_depth || target.target_format != format.format_dxgi || d3d_across(target) > 1 || d3d_down(target) > 1;
+	});
 }
 
 // A draw can read a buffer it writes to, which Direct3D has no way to: soft
@@ -5621,6 +5881,24 @@ struct D3D12GSRender::draw_state
 	{
 		set_targets_valid = false;
 		return rsx_d3d12_targets_colour_make(&targets, &commands, address, width, height, format, keep);
+	}
+
+	// width by height texels into its top left, from what write puts at a
+	// row's start and as far apart as it is told
+	template <typename Write>
+	bool image_fill(rsx_d3d12_target* to, u32 width, u32 height, Write write)
+	{
+		u32 row_pitch = 0;
+		u32 offset = 0;
+		void* rows = frame_begin(width, height, &row_pitch, &offset);
+		if (!rows)
+		{
+			return false;
+		}
+
+		write(static_cast<u8*>(rows), row_pitch);
+		rsx_d3d12_frame_end(&textures, &commands, width, height, row_pitch, offset, to->target_texture, to->target_state);
+		return true;
 	}
 
 	void image_clear(rsx_d3d12_target* to)
