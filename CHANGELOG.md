@@ -4,6 +4,11 @@ What changed in the libretro core of this fork, newest first. Changes that come 
 
 ## Unreleased
 
+- **Direct3D 11 and 12 renderers: depth written as colour, and colour over depth.** Some games fill or restore a depth buffer by drawing colour to its memory, or go on using a depth buffer's memory for a picture. The renderers keep the two in buffers of different kinds, and nothing came from the one into the other. Now it does, bit for bit: depth in the upper 24 bits of each word and stencil in the lowest eight, as the console has them.
+  - The stencil now also comes along where depth is taken over between buffers of different sizes, and in 2D copies of a part of a depth buffer.
+  - For 32-bit colour and 24-bit depth only.
+  - Not run on Windows and not yet run on a game. Tested under wine with a build that draws a test program's pictures to one memory as colour and as depth, in six ways: before, 14 of its 25 pictures were not Vulkan's. Now three of the ways are the same to the last bit. In the other three a colour differs by one step, which grows by a step with each frame that goes back and forth. OpenGL has the same there, and it is put down to Mesa's software driver, which reads 24-bit depth less exactly than a GPU should; that was not checked on a GPU.
+
 - **OpenGL renderer: pictures no longer blur when a game changes the number of samples a pixel at the same place.** What was drawn is then taken over into a buffer of the other kind, and was smoothed on the way: a picture that goes back and forth got more blurred with each frame. It is now taken over texel for texel, as the Vulkan renderer does. Not yet run on a game.
   - Tested with a build that does this with a test program's pictures: 35233 pixels were not Vulkan's before, 4 now, by the smallest step. Seen with anti-aliasing off in the core options.
 

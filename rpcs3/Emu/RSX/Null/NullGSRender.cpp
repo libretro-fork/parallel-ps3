@@ -331,6 +331,76 @@ namespace
 		"	gl_FragDepth = textureLod(image_from, image_at, 0.).x;\n"
 		"}\n";
 
+	// And between the two kinds, as the console's memory has them: depth in
+	// the upper 24 bits of a word, which are a colour's alpha, red and
+	// green, and stencil in the lowest eight, its blue
+	const char* const s_image_depth_colour_text =
+		"#version 450\n"
+		"layout(set=1, binding=0) uniform sampler2D image_from;\n"
+		"layout(set=1, binding=1) uniform usampler2D image_stencil;\n"
+		"layout(location=0) in vec2 image_at;\n"
+		"layout(location=0) out vec4 image_to;\n"
+		"void main()\n"
+		"{\n"
+		"	ivec2 at = ivec2(image_at * vec2(textureSize(image_stencil, 0)));\n"
+		"	uint depth = uint(round(texelFetch(image_from, at, 0).x * 16777215.));\n"
+		"	uint stencil = texelFetch(image_stencil, at, 0).y;\n"
+		"	image_to = vec4(float((depth >> 8) & 255u), float(depth & 255u), float(stencil), float(depth >> 16)) / 255.;\n"
+		"}\n";
+	const char* const s_image_colour_depth_text =
+		"#version 450\n"
+		"layout(set=1, binding=0) uniform sampler2D image_from;\n"
+		"layout(location=0) in vec2 image_at;\n"
+		"void main()\n"
+		"{\n"
+		"	uvec4 texel = uvec4(texelFetch(image_from, ivec2(image_at * vec2(textureSize(image_from, 0))), 0) * 255. + 0.5);\n"
+		"	uint depth = (texel.w << 16) | (texel.x << 8) | texel.y;\n"
+		// depth / (2^24 - 1) to the nearest float, which is always the one
+		// after depth / 2^24: a GPU need not divide exactly
+		"	gl_FragDepth = depth != 0u ? uintBitsToFloat(floatBitsToUint(float(depth) * 0.000000059604644775390625) + 1u) : 0.;\n"
+		"}\n";
+
+	// A pixel shader need not be able to write stencil: it is written bit
+	// by bit, and a pixel that has not the bit is left out. The bit is the
+	// viewport's depth, in eighths
+	const char* const s_image_stencil_text =
+		"#version 450\n"
+		"layout(set=1, binding=0) uniform usampler2D image_from;\n"
+		"layout(location=0) in vec2 image_at;\n"
+		"void main()\n"
+		"{\n"
+		"	uint stencil = texelFetch(image_from, ivec2(image_at * vec2(textureSize(image_from, 0))), 0).y;\n"
+		"	if (((stencil >> uint(gl_FragCoord.z * 8. + 0.5)) & 1u) == 0u) discard;\n"
+		"}\n";
+	const char* const s_image_colour_stencil_text =
+		"#version 450\n"
+		"layout(set=1, binding=0) uniform sampler2D image_from;\n"
+		"layout(location=0) in vec2 image_at;\n"
+		"void main()\n"
+		"{\n"
+		"	uint stencil = uint(texelFetch(image_from, ivec2(image_at * vec2(textureSize(image_from, 0))), 0).z * 255. + 0.5);\n"
+		"	if (((stencil >> uint(gl_FragCoord.z * 8. + 0.5)) & 1u) == 0u) discard;\n"
+		"}\n";
+
+	// What drawing depth does to the stencil: none of it is left, and then
+	// one bit of it is set (bit), or it is all set to nothing with the
+	// depth (8 and above)
+	rsx_d3d11_depth_key d3d_image_depth_key(u32 bit)
+	{
+		rsx_d3d11_depth_key key;
+		std::memset(&key, 0, sizeof(key));
+		key.depth_func = CELL_GCM_ALWAYS;
+		key.depth_test = key.depth_write = bit >= 8;
+		key.depth_stencil_test = 1;
+		key.depth_stencil_read = 0xFF;
+		key.depth_stencil_write = static_cast<u8>(bit >= 8 ? 0xFF : 1u << bit);
+		key.depth_front = { CELL_GCM_ALWAYS, CELL_GCM_REPLACE, CELL_GCM_REPLACE, CELL_GCM_REPLACE };
+		key.depth_back = key.depth_front;
+		return key;
+	}
+
+	template <typename Target> bool d3d_is_depth(const Target& target) { return target.target_format == DXGI_FORMAT_UNKNOWN; }
+
 	// The part of a picture a copy takes, as that program is told it
 	void d3d_image_words(const rsx_image_region& region, u32 width, u32 height, f32* words)
 	{
@@ -1010,9 +1080,14 @@ struct D3D11GSRender::draw_state
 	ID3D11VertexShader* image_vertex = nullptr;
 	ID3D11PixelShader* image_fragment = nullptr;
 	ID3D11PixelShader* image_depth = nullptr;
+	ID3D11PixelShader* image_stencil = nullptr;
+	ID3D11PixelShader* image_depth_colour = nullptr;
+	ID3D11PixelShader* image_colour_depth = nullptr;
+	ID3D11PixelShader* image_colour_stencil = nullptr;
 
 	bool image_ready() const { return image_vertex && image_fragment; }
-	bool image_depth_ready() const { return image_vertex && image_depth; }
+	bool image_depth_ready() const { return image_vertex && image_depth && image_stencil; }
+	bool image_kinds_ready() const { return image_vertex && image_depth_colour && image_colour_depth && image_colour_stencil; }
 
 	void image_init()
 	{
@@ -1033,13 +1108,25 @@ struct D3D11GSRender::draw_state
 			image_fragment = nullptr;
 		}
 
-		if (!d3d_bytecode('f', s_image_depth_text, ::glsl::glsl_fragment_program, ::glsl::glsl_bytecode_dxbc, bytes, size, hash, lent) ||
-			FAILED(device->CreatePixelShader(bytes, size, nullptr, &image_depth)))
+		const std::pair<const char*, ID3D11PixelShader**> rest[] =
 		{
-			image_depth = nullptr;
+			{ s_image_depth_text, &image_depth },
+			{ s_image_stencil_text, &image_stencil },
+			{ s_image_depth_colour_text, &image_depth_colour },
+			{ s_image_colour_depth_text, &image_colour_depth },
+			{ s_image_colour_stencil_text, &image_colour_stencil }
+		};
+
+		for (const auto& [text, shader] : rest)
+		{
+			if (!d3d_bytecode('f', text, ::glsl::glsl_fragment_program, ::glsl::glsl_bytecode_dxbc, bytes, size, hash, lent) ||
+				FAILED(device->CreatePixelShader(bytes, size, nullptr, shader)))
+			{
+				*shader = nullptr;
+			}
 		}
 
-		if (!image_ready() || !image_depth_ready())
+		if (!image_ready() || !image_depth_ready() || !image_kinds_ready())
 		{
 			rsx_log.warning("Direct3D 11: the program for scaled copies could not be made; they are made in memory");
 		}
@@ -1181,15 +1268,20 @@ struct D3D11GSRender::draw_state
 		context->ClearDepthStencilView(static_cast<ID3D11DepthStencilView*>(to->target_view), D3D11_CLEAR_DEPTH | D3D11_CLEAR_STENCIL, 1.f, 255);
 	}
 
-	// The nearest texel always: between two depths there is nothing
+	// The nearest texel always: between two depths there is nothing. From
+	// depth or from colour, and the stencil with it
 	void image_draw_depth(target_type* from, target_type* to, u32 to_x, u32 to_y, const rsx_image_region& region)
 	{
-		image_pass(from, nullptr, static_cast<ID3D11DepthStencilView*>(to->target_view), to_x, to_y, region, false);
+		for (u32 bit = 9; bit--;)
+		{
+			image_pass(from, nullptr, static_cast<ID3D11DepthStencilView*>(to->target_view), to_x, to_y, region, false, bit);
+		}
 	}
 
-	// Into the one or the other
-	void image_pass(target_type* from, ID3D11RenderTargetView* target, ID3D11DepthStencilView* target_depth, u32 to_x, u32 to_y, const rsx_image_region& region, bool interpolate)
+	// Into the one or the other. bit: of the stencil, or 8 for the depth
+	void image_pass(target_type* from, ID3D11RenderTargetView* target, ID3D11DepthStencilView* target_depth, u32 to_x, u32 to_y, const rsx_image_region& region, bool interpolate, u32 bit = 8)
 	{
+		const bool from_depth = d3d_is_depth(*from);
 		u32 words_at = 0;
 		void* words = rsx_d3d11_heap_alloc(&draw_index, context, 16, RSX_D3D11_HEAP_WINDOW_ALIGN, &words_at);
 		if (!words)
@@ -1201,7 +1293,7 @@ struct D3D11GSRender::draw_state
 		rsx_d3d11_heap_flush(&draw_index, context);
 
 		const D3D11_VIEWPORT viewport{ static_cast<f32>(to_x), static_cast<f32>(to_y),
-			static_cast<f32>(region.region_width), static_cast<f32>(region.region_height), 0.f, 1.f };
+			static_cast<f32>(region.region_width), static_cast<f32>(region.region_height), bit < 8 ? bit / 8.f : 0.f, bit < 8 ? bit / 8.f : 1.f };
 		const D3D11_RECT scissor{ static_cast<LONG>(to_x), static_cast<LONG>(to_y),
 			static_cast<LONG>(to_x + region.region_width), static_cast<LONG>(to_y + region.region_height) };
 		const rsx_d3d11_sampler_key sampler_key = d3d_image_sampler(interpolate);
@@ -1216,25 +1308,31 @@ struct D3D11GSRender::draw_state
 		blend.blend_targets = 1;
 		blend.blend_write[0] = 15;
 		depth.depth_func = CELL_GCM_ALWAYS;
-		depth.depth_test = depth.depth_write = !!target_depth;
+		if (target_depth)
+		{
+			depth = d3d_image_depth_key(bit);
+		}
 
 		context->OMSetRenderTargets(target ? 1 : 0, target ? &target : nullptr, target_depth);
 		context->RSSetViewports(1, &viewport);
 		context->RSSetScissorRects(1, &scissor);
 		context->OMSetBlendState(rsx_d3d11_state_blend(&states, &blend), factor, 0xFFFFFFFFu);
-		context->OMSetDepthStencilState(rsx_d3d11_state_depth(&states, &depth), 0);
+		context->OMSetDepthStencilState(rsx_d3d11_state_depth(&states, &depth), bit < 8 ? 0xFF : 0);
 		context->RSSetState(rsx_d3d11_state_raster(&states, &raster));
 		context->VSSetShader(image_vertex, nullptr, 0);
-		context->PSSetShader(target_depth ? image_depth : image_fragment, nullptr, 0);
+		context->PSSetShader(!target_depth ? (from_depth ? image_depth_colour : image_fragment)
+			: bit < 8 ? (from_depth ? image_stencil : image_colour_stencil)
+			: (from_depth ? image_depth : image_colour_depth), nullptr, 0);
 		rsx_d3d11_heap_bind_window(&draw_index, &caps, context, 0, 1, words_at, 16);
-		context->PSSetShaderResources(0, 1, &from->target_resource_view);
+		ID3D11ShaderResourceView* const views[2] = { bit < 8 && from_depth ? from->target_stencil_view : from->target_resource_view, from->target_stencil_view };
+		context->PSSetShaderResources(0, 2, views);
 		context->PSSetSamplers(0, 1, &sampler);
 		context->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
 		context->Draw(3, 0);
 
 		// The game may draw to the picture next
-		ID3D11ShaderResourceView* const none = nullptr;
-		context->PSSetShaderResources(0, 1, &none);
+		ID3D11ShaderResourceView* const none[2]{};
+		context->PSSetShaderResources(0, 2, none);
 	}
 
 	void submit(const d3d_geometry& geometry, rsx::draw_clause& draw_call)
@@ -1329,6 +1427,10 @@ struct D3D11GSRender::draw_state
 		if (image_vertex) image_vertex->Release();
 		if (image_fragment) image_fragment->Release();
 		if (image_depth) image_depth->Release();
+		if (image_stencil) image_stencil->Release();
+		if (image_depth_colour) image_depth_colour->Release();
+		if (image_colour_depth) image_colour_depth->Release();
+		if (image_colour_stencil) image_colour_stencil->Release();
 		if (fill_vertex) fill_vertex->Release();
 		if (fill_fragment) fill_fragment->Release();
 		rsx_d3d11_targets_free(&targets, context);
@@ -1826,12 +1928,11 @@ void D3DGSRender::d3d_target_current(Backend& backend, typename Backend::target_
 {
 	auto* draw = &backend;
 	const bool is_depth = target >= draw->targets.targets_depth && target < draw->targets.targets_depth + RSX_D3D11_TARGETS_MAX;
-	auto* const others = is_depth ? draw->targets.targets_depth : draw->targets.targets_colour;
 	const u32 place = d3d_place(*target);
 	const u32 pitch = target->target_pitch;
 	const u32 texel = target->target_texel;
 	const u32 seen = target->target_seen;
-	typename Backend::target_type* newer[RSX_D3D11_TARGETS_MAX];
+	typename Backend::target_type* newer[RSX_D3D11_TARGETS_MAX * 2];
 	u32 count = 0;
 
 	target->target_seen = m_d3d_writes;
@@ -1846,11 +1947,20 @@ void D3DGSRender::d3d_target_current(Backend& backend, typename Backend::target_
 	const u32 width = target->target_width * across;
 	const u32 height = target->target_height * down;
 
-	for (u32 i = 0; i < RSX_D3D11_TARGETS_MAX; ++i)
+	for (u32 i = 0; i < RSX_D3D11_TARGETS_MAX * 2; ++i)
 	{
-		auto& other = others[i];
+		auto& other = i < RSX_D3D11_TARGETS_MAX ? draw->targets.targets_colour[i] : draw->targets.targets_depth[i - RSX_D3D11_TARGETS_MAX];
 		if (!d3d_holds(other) || &other == target || m_d3d_writes - other.target_writes >= m_d3d_writes - seen ||
-			other.target_pitch != pitch || other.target_texel != texel || other.target_format != target->target_format)
+			other.target_pitch != pitch || other.target_texel != texel)
+		{
+			continue;
+		}
+
+		// A colour buffer in place of a depth buffer or the other way: a
+		// game writes depth as colour. In 32 bits of the common format
+		if (other.target_format != target->target_format &&
+			(d3d_is_depth(other) == is_depth || texel != 4 || !draw->image_kinds_ready() ||
+			(is_depth ? other : *target).target_format != DXGI_FORMAT_B8G8R8A8_UNORM))
 		{
 			continue;
 		}
@@ -1933,8 +2043,8 @@ void D3DGSRender::d3d_target_current(Backend& backend, typename Backend::target_
 
 		if (is_depth)
 		{
-			// Whole, or drawn: then without the stencil
-			if (region.region_exact && !region.region_x && !region.region_y && !to_x && !to_y &&
+			// Whole, or drawn
+			if (d3d_is_depth(*from) && region.region_exact && !region.region_x && !region.region_y && !to_x && !to_y &&
 				region.region_width == target->target_width && region.region_height == target->target_height &&
 				from->target_width == target->target_width && from->target_height == target->target_height)
 			{
@@ -1948,6 +2058,10 @@ void D3DGSRender::d3d_target_current(Backend& backend, typename Backend::target_
 			{
 				continue;
 			}
+		}
+		else if (d3d_is_depth(*from))
+		{
+			draw->image_draw(from, target, to_x, to_y, region, false);
 		}
 		else if (region.region_exact)
 		{
@@ -5207,10 +5321,14 @@ struct D3D12GSRender::draw_state
 	// ---- copies of pictures (D3DGSRender::d3d_copy_image) ----
 
 	ID3D12PipelineState* image_pipeline = nullptr;
-	ID3D12PipelineState* image_depth_pipeline = nullptr;
+	// Into depth, from depth and from colour: the depth last, and before it
+	// each bit of the stencil
+	ID3D12PipelineState* image_depth_pipelines[2][9]{};
+	ID3D12PipelineState* image_colour_pipeline = nullptr;   // from depth
 
 	bool image_ready() const { return !!image_pipeline; }
-	bool image_depth_ready() const { return !!image_depth_pipeline; }
+	bool image_depth_ready() const { return image_depth_pipelines[0][0] && image_depth_pipelines[0][8]; }
+	bool image_kinds_ready() const { return image_colour_pipeline && image_depth_pipelines[1][0] && image_depth_pipelines[1][8]; }
 
 	void image_init()
 	{
@@ -5237,22 +5355,41 @@ struct D3D12GSRender::draw_state
 			key.pipeline_topology = D3D12_PRIMITIVE_TOPOLOGY_TYPE_TRIANGLE;
 			key.pipeline_samples = 1;
 			image_pipeline = rsx_d3d12_pipeline(&pipelines, &key, vertex.data(), vertex.size(), bytes, size);
+
+			if (d3d_bytecode('F', s_image_depth_colour_text, ::glsl::glsl_fragment_program, ::glsl::glsl_bytecode_dxil, bytes, size, key.pipeline_fragment, lent))
+			{
+				image_colour_pipeline = rsx_d3d12_pipeline(&pipelines, &key, vertex.data(), vertex.size(), bytes, size);
+			}
 		}
 
-		if (!vertex.empty() &&
-			d3d_bytecode('F', s_image_depth_text, ::glsl::glsl_fragment_program, ::glsl::glsl_bytecode_dxil, bytes, size, key.pipeline_fragment, lent))
+		std::memset(&key.pipeline_blend, 0, sizeof(key.pipeline_blend));
+		key.pipeline_formats[0] = u32{DXGI_FORMAT_UNKNOWN};
+		key.pipeline_depth_format = u32{RSX_D3D12_TARGET_DEPTH_FORMAT};
+		key.pipeline_topology = D3D12_PRIMITIVE_TOPOLOGY_TYPE_TRIANGLE;
+		key.pipeline_samples = 1;
+
+		const char* const texts[2][2] =
 		{
-			std::memset(&key.pipeline_blend, 0, sizeof(key.pipeline_blend));
-			key.pipeline_depth.depth_func = CELL_GCM_ALWAYS;
-			key.pipeline_depth.depth_test = key.pipeline_depth.depth_write = 1;
-			key.pipeline_formats[0] = u32{DXGI_FORMAT_UNKNOWN};
-			key.pipeline_depth_format = u32{RSX_D3D12_TARGET_DEPTH_FORMAT};
-			key.pipeline_topology = D3D12_PRIMITIVE_TOPOLOGY_TYPE_TRIANGLE;
-			key.pipeline_samples = 1;
-			image_depth_pipeline = rsx_d3d12_pipeline(&pipelines, &key, vertex.data(), vertex.size(), bytes, size);
+			{ s_image_stencil_text, s_image_depth_text },
+			{ s_image_colour_stencil_text, s_image_colour_depth_text }
+		};
+
+		for (u32 i = 0; i < 4 && !vertex.empty(); ++i)
+		{
+			const bool is_stencil = !(i & 1);
+			if (!d3d_bytecode('F', texts[i >> 1][i & 1], ::glsl::glsl_fragment_program, ::glsl::glsl_bytecode_dxil, bytes, size, key.pipeline_fragment, lent))
+			{
+				continue;
+			}
+
+			for (u32 bit = is_stencil ? 0 : 8; bit < (is_stencil ? 8u : 9u); ++bit)
+			{
+				key.pipeline_depth = d3d_image_depth_key(bit);
+				image_depth_pipelines[i >> 1][bit] = rsx_d3d12_pipeline(&pipelines, &key, vertex.data(), vertex.size(), bytes, size);
+			}
 		}
 
-		if (!image_pipeline || !image_depth_pipeline)
+		if (!image_ready() || !image_depth_ready() || !image_kinds_ready())
 		{
 			rsx_log.warning("Direct3D 12: the program for scaled copies could not be made; they are made in memory");
 		}
@@ -5376,12 +5513,16 @@ struct D3D12GSRender::draw_state
 		commands.commands_list->ClearDepthStencilView(to->target_view, D3D12_CLEAR_FLAG_DEPTH | D3D12_CLEAR_FLAG_STENCIL, 1.f, 255, 0, nullptr);
 	}
 
-	// The nearest texel always: between two depths there is nothing
+	// The nearest texel always: between two depths there is nothing. From
+	// depth or from colour, and the stencil with it
 	void image_draw_depth(rsx_d3d12_target* from, rsx_d3d12_target* to, u32 to_x, u32 to_y, const rsx_image_region& region)
 	{
 		const D3D12_RESOURCE_STATES to_was = to->target_state;
 		rsx_d3d12_target_state(&commands, to, D3D12_RESOURCE_STATE_DEPTH_WRITE);
-		image_pass(from, to->target_view, to_x, to_y, region, false, true);
+		for (u32 bit = 9; bit--;)
+		{
+			image_pass(from, to->target_view, to_x, to_y, region, false, true, bit);
+		}
 		rsx_d3d12_target_state(&commands, to, to_was);
 	}
 
@@ -5401,13 +5542,14 @@ struct D3D12GSRender::draw_state
 	}
 
 	// target: of RSX_D3D12_TARGET_COLOUR_FORMAT and a render target already,
-	// or a depth buffer that is written to already
-	void image_pass(rsx_d3d12_target* from, D3D12_CPU_DESCRIPTOR_HANDLE target, u32 to_x, u32 to_y, const rsx_image_region& region, bool interpolate, bool into_depth = false)
+	// or a depth buffer that is written to already. bit: of the stencil, or
+	// 8 for the depth
+	void image_pass(rsx_d3d12_target* from, D3D12_CPU_DESCRIPTOR_HANDLE target, u32 to_x, u32 to_y, const rsx_image_region& region, bool interpolate, bool into_depth = false, u32 bit = 8)
 	{
 		auto* list = commands.commands_list;
 		const D3D12_RESOURCE_STATES from_was = from->target_state;
 		const D3D12_VIEWPORT viewport{ static_cast<f32>(to_x), static_cast<f32>(to_y),
-			static_cast<f32>(region.region_width), static_cast<f32>(region.region_height), 0.f, 1.f };
+			static_cast<f32>(region.region_width), static_cast<f32>(region.region_height), bit < 8 ? bit / 8.f : 0.f, bit < 8 ? bit / 8.f : 1.f };
 		const D3D12_RECT scissor{ static_cast<LONG>(to_x), static_cast<LONG>(to_y),
 			static_cast<LONG>(to_x + region.region_width), static_cast<LONG>(to_y + region.region_height) };
 		f32 words[4];
@@ -5417,7 +5559,15 @@ struct D3D12GSRender::draw_state
 		list->OMSetRenderTargets(into_depth ? 0 : 1, into_depth ? nullptr : &target, FALSE, into_depth ? &target : nullptr);
 		list->RSSetViewports(1, &viewport);
 		list->RSSetScissorRects(1, &scissor);
-		own_draw(into_depth ? image_depth_pipeline : image_pipeline, 1, &from->target_read_view, d3d_image_sampler(interpolate), words);
+		if (into_depth)
+		{
+			list->OMSetStencilRef(bit < 8 ? 0xFF : 0);
+		}
+
+		const bool from_depth = from->target_is_depth;
+		const D3D12_CPU_DESCRIPTOR_HANDLE views[2] = { bit < 8 && from_depth ? from->target_stencil_view : from->target_read_view, from->target_stencil_view };
+		own_draw(into_depth ? image_depth_pipelines[from_depth ? 0 : 1][bit] : from_depth ? image_colour_pipeline : image_pipeline,
+			from_depth && !into_depth ? 2 : 1, views, d3d_image_sampler(interpolate), words);
 		rsx_d3d12_target_state(&commands, from, from_was);
 	}
 
