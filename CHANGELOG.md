@@ -4,6 +4,8 @@ What changed in the libretro core of this fork, newest first. Changes that come 
 
 ## Unreleased
 
+- **Direct3D 11 and 12 renderers: textures of which a part was drawn in 16 bits, with several samples a pixel or as depth.** Around the part is now what is in memory, as for other pictures; it was the part's edge, drawn out. A second level that was drawn by half is taken for one, as on the other renderers (it was three quarters). Tested under wine: the same as Vulkan and OpenGL. Not run on Windows and not yet run on a game.
+
 - **Vulkan and OpenGL renderers: what is read from memory beside what was drawn is right at a raised internal resolution.** A texture of which a game drew a part is that part and, around it, what is in memory. The memory was read as if the texture was as large as the raised resolution makes it: twice as many rows at 200%, past the end of the texture, and not in their place, or black. It is now read at the game's size and enlarged. At 100% nothing changes. Seen on Mesa's software Vulkan and OpenGL with a build that draws such textures; not yet run on a game.
   - A smaller level of a texture that was drawn by half or more is shown, with the rest of it from memory; it was left out before, with all levels below it. Only the levels that need it are read from memory.
 

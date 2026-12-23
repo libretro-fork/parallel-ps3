@@ -3479,8 +3479,8 @@ auto D3DGSRender::d3d_drawn_at(Backend& backend, const rsx::fragment_texture& te
 	const u32 width = tex.width();
 	const u32 height = tex.height();
 
-	// Whether most of the texture's second level was drawn as well, in one
-	// buffer or in several
+	// Whether half of the texture's second level or more was drawn as well,
+	// in one buffer or in several
 	const auto level_drawn = [&](u32 pitch) -> bool
 	{
 		const u32 next = address + pitch * height;
@@ -3505,7 +3505,7 @@ auto D3DGSRender::d3d_drawn_at(Backend& backend, const rsx::fragment_texture& te
 			}
 		}
 
-		return covered * 4 >= u64{next_width} * next_height * 3;
+		return covered * 2 >= u64{next_width} * next_height;
 	};
 
 	const auto look = [&](auto& target, bool is_depth)
@@ -3542,7 +3542,7 @@ auto D3DGSRender::d3d_drawn_at(Backend& backend, const rsx::fragment_texture& te
 			// A texture much larger than the buffer is of several of them,
 			// or of what is in memory as well; and one of several levels
 			// may have had more than the first drawn (d3d_texture_drawn)
-			if (!is_depth && target.target_format == format.format_dxgi && d3d_across(target) == 1 && d3d_down(target) == 1 && part)
+			if (part && d3d_texture_takes(backend, target, is_depth, format, gcm_format))
 			{
 				return;
 			}
