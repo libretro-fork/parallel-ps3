@@ -18,6 +18,34 @@ static uint32_t next(uint32_t *seed)
    return *seed >> 8;
 }
 
+/* Two pictures in the same rows, against a map of their bytes */
+static void apart(void)
+{
+   static uint8_t map[4096];
+   uint32_t seed = 7, round, x, y, both = 0, beside = 0;
+   for (round = 0; round < 50000; round++)
+   {
+      const uint32_t pitch = 8 + next(&seed) % 56;
+      const uint32_t aw = next(&seed) % (pitch + 1), ah = next(&seed) % 12, a = next(&seed) % 512;
+      const uint32_t bw = next(&seed) % (pitch + 1), bh = next(&seed) % 12, b = next(&seed) % 512;
+      bool meet = false;
+      memset(map, 0, sizeof(map));
+      for (y = 0; y < ah; y++)
+         for (x = 0; x < aw; x++)
+            map[a + y * pitch + x] = 1;
+      for (y = 0; y < bh; y++)
+         for (x = 0; x < bw; x++)
+            meet = meet || map[b + y * pitch + x];
+      TEST_CHECK(rsx_image_apart(a, aw, ah, b, bw, bh, pitch) == !meet);
+      both   += meet;
+      beside += !meet;
+   }
+   TEST_CHECK(both > 1000 && beside > 1000);
+   TEST_CHECK(!rsx_image_apart(0, 65, 2, 64, 1, 1, 64));
+   TEST_CHECK(rsx_image_apart(0, 32, 4, 224, 5000, 1, 64));
+   TEST_CHECK(!rsx_image_apart(0, 32, 4, 223, 5000, 1, 64));
+}
+
 /* What a buffer is drawn at, and where its texels are then */
 static void scales(void)
 {
@@ -122,6 +150,7 @@ int main(void)
    TEST_CHECK(!rsx_image_texel_at(0xC0000004u, 0xC0000000u, 10240, 8, 1280, 720, &at_x, &at_y));
    TEST_CHECK(!rsx_image_texel_at(0xBFFFFFFCu, 0xC0000000u, 5120, 4, 1280, 720, &at_x, &at_y));
 
+   apart();
    scales();
 
    printf("test_image_copy: %u exact, %u scaled, %u mirrored, %u of nothing, %u wrong: %s\n",

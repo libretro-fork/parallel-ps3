@@ -20,6 +20,30 @@ bool rsx_image_texel_at(uint32_t address, uint32_t base, uint32_t pitch,
    return true;
 }
 
+bool rsx_image_apart(uint32_t first, uint32_t first_width, uint32_t first_rows,
+      uint32_t second, uint32_t second_width, uint32_t second_rows, uint32_t pitch)
+{
+   uint32_t row, column;
+
+   if (!first_width || !first_rows || !second_width || !second_rows)
+      return true;
+   if (second < first)
+      return rsx_image_apart(second, second_width, second_rows, first, first_width, first_rows, pitch);
+   /* past all of it */
+   if ((uint64_t)second >= (uint64_t)first + (uint64_t)pitch * (first_rows - 1) + first_width)
+      return true;
+   if (first_width > pitch || second_width > pitch)
+      return false;
+
+   row    = (second - first) / pitch;
+   column = (second - first) % pitch;
+   if (row >= first_rows)
+      return true;
+   /* beside it, and no longer than to the start of the next row; or that is
+    * the first one's last, and there is no next */
+   return column >= first_width && (column + second_width <= pitch || row + 1 >= first_rows);
+}
+
 bool rsx_image_region_of(const struct rsx_image_copy *copy, uint32_t x, uint32_t y,
       uint32_t width, uint32_t height, struct rsx_image_region *region)
 {

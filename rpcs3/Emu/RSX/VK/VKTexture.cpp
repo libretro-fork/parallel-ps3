@@ -1485,7 +1485,7 @@ namespace vk
 		}
 
 		// Optimization pass; check for pass-through data transfer
-		if (!xfer_info.flip_horizontal && !xfer_info.flip_vertical && src_area.height() == dst_area.height())
+		if (!xfer_info.format_convert && !xfer_info.flip_horizontal && !xfer_info.flip_vertical && src_area.height() == dst_area.height())
 		{
 			auto src_w = src_area.width();
 			auto dst_w = dst_area.width();

@@ -2438,8 +2438,16 @@ void D3DGSRender::d3d_sync_texture_writes(Backend& backend)
 {
 	auto* draw = &backend;
 
-	if (m_d3d_watch_again) [[unlikely]]
+	// Buffers that were not told of a copy beside them, or of one they have
+	// themselves, are watched again from here on: after the pages that were
+	// written until now, that copy's among them, are gone through
+	const auto watch_again = [&]()
 	{
+		if (!m_d3d_watch_again) [[likely]]
+		{
+			return;
+		}
+
 		m_d3d_watch_again = false;
 
 		for (u32 i = 0; i < RSX_D3D11_TARGETS_MAX * 2; ++i)
@@ -2450,7 +2458,7 @@ void D3DGSRender::d3d_sync_texture_writes(Backend& backend)
 				d3d11_memory_watch(&target.target_first, &target.target_last, &target.target_watched, target.target_first, target.target_last);
 			}
 		}
-	}
+	};
 
 	if (retro_atomic_load_acquire_int(&s_d3d11_textures_all_written)) [[unlikely]]
 	{
@@ -2480,6 +2488,7 @@ void D3DGSRender::d3d_sync_texture_writes(Backend& backend)
 
 	if (!rsx_page_locks_pending()) [[likely]]
 	{
+		watch_again();
 		return;
 	}
 
@@ -2511,6 +2520,8 @@ void D3DGSRender::d3d_sync_texture_writes(Backend& backend)
 			}
 		}
 	}
+
+	watch_again();
 }
 
 template <typename Backend>
@@ -3363,9 +3374,52 @@ bool D3DGSRender::d3d_scaled_image(Backend& backend, const rsx::blit_src_info& s
 	copy.copy_mirror_x = dst.scale_x < 0.f;
 	copy.copy_mirror_y = dst.scale_y < 0.f;
 
-	return d3d_copy_image(backend,
+	const u32 dst_address = dst.rsx_address + dst.offset_y * dst_pitch + dst.offset_x * u32{dst.bpp};
+
+	if (d3d_copy_image(backend,
 		src.rsx_address + src.offset_y * src.pitch + src.offset_x * u32{src.bpp}, src.pitch,
-		dst.rsx_address + dst.offset_y * dst_pitch + dst.offset_x * u32{dst.bpp}, dst_pitch, copy, u32{src.bpp}, u32{dst.bpp}, interpolate, part ? &dst : nullptr);
+		dst_address, dst_pitch, copy, u32{src.bpp}, u32{dst.bpp}, interpolate, part ? &dst : nullptr))
+	{
+		return true;
+	}
+
+	if (!dst.swizzled)
+	{
+		d3d_written_beside(backend, dst_address, dst_pitch, u32{dst.clip_width} * dst.bpp, dst.clip_height);
+	}
+
+	return false;
+}
+
+// A picture the console's 2D units write into memory, now: the buffers it is
+// beside, in the same rows, are not to take that for a write over them, which
+// the pages of memory alone do not tell apart
+template <typename Backend>
+void D3DGSRender::d3d_written_beside(Backend& backend, u32 address, u32 pitch, u32 width, u32 height)
+{
+	auto* draw = &backend;
+
+	if (!width || !height)
+	{
+		return;
+	}
+
+	const u64 last = u64{address} + u64{pitch} * (height - 1) + width - 1;
+
+	for (u32 i = 0; i < RSX_D3D11_TARGETS_MAX * 2; ++i)
+	{
+		auto& target = i < RSX_D3D11_TARGETS_MAX ? draw->targets.targets_colour[i] : draw->targets.targets_depth[i - RSX_D3D11_TARGETS_MAX];
+
+		// (by whole pages, of which it may be only in the same)
+		if (target.target_watched && d3d_holds(target) && (target.target_pitch == pitch || height == 1) &&
+			(target.target_first & ~4095u) <= last && (target.target_last | 4095u) >= address &&
+			rsx_image_apart(d3d_place(target), target.target_width * d3d_across(target) * target.target_texel, target.target_height * d3d_down(target),
+				address, width, height, target.target_pitch))
+		{
+			d3d11_memory_unwatch(target.target_first, target.target_last, &target.target_watched, false);
+			m_d3d_watch_again = true;
+		}
+	}
 }
 
 template <typename Backend>
@@ -3422,7 +3476,13 @@ bool D3DGSRender::d3d_buffer(Backend& backend, u32 src_address, u32 src_pitch, u
 
 	copy.copy_scaled_width = copy.copy_clip_width = copy.copy_width;
 	copy.copy_scaled_height = copy.copy_clip_height = copy.copy_height;
-	return d3d_copy_image(backend, src_address, src_pitch, dst_address, dst_pitch, copy, 1, 1, false);
+	if (d3d_copy_image(backend, src_address, src_pitch, dst_address, dst_pitch, copy, 1, 1, false))
+	{
+		return true;
+	}
+
+	d3d_written_beside(backend, dst_address, dst_pitch, line_length, line_count);
+	return false;
 }
 
 bool D3D11GSRender::scaled_image_from_memory(const rsx::blit_src_info& src, const rsx::blit_dst_info& dst, bool interpolate)

@@ -4090,6 +4090,7 @@ namespace rsx
 			if (!use_null_region) [[likely]]
 			{
 				// Do preliminary analysis
+				typeless_info.format_convert = is_format_convert;
 				typeless_info.analyse();
 
 				blitter.scale_image(cmd, vram_texture, dest_texture, src_area, dst_area, interpolate, typeless_info);

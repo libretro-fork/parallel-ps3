@@ -58,6 +58,13 @@ struct rsx_image_region
 bool rsx_image_texel_at(uint32_t address, uint32_t base, uint32_t pitch,
       uint32_t texel, uint32_t width, uint32_t height, uint32_t *x, uint32_t *y);
 
+/* Whether two pictures in memory with rows as far apart, width bytes wide
+ * each and rows high, have no byte in common, though they may be in the same
+ * rows. False too when that cannot be told: one starts in the other, and its
+ * rows are longer than they are apart. */
+bool rsx_image_apart(uint32_t first, uint32_t first_width, uint32_t first_rows,
+      uint32_t second, uint32_t second_width, uint32_t second_rows, uint32_t pitch);
+
 /* The copy from a buffer of width by height whose texel x, y is where the
  * image is read from. False when nothing of it is in the buffer. A part of
  * an exact copy that would read past the buffer is left out. */

@@ -234,6 +234,7 @@ namespace rsx
 		bool dst_is_typeless = false;
 		bool flip_vertical = false;
 		bool flip_horizontal = false;
+		bool format_convert = false; // from texels of one size to the other: the bits are not to be taken for each other's
 
 		u32 src_gcm_format = 0;
 		u32 dst_gcm_format = 0;

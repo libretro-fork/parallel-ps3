@@ -4,6 +4,12 @@ What changed in the libretro core of this fork, newest first. Changes that come 
 
 ## Unreleased
 
+- **Vulkan and OpenGL renderers: a picture copied between 32 and 16 bits a texel has its own colours.** Copied at its own size by the console's 2D unit, its bits were taken for the other format's, so that each texel became two of other colours. Copied at another size it was right on Vulkan. Not run on Windows and not yet run on a game.
+  - OpenGL: such a copy at another size, to a surface that is in the right format already, ended the emulator.
+- **Direct3D 11 and 12 renderers: what was drawn is not lost when the 2D unit writes beside it.** Which memory was written to is known by pages of 4096 bytes, so that a copy from memory to the same rows, next to a drawn picture, passed for one over it, and the picture was read from memory from then on. The renderer now tells the two apart. Not run on Windows and not yet run on a game.
+  - A drawn picture that such a copy was made into on the GPU was given up at the next draw all the same.
+  - Tested, all three: a build that copies tiles into textures shows the same pictures on all four renderers, in both directions between 32 and 16 bits and at two sizes, but for what 16 bits round off. `test_image_copy` has 50000 pairs of pictures side by side and over each other against a map of their bytes.
+
 - **All renderers: copies into a part of a swizzled texture go where they belong.** The console's 2D unit can copy a picture into any place of a texture whose texels are in swizzled order, as games do for textures made of tiles or larger than one copy. Only a copy to the start of one was made right; one to another place was written as if the texture had rows, over texels that are not the copy's. The size the game gives for the texture is now gone by. Not run on Windows and not yet run on a game.
   - In memory, the part is written in the texture's order (`Common/swizzle_part.c`). What a game drew itself is copied by the renderer, into the whole texture: the rest of it from memory, or from parts copied before.
   - Vulkan and OpenGL: a surface that such a copy goes to is known to be swizzled, so that what is read from memory beside it, and what is written back, is in order as well.

@@ -132,7 +132,7 @@ namespace gl
 		ensure(!targets_subresource || (!xfer_info.src_is_typeless && !xfer_info.dst_is_typeless));
 
 		// Optimization pass; check for pass-through data transfer
-		if (!xfer_info.flip_horizontal && !xfer_info.flip_vertical &&
+		if (!xfer_info.format_convert && !xfer_info.flip_horizontal && !xfer_info.flip_vertical &&
 			!src_rect.is_flipped() && !dst_rect.is_flipped() &&
 			src_rect.height == dst_rect.height && src_rect.depth == dst_rect.depth)
 		{
@@ -209,7 +209,7 @@ namespace gl
 			src_rect_.flip_vertical();
 		}
 
-		if (src_rect_.width == dst_rect_.width &&
+		if (!xfer_info.format_convert && src_rect_.width == dst_rect_.width &&
 			src_rect_.height == dst_rect_.height &&
 			src_rect_.depth == dst_rect_.depth &&
 			!src_rect_.is_flipped() && !dst_rect_.is_flipped())
@@ -301,7 +301,7 @@ namespace gl
 			dst_att = GL_NONE;
 		}
 
-		if (xfer_info.dst_is_typeless)
+		if (typeless_dst)
 		{
 			// Transfer contents from typeless dst back to original dst
 			copy_typeless(cmd, dst, typeless_dst.get());
