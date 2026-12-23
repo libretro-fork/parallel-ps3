@@ -630,7 +630,7 @@ void gl::render_target::memory_barrier(gl::command_context& cmd, rsx::surface_ac
 			this->get_surface(rsx::surface_access::transfer_write),
 			src_area,
 			dst_area,
-			!dst_is_depth, typeless_info);
+			/*linear?*/false, typeless_info);
 
 		optimize_copy = optimize_copy && !memory_load;
 		newest_tag = src_texture->last_use_tag;

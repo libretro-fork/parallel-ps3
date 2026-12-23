@@ -4,6 +4,9 @@ What changed in the libretro core of this fork, newest first. Changes that come 
 
 ## Unreleased
 
+- **OpenGL renderer: pictures no longer blur when a game changes the number of samples a pixel at the same place.** What was drawn is then taken over into a buffer of the other kind, and was smoothed on the way: a picture that goes back and forth got more blurred with each frame. It is now taken over texel for texel, as the Vulkan renderer does. Not yet run on a game.
+  - Tested with a build that does this with a test program's pictures: 35233 pixels were not Vulkan's before, 4 now, by the smallest step. Seen with anti-aliasing off in the core options.
+
 - **Direct3D 11 and 12 renderers: a picture stays when the game goes on drawing in its place at another size.** A game can draw a scene, then draw to a part of it as a buffer of its own, or to the same memory at another size or with another number of samples a pixel, and go on. Each size has a buffer of its own in the renderer, and nothing of what was in the one came into the other: it began empty, or with an older picture. Now what was drawn to the others since is put in before a buffer is drawn to, read, copied or shown. Where a game keeps to one buffer, or clears all of the next one first, nothing is copied.
   - Depth is carried over as well, but its stencil only between buffers of one size. Between colour and depth in the same memory nothing is carried over yet, nor between buffers whose rows are not as far apart.
   - Depth read as colour is no longer smoothed, which made other values of it at edges.
