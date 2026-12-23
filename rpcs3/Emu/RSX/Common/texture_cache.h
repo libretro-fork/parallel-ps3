@@ -1828,6 +1828,15 @@ namespace rsx
 				{
 					block_end = write_end;
 				}
+				else if (dst.swizzled && dst_dimensions.width == dst.swizzled_width && dst_dimensions.height == dst.swizzled_height &&
+					(dst_w < dst.swizzled_width || dst.clip_height < dst.swizzled_height))
+				{
+					// All of a swizzled surface, or its order is another. What
+					// was drawn of it as a surface of its own - its first part -
+					// is read back with the rest
+					cache->invalidate_range_impl_base(cmd, address_range32::start_length(dst_base_address, block_end - dst_base_address),
+						invalidation_cause::cause_is_write | invalidation_cause::cause_uses_strict_data_bounds, extras...);
+				}
 				else if (!use_null_region && block_end > write_end)
 				{
 					// Before attempting to create any surface that would exceed our bounds, ensure we don't end up in a pitch conflict!
@@ -1904,7 +1913,7 @@ namespace rsx
 						.mipmaps = 1,
 						.slice_h = static_cast<u16>(dst_dimensions.height),
 						.bpp = dst_bpp,
-						.swizzled = false,
+						.swizzled = dst.swizzled, // how it is in memory, for what is read from there and written back
 						.edge_clamped = false
 					};
 
@@ -3612,6 +3621,29 @@ namespace rsx
 			const u32 dst_address = vm::get_addr(dst.pixels);
 			u32 src_address = vm::get_addr(src.pixels);
 
+			// Some of a swizzled surface, which is then made whole: not from
+			// its start; or from there, and the whole of it is there already
+			bool swizzled_part = false;
+
+			if (dst.swizzled && dst.swizzled_width)
+			{
+				swizzled_part = dst.offset_x || dst.offset_y;
+
+				if (!swizzled_part && (dst.clip_width < dst.swizzled_width || dst.clip_height < dst.swizzled_height))
+				{
+					const auto whole = m_rtts.get_surface_at(dst.rsx_address);
+					swizzled_part = whole && whole->raster_type == rsx::surface_raster_type::swizzle &&
+						whole->get_rsx_pitch() == u32{dst.swizzled_width} * dst.bpp &&
+						whole->template get_surface_width<rsx::surface_metrics::samples>() == dst.swizzled_width &&
+						whole->template get_surface_height<rsx::surface_metrics::samples>() == dst.swizzled_height;
+
+					if (swizzled_part)
+					{
+						dst.pitch = u32{dst.swizzled_width} * dst.bpp;
+					}
+				}
+			}
+
 			const f32 scale_x = fabsf(dst.scale_x);
 			const f32 scale_y = fabsf(dst.scale_y);
 
@@ -3708,6 +3740,13 @@ namespace rsx
 			}
 			else
 			{
+				if (swizzled_part && !dst_is_drawn)
+				{
+					// A part of a swizzled surface, of what is in memory: made
+					// there, where the rest of the surface is
+					return false;
+				}
+
 				const auto decision = blit_engine_helpers::configure_transfer_mode(
 					src, dst, dst_is_render_target, is_copy_op, is_format_convert,
 					dst_is_tiled, src_is_tiled, src_w, src_h, dst_w, dst_h, dst_address);
@@ -3746,7 +3785,12 @@ namespace rsx
 			const auto dst_payload_length = (dst.pitch * (dst_h - 1) + (dst_w * dst_bpp));
 			const auto dst_range = address_range32::start_length(dst_address, dst_payload_length);
 
-			if (!use_null_region && !dst_is_render_target)
+			if (swizzled_part && !dst_is_render_target)
+			{
+				use_null_region = false;
+				dst_dimensions = { dst.swizzled_width, dst.swizzled_height };
+			}
+			else if (!use_null_region && !dst_is_render_target)
 			{
 				size2u src_dimensions = { 0, 0 };
 				if (src_is_render_target)
@@ -3912,7 +3956,8 @@ namespace rsx
 			notify_surface_changed(dst_range);
 
 			// What type of data is being moved?
-			const auto raster_type = src_is_render_target ? src_subres.surface->raster_type : rsx::surface_raster_type::undefined;
+			const auto raster_type = dst.swizzled ? rsx::surface_raster_type::swizzle :
+				src_is_render_target ? src_subres.surface->raster_type : rsx::surface_raster_type::undefined;
 
 			if (cached_dest)
 			{

@@ -71,6 +71,9 @@ protected:
 	template <typename Backend>
 	typename Backend::target_type* d3d_memory_picture(Backend& draw, u32 src_address, u32 src_pitch,
 		u32 dst_address, u32 dst_pitch, rsx_image_copy& copy, u32& unit, u32& to_unit);
+	template <typename Backend>
+	bool d3d_memory_swizzled(Backend& draw, u32 address, u32 texel, typename Backend::target_type* to, typename Backend::target_type* keep);
+	std::vector<u8> m_d3d_rows; // the last such surface's, before they are the GPU's
 	// Copies of the buffers a draw both reads and writes. True when there
 	// are any new ones: what is drawn to is then to be set again
 	template <typename Backend> bool d3d_read_targets(Backend& draw);
@@ -89,8 +92,9 @@ protected:
 	// A copy made by the console's 2D units, of a picture that was drawn
 	// here: made on the GPU, into a buffer of the destination's place in
 	// memory. False when it is not such a one: it is made in memory.
+	// swizzled: where it goes is a part of that swizzled surface
 	template <typename Backend> bool d3d_copy_image(Backend& draw, u32 src_address, u32 src_pitch,
-		u32 dst_address, u32 dst_pitch, rsx_image_copy& copy, u32 unit, u32 to_unit, bool interpolate);
+		u32 dst_address, u32 dst_pitch, rsx_image_copy& copy, u32 unit, u32 to_unit, bool interpolate, const rsx::blit_dst_info* swizzled = nullptr);
 	template <typename Backend> bool d3d_scaled_image(Backend& draw, const rsx::blit_src_info& src, const rsx::blit_dst_info& dst, bool interpolate);
 	template <typename Backend> bool d3d_buffer(Backend& draw, u32 src_address, u32 src_pitch, u32 dst_address, u32 dst_pitch, u32 line_length, u32 line_count);
 	// The programs' textures: found or made from what the game has in

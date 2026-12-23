@@ -211,6 +211,11 @@ namespace rsx
 		u32 rsx_address;
 		u8 *pixels;
 		bool swizzled;
+		// The swizzled surface it is a part of, as the game has set it; 0
+		// when what is copied is not inside of that. With an offset, pitch
+		// is that surface's: the place is then counted in its rows
+		u16 swizzled_width;
+		u16 swizzled_height;
 	};
 
 	struct surface_scaling_config_t

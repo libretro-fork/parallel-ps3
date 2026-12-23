@@ -58,6 +58,7 @@ void NullGSRender::end()
 #include "Emu/RSX/D3D12/d3d12_upscaler.h"
 #include "Emu/RSX/Common/draw_history.h"
 #include "Emu/RSX/Common/image_copy.h"
+#include "Emu/RSX/Common/swizzle_part.h"
 #include "Emu/RSX/Common/vertex_ranges.h"
 #include "libretro/libretro_upscaler.h"
 #include "libretro/rsx_fp_patch.h"
@@ -2706,6 +2707,84 @@ bool D3DGSRender::d3d_gather(Backend& backend, u32 address, u32 pitch, u32 texel
 // the GPU. Written into memory it would take the rest of the buffer's
 // picture with it, which memory has not. The copy is then counted in the
 // buffer's texels.
+namespace
+{
+	// Texels of the game's memory as the common format has them
+	void d3d_texels_from_memory(u32* row, const void* from, u32 width, u32 texel)
+	{
+		if (texel == 4)
+		{
+			copy_data_swap_u32(row, static_cast<const u32*>(from), width);
+			return;
+		}
+
+		const auto* texels = static_cast<const be_t<u16>*>(from);
+		for (u32 x = 0; x < width; ++x)
+		{
+			// R5G6B5: each channel's upper bits again below it
+			const u32 value = texels[x];
+			const u32 red = value >> 11;
+			const u32 green = (value >> 5) & 63;
+			const u32 blue = value & 31;
+			row[x] = 0xFF000000u | (((red << 3) | (red >> 2)) << 16) | (((green << 2) | (green >> 4)) << 8) | ((blue << 3) | (blue >> 2));
+		}
+	}
+}
+
+// All of a swizzled surface as it is in memory, into a buffer of its size.
+// keep: does not give way to the picture it goes through
+template <typename Backend>
+bool D3DGSRender::d3d_memory_swizzled(Backend& backend, u32 address, u32 texel, typename Backend::target_type* to, typename Backend::target_type* keep)
+{
+	auto* draw = &backend;
+	const u32 width = to->target_width;
+	const u32 height = to->target_height;
+	const u32 size = width * height * texel;
+
+	if (to->target_format != DXGI_FORMAT_B8G8R8A8_UNORM || (texel != 2 && texel != 4) || u64{address} + size > 0x100000000ull ||
+		!vm::check_addr(address, vm::page_readable, size))
+	{
+		return false;
+	}
+
+	const auto* before = draw->target_colour_at(d3d_memory_address);
+	auto* picture = draw->image_make(d3d_memory_address,
+		before ? std::max(width, before->target_width) : width, before ? std::max(height, before->target_height) : height,
+		DXGI_FORMAT_B8G8R8A8_UNORM, keep, true);
+
+	// (in rows first, in memory of ours: what the GPU copies from is not
+	// for reading)
+	if (m_d3d_rows.size() < size)
+	{
+		m_d3d_rows.resize(size);
+	}
+
+	if (!picture || !rsx_swizzle_part_read(vm::_ptr<const u8>(address), width, height, 0, 0, width, height, m_d3d_rows.data(), width * texel, texel) ||
+		!draw->image_fill(picture, width, height, [&](u8* row, u32 row_pitch)
+	{
+		for (u32 y = 0; y < height; ++y, row += row_pitch)
+		{
+			d3d_texels_from_memory(reinterpret_cast<u32*>(row), m_d3d_rows.data() + usz{y} * width * texel, width, texel);
+		}
+	}))
+	{
+		return false;
+	}
+
+	picture->target_stale = true;
+	picture->target_pitch = 0;
+	picture->target_across = picture->target_down = 1;
+
+	rsx_image_region region{};
+	if (!d3d_image_whole(picture->target_width, picture->target_height, width, height, region))
+	{
+		return false;
+	}
+
+	draw->image_copy(picture, to, 0, 0, region);
+	return true;
+}
+
 template <typename Backend>
 typename Backend::target_type* D3DGSRender::d3d_memory_picture(Backend& backend, u32 src_address, u32 src_pitch, u32 dst_address, u32 dst_pitch, rsx_image_copy& copy, u32& unit, u32& to_unit)
 {
@@ -2790,22 +2869,7 @@ typename Backend::target_type* D3DGSRender::d3d_memory_picture(Backend& backend,
 		const u8* from = vm::_ptr<const u8>(src_address);
 		for (u32 y = 0; y < as.copy_height; ++y, row += row_pitch, from += src_pitch)
 		{
-			if (texel == 4)
-			{
-				copy_data_swap_u32(reinterpret_cast<u32*>(row), reinterpret_cast<const u32*>(from), as.copy_width);
-				continue;
-			}
-
-			const auto* texels = reinterpret_cast<const be_t<u16>*>(from);
-			for (u32 x = 0; x < as.copy_width; ++x)
-			{
-				// Each channel's upper bits again below it
-				const u32 value = texels[x];
-				const u32 red = value >> 11;
-				const u32 green = (value >> 5) & 63;
-				const u32 blue = value & 31;
-				reinterpret_cast<u32*>(row)[x] = 0xFF000000u | (((red << 3) | (red >> 2)) << 16) | (((green << 2) | (green >> 4)) << 8) | ((blue << 3) | (blue >> 2));
-			}
+			d3d_texels_from_memory(reinterpret_cast<u32*>(row), from, as.copy_width, texel);
 		}
 	}))
 	{
@@ -2828,7 +2892,7 @@ typename Backend::target_type* D3DGSRender::d3d_memory_picture(Backend& backend,
 }
 
 template <typename Backend>
-bool D3DGSRender::d3d_copy_image(Backend& backend, u32 src_address, u32 src_pitch, u32 dst_address, u32 dst_pitch, rsx_image_copy& copy, u32 unit, u32 to_unit, bool interpolate)
+bool D3DGSRender::d3d_copy_image(Backend& backend, u32 src_address, u32 src_pitch, u32 dst_address, u32 dst_pitch, rsx_image_copy& copy, u32 unit, u32 to_unit, bool interpolate, const rsx::blit_dst_info* swizzled)
 {
 	auto* draw = &backend;
 
@@ -3079,6 +3143,35 @@ bool D3DGSRender::d3d_copy_image(Backend& backend, u32 src_address, u32 src_pitc
 			}
 		}
 
+		// A part of a swizzled surface: a buffer for all of it, or a texture
+		// of it would not find the part
+		typename Backend::target_type* start = nullptr;
+
+		if (swizzled)
+		{
+			if (from->target_format != DXGI_FORMAT_B8G8R8A8_UNORM || (to_texel != 2 && to_texel != 4))
+			{
+				return false;
+			}
+
+			address = swizzled->rsx_address;
+			width = swizzled->swizzled_width;
+			height = swizzled->swizzled_height;
+			to_x = swizzled->offset_x;
+			to_y = swizzled->offset_y;
+
+			// Its first part, which was a surface of its own until now, is
+			// there in the same order when it is square or twice as wide
+			start = draw->target_colour_at(address);
+			if (start && (start == from || !d3d_holds(*start) || start->target_format != from->target_format || start->target_texel != to_texel ||
+				d3d_across(*start) != 1 || d3d_down(*start) != 1 || start->target_pitch != start->target_width * to_texel ||
+				start->target_width > width || start->target_height > height || (start->target_width & (start->target_width - 1)) ||
+				(start->target_width != start->target_height && start->target_width != start->target_height * 2)))
+			{
+				start = nullptr;
+			}
+		}
+
 		if (address == from->target_address)
 		{
 			// Over itself, at another size
@@ -3113,7 +3206,16 @@ bool D3DGSRender::d3d_copy_image(Backend& backend, u32 src_address, u32 src_pitc
 			}
 			else if (region.region_width < to->target_width || region.region_height < to->target_height)
 			{
-				draw->image_clear(to);
+				if (!swizzled || !d3d_memory_swizzled(backend, address, to_texel, to, from))
+				{
+					draw->image_clear(to);
+				}
+
+				if (rsx_image_region all{}; start && start != to && start->target_texture && d3d_place(*start) == address &&
+					d3d_image_whole(start->target_width, start->target_height, width, height, all))
+				{
+					draw->image_copy(start, to, 0, 0, all);
+				}
 			}
 
 			made = to->target_texel != to_texel;
@@ -3220,7 +3322,25 @@ bool D3DGSRender::d3d_copy_image(Backend& backend, u32 src_address, u32 src_pitc
 template <typename Backend>
 bool D3DGSRender::d3d_scaled_image(Backend& backend, const rsx::blit_src_info& src, const rsx::blit_dst_info& dst, bool interpolate)
 {
-	if (dst.swizzled)
+	// Some of a swizzled surface: not from its start; or from there, and the
+	// whole of it is a buffer already
+	bool part = false;
+
+	if (dst.swizzled && dst.swizzled_width)
+	{
+		part = dst.offset_x || dst.offset_y;
+
+		if (!part && (dst.clip_width < dst.swizzled_width || dst.clip_height < dst.swizzled_height))
+		{
+			const auto* whole = backend.target_colour_at(dst.rsx_address);
+			part = whole && d3d_holds(*whole) && whole->target_width == dst.swizzled_width && whole->target_height == dst.swizzled_height &&
+				whole->target_pitch == u32{dst.swizzled_width} * dst.bpp;
+		}
+	}
+
+	const u32 dst_pitch = part ? u32{dst.swizzled_width} * dst.bpp : dst.pitch;
+
+	if (dst.swizzled && !part)
 	{
 		// In the swizzled order of a texture: all of one, which is then
 		// read where it was made, in whatever order the game has it
@@ -3245,7 +3365,7 @@ bool D3DGSRender::d3d_scaled_image(Backend& backend, const rsx::blit_src_info& s
 
 	return d3d_copy_image(backend,
 		src.rsx_address + src.offset_y * src.pitch + src.offset_x * u32{src.bpp}, src.pitch,
-		dst.rsx_address + dst.offset_y * dst.pitch + dst.offset_x * u32{dst.bpp}, dst.pitch, copy, u32{src.bpp}, u32{dst.bpp}, interpolate);
+		dst.rsx_address + dst.offset_y * dst_pitch + dst.offset_x * u32{dst.bpp}, dst_pitch, copy, u32{src.bpp}, u32{dst.bpp}, interpolate, part ? &dst : nullptr);
 }
 
 template <typename Backend>

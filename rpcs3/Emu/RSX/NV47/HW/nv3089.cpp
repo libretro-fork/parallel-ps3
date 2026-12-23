@@ -1,4 +1,5 @@
 #include "stdafx.h"
+#include "Emu/RSX/Common/swizzle_part.h"
 #include "nv3089.h"
 
 #include "Emu/RSX/RSXThread.h"
@@ -167,6 +168,29 @@ namespace rsx
 
 			const u32 in_bpp = (src_color_format == rsx::blit_engine::transfer_source_format::r5g6b5) ? 2 : 4; // bytes per pixel
 			const u32 out_bpp = (dst_color_format == rsx::blit_engine::transfer_destination_format::r5g6b5) ? 2 : 4;
+
+			if (REGS(ctx)->blit_engine_context_surface() == blit_engine::context_surface::swizzle2d)
+			{
+				// The surface's sides, and whether what is copied is inside.
+				// They are gone by for the parts of it that are not at its
+				// start, which are nowhere without them
+				const u32 log2_w = REGS(ctx)->nv309e_sw_width_log2();
+				const u32 log2_h = REGS(ctx)->nv309e_sw_height_log2();
+				const u32 sw_width = log2_w <= 12 ? 1u << log2_w : 0u;
+				const u32 sw_height = log2_h <= 12 ? 1u << log2_h : 0u;
+
+				if (u32{out_x} + clip_w <= sw_width && u32{out_y} + clip_h <= sw_height &&
+					std::max<u32>(out_w, static_cast<u32>(std::abs(scale_x) * in_w)) <= sw_width)
+				{
+					dst_info.swizzled_width = static_cast<u16>(sw_width);
+					dst_info.swizzled_height = static_cast<u16>(sw_height);
+
+					if (out_x || out_y)
+					{
+						out_pitch = out_bpp * sw_width;
+					}
+				}
+			}
 
 			if (out_pitch == 0)
 			{
@@ -601,7 +625,9 @@ namespace rsx
 
 			// Lock here. RSX cannot execute any locking operations from this point, including ZCULL read barriers
 			const u32 read_length = src.pitch * src.height;
-			const u32 write_length = dst.pitch * dst.clip_height;
+			// (a part of a swizzled surface is all over it)
+			const bool swizzled_part = dst.swizzled && dst.swizzled_width && (dst.offset_x || dst.offset_y);
+			const u32 write_length = dst.pitch * (swizzled_part ? dst.swizzled_height : dst.clip_height);
 			auto res = ::rsx::reservation_lock<true>(
 				dst.rsx_address, write_length,
 				src.rsx_address, read_length);
@@ -664,6 +690,13 @@ namespace rsx
 				{
 					pixels_src = swz_temp;
 					src_pitch = dst.pitch;
+				}
+
+				if (swizzled_part && !tiled_region && rsx_swizzle_part_write(
+					dst.pixels - (usz{dst.offset_y} * dst.pitch + usz{dst.offset_x} * dst.bpp), dst.swizzled_width, dst.swizzled_height,
+					dst.offset_x, dst.offset_y, dst.clip_width, dst.clip_height, pixels_src, src_pitch, dst.bpp))
+				{
+					return;
 				}
 
 				// Swizzle_copy_2 only pads the data and encodes it as a swizzled output. Transformation (scaling, rotation, etc) is done in swizzle_copy_1

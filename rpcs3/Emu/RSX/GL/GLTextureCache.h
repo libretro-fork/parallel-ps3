@@ -851,7 +851,10 @@ namespace gl
 			auto section = create_new_texture(cmd, rsx_range, width, height, depth, mipmaps, pitch, gcm_format, context, type, input_swizzled,
 				rsx::component_order::default_, 0);
 
-			gl::upload_texture(cmd, section->get_raw_texture(), gcm_format, input_swizzled, subresource_layout);
+			// What a 2D copy is made from has its texels in rows, whatever the
+			// order of what it goes to
+			const bool swizzled_texels = input_swizzled && context != rsx::texture_upload_context::blit_engine_src;
+			gl::upload_texture(cmd, section->get_raw_texture(), gcm_format, swizzled_texels, subresource_layout);
 
 			section->get_raw_texture()->set_name(fmt::format("Raw Texture @0x%x", rsx_range.start));
 			section->last_write_tag = rsx::get_shared_tag();
