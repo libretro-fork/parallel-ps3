@@ -968,7 +968,8 @@ namespace rsx
 			const image_section_attributes_t& attr,                     // Attributes of image level
 			u8 mipmap_level,                                            // Level index
 			bool apply_upscaling,                                       // Whether to upscale the results or not
-			const image_section_attributes_t& level0_attr)              // Attributes of the first mipmap level
+			const image_section_attributes_t& level0_attr,              // Attributes of the first mipmap level
+			size2u& level0_size)                                        // Size of the first level of the result; set with it
 		{
 			if (level.image_handle)
 			{
@@ -1059,6 +1060,49 @@ namespace rsx
 					sections.push_back(mip);
 					break;
 				}
+				case deferred_request_command::atlas_gather:
+				{
+					// Drawn in several parts. What memory has to be read for is left out, as a level that is not there
+					const auto& desc = level.external_subresource_desc;
+					if (desc.force_bg_load || !desc.width || !desc.height || desc.sections_to_copy.empty())
+					{
+						return false;
+					}
+
+					// The parts are in a picture of desc's size, which upscaling can have made another than the level's
+					size2u size = { desc.width, desc.height };
+					if (mipmap_level == 0)
+					{
+						level0_size = size;
+					}
+					else if (apply_upscaling)
+					{
+						size = { std::max(level0_size.width >> mipmap_level, 1u), std::max(level0_size.height >> mipmap_level, 1u) };
+					}
+
+					for (const auto& section : desc.sections_to_copy)
+					{
+						const u32 left = section.dst_x * size.width / desc.width;
+						const u32 top = section.dst_y * size.height / desc.height;
+						const u32 right = std::min((section.dst_x + section.dst_w) * size.width / desc.width, size.width);
+						const u32 bottom = std::min((section.dst_y + section.dst_h) * size.height / desc.height, size.height);
+
+						if (right <= left || bottom <= top)
+						{
+							continue;
+						}
+
+						sections.push_back(section);
+						auto& part = sections.back();
+						part.level = mipmap_level;
+						part.dst_x = static_cast<u16>(left);
+						part.dst_y = static_cast<u16>(top);
+						part.dst_w = static_cast<u16>(right - left);
+						part.dst_h = static_cast<u16>(bottom - top);
+					}
+
+					return true;
+				}
 				default:
 				{
 					// TODO
@@ -1072,21 +1116,25 @@ namespace rsx
 			{
 				// NOTE: Due to how mipmaps clamp at the lower levels, we will not blindly allow upscaling for the mip dimensions.
 				// If we try to upscale we end up trying to write OOB - crash.
-				const auto base_mip = as_surface_type(sections.front());
 				auto& mip = sections.back();
 
 				if (mipmap_level == 0)
 				{
+					const auto base_mip = as_surface_type(mip);
 					std::tie(mip.dst_w, mip.dst_h) = rsx::apply_resolution_scale<true>(
 						base_mip->resolution_scaling_config,
 						mip.dst_w, mip.dst_h, level0_attr.width, level0_attr.height);
 				}
 				else
 				{
-					const auto& mip0 = sections.front();
-					mip.dst_w = std::max<u16>(mip0.dst_w >> mipmap_level, 1);
-					mip.dst_h = std::max<u16>(mip0.dst_h >> mipmap_level, 1);
+					mip.dst_w = static_cast<u16>(std::max(level0_size.width >> mipmap_level, 1u));
+					mip.dst_h = static_cast<u16>(std::max(level0_size.height >> mipmap_level, 1u));
 				}
+			}
+
+			if (mipmap_level == 0)
+			{
+				level0_size = { sections.back().dst_w, sections.back().dst_h };
 			}
 
 			return true;

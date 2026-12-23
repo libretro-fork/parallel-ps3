@@ -919,7 +919,7 @@ namespace vk
 	vk::image_view* texture_cache::generate_2d_mipmaps_from_images(vk::command_buffer& cmd, const deferred_subresource& desc)
 	{
 		const auto& sections_to_copy = desc.sections_to_copy;
-		const auto mipmaps = ::narrow<u8>(sections_to_copy.size());
+		const auto mipmaps = desc.exact_mip_count();
 		auto _template = get_template_from_collection_impl(sections_to_copy);
 		auto result = create_temporary_subresource_view_impl(cmd, _template, VK_IMAGE_TYPE_2D,
 			VK_IMAGE_VIEW_TYPE_2D, desc.gcm_format, desc.width, desc.height, 1, mipmaps, desc.remap);

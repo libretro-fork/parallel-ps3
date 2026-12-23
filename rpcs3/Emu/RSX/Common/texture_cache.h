@@ -341,8 +341,6 @@ namespace rsx
 				{
 				case rsx::deferred_request_command::cubemap_unwrap:
 					return static_cast<u8>(mipmaps);
-				case rsx::deferred_request_command::mipmap_gather:
-					return static_cast<u8>(sections_to_copy.size());
 				default:
 					break;
 				}
@@ -3415,7 +3413,8 @@ namespace rsx
 					return static_cast<typename surface_store_type::surface_type>(rgn.src);
 				};
 
-				if (!helpers::append_mipmap_level(to_surface_type, sections, result, attributes, 0, use_upscaling, attributes)) [[unlikely]]
+				size2u level0_size{};
+				if (!helpers::append_mipmap_level(to_surface_type, sections, result, attributes, 0, use_upscaling, attributes, level0_size)) [[unlikely]]
 				{
 					// Abort if mip0 is not compatible
 					return result;
@@ -3424,9 +3423,13 @@ namespace rsx
 				auto attr2 = attributes;
 				sections.reserve(subsurface_count);
 
-				options.skip_texture_merge = true;
-				options.skip_texture_barriers = true;
+				// A level that was drawn can have been drawn in several parts
 				options.prefer_surface_cache = (result.upload_context == rsx::texture_upload_context::framebuffer_storage);
+				options.skip_texture_merge = !options.prefer_surface_cache;
+				options.skip_texture_barriers = true;
+
+				u8 levels_found = 1;
+				bool do_not_cache = !result.image_handle && result.external_subresource_desc.do_not_cache;
 
 				for (u8 subsurface = 1; subsurface < subsurface_count; ++subsurface)
 				{
@@ -3445,27 +3448,28 @@ namespace rsx
 						options, range, extended_dimension, m_rtts, std::forward<Args>(extras)...);
 
 					if (!ret.validate() ||
-						!helpers::append_mipmap_level(to_surface_type, sections, ret, attr2, subsurface, use_upscaling, attributes))
+						!helpers::append_mipmap_level(to_surface_type, sections, ret, attr2, subsurface, use_upscaling, attributes, level0_size))
 					{
 						// Abort
 						break;
 					}
+
+					levels_found++;
+					do_not_cache |= !ret.image_handle && ret.external_subresource_desc.do_not_cache;
 				}
 
-				if (sections.size() == 1) [[unlikely]]
+				if (levels_found == 1) [[unlikely]]
 				{
 					return result;
 				}
 				else
 				{
-					// Grab the correct image dimensions from the base mipmap level before the list is consumed
-					const auto mip0 = sections.front();
-
 					// NOTE: Do not disable 'cyclic ref' since the texture_barrier may have already been issued!
 					result.image_handle = 0;
 					result.format_class = rsx::classify_format(attributes.gcm_format);
 					result.external_subresource_desc = deferred_subresource::create_mipmap_gather(
 						attributes, std::move(sections), tex.decoded_remap());
+					result.external_subresource_desc.do_not_cache = do_not_cache;
 
 					if (result.texcoord_xform.clamp)
 					{
@@ -3475,8 +3479,8 @@ namespace rsx
 
 					if (use_upscaling)
 					{
-						result.external_subresource_desc.width = mip0.dst_w;
-						result.external_subresource_desc.height = mip0.dst_h;
+						result.external_subresource_desc.width = static_cast<u16>(level0_size.width);
+						result.external_subresource_desc.height = static_cast<u16>(level0_size.height);
 					}
 
 					const u32 cache_end = attr2.address + (attr2.pitch * attr2.height);
