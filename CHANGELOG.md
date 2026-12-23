@@ -4,6 +4,21 @@ What changed in the libretro core of this fork, newest first. Changes that come 
 
 ## Unreleased
 
+- **Direct3D 11 and Direct3D 12: games that wait for the flip run at speed,
+  and the emulator's own messages are shown.** A flip put off to the next
+  vertical blank was not made while the game's commands waited for that very
+  flip: each frame stood still for a second until the wait was given up, one
+  frame a second and a black screen for as long as a game fades in. It is made
+  during the wait now, as with Vulkan and OpenGL. The Direct3D renderers also
+  draw the overlays, which they had none of: how far a compilation is, the
+  game's message and save data dialogs (a game was told "busy" for each before,
+  and could wait for ever), the performance overlay. Run with Dark Souls under
+  wine with DXVK and vkd3d-proton; not run on Windows.
+- **No crash at boot after a session that did not end by itself.** The cache on
+  /dev_hdd1 such a session left is cleared at the next boot, and that looked
+  through the game's open files before there was a table of them. Every
+  renderer and platform.
+
 - **Renderer is "Auto" by default, and follows the frontend's video driver.**
   With RetroArch's d3d12 driver the core draws with Direct3D 12, with d3d11
   Direct3D 11, with gl or glcore OpenGL, otherwise Vulkan. A Vulkan, Direct3D

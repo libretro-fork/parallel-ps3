@@ -169,6 +169,25 @@ void rsx_d3d12_frame_end(struct rsx_d3d12_textures *textures, struct rsx_d3d12_c
       uint32_t width, uint32_t height, uint32_t row_pitch, uint32_t offset,
       ID3D12Resource *to, D3D12_RESOURCE_STATES to_state);
 
+/* A picture of the emulator's own, not the game's: a letter, a symbol of a
+ * message over the game */
+struct rsx_d3d12_picture
+{
+   ID3D12Resource             *picture_texture;
+   ID3D12DescriptorHeap       *picture_heap;    /* of one descriptor */
+   D3D12_CPU_DESCRIPTOR_HANDLE picture_view;
+};
+
+/* Made from texels, whose rows follow one another (nothing: all zero), by
+ * the open list, and read by programs from there on. format:
+ * DXGI_FORMAT_R8_UNORM or one of four bytes. An array of layers when array
+ * is set, and else one picture. */
+bool rsx_d3d12_picture_make(struct rsx_d3d12_picture *picture, struct rsx_d3d12_commands *commands,
+      uint32_t width, uint32_t height, uint32_t layers, bool array, DXGI_FORMAT format, const void *texels);
+
+/* Let go of once the GPU is past the open list; at once with no commands */
+void rsx_d3d12_picture_free(struct rsx_d3d12_picture *picture, struct rsx_d3d12_commands *commands);
+
 #ifdef __cplusplus
 }
 #endif

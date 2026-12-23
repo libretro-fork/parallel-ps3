@@ -536,4 +536,132 @@ void rsx_d3d12_frame_end(struct rsx_d3d12_textures *textures, struct rsx_d3d12_c
    rsx_d3d12_commands_transition(commands, to, D3D12_RESOURCE_STATE_COPY_DEST, to_state);
 }
 
+void rsx_d3d12_picture_free(struct rsx_d3d12_picture *picture, struct rsx_d3d12_commands *commands)
+{
+   if (picture->picture_texture)
+   {
+      if (commands)
+         rsx_d3d12_commands_retire(commands, (IUnknown*)picture->picture_texture);
+      else
+         ID3D12Resource_Release(picture->picture_texture);
+   }
+   /* a descriptor is copied where it is used: nothing reads this one later */
+   if (picture->picture_heap)
+      ID3D12DescriptorHeap_Release(picture->picture_heap);
+   memset(picture, 0, sizeof(*picture));
+}
+
+bool rsx_d3d12_picture_make(struct rsx_d3d12_picture *picture, struct rsx_d3d12_commands *commands,
+      uint32_t width, uint32_t height, uint32_t layers, bool array, DXGI_FORMAT format, const void *texels)
+{
+   D3D12_SHADER_RESOURCE_VIEW_DESC view;
+   D3D12_HEAP_PROPERTIES heap;
+   D3D12_RESOURCE_DESC desc;
+   D3D12_RANGE none;
+   ID3D12Resource *upload = NULL;
+   ID3D12Device *device   = commands->commands_device;
+   const uint32_t texel   = format == DXGI_FORMAT_R8_UNORM ? 1 : 4;
+   const uint32_t row     = width * texel;
+   const uint32_t pitch   = (row + D3D12_TEXTURE_DATA_PITCH_ALIGNMENT - 1) & ~(uint32_t)(D3D12_TEXTURE_DATA_PITCH_ALIGNMENT - 1);
+   const uint32_t slice   = (pitch * height + D3D12_TEXTURE_DATA_PLACEMENT_ALIGNMENT - 1)
+      & ~(uint32_t)(D3D12_TEXTURE_DATA_PLACEMENT_ALIGNMENT - 1);
+   uint8_t *mapped        = NULL;
+   uint32_t step          = 0;
+   uint32_t layer, y;
+
+   memset(picture, 0, sizeof(*picture));
+   if (!width || !height || !layers || !commands->commands_list)
+      return false;
+
+   memset(&heap, 0, sizeof(heap));
+   memset(&desc, 0, sizeof(desc));
+   heap.Type             = D3D12_HEAP_TYPE_DEFAULT;
+   desc.Dimension        = D3D12_RESOURCE_DIMENSION_TEXTURE2D;
+   desc.Width            = width;
+   desc.Height           = height;
+   desc.DepthOrArraySize = (UINT16)layers;
+   desc.MipLevels        = 1;
+   desc.Format           = format;
+   desc.SampleDesc.Count = 1;
+   if (FAILED(ID3D12Device_CreateCommittedResource(device, &heap, D3D12_HEAP_FLAG_NONE, &desc,
+               D3D12_RESOURCE_STATE_COPY_DEST, NULL, &IID_ID3D12Resource, (void**)&picture->picture_texture)))
+      picture->picture_texture = NULL;
+
+   heap.Type             = D3D12_HEAP_TYPE_UPLOAD;
+   desc.Dimension        = D3D12_RESOURCE_DIMENSION_BUFFER;
+   desc.Width            = (UINT64)slice * layers;
+   desc.Height           = 1;
+   desc.DepthOrArraySize = 1;
+   desc.Format           = DXGI_FORMAT_UNKNOWN;
+   desc.Layout           = D3D12_TEXTURE_LAYOUT_ROW_MAJOR;
+   if (     !picture->picture_texture
+         || FAILED(ID3D12Device_CreateCommittedResource(device, &heap, D3D12_HEAP_FLAG_NONE, &desc,
+               D3D12_RESOURCE_STATE_GENERIC_READ, NULL, &IID_ID3D12Resource, (void**)&upload)))
+      upload = NULL;
+
+   memset(&none, 0, sizeof(none));
+   if (     !upload
+         || FAILED(ID3D12Resource_Map(upload, 0, &none, (void**)&mapped))
+         || !rsx_d3d12_textures_heap(device, D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV, 1,
+               &picture->picture_heap, &picture->picture_view, &step))
+   {
+      if (upload)
+         ID3D12Resource_Release(upload);
+      /* in no list yet */
+      rsx_d3d12_picture_free(picture, NULL);
+      return false;
+   }
+
+   for (layer = 0; layer < layers; layer++)
+   {
+      D3D12_TEXTURE_COPY_LOCATION to;
+      D3D12_TEXTURE_COPY_LOCATION from;
+
+      for (y = 0; y < height; y++)
+      {
+         uint8_t *at = mapped + (size_t)slice * layer + (size_t)pitch * y;
+         if (texels)
+            memcpy(at, (const uint8_t*)texels + ((size_t)height * layer + y) * row, row);
+         else
+            memset(at, 0, row);
+      }
+
+      memset(&to, 0, sizeof(to));
+      memset(&from, 0, sizeof(from));
+      to.pResource                               = picture->picture_texture;
+      to.Type                                    = D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX;
+      to.SubresourceIndex                        = layer;
+      from.pResource                             = upload;
+      from.Type                                  = D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT;
+      from.PlacedFootprint.Offset                = (UINT64)slice * layer;
+      from.PlacedFootprint.Footprint.Format      = format;
+      from.PlacedFootprint.Footprint.Width       = width;
+      from.PlacedFootprint.Footprint.Height      = height;
+      from.PlacedFootprint.Footprint.Depth       = 1;
+      from.PlacedFootprint.Footprint.RowPitch    = pitch;
+      ID3D12GraphicsCommandList_CopyTextureRegion(commands->commands_list, &to, 0, 0, 0, &from, NULL);
+   }
+   ID3D12Resource_Unmap(upload, 0, NULL);
+   rsx_d3d12_commands_retire(commands, (IUnknown*)upload);
+   rsx_d3d12_commands_transition(commands, picture->picture_texture,
+         D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
+
+   memset(&view, 0, sizeof(view));
+   view.Format                  = format;
+   view.Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;
+   if (array)
+   {
+      view.ViewDimension            = D3D12_SRV_DIMENSION_TEXTURE2DARRAY;
+      view.Texture2DArray.MipLevels = 1;
+      view.Texture2DArray.ArraySize = layers;
+   }
+   else
+   {
+      view.ViewDimension       = D3D12_SRV_DIMENSION_TEXTURE2D;
+      view.Texture2D.MipLevels = 1;
+   }
+   ID3D12Device_CreateShaderResourceView(device, picture->picture_texture, &view, picture->picture_view);
+   return true;
+}
+
 #endif /* _WIN32 */

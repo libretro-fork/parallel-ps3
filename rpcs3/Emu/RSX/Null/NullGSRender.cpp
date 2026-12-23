@@ -58,6 +58,8 @@ void NullGSRender::end()
 #include "Emu/RSX/D3D12/d3d12_upscaler.h"
 #include "Emu/RSX/Common/draw_history.h"
 #include "Emu/RSX/Common/image_copy.h"
+#include "Emu/RSX/Overlays/overlay_manager.h"
+#include "Emu/RSX/Program/RSXOverlay.h"
 #include "Emu/RSX/Common/swizzle_part.h"
 #include "Emu/RSX/Common/vertex_ranges.h"
 #include "libretro/libretro_upscaler.h"
@@ -276,6 +278,354 @@ namespace
 		"{\n"
 		"	fill_to = fill_colour;\n"
 		"}\n";
+
+	// ---- the emulator's own pictures over the game's ----
+
+	// Messages the game has the console show, the lists of its save data,
+	// how far a compilation is, the performance overlay: what the overlays
+	// (RSX/Overlays) are made of, drawn over the frame. The fragment program
+	// is the one the other renderers have (OverlayRenderFS.glsl). A program
+	// reads the corners out of a constant buffer by their number, four to a
+	// rectangle, which makes one list of triangles of any number of them.
+	constexpr u32 d3d_overlay_corners = 1024;
+
+	const char* const s_overlay_vertex_text =
+		"#version 450\n"
+		"layout(std140, set=0, binding=0) uniform overlay_block\n"
+		"{\n"
+		"	vec4 overlay_scale;\n"
+		"	vec4 overlay_albedo;\n"
+		"	vec4 overlay_viewport;\n"
+		"	vec4 overlay_clip;\n"
+		"	uint overlay_snap;\n"
+		"	uint overlay_quads;\n"
+		"	uint overlay_unused0;\n"
+		"	uint overlay_unused1;\n"
+		"};\n"
+		"layout(std140, set=0, binding=2) uniform overlay_corners_block\n"
+		"{\n"
+		"	vec4 overlay_corners[1024];\n"
+		"};\n"
+		"layout(location=0) out vec2 tc0;\n"
+		"layout(location=1) out vec4 color;\n"
+		"layout(location=2) out vec4 clip_rect;\n"
+		"void main()\n"
+		"{\n"
+		"	int number = gl_VertexIndex;\n"
+		"	if (overlay_quads != 0u)\n"
+		"	{\n"
+		"		int which = number % 6;\n"
+		"		number = (number / 6) * 4 + (which < 3 ? which : (which == 3 ? 2 : (which == 4 ? 1 : 3)));\n"
+		"	}\n"
+		"	vec4 corner = overlay_corners[number];\n"
+		"	vec2 at = corner.xy * overlay_scale.zw / overlay_scale.xy;\n"
+		"	vec4 clip = overlay_clip / overlay_scale.xyxy * overlay_viewport.xyxy + overlay_viewport.zwzw;\n"
+		"	if (overlay_snap != 0u)\n"
+		"		at = floor(at * overlay_viewport.xy + vec2(0.5)) / overlay_viewport.xy;\n"
+		"	tc0 = corner.zw;\n"
+		"	color = overlay_albedo;\n"
+		"	clip_rect = vec4(min(clip.xy, clip.zw), max(clip.xy, clip.zw));\n"
+		"	gl_Position = vec4(at.x * 2. - 1., 1. - at.y * 2., 0.5, 1.);\n"
+		"}\n";
+
+	std::string d3d_overlay_fragment_text()
+	{
+		static const char* const text =
+#include "Emu/RSX/Program/GLSLSnippets/OverlayRenderFS.glsl"
+			;
+		return fmt::replace_all(text + (*text == '\n' ? 1 : 0),
+		{
+			{ "%preprocessor", "#define VULKAN 1" },
+			{ "%push_block_offset", "" },
+			{ "%push_block", "std140, set=0, binding=2" }
+		});
+	}
+
+	struct d3d_overlay_vertex_block
+	{
+		f32 scale[4];
+		f32 albedo[4];
+		f32 viewport[4];
+		f32 clip[4];
+		u32 snap;
+		u32 quads;
+		u32 unused[2];
+	};
+
+	struct d3d_overlay_fragment_block
+	{
+		u32 config;
+		f32 time;
+		f32 blur;
+		u32 unused;
+		f32 sdf[4];
+		f32 sdf_origin[4];
+		f32 sdf_border[4];
+	};
+
+	rsx_d3d11_blend_key d3d_overlay_blend()
+	{
+		rsx_d3d11_blend_key key;
+		std::memset(&key, 0, sizeof(key));
+		key.blend_targets = 1;
+		key.blend_enabled = 1;
+		key.blend_write[0] = 15;
+		key.blend_sfactor_rgb = CELL_GCM_SRC_ALPHA;
+		key.blend_sfactor_a = CELL_GCM_ZERO;
+		key.blend_dfactor_rgb = CELL_GCM_ONE_MINUS_SRC_ALPHA;
+		key.blend_dfactor_a = CELL_GCM_ONE;
+		key.blend_equation_rgb = key.blend_equation_a = CELL_GCM_FUNC_ADD;
+		return key;
+	}
+
+	// The overlays' pictures: the letters of a font, the symbols that come
+	// with the emulator, an overlay's own. Kept by what they are of, and an
+	// overlay's until it is gone
+	template <typename Picture>
+	struct d3d_overlay_pictures
+	{
+		struct entry
+		{
+			u64 key;
+			u32 owner;
+			u32 width, height, layers;
+			Picture picture;
+		};
+
+		std::vector<entry> entries;
+
+		entry* find(u64 key)
+		{
+			for (auto& e : entries)
+			{
+				if (e.key == key) return &e;
+			}
+			return nullptr;
+		}
+	};
+
+	// One overlay, drawn over a frame of width by height that Backend has
+	// set as what is drawn to (overlay_begin)
+	template <typename Backend>
+	void d3d_draw_overlay(Backend& draw, rsx::overlays::overlay& ui, u32 width, u32 height)
+	{
+		using namespace rsx::overlays;
+		using picture = decltype(draw.overlay_pictures.entries[0].picture);
+
+		ui.set_render_viewport(static_cast<u16>(std::min<u32>(width, 0xFFFF)), static_cast<u16>(std::min<u32>(height, 0xFFFF)));
+
+		if (ui.status_flags & status_bits::invalidate_image_cache)
+		{
+			draw.overlay_forget(ui.uid);
+			ui.status_flags.clear(status_bits::invalidate_image_cache);
+		}
+
+		const compiled_resource* const kept = ui.get_compiled_kept();
+		compiled_resource made;
+		if (!kept)
+		{
+			made = ui.get_compiled();
+		}
+
+		const sizef virtual_size{ static_cast<f32>(ui.get_virtual_width()), static_cast<f32>(ui.get_virtual_height()) };
+
+		for (const auto& command : (kept ? *kept : made).draw_commands)
+		{
+			const auto& config = command.config;
+			auto mode = texture_sampling_mode::texture2D;
+			const picture* flat = nullptr;
+			const picture* deep = nullptr;
+
+			const auto get = [&](u64 key, u32 owner, u32 w, u32 h, u32 layers, bool font, bool changed, const void* texels) -> const picture*
+			{
+				auto* found = draw.overlay_pictures.find(key);
+				if (found && !changed && found->width == w && found->height == h && found->layers == layers)
+				{
+					return &found->picture;
+				}
+
+				picture fresh{};
+				if (!draw.overlay_picture_make(fresh, std::max(w, 1u), std::max(h, 1u), std::max(layers, 1u), font && layers > 1, font, w && h && layers ? texels : nullptr))
+				{
+					return nullptr;
+				}
+
+				if (found)
+				{
+					draw.overlay_picture_free(found->picture);
+					*found = { key, owner, w, h, layers, fresh };
+					return &found->picture;
+				}
+
+				draw.overlay_pictures.entries.push_back({ key, owner, w, h, layers, fresh });
+				return &draw.overlay_pictures.entries.back().picture;
+			};
+
+			switch (config.texture_ref)
+			{
+			case image_resource_id::game_icon:
+			case image_resource_id::backbuffer:
+			case image_resource_id::none:
+				mode = texture_sampling_mode::none;
+				break;
+			case image_resource_id::font_file:
+			{
+				const auto size = config.font_ref->get_glyph_data_dimensions();
+				const u64 key = reinterpret_cast<u64>(config.font_ref);
+				const auto* found = draw.overlay_pictures.find(key);
+				const bool as_it_was = found && found->width == size.width && found->height == size.height && found->layers == size.depth;
+				const auto* letters = as_it_was ? &found->picture
+					: get(key, umax, size.width, size.height, size.depth, true, false, config.font_ref->get_glyph_data().data());
+				(size.depth > 1 ? deep : flat) = letters;
+				mode = size.depth > 1 ? texture_sampling_mode::font3D : texture_sampling_mode::font2D;
+				break;
+			}
+			case image_resource_id::raw_image:
+			{
+				const auto* image = static_cast<const image_info_base*>(config.external_data_ref);
+				const bool changed = std::exchange(image->dirty, false);
+				flat = get(reinterpret_cast<u64>(image), ui.uid, image->w, image->h, 1, false, changed, image->get_data());
+				break;
+			}
+			default:
+				if (auto* found = draw.overlay_pictures.find(config.texture_ref))
+				{
+					flat = &found->picture;
+				}
+				break;
+			}
+
+			if (mode != texture_sampling_mode::none && !flat && !deep)
+			{
+				continue;
+			}
+
+			d3d_overlay_vertex_block vertex{};
+			vertex.scale[0] = virtual_size.width;
+			vertex.scale[1] = virtual_size.height;
+			vertex.scale[2] = vertex.scale[3] = 1.f;
+			std::memcpy(vertex.albedo, config.color.rgba, sizeof(vertex.albedo));
+			vertex.viewport[0] = static_cast<f32>(width);
+			vertex.viewport[1] = static_cast<f32>(height);
+			vertex.clip[0] = config.clip_rect.x1;
+			vertex.clip[1] = config.clip_rect.y1;
+			vertex.clip[2] = config.clip_rect.x2;
+			vertex.clip[3] = config.clip_rect.y2;
+			vertex.snap = !config.disable_vertex_snap;
+
+			auto sdf = config.sdf_config;
+			sdf.transform(areaf{ 0.f, 0.f, static_cast<f32>(width), static_cast<f32>(height) }, virtual_size);
+
+			fragment_options options{};
+			d3d_overlay_fragment_block fragment{};
+			fragment.config = options
+				.texture_mode(mode)
+				.clip_fragments(config.clip_region)
+				.pulse_glow(config.pulse_glow)
+				.set_sdf(sdf.func)
+				.get();
+			fragment.time = config.get_sinus_value();
+			fragment.blur = static_cast<f32>(config.blur_strength) * 0.01f;
+			fragment.sdf[0] = sdf.hx;
+			fragment.sdf[1] = sdf.hy;
+			fragment.sdf[2] = sdf.br;
+			fragment.sdf[3] = sdf.bw;
+			fragment.sdf_origin[0] = sdf.cx;
+			fragment.sdf_origin[1] = sdf.cy;
+			std::memcpy(fragment.sdf_border, sdf.border_color.rgba, sizeof(fragment.sdf_border));
+
+			// As lists of triangles or of lines, in as many draws as the
+			// corners take
+			const auto* corners = command.verts.data();
+			const u32 count = ::size32(command.verts);
+			auto& list = draw.overlay_list;
+			list.clear();
+
+			switch (config.primitives)
+			{
+			case primitive_type::quad_list:
+				vertex.quads = 1;
+				break;
+			case primitive_type::triangle_strip:
+				for (u32 i = 2; i < count; ++i) { list.push_back(corners[i - 2]); list.push_back(corners[i - 1]); list.push_back(corners[i]); }
+				break;
+			case primitive_type::triangle_fan:
+				for (u32 i = 2; i < count; ++i) { list.push_back(corners[0]); list.push_back(corners[i - 1]); list.push_back(corners[i]); }
+				break;
+			case primitive_type::line_strip:
+				for (u32 i = 1; i < count; ++i) { list.push_back(corners[i - 1]); list.push_back(corners[i]); }
+				break;
+			case primitive_type::line_list:
+				break;
+			}
+
+			const bool lines = config.primitives == primitive_type::line_list || config.primitives == primitive_type::line_strip;
+			const auto* from = list.empty() ? corners : list.data();
+			const u32 unit = vertex.quads ? 4 : lines ? 2 : 3;
+			const u32 all = (list.empty() ? count : ::size32(list)) / unit * unit;
+			const u32 most = d3d_overlay_corners / unit * unit;
+
+			for (u32 at = 0; at < all; at += most)
+			{
+				const u32 now = std::min(all - at, most);
+				if (!draw.overlay_draw(vertex, fragment, from + at, now, vertex.quads ? now / 4 * 6 : now, lines, flat, deep))
+				{
+					return;
+				}
+			}
+		}
+	}
+
+	template <typename Backend>
+	void d3d_overlays_init(Backend& draw)
+	{
+		rsx::overlays::resource_config resources;
+		resources.load_files();
+
+		u64 key = 1;
+		for (const auto& res : resources.texture_raw_data)
+		{
+			decltype(draw.overlay_pictures.entries[0].picture) picture{};
+			const bool some = res->w > 0 && res->h > 0;
+			if (draw.overlay_picture_make(picture, some ? res->w : 1, some ? res->h : 1, 1, false, false, some ? res->get_data() : nullptr))
+			{
+				draw.overlay_pictures.entries.push_back({ key, umax, static_cast<u32>(res->w), static_cast<u32>(res->h), 1, picture });
+			}
+			key++;
+		}
+
+		resources.free_resources();
+	}
+
+	// Those shown now, over the frame; and what those taken off had is let
+	// go of
+	template <typename Backend>
+	void d3d_draw_overlays(Backend& draw, rsx::overlays::display_manager* manager, u32 width, u32 height)
+	{
+		if (manager->has_visible() && draw.overlay_begin(width, height))
+		{
+			const rsx::overlays::display_manager::reader lists(*manager);
+			for (const auto& view : lists.views())
+			{
+				d3d_draw_overlay(draw, *view, width, height);
+			}
+			draw.overlay_end();
+		}
+
+		if (manager->has_dirty())
+		{
+			std::vector<u32> gone;
+			{
+				const rsx::overlays::display_manager::reader lists(*manager);
+				for (const auto& view : lists.dirty())
+				{
+					draw.overlay_forget(view->uid);
+					gone.push_back(view->uid);
+				}
+			}
+			manager->dispose(gone);
+		}
+	}
 
 	rsx_d3d11_blend_key d3d_fill_blend()
 	{
@@ -1481,6 +1831,151 @@ struct D3D11GSRender::draw_state
 		context->PSSetShaderResources(0, 2, none);
 	}
 
+	// ---- the overlays (d3d_draw_overlay) ----
+
+	ID3D11VertexShader* overlay_vertex = nullptr;
+	ID3D11PixelShader* overlay_fragment = nullptr;
+	ID3D11ShaderResourceView* overlay_none[2]{};    // read where a draw has no picture: one, and an array
+	ID3D11RenderTargetView* overlay_target = nullptr;
+	d3d_overlay_pictures<ID3D11ShaderResourceView*> overlay_pictures;
+	std::vector<vertex> overlay_list;
+
+	bool overlay_picture_make(ID3D11ShaderResourceView*& picture, u32 width, u32 height, u32 layers, bool array, bool font, const void* texels)
+	{
+		picture = rsx_d3d11_picture_make(device, context, width, height, layers, array, font ? DXGI_FORMAT_R8_UNORM : DXGI_FORMAT_B8G8R8A8_UNORM, texels);
+		return !!picture;
+	}
+
+	void overlay_picture_free(ID3D11ShaderResourceView*& picture)
+	{
+		if (picture) picture->Release();
+		picture = nullptr;
+	}
+
+	void overlay_forget(u32 owner)
+	{
+		for (usz i = 0; i < overlay_pictures.entries.size();)
+		{
+			auto& entry = overlay_pictures.entries[i];
+			if (entry.owner != owner)
+			{
+				i++;
+				continue;
+			}
+			overlay_picture_free(entry.picture);
+			entry = overlay_pictures.entries.back();
+			overlay_pictures.entries.pop_back();
+		}
+	}
+
+	void overlay_init()
+	{
+		const u8* bytes = nullptr;
+		usz size = 0;
+		u64 hash = 0;
+		bool lent = false;
+
+		if (!d3d_bytecode('v', s_overlay_vertex_text, ::glsl::glsl_vertex_program, ::glsl::glsl_bytecode_dxbc, bytes, size, hash, lent) ||
+			FAILED(device->CreateVertexShader(bytes, size, nullptr, &overlay_vertex)))
+		{
+			overlay_vertex = nullptr;
+		}
+
+		if (!d3d_bytecode('f', d3d_overlay_fragment_text(), ::glsl::glsl_fragment_program, ::glsl::glsl_bytecode_dxbc, bytes, size, hash, lent) ||
+			FAILED(device->CreatePixelShader(bytes, size, nullptr, &overlay_fragment)))
+		{
+			overlay_fragment = nullptr;
+		}
+
+		if (!overlay_vertex || !overlay_fragment ||
+			!overlay_picture_make(overlay_none[0], 1, 1, 1, false, false, nullptr) || !overlay_picture_make(overlay_none[1], 1, 1, 1, true, true, nullptr))
+		{
+			rsx_log.error("Direct3D 11: the program for the emulator's own messages could not be made; they are not shown");
+			return;
+		}
+
+		d3d_overlays_init(*this);
+	}
+
+	void overlay_free()
+	{
+		for (auto& entry : overlay_pictures.entries)
+		{
+			overlay_picture_free(entry.picture);
+		}
+		overlay_pictures.entries.clear();
+		overlay_picture_free(overlay_none[0]);
+		overlay_picture_free(overlay_none[1]);
+		if (overlay_vertex) overlay_vertex->Release();
+		if (overlay_fragment) overlay_fragment->Release();
+	}
+
+	// Every draw of the game's sets all of this again
+	bool overlay_begin(u32 width, u32 height)
+	{
+		if (!overlay_vertex || !overlay_fragment || !overlay_none[1] || !overlay_target)
+		{
+			return false;
+		}
+
+		const D3D11_VIEWPORT viewport{ 0.f, 0.f, static_cast<f32>(width), static_cast<f32>(height), 0.f, 1.f };
+		const D3D11_RECT all{ 0, 0, static_cast<LONG>(width), static_cast<LONG>(height) };
+		const rsx_d3d11_sampler_key sampler_key = d3d_image_sampler(true);
+		ID3D11SamplerState* const sampler = rsx_d3d11_state_sampler(&states, &sampler_key);
+		ID3D11SamplerState* const samplers[2] = { sampler, sampler };
+		const f32 factor[4]{};
+		const rsx_d3d11_blend_key blend = d3d_overlay_blend();
+		rsx_d3d11_depth_key depth;
+		rsx_d3d11_raster_key raster;
+		std::memset(&depth, 0, sizeof(depth));
+		std::memset(&raster, 0, sizeof(raster));
+		depth.depth_func = CELL_GCM_ALWAYS;
+
+		context->OMSetRenderTargets(1, &overlay_target, nullptr);
+		context->RSSetViewports(1, &viewport);
+		context->RSSetScissorRects(1, &all);
+		context->OMSetBlendState(rsx_d3d11_state_blend(&states, &blend), factor, 0xFFFFFFFFu);
+		context->OMSetDepthStencilState(rsx_d3d11_state_depth(&states, &depth), 0);
+		context->RSSetState(rsx_d3d11_state_raster(&states, &raster));
+		context->VSSetShader(overlay_vertex, nullptr, 0);
+		context->PSSetShader(overlay_fragment, nullptr, 0);
+		context->PSSetSamplers(0, 2, samplers);
+		return true;
+	}
+
+	bool overlay_draw(const d3d_overlay_vertex_block& vertex_block, const d3d_overlay_fragment_block& fragment_block,
+		const vertex* corners, u32 count, u32 vertices, bool lines, ID3D11ShaderResourceView* const* flat, ID3D11ShaderResourceView* const* deep)
+	{
+		static_assert(sizeof(vertex_block) <= RSX_D3D11_HEAP_WINDOW_ALIGN && sizeof(fragment_block) <= RSX_D3D11_HEAP_WINDOW_ALIGN);
+		constexpr u32 step = RSX_D3D11_HEAP_WINDOW_ALIGN;
+		u32 at = 0;
+		u8* const to = static_cast<u8*>(rsx_d3d11_heap_alloc(&vertex_constants, context, step * 2 + count * 16, step, &at));
+		if (!to)
+		{
+			return false;
+		}
+
+		std::memcpy(to, &vertex_block, sizeof(vertex_block));
+		std::memcpy(to + step, &fragment_block, sizeof(fragment_block));
+		std::memcpy(to + step * 2, corners, usz{count} * 16);
+		rsx_d3d11_heap_flush(&vertex_constants, context);
+		rsx_d3d11_heap_bind_window(&vertex_constants, &caps, context, 0, 0, at, sizeof(vertex_block));
+		rsx_d3d11_heap_bind_window(&vertex_constants, &caps, context, 1, 2, at + step, sizeof(fragment_block));
+		rsx_d3d11_heap_bind_window(&vertex_constants, &caps, context, 0, 2, at + step * 2, count * 16);
+
+		ID3D11ShaderResourceView* const views[2] = { flat ? *flat : overlay_none[0], deep ? *deep : overlay_none[1] };
+		context->PSSetShaderResources(0, 2, views);
+		context->IASetPrimitiveTopology(lines ? D3D11_PRIMITIVE_TOPOLOGY_LINELIST : D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+		context->Draw(vertices, 0);
+		return true;
+	}
+
+	void overlay_end()
+	{
+		ID3D11ShaderResourceView* const none[2]{};
+		context->PSSetShaderResources(0, 2, none);
+	}
+
 	void submit(const d3d_geometry& geometry, rsx::draw_clause& draw_call)
 	{
 		rsx_d3d11_heap_flush(&attributes, context);
@@ -1579,6 +2074,7 @@ struct D3D11GSRender::draw_state
 		if (image_colour_stencil) image_colour_stencil->Release();
 		if (fill_vertex) fill_vertex->Release();
 		if (fill_fragment) fill_fragment->Release();
+		overlay_free();
 		rsx_d3d11_targets_free(&targets, context);
 		rsx_d3d11_textures_free(&textures);
 		rsx_d3d11_states_free(&states);
@@ -1657,6 +2153,7 @@ void D3D11GSRender::on_init_thread()
 	{
 		draw->image_init();
 		draw->fill_init();
+		if (m_overlay_manager) draw->overlay_init();
 	}
 
 	if (!g_cfg.video.disable_vertex_cache)
@@ -2347,6 +2844,27 @@ bool D3D11GSRender::d3d11_set_targets()
 
 	d3d_watch_targets(*draw);
 	return true;
+}
+
+void D3DGSRender::do_local_task(rsx::FIFO::state state)
+{
+	GSRender::do_local_task(state);
+
+	if (m_overlay_manager && (async_flip_requested & flip_request::native_ui) &&
+		(!in_begin_end || state == rsx::FIFO::state::empty) && !is_stopped())
+	{
+		rsx::display_flip_info_t info{};
+		info.buffer = current_display_buffer;
+		flip(info);
+	}
+}
+
+void D3DGSRender::on_semaphore_acquire_wait()
+{
+	if (async_flip_requested & flip_request::emu_requested)
+	{
+		do_local_task(rsx::FIFO::state::lock_wait);
+	}
 }
 
 bool D3DGSRender::on_access_violation(u32 address, bool is_writing)
@@ -5955,6 +6473,13 @@ void D3D11GSRender::flip(const rsx::display_flip_info_t& info)
 
 			if (shown) shown->Release();
 
+			if (draw && draw->ready && m_overlay_manager)
+			{
+				draw->overlay_target = target;
+				d3d_draw_overlays(*draw, m_overlay_manager, frame_width, frame_height);
+				draw->overlay_target = nullptr;
+			}
+
 			if (shared)
 			{
 				lr_d3d11_frames_publish();
@@ -6400,8 +6925,18 @@ struct D3D12GSRender::draw_state
 
 	// A rectangle over all of the viewport drawn with a program of the
 	// renderer's own, that reads count textures (none, or at most two)
-	// through one sampler: what is drawn to is the open list's already
-	bool own_draw(ID3D12PipelineState* pipeline, u32 count, const D3D12_CPU_DESCRIPTOR_HANDLE* from, const rsx_d3d11_sampler_key& sampler_key, const f32* words)
+	// through one sampler: what is drawn to is the open list's already.
+	// other: not that rectangle but what the program makes of its constants
+	struct own_geometry
+	{
+		D3D12_GPU_VIRTUAL_ADDRESS vertex_block;     // register 0 of the vertex stage
+		D3D12_GPU_VIRTUAL_ADDRESS vertex_corners;   // and 2
+		D3D12_GPU_VIRTUAL_ADDRESS fragment_block;   // register 2 of the pixel stage
+		u32 vertices;
+		bool lines;
+	};
+
+	bool own_draw(ID3D12PipelineState* pipeline, u32 count, const D3D12_CPU_DESCRIPTOR_HANDLE* from, const rsx_d3d11_sampler_key& sampler_key, const f32* words, const own_geometry* other = nullptr)
 	{
 		auto* list = commands.commands_list;
 
@@ -6454,9 +6989,19 @@ struct D3D12GSRender::draw_state
 				list->SetGraphicsRoot32BitConstants(RSX_D3D12_ROOT_VS_DRAW, 4, words, 0);
 			}
 
+			if (other)
+			{
+				list->SetGraphicsRootConstantBufferView(RSX_D3D12_ROOT_VS_CONSTANTS + 0, other->vertex_block);
+				list->SetGraphicsRootConstantBufferView(RSX_D3D12_ROOT_VS_CONSTANTS + 2, other->vertex_corners);
+				list->SetGraphicsRootConstantBufferView(RSX_D3D12_ROOT_PS_CONSTANTS + 2, other->fragment_block);
+				set_vs_constants[0] = other->vertex_block;
+				set_vs_constants[2] = other->vertex_corners;
+				set_ps_constants[2] = other->fragment_block;
+			}
+
 			list->SetPipelineState(pipeline);
-			list->IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
-			list->DrawInstanced(3, 1, 0, 0);
+			list->IASetPrimitiveTopology(other && other->lines ? D3D_PRIMITIVE_TOPOLOGY_LINELIST : D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+			list->DrawInstanced(other ? other->vertices : 3, 1, 0, 0);
 		}
 
 		// What the list was told for the game's draws no longer holds
@@ -7006,6 +7551,151 @@ struct D3D12GSRender::draw_state
 		}
 
 		return mapping;
+	}
+
+	// ---- the overlays (d3d_draw_overlay) ----
+
+	ID3D12PipelineState* overlay_pipelines[2]{};   // of triangles, of lines
+	rsx_d3d12_picture overlay_none[2]{};           // read where a draw has no picture: one, and an array
+	D3D12_CPU_DESCRIPTOR_HANDLE overlay_target{};
+	u32 overlay_width = 0;
+	u32 overlay_height = 0;
+	d3d_overlay_pictures<rsx_d3d12_picture> overlay_pictures;
+	std::vector<vertex> overlay_list;
+
+	bool overlay_picture_make(rsx_d3d12_picture& picture, u32 width, u32 height, u32 layers, bool array, bool font, const void* texels)
+	{
+		return rsx_d3d12_picture_make(&picture, &commands, width, height, layers, array, font ? DXGI_FORMAT_R8_UNORM : DXGI_FORMAT_B8G8R8A8_UNORM, texels);
+	}
+
+	void overlay_picture_free(rsx_d3d12_picture& picture)
+	{
+		rsx_d3d12_picture_free(&picture, &commands);
+	}
+
+	void overlay_forget(u32 owner)
+	{
+		for (usz i = 0; i < overlay_pictures.entries.size();)
+		{
+			auto& entry = overlay_pictures.entries[i];
+			if (entry.owner != owner)
+			{
+				i++;
+				continue;
+			}
+			overlay_picture_free(entry.picture);
+			entry = overlay_pictures.entries.back();
+			overlay_pictures.entries.pop_back();
+		}
+	}
+
+	void overlay_init()
+	{
+		rsx_d3d12_pipeline_key key;
+		std::memset(&key, 0, sizeof(key));
+		const u8* bytes = nullptr;
+		usz size = 0;
+		bool lent = false;
+		std::vector<u8> vertex_bytes;
+
+		if (d3d_bytecode('V', s_overlay_vertex_text, ::glsl::glsl_vertex_program, ::glsl::glsl_bytecode_dxil, bytes, size, key.pipeline_vertex, lent))
+		{
+			// the compiler's until it compiles again
+			vertex_bytes.assign(bytes, bytes + size);
+		}
+
+		if (!vertex_bytes.empty() &&
+			d3d_bytecode('F', d3d_overlay_fragment_text(), ::glsl::glsl_fragment_program, ::glsl::glsl_bytecode_dxil, bytes, size, key.pipeline_fragment, lent))
+		{
+			key.pipeline_blend = d3d_overlay_blend();
+			key.pipeline_formats[0] = u32{RSX_D3D12_TARGET_COLOUR_FORMAT};
+			key.pipeline_depth_format = u32{DXGI_FORMAT_UNKNOWN};
+			key.pipeline_samples = 1;
+			key.pipeline_topology = D3D12_PRIMITIVE_TOPOLOGY_TYPE_TRIANGLE;
+			overlay_pipelines[0] = rsx_d3d12_pipeline(&pipelines, &key, vertex_bytes.data(), vertex_bytes.size(), bytes, size);
+			key.pipeline_topology = D3D12_PRIMITIVE_TOPOLOGY_TYPE_LINE;
+			overlay_pipelines[1] = rsx_d3d12_pipeline(&pipelines, &key, vertex_bytes.data(), vertex_bytes.size(), bytes, size);
+		}
+
+		if (!overlay_pipelines[0] || !overlay_pipelines[1] ||
+			!overlay_picture_make(overlay_none[0], 1, 1, 1, false, false, nullptr) || !overlay_picture_make(overlay_none[1], 1, 1, 1, true, true, nullptr))
+		{
+			rsx_log.error("Direct3D 12: the program for the emulator's own messages could not be made; they are not shown");
+			return;
+		}
+
+		d3d_overlays_init(*this);
+	}
+
+	// With the queue idle
+	void overlay_free()
+	{
+		for (auto& entry : overlay_pictures.entries)
+		{
+			rsx_d3d12_picture_free(&entry.picture, nullptr);
+		}
+		overlay_pictures.entries.clear();
+		rsx_d3d12_picture_free(&overlay_none[0], nullptr);
+		rsx_d3d12_picture_free(&overlay_none[1], nullptr);
+	}
+
+	void overlay_set()
+	{
+		const D3D12_VIEWPORT viewport{ 0.f, 0.f, static_cast<f32>(overlay_width), static_cast<f32>(overlay_height), 0.f, 1.f };
+		const D3D12_RECT all{ 0, 0, static_cast<LONG>(overlay_width), static_cast<LONG>(overlay_height) };
+		auto* list = commands.commands_list;
+		list->OMSetRenderTargets(1, &overlay_target, FALSE, nullptr);
+		list->RSSetViewports(1, &viewport);
+		list->RSSetScissorRects(1, &all);
+	}
+
+	bool overlay_begin(u32 width, u32 height)
+	{
+		if (!overlay_pipelines[0] || !overlay_pipelines[1] || !overlay_none[1].picture_texture || !commands.commands_list)
+		{
+			return false;
+		}
+
+		overlay_width = width;
+		overlay_height = height;
+		overlay_set();
+		return true;
+	}
+
+	bool overlay_draw(const d3d_overlay_vertex_block& vertex_block, const d3d_overlay_fragment_block& fragment_block,
+		const vertex* corners, u32 count, u32 vertices, bool lines, const rsx_d3d12_picture* flat, const rsx_d3d12_picture* deep)
+	{
+		static_assert(sizeof(vertex_block) <= RSX_D3D12_HEAP_CONSTANTS_ALIGN && sizeof(fragment_block) <= RSX_D3D12_HEAP_CONSTANTS_ALIGN);
+		constexpr u32 step = RSX_D3D12_HEAP_CONSTANTS_ALIGN;
+		u32 at = 0;
+		u8* const to = static_cast<u8*>(alloc(constants, step * 2 + count * 16, step, &at));
+		if (!to)
+		{
+			return false;
+		}
+
+		if (fresh)
+		{
+			// The list was run for the room
+			overlay_set();
+		}
+
+		std::memcpy(to, &vertex_block, sizeof(vertex_block));
+		std::memcpy(to + step, &fragment_block, sizeof(fragment_block));
+		std::memcpy(to + step * 2, corners, usz{count} * 16);
+
+		own_geometry geometry{};
+		geometry.vertex_block = rsx_d3d12_heap_address(&constants, at);
+		geometry.fragment_block = geometry.vertex_block + step;
+		geometry.vertex_corners = geometry.vertex_block + step * 2;
+		geometry.vertices = vertices;
+		geometry.lines = lines;
+		const D3D12_CPU_DESCRIPTOR_HANDLE views[2] = { (flat ? *flat : overlay_none[0]).picture_view, (deep ? *deep : overlay_none[1]).picture_view };
+		return own_draw(overlay_pipelines[lines ? 1 : 0], 2, views, d3d_image_sampler(true), nullptr, &geometry);
+	}
+
+	void overlay_end()
+	{
 	}
 
 	// ---- what D3DGSRender asks of a renderer's draw_state ----
@@ -7814,6 +8504,7 @@ void D3D12GSRender::on_init_thread()
 	{
 		draw->image_init();
 		draw->fill_init();
+		if (m_overlay_manager) draw->overlay_init();
 	}
 
 	if (!g_cfg.video.disable_vertex_cache)
@@ -7947,6 +8638,7 @@ void D3D12GSRender::on_exit()
 		// The queue past everything this thread gave it, before what it
 		// drew with is let go of
 		rsx_d3d12_commands_wait(&draw->commands, draw->commands.commands_value);
+		draw->overlay_free();
 		rsx_d3d12_upscaler_free(&draw->upscaler, nullptr);
 		rsx_draw_history_free(&draw->history);
 		rsx_vertex_ranges_free(&draw->vertex_ranges);
@@ -8417,6 +9109,14 @@ void D3D12GSRender::flip(const rsx::display_flip_info_t& info)
 					draw->image_show(shown, texture, target, state, width, height, percent);
 				}
 
+				if (m_overlay_manager)
+				{
+					lr_d3d12_device_slot_target(slot, &draw->overlay_target);
+					rsx_d3d12_commands_transition(&draw->commands, texture, state, D3D12_RESOURCE_STATE_RENDER_TARGET);
+					d3d_draw_overlays(*draw, m_overlay_manager, frame_width, frame_height);
+					rsx_d3d12_commands_transition(&draw->commands, texture, D3D12_RESOURCE_STATE_RENDER_TARGET, state);
+				}
+
 				draw->upscaler_flip(slot, info.buffer, frame_width, frame_height, !written);
 
 				draw->run();
@@ -8439,6 +9139,12 @@ void D3D12GSRender::flip(const rsx::display_flip_info_t& info)
 			else if (samples || !rsx_d3d12_targets_copy_out(&draw->targets, &draw->commands, shown, texture, D3D12_RESOURCE_STATE_RENDER_TARGET, frame_width, frame_height))
 			{
 				draw->image_show(shown, texture, target, D3D12_RESOURCE_STATE_RENDER_TARGET, width, height, percent);
+			}
+
+			if (m_overlay_manager)
+			{
+				draw->overlay_target = target;
+				d3d_draw_overlays(*draw, m_overlay_manager, frame_width, frame_height);
 			}
 
 			draw->run();

@@ -40,6 +40,15 @@ protected:
 	// for the renderer by the thread that writes (any thread)
 	bool on_access_violation(u32 address, bool is_writing) override;
 
+	// Shows the frame again, with a message over it that the game does not
+	// flip for: it waits for the answer
+	void do_local_task(rsx::FIFO::state state) override;
+
+	// Waiting for a semaphore of the game's: the flip that was put off to the
+	// next vertical blank is made here. The semaphore may be the flip's own,
+	// which nothing else would release before the wait is given up
+	void on_semaphore_acquire_wait() override;
+
 	// The vertex program's constants changed between two ranges of a draw:
 	// the range after is to be drawn with the new ones
 	void patch_transform_constants(rsx::context* /*ctx*/, u32 /*index*/, u32 /*count*/) override

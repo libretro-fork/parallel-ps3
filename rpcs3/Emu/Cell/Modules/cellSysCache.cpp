@@ -76,8 +76,9 @@ struct syscache_info
 
 				if (fs::is_file(get_syscache_state_corruption_indicator_file_path(cache_root + '/' + cache_id)))
 				{
-					// State is not complete
-					clear(true);
+					// State is not complete. (No file of the game's is open yet, and
+					// the table of them may not be made yet: not looked at)
+					clear(true, false, false);
 					cache_id.clear();
 					continue;
 				}
@@ -88,7 +89,7 @@ struct syscache_info
 		}
 	}
 
-	void clear(bool remove_root, bool lock = false) const noexcept
+	void clear(bool remove_root, bool lock = false, bool files_open = true) const noexcept
 	{
 		// Clear cache
 		if (!vfs::host::remove_all(cache_root + cache_id, cache_root, &g_mp_sys_dev_hdd1, remove_root, lock))
@@ -97,7 +98,7 @@ struct syscache_info
 		}
 
 		// Poison opened files in /dev_hdd1 to return CELL_EIO on access
-		if (remove_root)
+		if (remove_root && files_open)
 		{
 			idm::select<lv2_fs_object, lv2_file>([](u32 /*id*/, lv2_file& file)
 			{

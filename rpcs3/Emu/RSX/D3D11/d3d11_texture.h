@@ -185,6 +185,14 @@ void rsx_d3d11_texture_copy(const struct rsx_d3d11_texture *texture, ID3D11Devic
       unsigned level, unsigned face, uint32_t x, uint32_t y, uint32_t z, ID3D11Texture2D *from,
       uint32_t from_x, uint32_t from_y, uint32_t width, uint32_t height);
 
+/* A picture of the emulator's own, not the game's - a letter, a symbol of a
+ * message over the game - as programs read it, from texels whose rows
+ * follow one another (nothing: all zero). format: DXGI_FORMAT_R8_UNORM or
+ * one of four bytes. An array of layers when array is set, and else one
+ * picture. NULL when Direct3D makes none. */
+ID3D11ShaderResourceView *rsx_d3d11_picture_make(ID3D11Device *device, ID3D11DeviceContext *context,
+      uint32_t width, uint32_t height, uint32_t layers, bool array, DXGI_FORMAT format, const void *texels);
+
 #ifdef __cplusplus
 }
 #endif

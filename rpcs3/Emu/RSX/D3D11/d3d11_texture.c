@@ -373,4 +373,55 @@ void rsx_d3d11_texture_copy(const struct rsx_d3d11_texture *texture, ID3D11Devic
          level + face * texture->texture_levels, x, y, z, (ID3D11Resource*)from, 0, width ? &box : NULL);
 }
 
+ID3D11ShaderResourceView *rsx_d3d11_picture_make(ID3D11Device *device, ID3D11DeviceContext *context,
+      uint32_t width, uint32_t height, uint32_t layers, bool array, DXGI_FORMAT format, const void *texels)
+{
+   D3D11_SHADER_RESOURCE_VIEW_DESC view_desc;
+   D3D11_TEXTURE2D_DESC desc;
+   ID3D11Texture2D *texture       = NULL;
+   ID3D11ShaderResourceView *view = NULL;
+   const uint32_t row             = width * (format == DXGI_FORMAT_R8_UNORM ? 1 : 4);
+   void *nothing                  = NULL;
+   uint32_t i;
+
+   if (!width || !height || !layers)
+      return NULL;
+   memset(&desc, 0, sizeof(desc));
+   desc.Width            = width;
+   desc.Height           = height;
+   desc.MipLevels        = 1;
+   desc.ArraySize        = layers;
+   desc.Format           = format;
+   desc.SampleDesc.Count = 1;
+   desc.Usage            = D3D11_USAGE_DEFAULT;
+   desc.BindFlags        = D3D11_BIND_SHADER_RESOURCE;
+   if (!texels && !(nothing = calloc(height, row)))
+      return NULL;
+   if (SUCCEEDED(ID3D11Device_CreateTexture2D(device, &desc, NULL, &texture)))
+   {
+      for (i = 0; i < layers; i++)
+         ID3D11DeviceContext_UpdateSubresource(context, (ID3D11Resource*)texture, i, NULL,
+               texels ? (const void*)((const uint8_t*)texels + (size_t)row * height * i) : nothing, row, 0);
+      memset(&view_desc, 0, sizeof(view_desc));
+      view_desc.Format = format;
+      if (array)
+      {
+         view_desc.ViewDimension            = D3D11_SRV_DIMENSION_TEXTURE2DARRAY;
+         view_desc.Texture2DArray.MipLevels = 1;
+         view_desc.Texture2DArray.ArraySize = layers;
+      }
+      else
+      {
+         view_desc.ViewDimension       = D3D11_SRV_DIMENSION_TEXTURE2D;
+         view_desc.Texture2D.MipLevels = 1;
+      }
+      if (FAILED(ID3D11Device_CreateShaderResourceView(device, (ID3D11Resource*)texture, &view_desc, &view)))
+         view = NULL;
+      /* the view keeps it */
+      ID3D11Texture2D_Release(texture);
+   }
+   free(nothing);
+   return view;
+}
+
 #endif

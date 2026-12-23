@@ -869,7 +869,7 @@ namespace rsx
 
 		m_draw_processor.init(m_ctx);
 
-		if (g_cfg.misc.use_native_interface && (g_cfg.video.renderer == video_renderer::opengl || g_cfg.video.renderer == video_renderer::vulkan))
+		if (g_cfg.misc.use_native_interface && g_cfg.video.renderer != video_renderer::null)
 		{
 			m_overlay_manager = g_fxo->init<rsx::overlays::display_manager>(0);
 
