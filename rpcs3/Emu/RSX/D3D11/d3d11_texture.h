@@ -121,6 +121,7 @@ struct rsx_d3d11_texture
    ID3D11Resource              *texture_resource;   /* NULL: an empty slot */
    ID3D11ShaderResourceView    *texture_view;
    uint64_t                     texture_tag;
+   uint64_t                     texture_drawn;       /* the user's: mark of what was copied in of what the game drew there, 0: nothing */
    uint32_t                     texture_checked;
    uint32_t                     texture_first;       /* the memory it was made from, */
    uint32_t                     texture_last;        /* first byte to last */
@@ -168,6 +169,12 @@ struct rsx_d3d11_texture *rsx_d3d11_textures_add(struct rsx_d3d11_textures *text
  * row_pitch bytes, slice_pitch bytes to a slice of a volume */
 void rsx_d3d11_texture_write(const struct rsx_d3d11_texture *texture, ID3D11DeviceContext *context,
       unsigned level, unsigned face, const void *texels, uint32_t row_pitch, uint32_t slice_pitch);
+
+/* A rectangle of a texture of the same format into one level of one face,
+ * at slice z of a volume */
+void rsx_d3d11_texture_copy(const struct rsx_d3d11_texture *texture, ID3D11DeviceContext *context,
+      unsigned level, unsigned face, uint32_t x, uint32_t y, uint32_t z, ID3D11Texture2D *from,
+      uint32_t from_x, uint32_t from_y, uint32_t width, uint32_t height);
 
 #ifdef __cplusplus
 }

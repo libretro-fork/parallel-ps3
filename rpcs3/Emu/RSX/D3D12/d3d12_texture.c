@@ -368,6 +368,39 @@ void rsx_d3d12_texture_level_done(struct rsx_d3d12_textures *textures, struct rs
    textures->textures_level_from = NULL;
 }
 
+void rsx_d3d12_texture_copy(struct rsx_d3d12_commands *commands, struct rsx_d3d12_texture *texture,
+      unsigned level, unsigned face, uint32_t x, uint32_t y, uint32_t z, ID3D12Resource *from,
+      uint32_t from_x, uint32_t from_y, uint32_t width, uint32_t height)
+{
+   D3D12_TEXTURE_COPY_LOCATION dst, src;
+   D3D12_BOX box;
+
+   if (level >= texture->texture_levels || !commands->commands_list)
+      return;
+
+   if (texture->texture_state != D3D12_RESOURCE_STATE_COPY_DEST)
+   {
+      rsx_d3d12_commands_transition(commands, texture->texture_resource, texture->texture_state,
+            D3D12_RESOURCE_STATE_COPY_DEST);
+      texture->texture_state = D3D12_RESOURCE_STATE_COPY_DEST;
+   }
+
+   memset(&dst, 0, sizeof(dst));
+   memset(&src, 0, sizeof(src));
+   dst.pResource        = texture->texture_resource;
+   dst.Type             = D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX;
+   dst.SubresourceIndex = level + face * texture->texture_levels;
+   src.pResource        = from;
+   src.Type             = D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX;
+   box.left   = from_x;
+   box.top    = from_y;
+   box.front  = 0;
+   box.right  = from_x + width;
+   box.bottom = from_y + height;
+   box.back   = 1;
+   ID3D12GraphicsCommandList_CopyTextureRegion(commands->commands_list, &dst, x, y, z, &src, &box);
+}
+
 void rsx_d3d12_texture_read(struct rsx_d3d12_commands *commands, struct rsx_d3d12_texture *texture)
 {
    if (!texture || !texture->texture_resource || !commands->commands_list

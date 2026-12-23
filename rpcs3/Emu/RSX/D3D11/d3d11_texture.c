@@ -327,6 +327,7 @@ struct rsx_d3d11_texture *rsx_d3d11_textures_add(struct rsx_d3d11_textures *text
    texture->texture_resource = resource;
    texture->texture_view     = view;
    texture->texture_tag      = 0;
+   texture->texture_drawn    = 0;
    texture->texture_checked  = 0;
    texture->texture_first    = 0;
    texture->texture_last     = 0;
@@ -344,6 +345,23 @@ void rsx_d3d11_texture_write(const struct rsx_d3d11_texture *texture, ID3D11Devi
       return;
    ID3D11DeviceContext_UpdateSubresource(context, texture->texture_resource,
          level + face * texture->texture_levels, NULL, texels, row_pitch, slice_pitch);
+}
+
+void rsx_d3d11_texture_copy(const struct rsx_d3d11_texture *texture, ID3D11DeviceContext *context,
+      unsigned level, unsigned face, uint32_t x, uint32_t y, uint32_t z, ID3D11Texture2D *from,
+      uint32_t from_x, uint32_t from_y, uint32_t width, uint32_t height)
+{
+   D3D11_BOX box;
+   if (level >= texture->texture_levels)
+      return;
+   box.left   = from_x;
+   box.top    = from_y;
+   box.front  = 0;
+   box.right  = from_x + width;
+   box.bottom = from_y + height;
+   box.back   = 1;
+   ID3D11DeviceContext_CopySubresourceRegion(context, texture->texture_resource,
+         level + face * texture->texture_levels, x, y, z, (ID3D11Resource*)from, 0, &box);
 }
 
 #endif

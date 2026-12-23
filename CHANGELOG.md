@@ -4,6 +4,10 @@ What changed in the libretro core of this fork, newest first. Changes that come 
 
 ## Unreleased
 
+- **Direct3D 11 and 12 renderers: textures made of several pictures the game draws.** The six sides of a cube that shows what is around a car, the smaller levels of a texture, several pictures side by side in one: a game draws each into a buffer of its own, and reads all as one texture. Such a texture was read from the game's memory, where nothing is, or had the first picture alone. Now the pictures are copied into it on the GPU, and again only after one of them was drawn to. A vertex program's textures get what was drawn in the same way.
+  - Not yet: with several samples a pixel, of 16-bit colour, and of depth.
+  - Not run on Windows and not yet run on a game. Tested under wine with a build that draws a test program's pictures in parts, in six ways (halves one over the other and side by side, three levels, a cube, a part at the start and one in the middle): before, 21 of its 25 pictures were not Vulkan's. Now all are, to the last bit. That vertex programs get them was not tested.
+
 - **Direct3D 11 and 12 renderers: pictures a game draws and then reads as textures.** Most effects of a game are made this way, and several of its ways gave a wrong picture or none:
   - Drawn with several samples a pixel (the console's anti-aliasing): the texture, or the copy that makes a plain picture of it, was a part of the picture at twice the size. It is now the whole. The renderers still draw one sample a pixel.
   - A texture that begins somewhere within a buffer, as with several pictures in one: it was read from the game's memory, where nothing is.

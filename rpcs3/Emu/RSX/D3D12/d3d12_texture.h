@@ -54,6 +54,7 @@ struct rsx_d3d12_texture
    D3D12_RESOURCE_STATES        texture_state;      /* what the open list leaves it in */
    D3D12_RESOURCE_DESC          texture_desc;
    uint64_t                     texture_tag;        /* the user's: what its texels were made from */
+   uint64_t                     texture_drawn;      /* the user's: mark of what was copied in of what the game drew there, 0: nothing */
    uint32_t                     texture_checked;    /* the user's: when that was last looked at */
    uint32_t                     texture_first;      /* the user's: the memory it was made from, */
    uint32_t                     texture_last;       /* first byte to last */
@@ -134,6 +135,12 @@ void rsx_d3d12_texture_level_cancel(struct rsx_d3d12_textures *textures);
 /* The level written: copied into the texture, in the open list */
 void rsx_d3d12_texture_level_done(struct rsx_d3d12_textures *textures, struct rsx_d3d12_commands *commands,
       struct rsx_d3d12_texture *texture);
+
+/* A rectangle of a texture of the same format, which is a copy's source in
+ * the open list, into one level of one face, at slice z of a volume */
+void rsx_d3d12_texture_copy(struct rsx_d3d12_commands *commands, struct rsx_d3d12_texture *texture,
+      unsigned level, unsigned face, uint32_t x, uint32_t y, uint32_t z, ID3D12Resource *from,
+      uint32_t from_x, uint32_t from_y, uint32_t width, uint32_t height);
 
 /* The texture as programs read it, from here on in the open list */
 void rsx_d3d12_texture_read(struct rsx_d3d12_commands *commands, struct rsx_d3d12_texture *texture);

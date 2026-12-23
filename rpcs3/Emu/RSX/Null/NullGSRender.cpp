@@ -824,6 +824,11 @@ struct D3D11GSRender::draw_state
 
 	void texture_done(texture_type*) {}
 
+	void texture_copy(texture_type* texture, u32 level, u32 layer, u32 x, u32 y, u32 z, target_type* from, u32 from_x, u32 from_y, u32 width, u32 height)
+	{
+		rsx_d3d11_texture_copy(texture, context, level, layer, x, y, z, from->target_texture, from_x, from_y, width, height);
+	}
+
 	void sampled_clear(sampled_type* sampled)
 	{
 		sampled->view = nullptr;
@@ -2468,6 +2473,134 @@ namespace
 	void d3d_texture_format_ex(rsx::sampled_image_descriptor_base*, const rsx::vertex_texture&) {}
 }
 
+template <typename Backend, typename Texture>
+void D3DGSRender::d3d_texture_drawn(Backend& backend, const Texture& tex, typename Backend::texture_type* texture,
+	const rsx_d3d11_texture_format& format, u32 gcm_format, u8* alpha)
+{
+	auto* draw = &backend;
+	typename Backend::target_type* pieces[RSX_D3D11_TARGETS_MAX];
+	u32 count = 0;
+
+	if (texture->texture_first >= texture->texture_last)
+	{
+		return;
+	}
+
+	// The buffers over the texture's memory that hold what is there, in the
+	// order they were drawn to
+	for (u32 i = 0; i < RSX_D3D11_TARGETS_MAX; ++i)
+	{
+		auto& target = draw->targets.targets_colour[i];
+		if (!target.target_texture || target.target_stale || !target.target_writes || !target.target_pitch ||
+			target.target_address > texture->texture_last || target.target_format != format.format_dxgi ||
+			d3d_across(target) != 1 || d3d_down(target) != 1 ||
+			u64{target.target_address} + u64{target.target_pitch} * target.target_height <= texture->texture_first ||
+			!d3d_surface_reads_as(static_cast<rsx::surface_color_format>(target.target_surface), gcm_format))
+		{
+			continue;
+		}
+
+		u32 at = count++;
+		for (; at && m_d3d_writes - pieces[at - 1]->target_writes < m_d3d_writes - target.target_writes; --at)
+		{
+			pieces[at] = pieces[at - 1];
+		}
+		pieces[at] = &target;
+	}
+
+	if (!count)
+	{
+		return;
+	}
+
+	u64 mark = 1;
+	for (u32 i = 0; i < count; ++i)
+	{
+		const u32 words[2] = { pieces[i]->target_writes, pieces[i]->target_address };
+		mark = xxh3_64(words, sizeof(words), mark);
+		pieces[i]->target_used = draw->targets.targets_clock;
+	}
+	// (its two lowest bits: that there is one, and that something was
+	// copied)
+	mark = (mark << 2) | 1;
+
+	const u8 alpha_drawn = d3d_surface_alpha(static_cast<rsx::surface_color_format>(pieces[count - 1]->target_surface));
+
+	if ((texture->texture_drawn & ~2ull) == mark)
+	{
+		// All of it is there already
+		if (texture->texture_drawn & 2)
+		{
+			*alpha = alpha_drawn;
+		}
+		return;
+	}
+
+	auto& layouts = draw->layouts;
+	rsx::get_subresources_layout(layouts, tex);
+
+	const bool linear = !!(tex.format() & CELL_GCM_TEXTURE_LN);
+	const u32 texel = format.format_texel_size;
+	bool copied = false;
+
+	for (const auto& layout : layouts)
+	{
+		if (layout.border)
+		{
+			continue;
+		}
+
+		const u32 width = layout.width_in_texel;
+		const u32 height = layout.height_in_texel;
+		const u32 pitch = layout.pitch_in_block * texel;
+		const u64 first = static_cast<u64>(reinterpret_cast<const u8*>(std::get<0>(layout.data.raw())) - vm::g_base_addr);
+
+		for (u32 z = 0; z < layout.depth; ++z)
+		{
+			const u32 address = static_cast<u32>(first + u64{pitch} * height * z);
+
+			for (u32 i = 0; i < count; ++i)
+			{
+				auto* from = pieces[i];
+				u32 x = 0;
+				u32 y = 0;
+				u32 from_x = 0;
+				u32 from_y = 0;
+
+				if (address == from->target_address)
+				{
+					if (from->target_pitch != pitch && (linear || from->target_width != width))
+					{
+						continue;
+					}
+				}
+				else if (!linear || from->target_pitch != pitch ||
+					!(address > from->target_address
+						? rsx_image_texel_at(address, from->target_address, pitch, texel, from->target_width, from->target_height, &from_x, &from_y)
+						: rsx_image_texel_at(from->target_address, address, pitch, texel, width, height, &x, &y)))
+				{
+					// In a swizzled texture a part is not a rectangle's rows
+					continue;
+				}
+
+				draw->texture_copy(texture, layout.level, layout.layer, x, y, z, from, from_x, from_y,
+					std::min(width - x, from->target_width - from_x), std::min(height - y, from->target_height - from_y));
+				copied = true;
+			}
+		}
+	}
+
+	if (copied)
+	{
+		*alpha = alpha_drawn;
+		mark |= 2;
+	}
+
+	// (nothing of a buffer beside it, or of other rows: the memory is what
+	// is read)
+	texture->texture_drawn = mark;
+}
+
 namespace
 {
 	// The first of the places, none of the console's, that the copies of
@@ -2524,7 +2657,31 @@ auto D3DGSRender::d3d_drawn_at(Backend& backend, const rsx::fragment_texture& te
 
 		u32 x = 0;
 		u32 y = 0;
-		if (address != target.target_address)
+		if (address == target.target_address)
+		{
+			// A texture much larger than the buffer is of several of them,
+			// or of what is in memory as well; and one of several levels
+			// may have had more than the first drawn (d3d_texture_drawn)
+			if (!is_depth && target.target_format == format.format_dxgi && d3d_across(target) == 1 && d3d_down(target) == 1)
+			{
+				if ((tex.format() & CELL_GCM_TEXTURE_LN) && tex.pitch() == target.target_pitch &&
+					(target.target_width * 4 < width * 3 || target.target_height * 4 < height * 3))
+				{
+					return;
+				}
+
+				if (tex.get_exact_mipmap_count() > 1 && target.target_width == width && target.target_height == height)
+				{
+					const auto* next = draw->target_colour_at(address + target.target_pitch * height);
+					if (next && !next->target_stale && next->target_writes && next->target_texel == texel &&
+						next->target_width == std::max(width / 2, 1u) && next->target_height == std::max(height / 2, 1u))
+					{
+						return;
+					}
+				}
+			}
+		}
+		else
 		{
 			// Somewhere within the buffer, in rows as far apart, and most
 			// of it there
@@ -2720,6 +2877,7 @@ void D3DGSRender::d3d_load_texture(Backend& backend, u32 i, const Texture& tex, 
 		bool depth_as_colour = false;
 		u32 surface_x = 0;
 		u32 surface_y = 0;
+		u8 drawn_alpha = RSX_D3D11_SWIZZLE_A;
 
 		if (usable)
 		{
@@ -2819,7 +2977,7 @@ void D3DGSRender::d3d_load_texture(Backend& backend, u32 i, const Texture& tex, 
 					tag = xxh3_64(ptr, size, tag);
 				}
 
-				if (texture && texture->texture_tag != tag)
+				if (texture && (texture->texture_tag != tag || texture->texture_drawn))
 				{
 					rsx::texture_uploader_capabilities caps{};
 					caps.supports_dxt = true;
@@ -2872,12 +3030,18 @@ void D3DGSRender::d3d_load_texture(Backend& backend, u32 i, const Texture& tex, 
 
 					draw->texture_done(texture);
 					texture->texture_tag = tag;
+					texture->texture_drawn = 0;
 				}
 
 				if (texture)
 				{
 					texture->texture_checked = draw->frame;
 				}
+			}
+
+			if (texture && !format.format_compressed)
+			{
+				d3d_texture_drawn(backend, tex, texture, format, gcm_format, &drawn_alpha);
 			}
 		}
 
@@ -2933,6 +3097,11 @@ void D3DGSRender::d3d_load_texture(Backend& backend, u32 i, const Texture& tex, 
 				// or the other
 				const u8 alpha = d3d_surface_alpha(static_cast<rsx::surface_color_format>(surface->target_surface));
 				base = { base[0] == RSX_D3D11_SWIZZLE_ONE ? base[0] : alpha, u8{RSX_D3D11_SWIZZLE_R}, u8{RSX_D3D11_SWIZZLE_G}, u8{RSX_D3D11_SWIZZLE_B} };
+			}
+
+			else if (drawn_alpha != RSX_D3D11_SWIZZLE_A && base[0] == RSX_D3D11_SWIZZLE_A)
+			{
+				base[0] = drawn_alpha;
 			}
 
 			const auto remapped = tex.decoded_remap().remap(base, u8{RSX_D3D11_SWIZZLE_ZERO}, u8{RSX_D3D11_SWIZZLE_ONE});
@@ -5189,6 +5358,14 @@ struct D3D12GSRender::draw_state
 	texture_type* texture_add(const rsx_d3d11_texture_key& key, const rsx_d3d11_texture_format& format)
 	{
 		return rsx_d3d12_textures_add(&textures, &commands, &key, format.format_dxgi, format.format_view_dxgi);
+	}
+
+	void texture_copy(texture_type* texture, u32 level, u32 layer, u32 x, u32 y, u32 z, target_type* from, u32 from_x, u32 from_y, u32 width, u32 height)
+	{
+		const auto was = from->target_state;
+		rsx_d3d12_target_state(&commands, from, D3D12_RESOURCE_STATE_COPY_SOURCE);
+		rsx_d3d12_texture_copy(&commands, texture, level, layer, x, y, z, from->target_texture, from_x, from_y, width, height);
+		rsx_d3d12_target_state(&commands, from, was);
 	}
 
 	// Where a level's texels are decoded to, in rows *row_pitch apart: the
