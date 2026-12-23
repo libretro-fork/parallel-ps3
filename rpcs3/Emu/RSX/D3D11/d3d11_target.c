@@ -12,6 +12,7 @@
 #include <string.h>
 
 #include "d3d11_target.h"
+#include "../Common/image_copy.h"
 
 static void rsx_d3d11_target_release(struct rsx_d3d11_targets *targets, struct rsx_d3d11_target *target)
 {
@@ -39,6 +40,12 @@ static void rsx_d3d11_target_nothing(ID3D11DeviceContext *context, const struct 
       ID3D11DeviceContext_ClearRenderTargetView(context, (ID3D11RenderTargetView*)target->target_view, nothing);
 }
 
+static uint32_t rsx_d3d11_targets_scale_of(const struct rsx_d3d11_targets *targets, uint32_t width, uint32_t height)
+{
+   return targets->targets_unscaled ? 100
+      : rsx_image_scale_of(width, height, targets->targets_scale, targets->targets_scale_over);
+}
+
 /* The buffer of a kind at address and of that size: found, or made in the
  * place of another (below). NULL when it cannot be made. */
 static struct rsx_d3d11_target *rsx_d3d11_target_get(struct rsx_d3d11_targets *targets,
@@ -49,6 +56,9 @@ static struct rsx_d3d11_target *rsx_d3d11_target_get(struct rsx_d3d11_targets *t
    struct rsx_d3d11_target *oldest = &of_kind[0];
    struct rsx_d3d11_target *taken = NULL;
    bool oldest_gone = false;
+   const uint32_t scale         = rsx_d3d11_targets_scale_of(targets, width, height);
+   const uint32_t scaled_width  = rsx_image_scaled_side(width, scale);
+   const uint32_t scaled_height = rsx_image_scaled_side(height, scale);
    D3D11_TEXTURE2D_DESC desc;
    HRESULT made;
    unsigned i;
@@ -61,7 +71,7 @@ static struct rsx_d3d11_target *rsx_d3d11_target_get(struct rsx_d3d11_targets *t
 
       if (target->target_texture && at == address)
       {
-         if (target->target_width == width && target->target_height == height && (is_depth || target->target_format == format))
+         if (target->target_width == width && target->target_height == height && target->target_scale == scale && (is_depth || target->target_format == format))
             found = target;
          else if (target->target_address)
          {
@@ -124,8 +134,8 @@ static struct rsx_d3d11_target *rsx_d3d11_target_get(struct rsx_d3d11_targets *t
    rsx_d3d11_target_release(targets, found);
 
    memset(&desc, 0, sizeof(desc));
-   desc.Width            = width;
-   desc.Height           = height;
+   desc.Width            = scaled_width;
+   desc.Height           = scaled_height;
    desc.MipLevels        = 1;
    desc.ArraySize        = 1;
    /* depth without a type of its own: drawn to as depth and stencil, read
@@ -176,6 +186,9 @@ static struct rsx_d3d11_target *rsx_d3d11_target_get(struct rsx_d3d11_targets *t
    found->target_format  = is_depth ? DXGI_FORMAT_UNKNOWN : format;
    found->target_width   = width;
    found->target_height  = height;
+   found->target_scale   = scale;
+   found->target_scaled_width  = scaled_width;
+   found->target_scaled_height = scaled_height;
    found->target_used    = targets->targets_clock;
    targets->targets_made++;
    return found;
@@ -188,6 +201,7 @@ bool rsx_d3d11_targets_set_many(struct rsx_d3d11_targets *targets, ID3D11Device 
    struct rsx_d3d11_target *found[RSX_D3D11_TARGETS_DRAWN];
    struct rsx_d3d11_target *depth = targets->targets_now_depth;
    unsigned i, k, count = 0;
+   const uint32_t scale = rsx_d3d11_targets_scale_of(targets, width, height);
    bool same;
 
    /* as many as there are before one that is none, or that is there twice */
@@ -209,7 +223,7 @@ bool rsx_d3d11_targets_set_many(struct rsx_d3d11_targets *targets, ID3D11Device 
 
    /* Most draws go where the last went */
    same = targets->targets_now_width == width && targets->targets_now_height == height
-      && targets->targets_now_colours_count == count
+      && targets->targets_now_scale == scale && targets->targets_now_colours_count == count
       && (depth ? depth->target_address : 0) == depth_address;
    for (i = 0; same && i < count; i++)
       same = targets->targets_now_colours[i]->target_address == colour_addresses[i]
@@ -241,6 +255,9 @@ bool rsx_d3d11_targets_set_many(struct rsx_d3d11_targets *targets, ID3D11Device 
    targets->targets_now_depth         = depth;
    targets->targets_now_width         = width;
    targets->targets_now_height        = height;
+   targets->targets_now_scale         = scale;
+   targets->targets_now_scaled_width  = rsx_image_scaled_side(width, scale);
+   targets->targets_now_scaled_height = rsx_image_scaled_side(height, scale);
    return true;
 }
 
@@ -354,8 +371,8 @@ void rsx_d3d11_targets_bind(const struct rsx_d3d11_targets *targets, ID3D11Devic
 
    viewport.TopLeftX = 0.0f;
    viewport.TopLeftY = 0.0f;
-   viewport.Width    = (FLOAT)targets->targets_now_width;
-   viewport.Height   = (FLOAT)targets->targets_now_height;
+   viewport.Width    = (FLOAT)targets->targets_now_scaled_width;
+   viewport.Height   = (FLOAT)targets->targets_now_scaled_height;
    viewport.MinDepth = 0.0f;
    viewport.MaxDepth = 1.0f;
    ID3D11DeviceContext_RSSetViewports(context, 1, &viewport);
@@ -401,6 +418,15 @@ unsigned rsx_d3d11_targets_clear(const struct rsx_d3d11_targets *targets, ID3D11
    whole = rect.left == 0 && rect.top == 0 && rect.right == (LONG)targets->targets_now_width
       && rect.bottom == (LONG)targets->targets_now_height;
 
+   rect.left   = (LONG)rsx_image_scaled((uint32_t)rect.left, targets->targets_now_scale);
+   rect.top    = (LONG)rsx_image_scaled((uint32_t)rect.top, targets->targets_now_scale);
+   rect.right  = (LONG)rsx_image_scaled((uint32_t)rect.right, targets->targets_now_scale);
+   rect.bottom = (LONG)rsx_image_scaled((uint32_t)rect.bottom, targets->targets_now_scale);
+   if (rect.right <= rect.left)
+      rect.right = rect.left + 1;
+   if (rect.bottom <= rect.top)
+      rect.bottom = rect.top + 1;
+
    for (i = 0; colour && i < targets->targets_now_colours_count; i++)
    {
       if (whole)
@@ -443,8 +469,8 @@ bool rsx_d3d11_targets_copy_out(const struct rsx_d3d11_targets *targets, ID3D11D
          box.top    = 0;
          box.front  = 0;
          box.back   = 1;
-         box.right  = to_width  < target->target_width  ? to_width  : target->target_width;
-         box.bottom = to_height < target->target_height ? to_height : target->target_height;
+         box.right  = to_width  < target->target_scaled_width  ? to_width  : target->target_scaled_width;
+         box.bottom = to_height < target->target_scaled_height ? to_height : target->target_scaled_height;
          ID3D11DeviceContext_CopySubresourceRegion(context, (ID3D11Resource*)to, 0, 0, 0, 0,
                (ID3D11Resource*)target->target_texture, 0, &box);
          return true;

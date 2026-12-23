@@ -82,3 +82,22 @@ bool rsx_image_region_of(const struct rsx_image_copy *copy, uint32_t x, uint32_t
    region->region_bottom = (float)(y + bottom);
    return true;
 }
+
+uint32_t rsx_image_scaled(uint32_t at, uint32_t percent)
+{
+   return percent == 100 ? at : (uint32_t)((uint64_t)at * percent / 100u);
+}
+
+uint32_t rsx_image_scaled_side(uint32_t size, uint32_t percent)
+{
+   uint32_t scaled = rsx_image_scaled(size, percent);
+   return scaled ? scaled : 1;
+}
+
+uint32_t rsx_image_scale_of(uint32_t width, uint32_t height, uint32_t percent, uint32_t over)
+{
+   const uint32_t side = width > height ? width : height;
+   if (!percent || side <= over || rsx_image_scaled(side, percent) > RSX_IMAGE_SIDE_MAX)
+      return 100;
+   return percent;
+}

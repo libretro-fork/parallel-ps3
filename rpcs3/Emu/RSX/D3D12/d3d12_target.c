@@ -12,6 +12,7 @@
 #include <string.h>
 
 #include "d3d12_target.h"
+#include "../Common/image_copy.h"
 
 /* The interface identifiers, defined in libretro_d3d12_device.c */
 EXTERN_C const GUID IID_ID3D12Resource;
@@ -136,6 +137,12 @@ static void rsx_d3d12_target_nothing(struct rsx_d3d12_commands *commands, struct
       ID3D12GraphicsCommandList_ClearRenderTargetView(commands->commands_list, target->target_view, nothing, 0, NULL);
 }
 
+static uint32_t rsx_d3d12_targets_scale_of(const struct rsx_d3d12_targets *targets, uint32_t width, uint32_t height)
+{
+   return targets->targets_unscaled ? 100
+      : rsx_image_scale_of(width, height, targets->targets_scale, targets->targets_scale_over);
+}
+
 /* The buffer of a kind at address and of that size: found, or made in the
  * place of another (below). NULL when it cannot be made. */
 static struct rsx_d3d12_target *rsx_d3d12_target_get(struct rsx_d3d12_targets *targets,
@@ -146,6 +153,9 @@ static struct rsx_d3d12_target *rsx_d3d12_target_get(struct rsx_d3d12_targets *t
    struct rsx_d3d12_target *oldest = &of_kind[0];
    struct rsx_d3d12_target *taken = NULL;
    bool oldest_gone = false;
+   const uint32_t scale         = rsx_d3d12_targets_scale_of(targets, width, height);
+   const uint32_t scaled_width  = rsx_image_scaled_side(width, scale);
+   const uint32_t scaled_height = rsx_image_scaled_side(height, scale);
    D3D12_HEAP_PROPERTIES heap;
    D3D12_RESOURCE_DESC desc;
    D3D12_CLEAR_VALUE cleared;
@@ -159,7 +169,7 @@ static struct rsx_d3d12_target *rsx_d3d12_target_get(struct rsx_d3d12_targets *t
 
       if (target->target_texture && at == address)
       {
-         if (target->target_width == width && target->target_height == height && (is_depth || target->target_format == format))
+         if (target->target_width == width && target->target_height == height && target->target_scale == scale && (is_depth || target->target_format == format))
             found = target;
          else if (target->target_address)
          {
@@ -222,8 +232,8 @@ static struct rsx_d3d12_target *rsx_d3d12_target_get(struct rsx_d3d12_targets *t
    heap.Type = D3D12_HEAP_TYPE_DEFAULT;
    memset(&desc, 0, sizeof(desc));
    desc.Dimension        = D3D12_RESOURCE_DIMENSION_TEXTURE2D;
-   desc.Width            = width;
-   desc.Height           = height;
+   desc.Width            = scaled_width;
+   desc.Height           = scaled_height;
    desc.DepthOrArraySize = 1;
    desc.MipLevels        = 1;
    desc.Format           = is_depth ? DXGI_FORMAT_R24G8_TYPELESS : format;
@@ -288,6 +298,9 @@ static struct rsx_d3d12_target *rsx_d3d12_target_get(struct rsx_d3d12_targets *t
    found->target_format   = is_depth ? DXGI_FORMAT_UNKNOWN : format;
    found->target_width    = width;
    found->target_height   = height;
+   found->target_scale    = scale;
+   found->target_scaled_width  = scaled_width;
+   found->target_scaled_height = scaled_height;
    found->target_used     = targets->targets_clock;
    found->target_made     = ++targets->targets_made;
    return found;
@@ -300,6 +313,7 @@ bool rsx_d3d12_targets_set_many(struct rsx_d3d12_targets *targets, struct rsx_d3
    struct rsx_d3d12_target *found[RSX_D3D12_TARGETS_DRAWN];
    struct rsx_d3d12_target *depth = targets->targets_now_depth;
    unsigned i, k, count = 0;
+   const uint32_t scale = rsx_d3d12_targets_scale_of(targets, width, height);
    bool same;
 
    /* as many as there are before one that is none, or that is there twice */
@@ -321,7 +335,7 @@ bool rsx_d3d12_targets_set_many(struct rsx_d3d12_targets *targets, struct rsx_d3
 
    /* Most draws go where the last went */
    same = targets->targets_now_width == width && targets->targets_now_height == height
-      && targets->targets_now_colours_count == count
+      && targets->targets_now_scale == scale && targets->targets_now_colours_count == count
       && (depth ? depth->target_address : 0) == depth_address;
    for (i = 0; same && i < count; i++)
       same = targets->targets_now_colours[i]->target_address == colour_addresses[i]
@@ -353,6 +367,9 @@ bool rsx_d3d12_targets_set_many(struct rsx_d3d12_targets *targets, struct rsx_d3
    targets->targets_now_depth         = depth;
    targets->targets_now_width         = width;
    targets->targets_now_height        = height;
+   targets->targets_now_scale         = scale;
+   targets->targets_now_scaled_width  = rsx_image_scaled_side(width, scale);
+   targets->targets_now_scaled_height = rsx_image_scaled_side(height, scale);
    return true;
 }
 
@@ -426,8 +443,8 @@ void rsx_d3d12_targets_bind(struct rsx_d3d12_targets *targets, struct rsx_d3d12_
 
    viewport.TopLeftX = 0.0f;
    viewport.TopLeftY = 0.0f;
-   viewport.Width    = (FLOAT)targets->targets_now_width;
-   viewport.Height   = (FLOAT)targets->targets_now_height;
+   viewport.Width    = (FLOAT)targets->targets_now_scaled_width;
+   viewport.Height   = (FLOAT)targets->targets_now_scaled_height;
    viewport.MinDepth = 0.0f;
    viewport.MaxDepth = 1.0f;
    ID3D12GraphicsCommandList_RSSetViewports(list, 1, &viewport);
@@ -453,6 +470,15 @@ void rsx_d3d12_targets_clear(struct rsx_d3d12_targets *targets, struct rsx_d3d12
       rect.bottom = (LONG)targets->targets_now_height;
    if (rect.right <= rect.left || rect.bottom <= rect.top)
       return;
+
+   rect.left   = (LONG)rsx_image_scaled((uint32_t)rect.left, targets->targets_now_scale);
+   rect.top    = (LONG)rsx_image_scaled((uint32_t)rect.top, targets->targets_now_scale);
+   rect.right  = (LONG)rsx_image_scaled((uint32_t)rect.right, targets->targets_now_scale);
+   rect.bottom = (LONG)rsx_image_scaled((uint32_t)rect.bottom, targets->targets_now_scale);
+   if (rect.right <= rect.left)
+      rect.right = rect.left + 1;
+   if (rect.bottom <= rect.top)
+      rect.bottom = rect.top + 1;
 
    for (i = 0; colour && i < targets->targets_now_colours_count; i++)
    {
@@ -558,8 +584,8 @@ int rsx_d3d12_targets_copy_out(struct rsx_d3d12_targets *targets, struct rsx_d3d
    box.top    = 0;
    box.front  = 0;
    box.back   = 1;
-   box.right  = to_width  < target->target_width  ? to_width  : target->target_width;
-   box.bottom = to_height < target->target_height ? to_height : target->target_height;
+   box.right  = to_width  < target->target_scaled_width  ? to_width  : target->target_scaled_width;
+   box.bottom = to_height < target->target_scaled_height ? to_height : target->target_scaled_height;
 
    memset(&dst, 0, sizeof(dst));
    memset(&src, 0, sizeof(src));

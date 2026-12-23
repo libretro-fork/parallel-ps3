@@ -300,6 +300,72 @@ namespace
 		bool whole = false; // all that the format has
 	};
 
+	// A part of a buffer, counted in the game's pixels, as a buffer of that
+	// scale has it: no less than a pixel, where it was any
+	template <typename Rect>
+	void d3d_rect_scaled(Rect& rect, u32 percent)
+	{
+		if (percent == 100)
+		{
+			return;
+		}
+
+		const bool across = rect.right > rect.left;
+		const bool down = rect.bottom > rect.top;
+		rect.left = static_cast<LONG>(rsx_image_scaled(static_cast<u32>(rect.left), percent));
+		rect.top = static_cast<LONG>(rsx_image_scaled(static_cast<u32>(rect.top), percent));
+		rect.right = static_cast<LONG>(rsx_image_scaled(static_cast<u32>(rect.right), percent));
+		rect.bottom = static_cast<LONG>(rsx_image_scaled(static_cast<u32>(rect.bottom), percent));
+		rect.right = std::max<LONG>(rect.right, across ? rect.left + 1 : rect.left);
+		rect.bottom = std::max<LONG>(rect.bottom, down ? rect.top + 1 : rect.top);
+	}
+
+	// Where in a buffer of that scale a copied region goes
+	template <typename Rect>
+	Rect d3d_image_rect(u32 x, u32 y, const rsx_image_region& region, u32 percent)
+	{
+		Rect rect{ static_cast<LONG>(x), static_cast<LONG>(y), static_cast<LONG>(x + region.region_width), static_cast<LONG>(y + region.region_height) };
+		d3d_rect_scaled(rect, percent);
+		return rect;
+	}
+
+	// An exact region as the texels Direct3D copies: false when the two
+	// buffers have not the same there, one drawn at another scale or a
+	// place that is between two texels at theirs
+	template <typename Target>
+	bool d3d_image_copies(const Target& from, const Target& to, u32 to_x, u32 to_y, rsx_image_region& region, u32& scaled_x, u32& scaled_y)
+	{
+		const u32 percent = from.target_scale;
+		scaled_x = to_x;
+		scaled_y = to_y;
+
+		if (percent != to.target_scale)
+		{
+			return false;
+		}
+
+		if (percent == 100)
+		{
+			return true;
+		}
+
+		if ((region.region_x != to_x && (region.region_x * percent % 100 || to_x * percent % 100)) ||
+			(region.region_y != to_y && (region.region_y * percent % 100 || to_y * percent % 100)))
+		{
+			return false;
+		}
+
+		const u32 right = rsx_image_scaled(region.region_x + region.region_width, percent);
+		const u32 bottom = rsx_image_scaled(region.region_y + region.region_height, percent);
+		region.region_x = rsx_image_scaled(region.region_x, percent);
+		region.region_y = rsx_image_scaled(region.region_y, percent);
+		region.region_width = right - region.region_x;
+		region.region_height = bottom - region.region_y;
+		scaled_x = rsx_image_scaled(to_x, percent);
+		scaled_y = rsx_image_scaled(to_y, percent);
+		return region.region_width && region.region_height;
+	}
+
 	// The part of the buffers a clear is of
 	template <typename Targets, typename Rect>
 	bool d3d_clear_rect(const Targets& targets, Rect& rect)
@@ -309,7 +375,14 @@ namespace
 		rect.top = regs.scissor_origin_y();
 		rect.right = std::min<LONG>(rect.left + regs.scissor_width(), targets.targets_now_width);
 		rect.bottom = std::min<LONG>(rect.top + regs.scissor_height(), targets.targets_now_height);
-		return rect.right > rect.left && rect.bottom > rect.top;
+
+		if (rect.right <= rect.left || rect.bottom <= rect.top)
+		{
+			return false;
+		}
+
+		d3d_rect_scaled(rect, targets.targets_now_scale);
+		return true;
 	}
 
 	// Whether a clear is of all of the buffers' pixels
@@ -1241,9 +1314,13 @@ struct D3D11GSRender::draw_state
 		}
 	}
 
-	target_type* image_make(u32 address, u32 width, u32 height, DXGI_FORMAT format, target_type* keep)
+	// unscaled: at the game's own size, whatever the resolution scale is
+	target_type* image_make(u32 address, u32 width, u32 height, DXGI_FORMAT format, target_type* keep, bool unscaled = false)
 	{
-		return rsx_d3d11_targets_colour_make(&targets, device, context, address, width, height, format, keep);
+		targets.targets_unscaled = unscaled;
+		auto* made = rsx_d3d11_targets_colour_make(&targets, device, context, address, width, height, format, keep);
+		targets.targets_unscaled = false;
+		return made;
 	}
 
 	// width by height texels into its top left, from what write puts at a
@@ -1269,20 +1346,39 @@ struct D3D11GSRender::draw_state
 		context->ClearRenderTargetView(static_cast<ID3D11RenderTargetView*>(to->target_view), nothing);
 	}
 
+	// Texel for texel; drawn where the two buffers are not of one scale
 	void image_copy(target_type* from, target_type* to, u32 to_x, u32 to_y, const rsx_image_region& region)
 	{
-		rsx_d3d11_targets_copy(context, from, region.region_x, region.region_y, to, to_x, to_y, region.region_width, region.region_height);
+		rsx_image_region texels_region = region;
+		u32 x = 0;
+		u32 y = 0;
+
+		if (d3d_image_copies(*from, *to, to_x, to_y, texels_region, x, y))
+		{
+			rsx_d3d11_targets_copy(context, from, texels_region.region_x, texels_region.region_y, to, x, y, texels_region.region_width, texels_region.region_height);
+		}
+		else if (d3d_is_depth(*to))
+		{
+			image_draw_depth(from, to, to_x, to_y, region);
+		}
+		else
+		{
+			image_draw(from, to, to_x, to_y, region, false);
+		}
 	}
 
 	// Every draw of the game's sets all of this again
 	void image_draw(target_type* from, target_type* to, u32 to_x, u32 to_y, const rsx_image_region& region, bool interpolate)
 	{
-		image_pass(from, static_cast<ID3D11RenderTargetView*>(to->target_view), nullptr, to_x, to_y, region, interpolate, 8, to->target_format);
+		image_pass(from, static_cast<ID3D11RenderTargetView*>(to->target_view), nullptr, d3d_image_rect<D3D11_RECT>(to_x, to_y, region, to->target_scale), region, interpolate, 8, to->target_format);
 	}
 
-	target_type* image_make_depth(u32 address, u32 width, u32 height, target_type* keep)
+	target_type* image_make_depth(u32 address, u32 width, u32 height, target_type* keep, bool unscaled = false)
 	{
-		return rsx_d3d11_targets_depth_make(&targets, device, context, address, width, height, keep);
+		targets.targets_unscaled = unscaled;
+		auto* made = rsx_d3d11_targets_depth_make(&targets, device, context, address, width, height, keep);
+		targets.targets_unscaled = false;
+		return made;
 	}
 
 	void image_clear_depth(target_type* to, f32 depth = 1.f, u8 stencil = 255)
@@ -1296,12 +1392,12 @@ struct D3D11GSRender::draw_state
 	{
 		for (u32 bit = 9; bit--;)
 		{
-			image_pass(from, nullptr, static_cast<ID3D11DepthStencilView*>(to->target_view), to_x, to_y, region, false, bit);
+			image_pass(from, nullptr, static_cast<ID3D11DepthStencilView*>(to->target_view), d3d_image_rect<D3D11_RECT>(to_x, to_y, region, to->target_scale), region, false, bit);
 		}
 	}
 
-	// Into the one or the other. bit: of the stencil, or 8 for the depth
-	void image_pass(target_type* from, ID3D11RenderTargetView* target, ID3D11DepthStencilView* target_depth, u32 to_x, u32 to_y, const rsx_image_region& region, bool interpolate, u32 bit = 8, DXGI_FORMAT to_format = DXGI_FORMAT_B8G8R8A8_UNORM)
+	// Into the one or the other, its part scissor. bit: of the stencil, or 8 for the depth
+	void image_pass(target_type* from, ID3D11RenderTargetView* target, ID3D11DepthStencilView* target_depth, const D3D11_RECT& scissor, const rsx_image_region& region, bool interpolate, u32 bit = 8, DXGI_FORMAT to_format = DXGI_FORMAT_B8G8R8A8_UNORM)
 	{
 		const bool from_depth = d3d_is_depth(*from);
 		// Depth of 16 bits is one channel of them as it is read
@@ -1316,10 +1412,8 @@ struct D3D11GSRender::draw_state
 		d3d_image_words(region, from->target_width, from->target_height, static_cast<f32*>(words));
 		rsx_d3d11_heap_flush(&draw_index, context);
 
-		const D3D11_VIEWPORT viewport{ static_cast<f32>(to_x), static_cast<f32>(to_y),
-			static_cast<f32>(region.region_width), static_cast<f32>(region.region_height), bit < 8 ? bit / 8.f : 0.f, bit < 8 ? bit / 8.f : 1.f };
-		const D3D11_RECT scissor{ static_cast<LONG>(to_x), static_cast<LONG>(to_y),
-			static_cast<LONG>(to_x + region.region_width), static_cast<LONG>(to_y + region.region_height) };
+		const D3D11_VIEWPORT viewport{ static_cast<f32>(scissor.left), static_cast<f32>(scissor.top),
+			static_cast<f32>(scissor.right - scissor.left), static_cast<f32>(scissor.bottom - scissor.top), bit < 8 ? bit / 8.f : 0.f, bit < 8 ? bit / 8.f : 1.f };
 		const rsx_d3d11_sampler_key sampler_key = d3d_image_sampler(interpolate);
 		ID3D11SamplerState* sampler = rsx_d3d11_state_sampler(&states, &sampler_key);
 		const f32 factor[4]{};
@@ -2058,14 +2152,16 @@ void D3DGSRender::d3d_target_current(Backend& backend, typename Backend::target_
 		// between them is rounded to
 		if (across > from_across)
 		{
-			region.region_left -= 0.25f;
-			region.region_right -= 0.25f;
+			const f32 quarter = 25.f / static_cast<f32>(from->target_scale);
+			region.region_left -= quarter;
+			region.region_right -= quarter;
 		}
 
 		if (down > from_down)
 		{
-			region.region_top -= 0.25f;
-			region.region_bottom -= 0.25f;
+			const f32 quarter = 25.f / static_cast<f32>(from->target_scale);
+			region.region_top -= quarter;
+			region.region_bottom -= quarter;
 		}
 
 		to_x /= across;
@@ -2210,6 +2306,9 @@ bool D3D11GSRender::d3d11_set_targets()
 
 	u32 colour_addresses[4]{};
 	const u32 colours = d3d_colour_addresses(colour_addresses);
+
+	draw->targets.targets_scale = resolution_scaling_config.scale_percent;
+	draw->targets.targets_scale_over = resolution_scaling_config.min_scalable_dimension;
 
 	if (!rsx_d3d11_targets_set_many(&draw->targets, draw->device, draw->context,
 			colour_addresses, colours, d3d_surface_format_of(rsx::method_registers.surface_color()).format, get_zeta_surface_address(),
@@ -2649,7 +2748,7 @@ typename Backend::target_type* D3DGSRender::d3d_memory_picture(Backend& backend,
 	const bool scaled = as.copy_scaled_width != as.copy_width || as.copy_scaled_height != as.copy_height;
 	auto* picture = draw->image_make(d3d_memory_address,
 		scaled || !before ? as.copy_width : std::max(as.copy_width, before->target_width),
-		scaled || !before ? as.copy_height : std::max(as.copy_height, before->target_height), DXGI_FORMAT_B8G8R8A8_UNORM, to);
+		scaled || !before ? as.copy_height : std::max(as.copy_height, before->target_height), DXGI_FORMAT_B8G8R8A8_UNORM, to, true);
 
 	if (!picture)
 	{
@@ -3219,7 +3318,7 @@ namespace
 		}
 
 		return d3d_surface_reads_as(static_cast<rsx::surface_color_format>(target.target_surface), gcm_format) &&
-			((target.target_format == format.format_dxgi && d3d_across(target) == 1 && d3d_down(target) == 1) || backend.image_into(format.format_dxgi));
+			((target.target_format == format.format_dxgi && d3d_across(target) == 1 && d3d_down(target) == 1 && target.target_scale == 100) || backend.image_into(format.format_dxgi));
 	}
 }
 
@@ -3342,14 +3441,15 @@ void D3DGSRender::d3d_texture_drawn(Backend& backend, const Texture& tex, typena
 				const u32 part_width = std::min(width - x, from_width - from_x);
 				const u32 part_height = std::min(height - y, from_height - from_y);
 
-				if (!reads_depth && from->target_format == format.format_dxgi && d3d_across(*from) == 1 && d3d_down(*from) == 1)
+				if (!reads_depth && from->target_format == format.format_dxgi && d3d_across(*from) == 1 && d3d_down(*from) == 1 && from->target_scale == 100)
 				{
 					draw->texture_copy(texture, layout.level, layout.layer, x, y, z, from, from_x, from_y, part_width, part_height);
 					copied = true;
 					continue;
 				}
 
-				// Of another format, or of several samples a pixel: drawn
+				// Of another format, of several samples a pixel or of
+				// another scale than the texture, which has the game's: drawn
 				// into a buffer of the texture's own format, and copied
 				// from there. Direct3D copies depth as a whole alone, so
 				// all of a level's parts are put together first; a game has
@@ -3368,13 +3468,13 @@ void D3DGSRender::d3d_texture_drawn(Backend& backend, const Texture& tex, typena
 
 				if (reads_depth)
 				{
-					if (part_width == width && part_height == height && from->target_width == width && from->target_height == height)
+					if (part_width == width && part_height == height && from->target_width == width && from->target_height == height && from->target_scale == 100)
 					{
 						whole = from;
 						continue;
 					}
 
-					auto* parts = draw->image_make_depth(d3d_texture_address, width, height, from);
+					auto* parts = draw->image_make_depth(d3d_texture_address, width, height, from, true);
 					if (!parts)
 					{
 						continue;
@@ -3411,7 +3511,7 @@ void D3DGSRender::d3d_texture_drawn(Backend& backend, const Texture& tex, typena
 				}
 
 				auto* through = draw->image_make(through_address, before ? std::max(part_width, before->target_width) : part_width,
-					before ? std::max(part_height, before->target_height) : part_height, format.format_dxgi, from);
+					before ? std::max(part_height, before->target_height) : part_height, format.format_dxgi, from, true);
 				if (!through)
 				{
 					continue;
@@ -3615,7 +3715,9 @@ bool D3DGSRender::d3d_gather_target(Backend& backend, const rsx::fragment_textur
 	},
 	[&](const auto& target, bool is_depth)
 	{
-		return is_depth || target.target_format != format.format_dxgi || d3d_across(target) > 1 || d3d_down(target) > 1;
+		// (nor of one that is drawn at another scale than the game's: in a
+		// texture it would be made the game's size)
+		return is_depth || target.target_format != format.format_dxgi || d3d_across(target) > 1 || d3d_down(target) > 1 || target.target_scale != 100;
 	});
 }
 
@@ -3977,10 +4079,11 @@ void D3DGSRender::d3d_load_texture(Backend& backend, u32 i, const Texture& tex, 
 			if (surface)
 			{
 				// The texture is a part of the buffer, or all of it
-				const f32 across = static_cast<f32>(d3d_across(*surface));
-				const f32 down = static_cast<f32>(d3d_down(*surface));
-				const f32 width = surface->target_width * across;
-				const f32 height = surface->target_height * down;
+				const f32 width = static_cast<f32>(surface->target_width * d3d_across(*surface));
+				const f32 height = static_cast<f32>(surface->target_height * d3d_down(*surface));
+				// a texel of the buffer's in the console's
+				const f32 across = width / static_cast<f32>(surface->target_scaled_width);
+				const f32 down = height / static_cast<f32>(surface->target_scaled_height);
 
 				xform.scale[0] = tex.width() / width;
 				xform.scale[1] = tex.height() / height;
@@ -4503,14 +4606,33 @@ void D3DGSRender::d3d_load_program_env(Backend& backend)
 	}
 }
 
+void D3DGSRender::d3d_sync_scale()
+{
+	// The core option can change while a game runs: from the next draw on
+	// the buffers are of the new scale, and take over what those of the one
+	// before have (d3d_target_current)
+	const rsx::surface_scaling_config_t wanted
+	{
+		.scale_percent = static_cast<u16>(g_cfg.video.resolution_scale_percent),
+		.min_scalable_dimension = static_cast<u16>(g_cfg.video.min_scalable_dimension),
+	};
+
+	if (!(wanted == resolution_scaling_config))
+	{
+		resolution_scaling_config = wanted;
+		m_graphics_state |= rsx::pipeline_state::vertex_state_dirty | rsx::pipeline_state::fragment_state_dirty | rsx::pipeline_state::fragment_constants_dirty;
+	}
+}
+
 u32 D3DGSRender::d3d_wide_mode() const
 {
 	// Direct3D draws a point as one pixel and a line one pixel wide: any
-	// other are drawn as quads, by a vertex program made for that
+	// other are drawn as quads, by a vertex program made for that - which
+	// is every one at a raised resolution
 	switch (rsx::method_registers.current_draw_clause.primitive)
 	{
 	case rsx::primitive_type::points:
-		if (rsx::method_registers.point_sprite_enabled() || rsx::method_registers.point_size() != 1.f ||
+		if (rsx::method_registers.point_sprite_enabled() || rsx::method_registers.point_size() * resolution_scaling_config.scale_factor() != 1.f ||
 			(rsx::method_registers.vertex_attrib_output_mask() & CELL_GCM_ATTRIB_OUTPUT_MASK_POINTSIZE))
 		{
 			return RSX_SHADER_CONTROL_WIDE_POINTS;
@@ -4519,7 +4641,7 @@ u32 D3DGSRender::d3d_wide_mode() const
 	case rsx::primitive_type::lines:
 	case rsx::primitive_type::line_loop:
 	case rsx::primitive_type::line_strip:
-		if (rsx::method_registers.line_width() > 1.f)
+		if (rsx::method_registers.line_width() * resolution_scaling_config.scale_factor() > 1.f)
 		{
 			return RSX_SHADER_CONTROL_WIDE_LINES;
 		}
@@ -4667,6 +4789,7 @@ void D3D11GSRender::d3d11_set_state()
 	scissor.top = regs.scissor_origin_y();
 	scissor.right = std::min<LONG>(scissor.left + regs.scissor_width(), draw->targets.targets_now_width);
 	scissor.bottom = std::min<LONG>(scissor.top + regs.scissor_height(), draw->targets.targets_now_height);
+	d3d_rect_scaled(scissor, draw->targets.targets_now_scale);
 	context->RSSetScissorRects(1, &scissor);
 
 	rsx_d3d11_blend_key blend;
@@ -5307,15 +5430,27 @@ void D3D11GSRender::flip(const rsx::display_flip_info_t& info)
 		auto* context = lr_d3d11_device_context();
 		auto* draw = m_d3d11.get();
 
+		const u32 address = draw && info.buffer < display_buffers_count
+			? rsx::get_address(display_buffers[info.buffer].offset, CELL_GCM_LOCATION_LOCAL)
+			: 0u;
+		const u32 pitch = address && display_buffers[info.buffer].pitch ? u32{display_buffers[info.buffer].pitch} : width * 4;
+		const bool in_memory = address && avconfig.format != CELL_VIDEO_OUT_BUFFER_COLOR_FORMAT_R16G16B16X16_FLOAT &&
+			d3d_frame_in_memory(*draw, address, pitch, width, height);
+
+		// As large as it is drawn; one the game wrote is of its own size
+		const u32 percent = in_memory ? 100u : rsx_image_scale_of(width, height, resolution_scaling_config.scale_percent, resolution_scaling_config.min_scalable_dimension);
+		const u32 frame_width = rsx_image_scaled_side(width, percent);
+		const u32 frame_height = rsx_image_scaled_side(height, percent);
+
 		// The frame: into a texture the frontend's device has open too,
 		// which is all the frontend is given; or, where the two devices
 		// share none, into one that is read back into memory
 		const bool shared = lr_d3d11_device_shared();
-		const int slot = shared ? lr_d3d11_frames_draw_slot(static_cast<int>(width), static_cast<int>(height)) : -1;
+		const int slot = shared ? lr_d3d11_frames_draw_slot(static_cast<int>(frame_width), static_cast<int>(frame_height)) : -1;
 
 		ID3D11RenderTargetView* target = shared
 			? lr_d3d11_device_slot_target(slot)
-			: lr_d3d11_device_readback_target(static_cast<int>(width), static_cast<int>(height));
+			: lr_d3d11_device_readback_target(static_cast<int>(frame_width), static_cast<int>(frame_height));
 
 		if (target)
 		{
@@ -5324,18 +5459,13 @@ void D3D11GSRender::flip(const rsx::display_flip_info_t& info)
 			// wrote it into memory itself (a video, a loading screen)
 			ID3D11Resource* shown = nullptr;
 			bool written = false;
-			u32 address = 0;
 
-			if (draw && info.buffer < display_buffers_count)
+			if (address)
 			{
 				target->GetResource(&shown);
-				address = rsx::get_address(display_buffers[info.buffer].offset, CELL_GCM_LOCATION_LOCAL);
-
-				const u32 pitch = display_buffers[info.buffer].pitch ? u32{display_buffers[info.buffer].pitch} : width * 4;
 				u32 row_pitch = 0;
 
-				if (avconfig.format != CELL_VIDEO_OUT_BUFFER_COLOR_FORMAT_R16G16B16X16_FLOAT &&
-					d3d_frame_in_memory(*draw, address, pitch, width, height))
+				if (in_memory)
 				{
 					if (void* to = rsx_d3d11_frame_begin(&draw->frame_upload, draw->device, context, width, height, &row_pitch))
 					{
@@ -5350,19 +5480,19 @@ void D3D11GSRender::flip(const rsx::display_flip_info_t& info)
 			{
 				context->ClearRenderTargetView(target, m_clear_color);
 
-				auto* drawn = draw->target_colour_at(address);
-				const bool samples = drawn && (d3d_across(*drawn) > 1 || d3d_down(*drawn) > 1);
+				auto* drawn = address ? draw->target_colour_at(address) : nullptr;
+				const bool samples = drawn && (d3d_across(*drawn) > 1 || d3d_down(*drawn) > 1 || drawn->target_scale != percent);
 
 				if (shown && (samples || !rsx_d3d11_targets_copy_out(&draw->targets, context, address,
-						static_cast<ID3D11Texture2D*>(shown), width, height)))
+						static_cast<ID3D11Texture2D*>(shown), frame_width, frame_height)))
 				{
 					// None there, or one of a format that is not the
-					// frame's, or drawn with samples and shown with each
-					// of them a pixel
+					// frame's, or drawn at another scale, or with samples
+					// and shown with each of them a pixel
 					rsx_image_region region{};
 					if (drawn && draw->image_ready() && d3d_image_shown(*drawn, width, height, region))
 					{
-						draw->image_pass(drawn, target, nullptr, 0, 0, region, false);
+						draw->image_pass(drawn, target, nullptr, d3d_image_rect<D3D11_RECT>(0, 0, region, percent), region, false);
 					}
 				}
 			}
@@ -5387,6 +5517,7 @@ void D3D11GSRender::flip(const rsx::display_flip_info_t& info)
 
 	GSRender::flip(info);
 	rsx::thread::flip(info);
+	d3d_sync_scale();
 }
 
 // ---- Direct3D 12 ----------------------------------------------------------
@@ -5888,13 +6019,14 @@ struct D3D12GSRender::draw_state
 	bool image_kinds_ready() const { return image_colour_pipeline && image_depth_pipelines[1][0] && image_depth_pipelines[1][8]; }
 
 	// The formats a buffer is drawn into beside the common one, on its way
-	// into a texture
-	static constexpr DXGI_FORMAT image_formats[4] = { DXGI_FORMAT_B5G6R5_UNORM, DXGI_FORMAT_B5G5R5A1_UNORM, DXGI_FORMAT_R16_UNORM, DXGI_FORMAT_R16G16B16A16_FLOAT };
-	ID3D12PipelineState* image_format_pipelines[4]{};
+	// into a texture or into a buffer of another scale
+	static constexpr DXGI_FORMAT image_formats[8] = { DXGI_FORMAT_B5G6R5_UNORM, DXGI_FORMAT_B5G5R5A1_UNORM, DXGI_FORMAT_R16_UNORM, DXGI_FORMAT_R16G16B16A16_FLOAT,
+		DXGI_FORMAT_R32G32B32A32_FLOAT, DXGI_FORMAT_R32_FLOAT, DXGI_FORMAT_R8G8_UNORM, DXGI_FORMAT_R8_UNORM };
+	ID3D12PipelineState* image_format_pipelines[8]{};
 
 	ID3D12PipelineState* image_into(DXGI_FORMAT format) const
 	{
-		for (u32 i = 0; i < 4; ++i)
+		for (u32 i = 0; i < 8; ++i)
 		{
 			if (format == image_formats[i])
 			{
@@ -5933,7 +6065,7 @@ struct D3D12GSRender::draw_state
 			key.pipeline_samples = 1;
 			image_pipeline = rsx_d3d12_pipeline(&pipelines, &key, vertex.data(), vertex.size(), bytes, size);
 
-			for (u32 i = 0; i < 4; ++i)
+			for (u32 i = 0; i < 8; ++i)
 			{
 				key.pipeline_formats[0] = static_cast<u32>(image_formats[i]);
 				image_format_pipelines[i] = rsx_d3d12_pipeline(&pipelines, &key, vertex.data(), vertex.size(), bytes, size);
@@ -6059,10 +6191,14 @@ struct D3D12GSRender::draw_state
 		}
 	}
 
-	rsx_d3d12_target* image_make(u32 address, u32 width, u32 height, DXGI_FORMAT format, rsx_d3d12_target* keep)
+	// unscaled: at the game's own size, whatever the resolution scale is
+	rsx_d3d12_target* image_make(u32 address, u32 width, u32 height, DXGI_FORMAT format, rsx_d3d12_target* keep, bool unscaled = false)
 	{
 		set_targets_valid = false;
-		return rsx_d3d12_targets_colour_make(&targets, &commands, address, width, height, format, keep);
+		targets.targets_unscaled = unscaled;
+		auto* made = rsx_d3d12_targets_colour_make(&targets, &commands, address, width, height, format, keep);
+		targets.targets_unscaled = false;
+		return made;
 	}
 
 	// width by height texels into its top left, from what write puts at a
@@ -6090,23 +6226,42 @@ struct D3D12GSRender::draw_state
 		commands.commands_list->ClearRenderTargetView(to->target_view, nothing, 0, nullptr);
 	}
 
+	// Texel for texel; drawn where the two buffers are not of one scale
 	void image_copy(rsx_d3d12_target* from, rsx_d3d12_target* to, u32 to_x, u32 to_y, const rsx_image_region& region)
 	{
-		rsx_d3d12_targets_copy(&commands, from, region.region_x, region.region_y, to, to_x, to_y, region.region_width, region.region_height);
+		rsx_image_region texels_region = region;
+		u32 x = 0;
+		u32 y = 0;
+
+		if (d3d_image_copies(*from, *to, to_x, to_y, texels_region, x, y))
+		{
+			rsx_d3d12_targets_copy(&commands, from, texels_region.region_x, texels_region.region_y, to, x, y, texels_region.region_width, texels_region.region_height);
+		}
+		else if (d3d_is_depth(*to))
+		{
+			image_draw_depth(from, to, to_x, to_y, region);
+		}
+		else
+		{
+			image_draw(from, to, to_x, to_y, region, false);
+		}
 	}
 
 	void image_draw(rsx_d3d12_target* from, rsx_d3d12_target* to, u32 to_x, u32 to_y, const rsx_image_region& region, bool interpolate)
 	{
 		const D3D12_RESOURCE_STATES to_was = to->target_state;
 		rsx_d3d12_target_state(&commands, to, D3D12_RESOURCE_STATE_RENDER_TARGET);
-		image_pass(from, to->target_view, to_x, to_y, region, interpolate, false, 8, to->target_format);
+		image_pass(from, to->target_view, d3d_image_rect<D3D12_RECT>(to_x, to_y, region, to->target_scale), region, interpolate, false, 8, to->target_format);
 		rsx_d3d12_target_state(&commands, to, to_was);
 	}
 
-	rsx_d3d12_target* image_make_depth(u32 address, u32 width, u32 height, rsx_d3d12_target* keep)
+	rsx_d3d12_target* image_make_depth(u32 address, u32 width, u32 height, rsx_d3d12_target* keep, bool unscaled = false)
 	{
 		set_targets_valid = false;
-		return rsx_d3d12_targets_depth_make(&targets, &commands, address, width, height, keep);
+		targets.targets_unscaled = unscaled;
+		auto* made = rsx_d3d12_targets_depth_make(&targets, &commands, address, width, height, keep);
+		targets.targets_unscaled = false;
+		return made;
 	}
 
 	void image_clear_depth(rsx_d3d12_target* to, f32 depth = 1.f, u8 stencil = 255)
@@ -6123,14 +6278,15 @@ struct D3D12GSRender::draw_state
 		rsx_d3d12_target_state(&commands, to, D3D12_RESOURCE_STATE_DEPTH_WRITE);
 		for (u32 bit = 9; bit--;)
 		{
-			image_pass(from, to->target_view, to_x, to_y, region, false, true, bit);
+			image_pass(from, to->target_view, d3d_image_rect<D3D12_RECT>(to_x, to_y, region, to->target_scale), region, false, true, bit);
 		}
 		rsx_d3d12_target_state(&commands, to, to_was);
 	}
 
 	// A buffer of another format than the frame's, drawn into the frame: to
-	// is in to_state and is left in it
-	void image_show(u32 address, ID3D12Resource* to, D3D12_CPU_DESCRIPTOR_HANDLE target, D3D12_RESOURCE_STATES to_state, u32 width, u32 height)
+	// is in to_state and is left in it; it is of width by height at the scale
+	// percent
+	void image_show(u32 address, ID3D12Resource* to, D3D12_CPU_DESCRIPTOR_HANDLE target, D3D12_RESOURCE_STATES to_state, u32 width, u32 height, u32 percent)
 	{
 		rsx_image_region region{};
 		auto* drawn = rsx_d3d12_targets_colour_at(&targets, address);
@@ -6138,7 +6294,7 @@ struct D3D12GSRender::draw_state
 		if (drawn && image_ready() && d3d_image_shown(*drawn, width, height, region))
 		{
 			rsx_d3d12_commands_transition(&commands, to, to_state, D3D12_RESOURCE_STATE_RENDER_TARGET);
-			image_pass(drawn, target, 0, 0, region, false);
+			image_pass(drawn, target, d3d_image_rect<D3D12_RECT>(0, 0, region, percent), region, false);
 			rsx_d3d12_commands_transition(&commands, to, D3D12_RESOURCE_STATE_RENDER_TARGET, to_state);
 		}
 	}
@@ -6146,14 +6302,12 @@ struct D3D12GSRender::draw_state
 	// target: of to_format and a render target already,
 	// or a depth buffer that is written to already. bit: of the stencil, or
 	// 8 for the depth
-	void image_pass(rsx_d3d12_target* from, D3D12_CPU_DESCRIPTOR_HANDLE target, u32 to_x, u32 to_y, const rsx_image_region& region, bool interpolate, bool into_depth = false, u32 bit = 8, DXGI_FORMAT to_format = RSX_D3D12_TARGET_COLOUR_FORMAT)
+	void image_pass(rsx_d3d12_target* from, D3D12_CPU_DESCRIPTOR_HANDLE target, const D3D12_RECT& scissor, const rsx_image_region& region, bool interpolate, bool into_depth = false, u32 bit = 8, DXGI_FORMAT to_format = RSX_D3D12_TARGET_COLOUR_FORMAT)
 	{
 		auto* list = commands.commands_list;
 		const D3D12_RESOURCE_STATES from_was = from->target_state;
-		const D3D12_VIEWPORT viewport{ static_cast<f32>(to_x), static_cast<f32>(to_y),
-			static_cast<f32>(region.region_width), static_cast<f32>(region.region_height), bit < 8 ? bit / 8.f : 0.f, bit < 8 ? bit / 8.f : 1.f };
-		const D3D12_RECT scissor{ static_cast<LONG>(to_x), static_cast<LONG>(to_y),
-			static_cast<LONG>(to_x + region.region_width), static_cast<LONG>(to_y + region.region_height) };
+		const D3D12_VIEWPORT viewport{ static_cast<f32>(scissor.left), static_cast<f32>(scissor.top),
+			static_cast<f32>(scissor.right - scissor.left), static_cast<f32>(scissor.bottom - scissor.top), bit < 8 ? bit / 8.f : 0.f, bit < 8 ? bit / 8.f : 1.f };
 		f32 words[4];
 		d3d_image_words(region, from->target_width, from->target_height, words);
 
@@ -7313,6 +7467,9 @@ bool D3D12GSRender::d3d12_set_targets()
 	u32 colour_addresses[4]{};
 	const u32 colours = d3d_colour_addresses(colour_addresses);
 
+	draw->targets.targets_scale = resolution_scaling_config.scale_percent;
+	draw->targets.targets_scale_over = resolution_scaling_config.min_scalable_dimension;
+
 	if (!rsx_d3d12_targets_set_many(&draw->targets, &draw->commands,
 			colour_addresses, colours, d3d_surface_format_of(rsx::method_registers.surface_color()).format, get_zeta_surface_address(),
 			rsx::method_registers.surface_clip_width(), rsx::method_registers.surface_clip_height()))
@@ -7462,6 +7619,7 @@ void D3D12GSRender::d3d12_set_state()
 	draw->want_scissor.top = regs.scissor_origin_y();
 	draw->want_scissor.right = std::min<LONG>(draw->want_scissor.left + regs.scissor_width(), draw->targets.targets_now_width);
 	draw->want_scissor.bottom = std::min<LONG>(draw->want_scissor.top + regs.scissor_height(), draw->targets.targets_now_height);
+	d3d_rect_scaled(draw->want_scissor, draw->targets.targets_now_scale);
 
 	// What Direct3D 11 has as three objects, Direct3D 12 has in the
 	// pipeline, with the programs and the formats of what is drawn to
@@ -7558,8 +7716,8 @@ void D3D12GSRender::end()
 	{
 		u8 surfaces[4]{};
 		const u32 colours = draw->targets.targets_now_colours_count;
-		const u32 width = draw->targets.targets_now_width;
-		const u32 height = draw->targets.targets_now_height;
+		const u32 width = draw->targets.targets_now_scaled_width;
+		const u32 height = draw->targets.targets_now_scaled_height;
 		draw->motion_wanted = colours >= 1 && colours < RSX_D3D12_TARGETS_DRAWN && colours == d3d_colour_surfaces(surfaces);
 
 		if (draw->motion_wanted && (width != draw->upscaler.upscaler_width || height != draw->upscaler.upscaler_height))
@@ -7671,20 +7829,27 @@ void D3D12GSRender::flip(const rsx::display_flip_info_t& info)
 		// cover the frame, and alone when it was not drawn here
 		u32 shown_width = 0;
 		u32 shown_height = 0;
+		const u32 pitch = shown && display_buffers[info.buffer].pitch ? u32{display_buffers[info.buffer].pitch} : width * 4;
 		const auto* drawn = draw->target_colour_at(shown);
-		const bool samples = drawn && (d3d_across(*drawn) > 1 || d3d_down(*drawn) > 1);
+		const bool in_memory = avconfig.format != CELL_VIDEO_OUT_BUFFER_COLOR_FORMAT_R16G16B16X16_FLOAT &&
+			d3d_frame_in_memory(*draw, shown, pitch, width, height);
+
+		// As large as it is drawn; one the game wrote is of its own size
+		const u32 percent = in_memory ? 100u : rsx_image_scale_of(width, height, resolution_scaling_config.scale_percent, resolution_scaling_config.min_scalable_dimension);
+		const u32 frame_width = rsx_image_scaled_side(width, percent);
+		const u32 frame_height = rsx_image_scaled_side(height, percent);
+
+		const bool samples = drawn && (d3d_across(*drawn) > 1 || d3d_down(*drawn) > 1 || drawn->target_scale != percent);
 		const bool covered = !samples && rsx_d3d12_targets_size_at(&draw->targets, shown, &shown_width, &shown_height) &&
 			shown_width >= width && shown_height >= height;
 
 		// Or a frame the game wrote into memory itself (a video, a loading
 		// screen), which then is the whole of the picture
-		const u32 pitch = shown && display_buffers[info.buffer].pitch ? u32{display_buffers[info.buffer].pitch} : width * 4;
 		u32 row_pitch = 0;
 		u32 written_offset = 0;
 		void* written = nullptr;
 
-		if (avconfig.format != CELL_VIDEO_OUT_BUFFER_COLOR_FORMAT_R16G16B16X16_FLOAT &&
-			d3d_frame_in_memory(*draw, shown, pitch, width, height))
+		if (in_memory)
 		{
 			if ((written = draw->frame_begin(width, height, &row_pitch, &written_offset)))
 			{
@@ -7699,7 +7864,7 @@ void D3D12GSRender::flip(const rsx::display_flip_info_t& info)
 		{
 			// A texture of the frontend's device, which is the frontend's
 			// to read once the queue is past this list
-			const int slot = lr_d3d11_frames_draw_slot(static_cast<int>(width), static_cast<int>(height));
+			const int slot = lr_d3d11_frames_draw_slot(static_cast<int>(frame_width), static_cast<int>(frame_height));
 			if (ID3D12Resource* texture = lr_d3d12_device_slot_texture(slot))
 			{
 				const auto state = lr_d3d12_device_frame_state();
@@ -7716,14 +7881,14 @@ void D3D12GSRender::flip(const rsx::display_flip_info_t& info)
 				{
 					rsx_d3d12_frame_end(&draw->textures, &draw->commands, width, height, row_pitch, written_offset, texture, state);
 				}
-				else if (samples || !rsx_d3d12_targets_copy_out(&draw->targets, &draw->commands, shown, texture, state, width, height))
+				else if (samples || !rsx_d3d12_targets_copy_out(&draw->targets, &draw->commands, shown, texture, state, frame_width, frame_height))
 				{
 					// None there, or one of a format that is not the frame's
 					lr_d3d12_device_slot_target(slot, &target);
-					draw->image_show(shown, texture, target, state, width, height);
+					draw->image_show(shown, texture, target, state, width, height, percent);
 				}
 
-				if (draw->upscaler_flip(slot, width, height, !written))
+				if (draw->upscaler_flip(slot, frame_width, frame_height, !written))
 				{
 					m_graphics_state |= rsx::pipeline_state::vertex_state_dirty;
 				}
@@ -7733,7 +7898,7 @@ void D3D12GSRender::flip(const rsx::display_flip_info_t& info)
 				draw->frame++;
 			}
 		}
-		else if (ID3D12Resource* texture = lr_d3d12_device_readback_target(static_cast<int>(width), static_cast<int>(height), &target))
+		else if (ID3D12Resource* texture = lr_d3d12_device_readback_target(static_cast<int>(frame_width), static_cast<int>(frame_height), &target))
 		{
 			// No frontend to hand a texture to: read back into memory
 			if (!covered && !written)
@@ -7745,9 +7910,9 @@ void D3D12GSRender::flip(const rsx::display_flip_info_t& info)
 			{
 				rsx_d3d12_frame_end(&draw->textures, &draw->commands, width, height, row_pitch, written_offset, texture, D3D12_RESOURCE_STATE_RENDER_TARGET);
 			}
-			else if (samples || !rsx_d3d12_targets_copy_out(&draw->targets, &draw->commands, shown, texture, D3D12_RESOURCE_STATE_RENDER_TARGET, width, height))
+			else if (samples || !rsx_d3d12_targets_copy_out(&draw->targets, &draw->commands, shown, texture, D3D12_RESOURCE_STATE_RENDER_TARGET, frame_width, frame_height))
 			{
-				draw->image_show(shown, texture, target, D3D12_RESOURCE_STATE_RENDER_TARGET, width, height);
+				draw->image_show(shown, texture, target, D3D12_RESOURCE_STATE_RENDER_TARGET, width, height, percent);
 			}
 
 			draw->run();
@@ -7758,6 +7923,7 @@ void D3D12GSRender::flip(const rsx::display_flip_info_t& info)
 
 	GSRender::flip(info);
 	rsx::thread::flip(info);
+	d3d_sync_scale();
 }
 
 #endif

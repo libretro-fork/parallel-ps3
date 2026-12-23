@@ -47,6 +47,9 @@ struct rsx_d3d11_target
    uint32_t         target_address;  /* where the buffer is in the console's memory */
    uint32_t         target_width;
    uint32_t         target_height;
+   uint32_t         target_scale;    /* what it is drawn at, in percent of that; and so how large it is: */
+   uint32_t         target_scaled_width;
+   uint32_t         target_scaled_height;
    uint32_t         target_used;     /* targets_clock when it was last drawn to */
    uint32_t         target_was;      /* another took its place there: where it was, and target_address is 0. Used again,
                                  * cleared, when a buffer like it is drawn to there. */
@@ -82,6 +85,16 @@ struct rsx_d3d11_targets
    struct rsx_d3d11_target *targets_now_depth;
    uint32_t targets_now_width;
    uint32_t targets_now_height;
+   uint32_t targets_now_scale;            /* as target_scale and the two after it */
+   uint32_t targets_now_scaled_width;
+   uint32_t targets_now_scaled_height;
+   /* The user's: what buffers are drawn at, in percent of the size they are
+    * asked for with (0: 100), where one of their sides is larger than
+    * targets_scale_over. All sizes and places here are of the size asked
+    * for, but where it says scaled. */
+   uint32_t targets_scale;
+   uint32_t targets_scale_over;
+   bool     targets_unscaled;             /* for now none is */
    uint32_t targets_clock;
    /* how many buffers were made */
    uint32_t targets_made;

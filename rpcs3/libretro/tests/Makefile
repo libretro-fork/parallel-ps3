@@ -497,8 +497,8 @@ test_d3d12_heap: test_d3d12_heap.c test_common.h ../../Emu/RSX/D3D12/d3d12_heap.
 # cleared, copied out and given up while lists are still to run. Windows
 # only, and not part of `check`:
 #   make test_d3d12_target && ./test_d3d12_target.exe
-test_d3d12_target: test_d3d12_target.c test_common.h ../../Emu/RSX/D3D12/d3d12_target.c ../../Emu/RSX/D3D12/d3d12_target.h ../../Emu/RSX/D3D12/d3d12_commands.c ../libretro_d3d12_device.c $(D3D11_FRAMES_DEPS)
-	$(CC) $(CFLAGS) $(TEST_STD) -Wno-long-long -DHAVE_DYLIB -o $@ test_d3d12_target.c ../../Emu/RSX/D3D12/d3d12_target.c \
+test_d3d12_target: test_d3d12_target.c test_common.h ../../Emu/RSX/D3D12/d3d12_target.c ../../Emu/RSX/D3D12/d3d12_target.h ../../Emu/RSX/Common/image_copy.c ../../Emu/RSX/Common/image_copy.h ../../Emu/RSX/D3D12/d3d12_commands.c ../libretro_d3d12_device.c $(D3D11_FRAMES_DEPS)
+	$(CC) $(CFLAGS) $(TEST_STD) -Wno-long-long -DHAVE_DYLIB -o $@ test_d3d12_target.c ../../Emu/RSX/D3D12/d3d12_target.c ../../Emu/RSX/Common/image_copy.c \
 		../../Emu/RSX/D3D12/d3d12_commands.c ../libretro_d3d12_device.c ../libretro_d3d11_frames.c ../libretro_sw_frames.c \
 		$(LRC)/dynamic/dylib.c $(LRC)/encodings/encoding_utf.c $(LRC)/compat/compat_strl.c $(LDFLAGS) -ld3d12 -ld3d11
 

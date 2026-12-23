@@ -64,6 +64,20 @@ bool rsx_image_texel_at(uint32_t address, uint32_t base, uint32_t pitch,
 bool rsx_image_region_of(const struct rsx_image_copy *copy, uint32_t x, uint32_t y,
       uint32_t width, uint32_t height, struct rsx_image_region *region);
 
+/* The largest side of a buffer the GPU takes */
+#define RSX_IMAGE_SIDE_MAX 16384u
+
+/* What a buffer of width by height is drawn at, in percent of that: percent
+ * (0: 100) where one of its sides is larger than over, and 100 for smaller
+ * ones and for one that would be larger than a GPU takes */
+uint32_t rsx_image_scale_of(uint32_t width, uint32_t height, uint32_t percent, uint32_t over);
+
+/* Where texel at of a buffer is in it at that scale */
+uint32_t rsx_image_scaled(uint32_t at, uint32_t percent);
+
+/* And how long a side of size is: no less than 1 */
+uint32_t rsx_image_scaled_side(uint32_t size, uint32_t percent);
+
 #ifdef __cplusplus
 }
 #endif

@@ -209,7 +209,7 @@ bool rsx_d3d12_upscaler_scaled_begin(struct rsx_d3d12_upscaler *upscaler, struct
    if (     !drawn || !upscaler->upscaler_motion || !commands->commands_list || slot >= RSX_D3D12_UPSCALER_SLOTS
          || !width || !height
          || !depth || !depth->target_texture
-         || depth->target_width != upscaler->upscaler_width || depth->target_height != upscaler->upscaler_height)
+         || depth->target_scaled_width != upscaler->upscaler_width || depth->target_scaled_height != upscaler->upscaler_height)
       return false;
 
    to = rsx_d3d12_upscaler_slot(upscaler, commands, slot, width, height);
@@ -276,7 +276,7 @@ bool rsx_d3d12_upscaler_frame(struct rsx_d3d12_upscaler *upscaler, struct rsx_d3
 
    if (     !drawn || !upscaler->upscaler_motion || !commands->commands_list || slot >= RSX_D3D12_UPSCALER_SLOTS
          || !depth || !depth->target_texture
-         || depth->target_width != upscaler->upscaler_width || depth->target_height != upscaler->upscaler_height)
+         || depth->target_scaled_width != upscaler->upscaler_width || depth->target_scaled_height != upscaler->upscaler_height)
       return false;
 
    to = rsx_d3d12_upscaler_slot(upscaler, commands, slot, upscaler->upscaler_width, upscaler->upscaler_height);
