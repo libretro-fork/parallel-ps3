@@ -4,6 +4,11 @@ What changed in the libretro core of this fork, newest first. Changes that come 
 
 ## Unreleased
 
+- **Direct3D 11 and 12 renderers: a picture stays when the game goes on drawing in its place at another size.** A game can draw a scene, then draw to a part of it as a buffer of its own, or to the same memory at another size or with another number of samples a pixel, and go on. Each size has a buffer of its own in the renderer, and nothing of what was in the one came into the other: it began empty, or with an older picture. Now what was drawn to the others since is put in before a buffer is drawn to, read, copied or shown. Where a game keeps to one buffer, or clears all of the next one first, nothing is copied.
+  - Depth is carried over as well, but its stencil only between buffers of one size. Between colour and depth in the same memory nothing is carried over yet, nor between buffers whose rows are not as far apart.
+  - Depth read as colour is no longer smoothed, which made other values of it at edges.
+  - Not run on Windows and not yet run on a game. Tested under wine with a build that draws a test program's pictures into buffers that overlap, in six ways (a strip, a part in the middle, a larger one after, one sample after two and two after one, depth): before, 21 of its 25 pictures were not Vulkan's. Now all are, to the last bit.
+
 - **Direct3D 11 and 12 renderers: textures made of several pictures the game draws.** The six sides of a cube that shows what is around a car, the smaller levels of a texture, several pictures side by side in one: a game draws each into a buffer of its own, and reads all as one texture. Such a texture was read from the game's memory, where nothing is, or had the first picture alone. Now the pictures are copied into it on the GPU, and again only after one of them was drawn to. A vertex program's textures get what was drawn in the same way.
   - Not yet: with several samples a pixel, of 16-bit colour, and of depth.
   - Not run on Windows and not yet run on a game. Tested under wine with a build that draws a test program's pictures in parts, in six ways (halves one over the other and side by side, three levels, a cube, a part at the start and one in the middle): before, 21 of its 25 pictures were not Vulkan's. Now all are, to the last bit. That vertex programs get them was not tested.

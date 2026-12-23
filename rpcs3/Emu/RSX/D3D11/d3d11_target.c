@@ -69,6 +69,7 @@ static struct rsx_d3d11_target *rsx_d3d11_target_get(struct rsx_d3d11_targets *t
              * lookup finds, and is kept for when it is drawn again */
             target->target_was     = address;
             target->target_address = 0;
+            target->target_kept    = !target->target_stale && target->target_watched;
             target->target_stale   = true;
             taken = target;
          }
@@ -92,10 +93,18 @@ static struct rsx_d3d11_target *rsx_d3d11_target_get(struct rsx_d3d11_targets *t
    {
       if (found->target_was)
       {
+         /* with what it had, but for a write of the game's to that memory */
          found->target_was     = 0;
-         found->target_writes  = 0;
          found->target_address = address;
-         rsx_d3d11_target_nothing(context, found, is_depth);
+         if (found->target_kept)
+            found->target_stale = false;
+         else
+         {
+            found->target_writes = 0;
+            found->target_seen   = 0;
+            rsx_d3d11_target_nothing(context, found, is_depth);
+         }
+         found->target_kept    = false;
       }
       found->target_used = targets->targets_clock;
       return found;

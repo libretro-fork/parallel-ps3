@@ -62,6 +62,9 @@ struct rsx_d3d12_target
    uint8_t                     target_down;     /* and down: more than one where the game draws with several samples */
    uint32_t                    target_writes;   /* the user's: greater the later it was drawn to; 0 for a buffer nothing was drawn to
                                  * since it was made or, its place taken, used again */
+   uint32_t                    target_seen;     /* the user's: target_writes of the last buffer over the same memory that it has the
+                                 * picture of */
+   bool                        target_kept;     /* its place taken: whether it still holds what was drawn there */
    bool                        target_watched;  /* whether writes there are being told of, */
    bool                        target_stale;    /* and whether the game has written there since it was drawn to */
    bool                        target_unsure;   /* the user's: stale to be safe, not for a write that was seen */
