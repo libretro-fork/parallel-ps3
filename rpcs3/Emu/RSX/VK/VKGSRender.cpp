@@ -3491,17 +3491,65 @@ void VKGSRender::temporal_load_env(bool constants_dirty)
 	t.depth_address = m_depth_surface_info.address;
 }
 
-void VKGSRender::temporal_flip(u32 present_image, u32 width, u32 height)
+// The game's frame has ended, and a buffer is to be shown: what the upscaler
+// takes beside the picture is taken here, before the next frame draws to the
+// same depth buffer, and the next frame is set up
+void VKGSRender::on_frame_end(u32 buffer, bool forced)
+{
+	// (forced for a flip that was put off to the next vertical blank as well:
+	// its frame has ended before, and the next is being drawn)
+	if (vk::libretro::hw_present() && is_current_thread() && !(forced && lr_upscaler_holds(m_temporal.held, buffer)))
+	{
+		temporal_frame_end(buffer);
+	}
+
+	rsx::thread::on_frame_end(buffer, forced);
+}
+
+// A frame's picture is in an image of the swapchain: what was taken where
+// the frame ended goes with it. The two sets of copies change places
+void VKGSRender::temporal_flip(u32 present_image, u32 buffer, u32 width, u32 height)
 {
 	auto& t = m_temporal;
-	auto& cmd = *m_current_command_buffer;
-	const VkImageSubresourceRange colour_range = { VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1 };
-	bool handed = false;
 
 	if (present_image >= LR_MAX_IMAGES)
 	{
 		return;
 	}
+
+	const int held = lr_upscaler_take(t.held, buffer);
+	auto* inputs = held < 0 ? nullptr : &t.held[held].held_inputs;
+
+	if (inputs && inputs->motion_vectors.image && inputs->motion_vectors.width == width && inputs->motion_vectors.height == height)
+	{
+		inputs->flags = t.reset ? unsigned{RETRO_HW_UPSCALER_RESET} : 0u;
+		std::swap(t.slots[present_image], t.slots[LR_MAX_IMAGES + held]);
+		lr_upscaler_slot_inputs(static_cast<int>(present_image), inputs);
+		t.reset = false;
+	}
+	else
+	{
+		// Shown as it is; the upscaler's frames before it are then nothing
+		// to the next it takes
+		lr_upscaler_slot_inputs(static_cast<int>(present_image), nullptr);
+		t.reset = true;
+	}
+
+	t.shown_width = width;
+	t.shown_height = height;
+}
+
+void VKGSRender::temporal_frame_end(u32 buffer)
+{
+	auto& t = m_temporal;
+	auto& cmd = *m_current_command_buffer;
+	const VkImageSubresourceRange colour_range = { VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1 };
+
+	// (the picture is taken to be of the size of the one before: where it is
+	// not, it is shown as it is)
+	const u32 width = t.shown_width;
+	const u32 height = t.shown_height;
+	const u32 held = lr_upscaler_hold(t.held, buffer);
 
 	if (vk::is_renderpass_open(cmd) && (t.on || t.motion))
 	{
@@ -3509,9 +3557,8 @@ void VKGSRender::temporal_flip(u32 present_image, u32 width, u32 height)
 	}
 
 	// What this frame hands over: the motion buffer and the depth buffer
-	// its scene was drawn with, copied into the images that go with the
-	// one the picture is in, so that the game draws on while the frontend
-	// reads them
+	// its scene was drawn with, copied into images that will go with the
+	// one the picture is in, so that the game draws on
 	if (t.on && t.motion && t.motion_drawn && width && height)
 	{
 		auto ds = m_rtts.get_surface_at(t.depth_address);
@@ -3521,7 +3568,7 @@ void VKGSRender::temporal_flip(u32 present_image, u32 width, u32 height)
 
 		if (ds && ds->is_depth_surface() && ds->samples() == 1 && ds->width() == scene_width && ds->height() == scene_height)
 		{
-			auto& slot = t.slots[present_image];
+			auto& slot = t.slots[LR_MAX_IMAGES + held];
 
 			if (slot.motion && (slot.motion->width() != width || slot.motion->height() != height || slot.depth->format() != ds->format()))
 			{
@@ -3588,8 +3635,7 @@ void VKGSRender::temporal_flip(u32 present_image, u32 width, u32 height)
 			slot.motion->change_layout(cmd, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
 			slot.depth->change_layout(cmd, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
 
-			retro_hw_upscaler_inputs inputs{};
-			inputs.flags = t.reset ? unsigned{RETRO_HW_UPSCALER_RESET} : 0u;
+			auto& inputs = t.held[held].held_inputs;
 			inputs.motion_vectors.image = reinterpret_cast<u64>(slot.motion->value);
 			inputs.motion_vectors.view = reinterpret_cast<u64>(slot.motion_view->value);
 			inputs.motion_vectors.format = vk::upscaler_motion_format;
@@ -3612,18 +3658,7 @@ void VKGSRender::temporal_flip(u32 present_image, u32 width, u32 height)
 			inputs.mv_scale_y = 0.5f * static_cast<f32>(height);
 			inputs.pre_exposure = 1.f;
 			inputs.exposure_scale = 1.f;
-			lr_upscaler_slot_inputs(static_cast<int>(present_image), &inputs);
-			t.reset = false;
-			handed = true;
 		}
-	}
-
-	if (!handed)
-	{
-		// Shown as it is; the upscaler's frames before it are then nothing
-		// to the next it takes
-		lr_upscaler_slot_inputs(static_cast<int>(present_image), nullptr);
-		t.reset = true;
 	}
 
 	// What the next frame is drawn for

@@ -24,6 +24,7 @@
 #include "Emu/RSX/Host/RSXDMAWriter.h"
 #include "Emu/RSX/Common/draw_history.h"
 #include "vkutils/libretro_images.h"
+#include "libretro/libretro_upscaler.h"
 #include <functional>
 #include <initializer_list>
 
@@ -291,7 +292,8 @@ private:
 		u32 before_at = 0;
 
 		// The copies that go with each of the images frames reach the
-		// frontend in
+		// frontend in, and after them those of the frames that have ended
+		// and are not shown yet
 		struct slot_t
 		{
 			std::unique_ptr<vk::image> motion;
@@ -299,7 +301,11 @@ private:
 			std::unique_ptr<vk::image_view> motion_view;
 			std::unique_ptr<vk::image_view> depth_view;
 		}
-		slots[LR_MAX_IMAGES];
+		slots[LR_MAX_IMAGES + LR_UPSCALER_HELD];
+		lr_upscaler_held held[LR_UPSCALER_HELD]{};
+		// The size of the picture shown last
+		u32 shown_width = 0;
+		u32 shown_height = 0;
 	}
 	m_temporal;
 
@@ -307,7 +313,8 @@ private:
 	void temporal_draw_end();
 	void temporal_apply_props(vk::pipeline_props& properties);
 	void temporal_load_env(bool constants_dirty);
-	void temporal_flip(u32 present_image, u32 width, u32 height);
+	void temporal_frame_end(u32 buffer);
+	void temporal_flip(u32 present_image, u32 buffer, u32 width, u32 height);
 	void temporal_destroy();
 
 	// The libretro core without a hardware context reads every finished frame
@@ -446,6 +453,7 @@ protected:
 
 	void on_init_thread() override;
 	void on_exit() override;
+	void on_frame_end(u32 buffer, bool forced) override;
 	void flip(const rsx::display_flip_info_t& info) override;
 
 	void renderctl(u32 request_code, void* args) override;

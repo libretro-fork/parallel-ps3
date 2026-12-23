@@ -65,8 +65,8 @@ bool rsx_d3d12_upscaler_make(struct rsx_d3d12_upscaler *upscaler, ID3D12Device *
       return false;
    memset(&desc, 0, sizeof(desc));
    desc.Type           = D3D12_DESCRIPTOR_HEAP_TYPE_RTV;
-   /* the motion buffer's, then two for each slot's drawn copies */
-   desc.NumDescriptors = 1 + RSX_D3D12_UPSCALER_SLOTS * 2;
+   /* the motion buffer's, then two for each set's drawn copies */
+   desc.NumDescriptors = 1 + RSX_D3D12_UPSCALER_SETS * 2;
    if (FAILED(ID3D12Device_CreateDescriptorHeap(device, &desc, &IID_ID3D12DescriptorHeap,
                (void**)&upscaler->upscaler_views)) || !upscaler->upscaler_views)
       return false;
@@ -92,7 +92,7 @@ bool rsx_d3d12_upscaler_make(struct rsx_d3d12_upscaler *upscaler, ID3D12Device *
 void rsx_d3d12_upscaler_free(struct rsx_d3d12_upscaler *upscaler, struct rsx_d3d12_commands *commands)
 {
    unsigned i;
-   for (i = 0; i < RSX_D3D12_UPSCALER_SLOTS; i++)
+   for (i = 0; i < RSX_D3D12_UPSCALER_SETS; i++)
    {
       rsx_d3d12_upscaler_release(commands, (IUnknown**)&upscaler->upscaler_slots[i].slot_motion);
       rsx_d3d12_upscaler_release(commands, (IUnknown**)&upscaler->upscaler_slots[i].slot_depth);
@@ -206,7 +206,7 @@ bool rsx_d3d12_upscaler_scaled_begin(struct rsx_d3d12_upscaler *upscaler, struct
 
    upscaler->upscaler_drawn = false;
 
-   if (     !drawn || !upscaler->upscaler_motion || !commands->commands_list || slot >= RSX_D3D12_UPSCALER_SLOTS
+   if (     !drawn || !upscaler->upscaler_motion || !commands->commands_list || slot >= RSX_D3D12_UPSCALER_SETS
          || !width || !height
          || !depth || !depth->target_texture
          || depth->target_scaled_width != upscaler->upscaler_width || depth->target_scaled_height != upscaler->upscaler_height)
@@ -274,7 +274,7 @@ bool rsx_d3d12_upscaler_frame(struct rsx_d3d12_upscaler *upscaler, struct rsx_d3
    /* the next frame's first draw clears it */
    upscaler->upscaler_drawn = false;
 
-   if (     !drawn || !upscaler->upscaler_motion || !commands->commands_list || slot >= RSX_D3D12_UPSCALER_SLOTS
+   if (     !drawn || !upscaler->upscaler_motion || !commands->commands_list || slot >= RSX_D3D12_UPSCALER_SETS
          || !depth || !depth->target_texture
          || depth->target_scaled_width != upscaler->upscaler_width || depth->target_scaled_height != upscaler->upscaler_height)
       return false;
@@ -302,6 +302,16 @@ bool rsx_d3d12_upscaler_frame(struct rsx_d3d12_upscaler *upscaler, struct rsx_d3
    *motion_out = to->slot_motion;
    *depth_out  = to->slot_depth;
    return true;
+}
+
+void rsx_d3d12_upscaler_shown(struct rsx_d3d12_upscaler *upscaler, unsigned slot, unsigned held)
+{
+   if (slot < RSX_D3D12_UPSCALER_SLOTS && held < RSX_D3D12_UPSCALER_HELD)
+   {
+      const struct rsx_d3d12_upscaler_slot was = upscaler->upscaler_slots[slot];
+      upscaler->upscaler_slots[slot] = upscaler->upscaler_slots[RSX_D3D12_UPSCALER_SLOTS + held];
+      upscaler->upscaler_slots[RSX_D3D12_UPSCALER_SLOTS + held] = was;
+   }
 }
 
 #endif /* _WIN32 */

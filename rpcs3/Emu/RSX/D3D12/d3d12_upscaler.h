@@ -37,6 +37,10 @@ extern "C" {
 #endif
 
 #define RSX_D3D12_UPSCALER_SLOTS 16
+/* and sets of copies for frames that have ended and are not shown yet, after
+ * the slots: at the flip one changes places with the slot's */
+#define RSX_D3D12_UPSCALER_HELD  3
+#define RSX_D3D12_UPSCALER_SETS  (RSX_D3D12_UPSCALER_SLOTS + RSX_D3D12_UPSCALER_HELD)
 
 #define RSX_D3D12_UPSCALER_MOTION_FORMAT DXGI_FORMAT_R16G16_FLOAT
 /* The depth of a frame whose scene is not of the picture's size, drawn */
@@ -69,7 +73,7 @@ struct rsx_d3d12_upscaler
    /* drawn to since the frame began: it has been cleared, and has
     * something to hand over */
    bool                        upscaler_drawn;
-   struct rsx_d3d12_upscaler_slot upscaler_slots[RSX_D3D12_UPSCALER_SLOTS];
+   struct rsx_d3d12_upscaler_slot upscaler_slots[RSX_D3D12_UPSCALER_SETS];
 };
 
 bool rsx_d3d12_upscaler_make(struct rsx_d3d12_upscaler *upscaler, ID3D12Device *device);
@@ -87,8 +91,8 @@ bool rsx_d3d12_upscaler_size(struct rsx_d3d12_upscaler *upscaler, struct rsx_d3d
  * view is then bound after the game's colours. */
 void rsx_d3d12_upscaler_draw(struct rsx_d3d12_upscaler *upscaler, struct rsx_d3d12_commands *commands);
 
-/* The frame is done and its picture is in a slot: the motion buffer and
- * the depth buffer into the slot's copies, in the open list. False when
+/* The frame is done: the motion buffer and the depth buffer into the copies
+ * of a set (slot: a slot's or a held one), in the open list. False when
  * the frame has nothing to hand over (no draw wrote motion, the depth
  * buffer is none or of another size, a copy could not be made): it is
  * then shown as it is. The next frame begins either way. */
@@ -114,6 +118,10 @@ bool rsx_d3d12_upscaler_scaled_begin(struct rsx_d3d12_upscaler *upscaler, struct
 void rsx_d3d12_upscaler_scaled_end(struct rsx_d3d12_upscaler *upscaler, struct rsx_d3d12_commands *commands,
       unsigned slot, struct rsx_d3d12_target *depth, D3D12_RESOURCE_STATES was,
       ID3D12Resource **motion_out, ID3D12Resource **depth_out);
+
+/* The frame that a held set (the number after RSX_D3D12_UPSCALER_SLOTS) is
+ * of has its picture in a slot: the two change places, nothing is copied */
+void rsx_d3d12_upscaler_shown(struct rsx_d3d12_upscaler *upscaler, unsigned slot, unsigned held);
 
 #ifdef __cplusplus
 }

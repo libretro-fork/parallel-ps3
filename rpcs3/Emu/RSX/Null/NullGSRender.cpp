@@ -6092,6 +6092,11 @@ struct D3D12GSRender::draw_state
 	bool upscaler_on = false;
 	bool upscaler_reset = true;
 	u32 upscaler_frame = 0;
+	// What the frames that have ended and are not shown yet bring, and the
+	// size of the picture shown last
+	lr_upscaler_held upscaler_held[LR_UPSCALER_HELD]{};
+	u32 upscaler_shown_width = 0;
+	u32 upscaler_shown_height = 0;
 	// How far the frame is moved, in pixels (right, down), and as the
 	// vertex programs add it to a place
 	f32 jitter_pixels[2]{};
@@ -6640,30 +6645,36 @@ struct D3D12GSRender::draw_state
 		return drawn;
 	}
 
-	// A frame is done, its picture in a slot: what a temporal upscaler
-	// takes beside it is left with the slot, and the next frame is set up
-	// for what the frontend asks. True when the vertex programs' jitter is
-	// another from here on.
-	// drawn: the picture is one that was drawn here
-	bool upscaler_flip(int slot, u32 width, u32 height, bool drawn)
+	// The game's frame has ended, and a buffer is to be shown: what a
+	// temporal upscaler takes beside the picture is taken here, before the
+	// next frame draws to the same depth buffer, and the next frame is set
+	// up for what the frontend asks. True when the vertex programs' jitter
+	// is another from here on.
+	bool upscaler_frame_end(u32 buffer)
 	{
-		bool handed = false;
+		static_assert(LR_UPSCALER_HELD == RSX_D3D12_UPSCALER_HELD);
 
-		if (drawn && upscaler_on && upscaler.upscaler_motion)
+		// (the picture is taken to be of the size of the one before: where
+		// it is not, it is shown as it is)
+		const u32 width = upscaler_shown_width;
+		const u32 height = upscaler_shown_height;
+		const u32 held = lr_upscaler_hold(upscaler_held, buffer);
+
+		if (upscaler_on && upscaler.upscaler_motion && width && height)
 		{
 			ID3D12Resource* motion = nullptr;
 			ID3D12Resource* depth = nullptr;
+			const int set = static_cast<int>(RSX_D3D12_UPSCALER_SLOTS + held);
 			const u32 scene_width = upscaler.upscaler_width;
 			const u32 scene_height = upscaler.upscaler_height;
 			const bool same_size = scene_width == width && scene_height == height;
 			auto* depth_buffer = rsx_d3d12_targets_depth_at(&targets, motion_depth);
 
 			if (same_size
-				? rsx_d3d12_upscaler_frame(&upscaler, &commands, static_cast<unsigned>(slot), depth_buffer, &motion, &depth)
-				: upscaler_scaled(slot, depth_buffer, width, height, &motion, &depth))
+				? rsx_d3d12_upscaler_frame(&upscaler, &commands, static_cast<unsigned>(set), depth_buffer, &motion, &depth)
+				: upscaler_scaled(set, depth_buffer, width, height, &motion, &depth))
 			{
-				retro_hw_upscaler_inputs inputs{};
-				inputs.flags = upscaler_reset ? unsigned{RETRO_HW_UPSCALER_RESET} : 0u;
+				auto& inputs = upscaler_held[held].held_inputs;
 				inputs.motion_vectors.image = reinterpret_cast<uptr>(motion);
 				inputs.motion_vectors.format = RSX_D3D12_UPSCALER_MOTION_FORMAT;
 				inputs.motion_vectors.state = RSX_D3D12_UPSCALER_STATE;
@@ -6684,22 +6695,11 @@ struct D3D12GSRender::draw_state
 				inputs.mv_scale_y = -0.5f * static_cast<f32>(height);
 				inputs.pre_exposure = 1.f;
 				inputs.exposure_scale = 1.f;
-				lr_upscaler_slot_inputs(slot, &inputs);
-				upscaler_reset = false;
-				handed = true;
 			}
 		}
 
-		if (!handed)
-		{
-			// Shown as it is; the upscaler's frames before it are then
-			// nothing to the next it takes
-			lr_upscaler_slot_inputs(slot, nullptr);
-			upscaler_reset = true;
-		}
-
 		retro_hw_upscaler_request request{};
-		bool on = upscaler_ready && lr_upscaler_wanted(&request);
+		bool on = upscaler_ready && width && height && lr_upscaler_wanted(&request);
 
 		// The size the scene is drawn at: the one the motion buffer has
 		// while most of the frame's draws of the scene were of it; another
@@ -6771,6 +6771,34 @@ struct D3D12GSRender::draw_state
 		jitter[0] = 2.f * jitter_pixels[0] / static_cast<f32>(scene_width);
 		jitter[1] = -2.f * jitter_pixels[1] / static_cast<f32>(scene_height);
 		return jitter[0] != was[0] || jitter[1] != was[1];
+	}
+
+	// A frame's picture is in a slot: what was taken where it ended goes
+	// with it.
+	// drawn: the picture is one that was drawn here
+	void upscaler_flip(int slot, u32 buffer, u32 width, u32 height, bool drawn)
+	{
+		const int held = lr_upscaler_take(upscaler_held, buffer);
+		auto* inputs = held < 0 ? nullptr : &upscaler_held[held].held_inputs;
+
+		if (drawn && inputs && inputs->motion_vectors.image &&
+			inputs->motion_vectors.width == width && inputs->motion_vectors.height == height)
+		{
+			inputs->flags = upscaler_reset ? unsigned{RETRO_HW_UPSCALER_RESET} : 0u;
+			rsx_d3d12_upscaler_shown(&upscaler, static_cast<unsigned>(slot), static_cast<unsigned>(held));
+			lr_upscaler_slot_inputs(slot, inputs);
+			upscaler_reset = false;
+		}
+		else
+		{
+			// Shown as it is; the upscaler's frames before it are then
+			// nothing to the next it takes
+			lr_upscaler_slot_inputs(slot, nullptr);
+			upscaler_reset = true;
+		}
+
+		upscaler_shown_width = width;
+		upscaler_shown_height = height;
 	}
 
 	// The open list to the queue, and the next one open with nothing told
@@ -8105,6 +8133,21 @@ bool D3D12GSRender::buffer_from_memory(u32 src_address, u32 src_pitch, u32 dst_a
 		d3d_buffer(*m_d3d12, src_address, src_pitch, dst_address, dst_pitch, line_length, line_count);
 }
 
+void D3D12GSRender::on_frame_end(u32 buffer, bool forced)
+{
+	auto* draw = m_d3d12.get();
+
+	// (forced for a flip that was put off to the next vertical blank as
+	// well: its frame has ended before, and the next is being drawn)
+	if (draw && draw->ready && draw->commands.commands_list && is_current_thread() &&
+		!(forced && lr_upscaler_holds(draw->upscaler_held, buffer)) && draw->upscaler_frame_end(buffer))
+	{
+		m_graphics_state |= rsx::pipeline_state::vertex_state_dirty;
+	}
+
+	rsx::thread::on_frame_end(buffer, forced);
+}
+
 void D3D12GSRender::flip(const rsx::display_flip_info_t& info)
 {
 	auto* draw = m_d3d12.get();
@@ -8194,10 +8237,7 @@ void D3D12GSRender::flip(const rsx::display_flip_info_t& info)
 					draw->image_show(shown, texture, target, state, width, height, percent);
 				}
 
-				if (draw->upscaler_flip(slot, frame_width, frame_height, !written))
-				{
-					m_graphics_state |= rsx::pipeline_state::vertex_state_dirty;
-				}
+				draw->upscaler_flip(slot, info.buffer, frame_width, frame_height, !written);
 
 				draw->run();
 				lr_d3d11_frames_publish();

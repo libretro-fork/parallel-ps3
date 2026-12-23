@@ -144,3 +144,57 @@ void lr_upscaler_present(int slot)
       return;
    iface->set_inputs(iface->handle, &lr_upscaler_inputs[slot]);
 }
+
+unsigned lr_upscaler_hold(struct lr_upscaler_held *held, uint32_t buffer)
+{
+   unsigned i;
+   unsigned set   = 0;
+   uint32_t order = 0;
+
+   for (i = 0; i < LR_UPSCALER_HELD; i++)
+   {
+      if (held[i].held_used && (!order || (int32_t)(held[i].held_order - order) > 0))
+         order = held[i].held_order;
+      /* free before used, then the oldest */
+      if (held[set].held_used && (!held[i].held_used || (int32_t)(held[i].held_order - held[set].held_order) < 0))
+         set = i;
+   }
+
+   if (!++order)
+      order = 1;
+
+   memset(&held[set].held_inputs, 0, sizeof(held[set].held_inputs));
+   held[set].held_buffer = buffer;
+   held[set].held_order  = order;
+   held[set].held_used   = true;
+   return set;
+}
+
+bool lr_upscaler_holds(const struct lr_upscaler_held *held, uint32_t buffer)
+{
+   unsigned i;
+   for (i = 0; i < LR_UPSCALER_HELD; i++)
+      if (held[i].held_used && held[i].held_buffer == buffer)
+         return true;
+   return false;
+}
+
+int lr_upscaler_take(struct lr_upscaler_held *held, uint32_t buffer)
+{
+   unsigned i;
+   int set = -1;
+
+   /* the first that ended, of those with that buffer */
+   for (i = 0; i < LR_UPSCALER_HELD; i++)
+      if (     held[i].held_used && held[i].held_buffer == buffer
+            && (set < 0 || (int32_t)(held[i].held_order - held[set].held_order) < 0))
+         set = (int)i;
+
+   if (set < 0)
+      return -1;
+
+   for (i = 0; i < LR_UPSCALER_HELD; i++)
+      if ((int32_t)(held[i].held_order - held[set].held_order) <= 0)
+         held[i].held_used = false;
+   return set;
+}

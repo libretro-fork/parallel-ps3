@@ -36,6 +36,55 @@ static void front_inputs(void *handle, const struct retro_hw_upscaler_inputs *in
    front_got = *inputs;
 }
 
+/* The frames that have ended and are not shown yet, against a list of them:
+ * a frame gets what was left where it ended, whatever ended since */
+static void held(void)
+{
+   struct lr_upscaler_held sets[LR_UPSCALER_HELD];
+   uint32_t queue[LR_UPSCALER_HELD][2];
+   unsigned queued = 0, round, frame = 0, seed = 1;
+
+   memset(sets, 0, sizeof(sets));
+   TEST_CHECK(lr_upscaler_take(sets, 0) == -1);
+
+   for (round = 0; round < 100000; round++)
+   {
+      seed = seed * 1664525u + 1013904223u;
+      if (queued < LR_UPSCALER_HELD && (!queued || (seed >> 16) & 1))
+      {
+         const uint32_t buffer = frame % (LR_UPSCALER_HELD + 1);
+         unsigned set;
+         TEST_CHECK(!lr_upscaler_holds(sets, buffer));
+         set = lr_upscaler_hold(sets, buffer);
+         TEST_CHECK(set < LR_UPSCALER_HELD && !sets[set].held_inputs.motion_vectors.image);
+         sets[set].held_inputs.motion_vectors.image = ++frame;
+         queue[queued][0]   = buffer;
+         queue[queued++][1] = frame;
+         TEST_CHECK(lr_upscaler_holds(sets, buffer));
+      }
+      else
+      {
+         /* now and then one is never shown */
+         const unsigned at = queued > 1 && !((seed >> 20) & 7) ? 1 : 0;
+         const int set     = lr_upscaler_take(sets, queue[at][0]);
+         TEST_CHECK(set >= 0 && sets[set].held_inputs.motion_vectors.image == queue[at][1]);
+         queued -= at + 1;
+         memmove(queue, queue + at + 1, queued * sizeof(queue[0]));
+      }
+   }
+
+   /* more than there are sets for: the oldest goes */
+   memset(sets, 0, sizeof(sets));
+   for (round = 0; round <= LR_UPSCALER_HELD; round++)
+      sets[lr_upscaler_hold(sets, round)].held_inputs.motion_vectors.image = round + 1;
+   TEST_CHECK(!lr_upscaler_holds(sets, 0) && lr_upscaler_take(sets, 0) == -1);
+   for (round = 1; round <= LR_UPSCALER_HELD; round++)
+   {
+      const int set = lr_upscaler_take(sets, round);
+      TEST_CHECK(set >= 0 && sets[set].held_inputs.motion_vectors.image == round + 1);
+   }
+}
+
 int main(void)
 {
    struct retro_hw_render_upscaler_interface iface;
@@ -136,6 +185,8 @@ int main(void)
    lr_upscaler_set_interface(&iface);
    lr_upscaler_poll();
    TEST_CHECK(!lr_upscaler_wanted(&request));
+
+   held();
 
    printf("test_upscaler: %s\n", test_failures ? "FAIL" : "ok");
    return test_failures ? 1 : 0;

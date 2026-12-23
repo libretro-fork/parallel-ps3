@@ -60,6 +60,37 @@ void lr_upscaler_jitter(unsigned frame, unsigned render_width, unsigned output_w
  * published; NULL when it brings nothing (the frame is shown as it is) */
 void lr_upscaler_slot_inputs(int slot, const struct retro_hw_upscaler_inputs *inputs);
 
+/* ---- a frame's inputs from its end to its flip ----
+ *
+ * A game's frame ends where its commands say that a buffer is to be shown;
+ * shown it is later, at a vertical blank, and by then the game may be
+ * drawing the next frame, to the same depth buffer. So what the upscaler is
+ * given is taken where the frame ends, into one of a few sets of copies, and
+ * goes with the picture's slot at the flip. The renderer's thread only. */
+
+#define LR_UPSCALER_HELD 3
+
+struct lr_upscaler_held
+{
+   /* no image in it: the frame brings nothing */
+   struct retro_hw_upscaler_inputs held_inputs;
+   uint32_t held_buffer;   /* the number of the buffer that is to be shown */
+   uint32_t held_order;
+   bool     held_used;
+};
+
+/* The set for a frame that ends, of LR_UPSCALER_HELD: one that is free, or
+ * the oldest. It has no inputs yet. */
+unsigned lr_upscaler_hold(struct lr_upscaler_held *held, uint32_t buffer);
+
+/* Whether a frame that is to show that buffer has ended and is not shown yet */
+bool lr_upscaler_holds(const struct lr_upscaler_held *held, uint32_t buffer);
+
+/* The set of the frame that is shown, or -1 when no such frame ended. It
+ * and those of the frames before it are free again; what it has is to be
+ * read before the next lr_upscaler_hold. */
+int lr_upscaler_take(struct lr_upscaler_held *held, uint32_t buffer);
+
 RETRO_END_DECLS
 
 #endif
