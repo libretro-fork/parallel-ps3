@@ -2893,7 +2893,7 @@ static void vk_context_reset()
     {
         // Decided once, before the renderer starts: what it draws to is
         // made with or without multisampling from then on
-        s_upscaler_at_start = lr_upscaler_asked();
+        s_upscaler_at_start = lr_upscaler_there();
         if (s_upscaler_at_start)
         {
             g_cfg.video.antialiasing_level.set(msaa_level::none);

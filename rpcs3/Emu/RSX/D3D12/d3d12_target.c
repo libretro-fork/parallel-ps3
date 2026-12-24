@@ -441,8 +441,8 @@ void rsx_d3d12_targets_bind(struct rsx_d3d12_targets *targets, struct rsx_d3d12_
    ID3D12GraphicsCommandList_OMSetRenderTargets(list, i, i ? colours : NULL, FALSE,
          depth ? &depth->target_view : NULL);
 
-   viewport.TopLeftX = 0.0f;
-   viewport.TopLeftY = 0.0f;
+   viewport.TopLeftX = targets->targets_shift_x;
+   viewport.TopLeftY = targets->targets_shift_y;
    viewport.Width    = (FLOAT)targets->targets_now_scaled_width;
    viewport.Height   = (FLOAT)targets->targets_now_scaled_height;
    viewport.MinDepth = 0.0f;

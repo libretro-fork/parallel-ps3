@@ -5469,14 +5469,6 @@ void D3DGSRender::d3d_load_program_env(Backend& backend)
 				*(reinterpret_cast<f32*>(buf + 72)) = rsx::method_registers.point_size();
 				*(reinterpret_cast<f32*>(buf + 76)) = rsx::method_registers.clip_min();
 				*(reinterpret_cast<f32*>(buf + 80)) = rsx::method_registers.clip_max();
-
-				if constexpr (requires { draw->jitter; })
-				{
-					// The part of a pixel the frame is moved by for a
-					// temporal upscaler; read by the programs made for it
-					*(reinterpret_cast<f32*>(buf + 84)) = draw->jitter[0];
-					*(reinterpret_cast<f32*>(buf + 88)) = draw->jitter[1];
-				}
 			}
 		}
 
@@ -5518,7 +5510,7 @@ void D3DGSRender::d3d_load_program_env(Backend& backend)
 				if (fragment_program.patch_actions.count)
 				{
 					rsx_fp_patch_apply(&fragment_program.patch_actions, fragment_program.constant_offsets.data(),
-						fragment_program.constant_offsets.size(), reinterpret_cast<float*>(buf), g_cfg.video.resolution_scale_percent);
+						fragment_program.constant_offsets.size(), reinterpret_cast<float*>(buf), resolution_scaling_config.scale_percent);
 				}
 
 				draw->fragment_constants_size = fragment_constants_size;
@@ -5580,14 +5572,16 @@ void D3DGSRender::d3d_load_program_env(Backend& backend)
 	}
 }
 
-void D3DGSRender::d3d_sync_scale()
+void D3DGSRender::d3d_sync_scale(u32 width, u32 height)
 {
 	// The core option can change while a game runs: from the next draw on
 	// the buffers are of the new scale, and take over what those of the one
-	// before have (d3d_target_current)
+	// before have (d3d_target_current). While the frontend's temporal
+	// upscaler takes the frames, it says how large they are: width and
+	// height, the picture's own, are given for that.
 	const rsx::surface_scaling_config_t wanted
 	{
-		.scale_percent = static_cast<u16>(g_cfg.video.resolution_scale_percent),
+		.scale_percent = static_cast<u16>(lr_upscaler_scale(width, height, g_cfg.video.resolution_scale_percent)),
 		.min_scalable_dimension = static_cast<u16>(g_cfg.video.min_scalable_dimension),
 	};
 
@@ -6805,7 +6799,12 @@ struct D3D12GSRender::draw_state
 	// How far the frame is moved, in pixels (right, down), and as the
 	// vertex programs add it to a place
 	f32 jitter_pixels[2]{};
-	f32 jitter[2]{};
+	// Whether the draw being made is one of the scene, whose viewport is
+	// moved by it, and whether any of the frame's was
+	bool shifted = false;
+	bool shifted_drawn = false;
+	// A draw of the scene was made that says nothing of its motion
+	bool unseen = false;
 	// Added to the level of detail a mipmapped texture is read at, so that
 	// textures keep the detail of the size the picture is enlarged to: 0
 	// with no upscaler
@@ -6895,6 +6894,7 @@ struct D3D12GSRender::draw_state
 	u32 set_colours[4]{};
 	u32 set_depth = 0;
 	SIZE_T set_extra = 0;
+	bool set_shifted = false;
 	bool set_targets_valid = false;
 	bool set_tables = false;
 
@@ -7371,12 +7371,32 @@ struct D3D12GSRender::draw_state
 		return drawn;
 	}
 
+	// What the frontend is told of a frame's copies
+	static void upscaler_inputs(retro_hw_upscaler_inputs& inputs, ID3D12Resource* motion, ID3D12Resource* depth, u32 depth_format, u32 width, u32 height)
+	{
+		inputs.motion_vectors.image = reinterpret_cast<uptr>(motion);
+		inputs.motion_vectors.format = RSX_D3D12_UPSCALER_MOTION_FORMAT;
+		inputs.motion_vectors.state = RSX_D3D12_UPSCALER_STATE;
+		inputs.motion_vectors.width = width;
+		inputs.motion_vectors.height = height;
+		inputs.depth.image = reinterpret_cast<uptr>(depth);
+		inputs.depth.format = depth_format;
+		inputs.depth.state = RSX_D3D12_UPSCALER_STATE;
+		inputs.depth.width = width;
+		inputs.depth.height = height;
+		// The programs write how far a place has moved as parts of the
+		// picture, from -1 to 1 with y up
+		inputs.mv_scale_x = 0.5f * static_cast<f32>(width);
+		inputs.mv_scale_y = -0.5f * static_cast<f32>(height);
+		inputs.pre_exposure = 1.f;
+		inputs.exposure_scale = 1.f;
+	}
+
 	// The game's frame has ended, and a buffer is to be shown: what a
 	// temporal upscaler takes beside the picture is taken here, before the
 	// next frame draws to the same depth buffer, and the next frame is set
-	// up for what the frontend asks. True when the vertex programs' jitter
-	// is another from here on.
-	bool upscaler_frame_end(u32 buffer)
+	// up for what the frontend asks.
+	void upscaler_frame_end(u32 buffer)
 	{
 		static_assert(LR_UPSCALER_HELD == RSX_D3D12_UPSCALER_HELD);
 
@@ -7385,6 +7405,8 @@ struct D3D12GSRender::draw_state
 		const u32 width = upscaler_shown_width;
 		const u32 height = upscaler_shown_height;
 		const u32 held = lr_upscaler_hold(upscaler_held, buffer);
+		const bool moved = shifted_drawn;
+		shifted_drawn = false;
 
 		if (upscaler_on && upscaler.upscaler_motion && width && height)
 		{
@@ -7396,36 +7418,30 @@ struct D3D12GSRender::draw_state
 			const bool same_size = scene_width == width && scene_height == height;
 			auto* depth_buffer = rsx_d3d12_targets_depth_at(&targets, motion_depth);
 
-			if (same_size
+			const bool scene_drawn = upscaler.upscaler_drawn;
+			const bool scene = same_size
 				? rsx_d3d12_upscaler_frame(&upscaler, &commands, static_cast<unsigned>(set), depth_buffer, &motion, &depth)
-				: upscaler_scaled(set, depth_buffer, width, height, &motion, &depth))
+				: upscaler_scaled(set, depth_buffer, width, height, &motion, &depth);
+
+			// A frame without a scene - a menu, a title - is handed over too,
+			// as one that is far away and has not moved: shown without
+			// upscaling it would be of another sharpness than the frames
+			// around it. Not one with a scene whose motion is not known.
+			if (scene || (!scene_drawn && !unseen && rsx_d3d12_upscaler_still(&upscaler, &commands, static_cast<unsigned>(set), width, height, &motion, &depth)))
 			{
+				const bool copied = scene && same_size;
 				auto& inputs = upscaler_held[held].held_inputs;
-				inputs.motion_vectors.image = reinterpret_cast<uptr>(motion);
-				inputs.motion_vectors.format = RSX_D3D12_UPSCALER_MOTION_FORMAT;
-				inputs.motion_vectors.state = RSX_D3D12_UPSCALER_STATE;
-				inputs.motion_vectors.width = width;
-				inputs.motion_vectors.height = height;
-				inputs.depth.image = reinterpret_cast<uptr>(depth);
-				inputs.depth.format = same_size ? u32{RSX_D3D12_TARGET_DEPTH_READ} : u32{RSX_D3D12_UPSCALER_DEPTH_FORMAT};
-				inputs.depth.state = RSX_D3D12_UPSCALER_STATE;
-				inputs.depth.width = width;
-				inputs.depth.height = height;
+				upscaler_inputs(inputs, motion, depth, copied ? u32{RSX_D3D12_TARGET_DEPTH_READ} : u32{RSX_D3D12_UPSCALER_DEPTH_FORMAT}, width, height);
 				// The frame was moved by a part of a pixel of the scene's:
-				// as a part of a pixel of the picture's
-				inputs.jitter_x = jitter_pixels[0] * static_cast<f32>(width) / static_cast<f32>(scene_width);
-				inputs.jitter_y = jitter_pixels[1] * static_cast<f32>(height) / static_cast<f32>(scene_height);
-				// The programs write how far a place has moved as parts of
-				// the picture, from -1 to 1 with y up
-				inputs.mv_scale_x = 0.5f * static_cast<f32>(width);
-				inputs.mv_scale_y = -0.5f * static_cast<f32>(height);
-				inputs.pre_exposure = 1.f;
-				inputs.exposure_scale = 1.f;
+				// as a part of a pixel of the picture's. One nothing was
+				// moved in was not.
+				inputs.jitter_x = moved ? jitter_pixels[0] * static_cast<f32>(width) / static_cast<f32>(scene_width) : 0.f;
+				inputs.jitter_y = moved ? jitter_pixels[1] * static_cast<f32>(height) / static_cast<f32>(scene_height) : 0.f;
 			}
 		}
 
 		retro_hw_upscaler_request request{};
-		bool on = upscaler_ready && width && height && lr_upscaler_wanted(&request);
+		bool on = upscaler_ready && width && height && lr_upscaler_wanted(&request) && lr_upscaler_takes(&request, width, height);
 
 		// The size the scene is drawn at: the one the motion buffer has
 		// while most of the frame's draws of the scene were of it; another
@@ -7462,6 +7478,8 @@ struct D3D12GSRender::draw_state
 		}
 
 		motion_draws = 0;
+		const bool was_unseen = unseen;
+		unseen = false;
 		on = on && rsx_d3d12_upscaler_size(&upscaler, &commands, scene_width, scene_height);
 
 		if (on && !upscaler_on)
@@ -7473,12 +7491,17 @@ struct D3D12GSRender::draw_state
 		motion_depth = 0;
 		motion_before = nullptr;
 
-		const f32 was[2] = { jitter[0], jitter[1] };
 		jitter_pixels[0] = jitter_pixels[1] = 0.f;
 
 		if (on)
 		{
 			rsx_draw_history_next(&history);
+		}
+
+		// (a scene whose motion is not known is not handed over, and is not
+		// moved)
+		if (on && !was_unseen)
+		{
 			lr_upscaler_jitter(++upscaler_frame, width, request.output_width, &jitter_pixels[0], &jitter_pixels[1]);
 		}
 
@@ -7493,10 +7516,9 @@ struct D3D12GSRender::draw_state
 			mip_bias = std::clamp(std::round(mip_bias * 4.f) / 4.f, -3.f, 0.f);
 		}
 
-		// Direct3D's clip space is two wide and two high, y up
-		jitter[0] = 2.f * jitter_pixels[0] / static_cast<f32>(scene_width);
-		jitter[1] = -2.f * jitter_pixels[1] / static_cast<f32>(scene_height);
-		return jitter[0] != was[0] || jitter[1] != was[1];
+		// The viewport is set again with it
+		shifted = false;
+		set_targets_valid = false;
 	}
 
 	// A frame's picture is in a slot: what was taken where it ended goes
@@ -7513,6 +7535,17 @@ struct D3D12GSRender::draw_state
 			inputs->flags = upscaler_reset ? unsigned{RETRO_HW_UPSCALER_RESET} : 0u;
 			rsx_d3d12_upscaler_shown(&upscaler, static_cast<unsigned>(slot), static_cast<unsigned>(held));
 			lr_upscaler_slot_inputs(slot, inputs);
+			upscaler_reset = false;
+		}
+		else if (ID3D12Resource *motion = nullptr, *depth = nullptr; drawn && held < 0 && upscaler_on && width == upscaler_shown_width && height == upscaler_shown_height &&
+			rsx_d3d12_upscaler_still(&upscaler, &commands, static_cast<unsigned>(slot), width, height, &motion, &depth))
+		{
+			// The same picture again, for what the emulator shows over it:
+			// nothing has moved
+			retro_hw_upscaler_inputs again{};
+			upscaler_inputs(again, motion, depth, RSX_D3D12_UPSCALER_DEPTH_FORMAT, width, height);
+			again.flags = upscaler_reset ? unsigned{RETRO_HW_UPSCALER_RESET} : 0u;
+			lr_upscaler_slot_inputs(slot, &again);
 			upscaler_reset = false;
 		}
 		else
@@ -8322,12 +8355,15 @@ struct D3D12GSRender::draw_state
 		const u32 depth = targets.targets_now_depth ? targets.targets_now_depth->target_made : 0u;
 
 		if (!set_targets_valid || std::memcmp(set_colours, colours, sizeof(colours)) || set_depth != depth ||
-			set_extra != targets.targets_extra_view.ptr)
+			set_extra != targets.targets_extra_view.ptr || set_shifted != shifted)
 		{
+			targets.targets_shift_x = shifted ? jitter_pixels[0] : 0.f;
+			targets.targets_shift_y = shifted ? jitter_pixels[1] : 0.f;
 			rsx_d3d12_targets_bind(&targets, &commands);
 			std::memcpy(set_colours, colours, sizeof(colours));
 			set_depth = depth;
 			set_extra = targets.targets_extra_view.ptr;
+			set_shifted = shifted;
 			set_targets_valid = true;
 		}
 
@@ -8923,6 +8959,18 @@ void D3D12GSRender::end()
 	// buffer after their colours
 	draw->motion_wanted = false;
 
+	// Every draw tested against a depth buffer of the scene's size is moved
+	// by the frame's jitter, whatever it writes: a pass that draws the depth
+	// alone and one that then draws only what is at that very depth have to
+	// be moved alike. Not one that any depth passes and that writes none -
+	// what is drawn over the scene.
+	draw->shifted = draw->upscaler_on && have_targets && draw->upscaler.upscaler_motion &&
+		draw->targets.targets_now_depth && rsx::method_registers.depth_test_enabled() &&
+		draw->targets.targets_now_scaled_width == draw->upscaler.upscaler_width &&
+		draw->targets.targets_now_scaled_height == draw->upscaler.upscaler_height &&
+		(rsx::method_registers.depth_func() != rsx::comparison_function::always || rsx::method_registers.depth_write_enabled());
+	draw->shifted_drawn |= draw->shifted;
+
 	if (draw->upscaler_on && have_targets && !draw->wide_mode && draw->upscaler.upscaler_motion &&
 		draw->targets.targets_now_depth && rsx::method_registers.depth_test_enabled())
 	{
@@ -8931,6 +8979,7 @@ void D3D12GSRender::end()
 		const u32 width = draw->targets.targets_now_scaled_width;
 		const u32 height = draw->targets.targets_now_scaled_height;
 		draw->motion_wanted = colours >= 1 && colours < RSX_D3D12_TARGETS_DRAWN && colours == d3d_colour_surfaces(surfaces);
+		draw->unseen |= draw->shifted && colours && !draw->motion_wanted;
 
 		if (draw->motion_wanted && (width != draw->upscaler.upscaler_width || height != draw->upscaler.upscaler_height))
 		{
@@ -9018,9 +9067,9 @@ void D3D12GSRender::on_frame_end(u32 buffer, bool forced)
 	// (forced for a flip that was put off to the next vertical blank as
 	// well: its frame has ended before, and the next is being drawn)
 	if (draw && draw->ready && draw->commands.commands_list && is_current_thread() &&
-		!(forced && lr_upscaler_holds(draw->upscaler_held, buffer)) && draw->upscaler_frame_end(buffer))
+		!(forced && lr_upscaler_holds(draw->upscaler_held, buffer)))
 	{
-		m_graphics_state |= rsx::pipeline_state::vertex_state_dirty;
+		draw->upscaler_frame_end(buffer);
 	}
 
 	rsx::thread::on_frame_end(buffer, forced);
@@ -9029,6 +9078,8 @@ void D3D12GSRender::on_frame_end(u32 buffer, bool forced)
 void D3D12GSRender::flip(const rsx::display_flip_info_t& info)
 {
 	auto* draw = m_d3d12.get();
+	u32 width = 0;
+	u32 height = 0;
 
 	if (draw)
 	{
@@ -9039,8 +9090,8 @@ void D3D12GSRender::flip(const rsx::display_flip_info_t& info)
 	{
 		// The size the game shows at
 		const auto& avconfig = g_fxo->get<rsx::avconf>();
-		u32 width = info.buffer < display_buffers_count ? u32{display_buffers[info.buffer].width} : 0u;
-		u32 height = info.buffer < display_buffers_count ? u32{display_buffers[info.buffer].height} : 0u;
+		width = info.buffer < display_buffers_count ? u32{display_buffers[info.buffer].width} : 0u;
+		height = info.buffer < display_buffers_count ? u32{display_buffers[info.buffer].height} : 0u;
 		if (!width || !height)
 		{
 			width = avconfig.resolution_x;
@@ -9161,7 +9212,12 @@ void D3D12GSRender::flip(const rsx::display_flip_info_t& info)
 
 	GSRender::flip(info);
 	rsx::thread::flip(info);
-	d3d_sync_scale();
+
+	if (width)
+	{
+		// (a flip that shows nothing says no size)
+		d3d_sync_scale(width, height);
+	}
 }
 
 #endif

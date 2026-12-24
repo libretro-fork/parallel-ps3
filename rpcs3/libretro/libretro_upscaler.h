@@ -37,9 +37,10 @@ void lr_upscaler_set_interface(const struct retro_hw_render_upscaler_interface *
 /* Once a run, before the frame is shown: asks the frontend */
 void lr_upscaler_poll(void);
 
-/* Whether an upscaler takes the frames right now: the frontend asked on
- * the spot, for what is decided once as a game starts */
-bool lr_upscaler_asked(void);
+/* Whether the frontend has an upscaler set up for this context, for what
+ * is decided once as a game starts. It may not take frames yet: some make
+ * themselves ready beside the first of them. Any thread. */
+bool lr_upscaler_there(void);
 
 /* Before the picture in slot is handed over: its inputs, when the renderer
  * left any */
@@ -50,6 +51,17 @@ void lr_upscaler_present(int slot);
 /* Whether an upscaler takes the frames, as the frontend last said, and
  * what it asked for. False: frames are drawn as they always were. */
 bool lr_upscaler_wanted(struct retro_hw_upscaler_request *request);
+
+/* The resolution scale, in percent, for a picture that is width by height
+ * at 100: percent, the user's, when no upscaler takes the frames; else the
+ * largest that is no larger than what the upscaler asked to be fed. A
+ * picture outside the sizes it takes is shown without upscaling, and one as
+ * large as the screen or larger is outside them. */
+unsigned lr_upscaler_scale(unsigned width, unsigned height, unsigned percent);
+
+/* Whether a picture of that size is one the upscaler takes; any other is
+ * shown without upscaling, and is not to be moved for it */
+bool lr_upscaler_takes(const struct retro_hw_upscaler_request *request, unsigned width, unsigned height);
 
 /* The jitter of the frame of a number: a part of a pixel each way, in
  * [-0.5, 0.5], x right and y down. The sequence is as long as the picture

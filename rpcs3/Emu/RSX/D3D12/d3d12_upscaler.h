@@ -119,6 +119,12 @@ void rsx_d3d12_upscaler_scaled_end(struct rsx_d3d12_upscaler *upscaler, struct r
       unsigned slot, struct rsx_d3d12_target *depth, D3D12_RESOURCE_STATES was,
       ID3D12Resource **motion_out, ID3D12Resource **depth_out);
 
+/* The copies of a frame that has no scene: of the picture's size, nothing
+ * moved, all of it as far as it can be. */
+bool rsx_d3d12_upscaler_still(struct rsx_d3d12_upscaler *upscaler, struct rsx_d3d12_commands *commands,
+      unsigned slot, uint32_t width, uint32_t height,
+      ID3D12Resource **motion_out, ID3D12Resource **depth_out);
+
 /* The frame that a held set (the number after RSX_D3D12_UPSCALER_SLOTS) is
  * of has its picture in a slot: the two change places, nothing is copied */
 void rsx_d3d12_upscaler_shown(struct rsx_d3d12_upscaler *upscaler, unsigned slot, unsigned held);

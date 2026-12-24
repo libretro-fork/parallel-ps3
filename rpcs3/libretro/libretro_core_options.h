@@ -242,7 +242,7 @@ struct retro_core_option_v2_definition option_defs_us[] = {
     },
     {
         "rpcs3_resolution_scale", "Resolution Scale", NULL,
-        "Internal rendering resolution as a percentage of the game's own. 200% of a 720p game is 2560x1440, of a 1080p one 3840x2160.",
+        "Internal rendering resolution as a percentage of the game's own. 200% of a 720p game is 2560x1440, of a 1080p one 3840x2160. While a temporal upscaler of the frontend is on, the size it asks for is used instead.",
         NULL, "gpu",
         { {"25", "25%"}, {"50", "50%"}, {"66", "66%"}, {"75", "75%"}, {"100", "100% (Native)"}, {"150", "150%"}, {"200", "200%"}, {"250", "250%"}, {"300", "300%"}, {"400", "400%"}, {"500", "500%"}, {"600", "600%"}, {"700", "700%"}, {"800", "800%"}, {NULL, NULL} },
         "100"

@@ -1,6 +1,7 @@
 #include "stdafx.h"
 
 #include "VKVertexProgram.h"
+#include "libretro/libretro_upscaler.h"
 #include "VKCommonDecompiler.h"
 #include "VKHelpers.h"
 #include "vkutils/device.h"
@@ -347,8 +348,10 @@ static const vertex_reg_info reg_table[] =
 
 void VKVertexDecompilerThread::insertOutputs(fmt::text_writer& OS, const std::vector<ParamType>& /*outputs*/)
 {
-	if (glsl::g_glsl_bytecode != glsl::glsl_bytecode_spirv)
+	if (glsl::g_glsl_bytecode != glsl::glsl_bytecode_spirv || lr_upscaler_there())
 	{
+		// (with a temporal upscaler, on Vulkan as well: the programs that
+		// also say how far a vertex moved are others than those that do not)
 		// A game lays its depth down with one program and shades where the
 		// depth is equal with another. Direct3D lets a driver work a sum out
 		// one way in the one and another way in the other, unless told that
@@ -383,7 +386,7 @@ void VKVertexDecompilerThread::insertOutputs(fmt::text_writer& OS, const std::ve
 	if (upscaler_motion())
 	{
 		// Where the vertex is and where it was the frame before, as it is
-		// put out and before the frame's jitter
+		// put out (the frame's jitter is the viewport's)
 		OS << "layout(location=" << vk::upscaler_now_location << ") out vec4 upscaler_now;\n";
 		OS << "layout(location=" << vk::upscaler_before_location << ") out vec4 upscaler_before;\n";
 	}
@@ -699,11 +702,7 @@ void VKVertexDecompilerThread::insertMainEnd(fmt::text_writer& OS)
 
 	if (motion)
 	{
-		// Then the frame's jitter: a part of a pixel, the same for every
-		// vertex of the frame, in the renderer's two spare words
-		OS <<
-			"	upscaler_now = gl_Position;\n"
-			"	gl_Position.xy += vec2(get_vertex_context().reserved[0], get_vertex_context().reserved[1]) * gl_Position.w;\n";
+		OS << "	upscaler_now = gl_Position;\n";
 	}
 
 	OS << "	gl_Position = apply_zclip_xform(gl_Position, z_near, z_far);\n";

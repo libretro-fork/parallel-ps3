@@ -34,7 +34,7 @@ protected:
 	// Which of the vertex program's two ways to draw quads this draw wants
 	// (its RSX_SHADER_CONTROL_WIDE bits), or none
 	u32 d3d_wide_mode() const;
-	void d3d_sync_scale();
+	void d3d_sync_scale(u32 width = 0, u32 height = 0);
 
 	// A write to memory a texture or a draw target was made from: noted
 	// for the renderer by the thread that writes (any thread)

@@ -7,6 +7,8 @@
 #include "libretro_upscaler.h"
 
 static const struct retro_hw_render_upscaler_interface *lr_upscaler_iface;
+/* that there is one, for the threads that make programs */
+static retro_atomic_int_t lr_upscaler_set;
 
 /* What the frontend last answered, written by one thread and read by the
  * other: the count is odd while it is being written, and a reader that
@@ -22,6 +24,7 @@ void lr_upscaler_set_interface(const struct retro_hw_render_upscaler_interface *
 {
    lr_upscaler_iface = (iface && iface->interface_version >= 1 && iface->get_request && iface->set_inputs)
       ? iface : NULL;
+   retro_atomic_store_release_int(&lr_upscaler_set, lr_upscaler_iface != NULL);
    if (!lr_upscaler_iface)
       retro_atomic_store_release_int(&lr_upscaler_on, 0);
 }
@@ -62,17 +65,15 @@ void lr_upscaler_poll(void)
    retro_atomic_store_release_int(&lr_upscaler_on, 1);
 }
 
-bool lr_upscaler_asked(void)
+bool lr_upscaler_there(void)
 {
-   struct retro_hw_upscaler_request request;
-   const struct retro_hw_render_upscaler_interface *iface = lr_upscaler_iface;
-
-   memset(&request, 0, sizeof(request));
-   return iface && iface->get_request(iface->handle, &request) && request.output_width && request.output_height;
+   return retro_atomic_load_acquire_int(&lr_upscaler_set) != 0;
 }
 
 bool lr_upscaler_wanted(struct retro_hw_upscaler_request *request)
 {
+   /* the renderer's thread's own */
+   static struct retro_hw_upscaler_request last;
    unsigned tries;
 
    if (!retro_atomic_load_acquire_int(&lr_upscaler_on))
@@ -92,10 +93,50 @@ bool lr_upscaler_wanted(struct retro_hw_upscaler_request *request)
       request->max_render_width  = (unsigned)retro_atomic_load_acquire_int(&lr_upscaler_words[6]);
       request->max_render_height = (unsigned)retro_atomic_load_acquire_int(&lr_upscaler_words[7]);
       if (retro_atomic_load_acquire_int(&lr_upscaler_count) == count)
+      {
+         last = *request;
          return true;
+      }
    }
-   /* being written all the while: as if not asked, for this frame */
-   return false;
+   /* being written all the while: as it was, for this frame */
+   *request = last;
+   return last.output_width != 0;
+}
+
+/* The percent of size nearest below wanted, that still is min at least */
+static unsigned lr_upscaler_percent(unsigned size, unsigned wanted, unsigned least)
+{
+   unsigned percent = (unsigned)((uint64_t)wanted * 100 / size);
+   if ((uint64_t)size * percent < (uint64_t)least * 100)
+      percent++;
+   return percent;
+}
+
+unsigned lr_upscaler_scale(unsigned width, unsigned height, unsigned percent)
+{
+   struct retro_hw_upscaler_request request;
+   unsigned across, down;
+
+   if (!width || !height || !lr_upscaler_wanted(&request) || !request.render_width || !request.render_height)
+      return percent;
+   across = lr_upscaler_percent(width, request.render_width, request.min_render_width);
+   down   = lr_upscaler_percent(height, request.render_height, request.min_render_height);
+   /* a picture of other proportions than the screen: all of it fits */
+   if (down < across)
+      across = down;
+   /* what the renderers draw at */
+   if (across < 25)
+      across = 25;
+   if (across > 800)
+      across = 800;
+   return across;
+}
+
+bool lr_upscaler_takes(const struct retro_hw_upscaler_request *request, unsigned width, unsigned height)
+{
+   return width >= request->min_render_width && height >= request->min_render_height
+      && (!request->max_render_width || width <= request->max_render_width)
+      && (!request->max_render_height || height <= request->max_render_height);
 }
 
 static float lr_upscaler_halton(unsigned index, unsigned base)

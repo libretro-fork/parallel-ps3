@@ -4,6 +4,18 @@ What changed in the libretro core of this fork, newest first. Changes that come 
 
 ## Unreleased
 
+- **A temporal upscaler (DLSS, FSR, XeSS) takes the core's frames: they are
+  drawn at the size it asks for.** The core drew at its own Resolution Scale
+  whatever the frontend's upscaler asked to be fed, and a frame as large as the
+  screen or larger is shown without upscaling: at a high scale it never ran,
+  and the picture was jittered for it all the same. The scale now follows the
+  upscaler while it is on. Menus, titles and the emulator's own messages are
+  handed over too, where they were shown without upscaling between frames that
+  were. And every draw of a scene is moved by the jitter alike, by its
+  viewport: a pass that draws the depth alone was not, so what is shaded where
+  the depth is equal had holes in it. Vulkan and Direct3D 12. Not confirmed on
+  a graphics card yet.
+
 - **Direct3D 11 and Direct3D 12: a game that lays down depth first and then
   shades where the depth is the same gets the same depth from both.** The two
   passes are drawn with two vertex programs that work the position out alike,

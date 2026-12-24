@@ -95,6 +95,10 @@ struct rsx_d3d12_targets
     * RSX_D3D12_TARGETS_DRAWN: its view, already a render target of the
     * list's. ptr 0: none. */
    D3D12_CPU_DESCRIPTOR_HANDLE targets_extra_view;
+   /* How far what is drawn is moved, in pixels as they are drawn: the
+    * viewport's origin */
+   float    targets_shift_x;
+   float    targets_shift_y;
    uint32_t targets_now_width;
    uint32_t targets_now_height;
    uint32_t targets_now_scale;            /* as target_scale and the two after it */

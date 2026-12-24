@@ -621,6 +621,10 @@ void VKGSRender::flip(const rsx::display_flip_info_t& info)
 			buffer_pitch = buffer_width * 4;
 	}
 
+	// The picture at 100%, for the scale the next is drawn at
+	const u32 native_width = buffer_width;
+	const u32 native_height = buffer_height;
+
 	// Scan memory for required data. This is done early to optimize waiting for the driver image acquire below.
 	vk::viewable_image* image_to_flip = nullptr;
 	vk::viewable_image* image_to_flip2 = nullptr;
@@ -1242,10 +1246,13 @@ void VKGSRender::flip(const rsx::display_flip_info_t& info)
 	m_frame->flip(m_context);
 	rsx::thread::flip(info);
 
-	// Data sync
+	// Data sync. The scale is the user's, or the one the frontend's temporal
+	// upscaler asks for while it takes the frames.
 	const rsx::surface_scaling_config_t active_res_scaling_config =
 	{
-		.scale_percent = static_cast<u16>(g_cfg.video.resolution_scale_percent),
+		.scale_percent = static_cast<u16>(vk::libretro::hw_present()
+			? lr_upscaler_scale(native_width, native_height, g_cfg.video.resolution_scale_percent)
+			: u32{g_cfg.video.resolution_scale_percent}),
 		.min_scalable_dimension = static_cast<u16>(g_cfg.video.min_scalable_dimension),
 	};
 
@@ -1261,6 +1268,9 @@ void VKGSRender::flip(const rsx::display_flip_info_t& info)
 		// Then apply the change
 		m_rtts.sync_scaling_config(*m_current_command_buffer, active_res_scaling_config);
 		this->resolution_scaling_config = active_res_scaling_config;
+
+		// What a patch makes of the scale is in a fragment program's constants
+		m_graphics_state |= rsx::pipeline_state::vertex_state_dirty | rsx::pipeline_state::fragment_constants_dirty;
 
 		// Finally reclaim any unused resources
 		if (const auto severity = vk::vmm_determine_memory_load_severity();

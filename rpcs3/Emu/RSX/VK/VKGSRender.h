@@ -246,10 +246,12 @@ private:
 		bool on = false;
 		bool reset = true;
 		u32 frame = 0;
-		// How far the frame is moved: in pixels (right, down), and as the
-		// vertex programs add it to a place
+		// How far the frame's scene is moved, in pixels (right, down): the
+		// viewport of the draws that are of it is. Whether the draw being
+		// made is one, and whether any of the frame's was
 		f32 jitter_pixels[2]{};
-		f32 jitter[2]{};
+		bool shifted = false;
+		bool shifted_drawn = false;
 		// Added to the level of detail a mipmapped texture is read at, so
 		// that textures keep the detail of the size the picture is
 		// enlarged to: 0 with no upscaler
@@ -261,6 +263,8 @@ private:
 		// before's draws of the scene were made at
 		std::unique_ptr<vk::image> motion;
 		bool motion_drawn = false;
+		// A draw of the scene was made that says nothing of its motion
+		bool unseen = false;
 		u32 motion_draws = 0;
 		// The draws of the scene that were of another size, by size
 		struct scene_size_t
@@ -314,6 +318,7 @@ private:
 	void temporal_apply_props(vk::pipeline_props& properties);
 	void temporal_load_env(bool constants_dirty);
 	void temporal_frame_end(u32 buffer);
+	void temporal_copies(temporal_t::slot_t& slot, retro_hw_upscaler_inputs& inputs, vk::render_target* ds, u32 width, u32 height);
 	void temporal_flip(u32 present_image, u32 buffer, u32 width, u32 height);
 	void temporal_destroy();
 
