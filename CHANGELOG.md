@@ -4,6 +4,15 @@ What changed in the libretro core of this fork, newest first. Changes that come 
 
 ## Unreleased
 
+- **Direct3D 11 and Direct3D 12: a game that lays down depth first and then
+  shades where the depth is the same gets the same depth from both.** The two
+  passes are drawn with two vertex programs that work the position out alike,
+  but Direct3D lets a driver round a dot product or a multiply-add one way in
+  the one and another way in the other. Where they came out apart the surface
+  was not shaded: flat grey or black, in stripes. The programs say now that
+  the position has to come out the same, and the DXIL compiler passes that on.
+  Not confirmed on real hardware yet.
+
 - **Direct3D 12: programs are given to Direct3D by their exact length.** A
   DXIL program says how long it is to the byte, and Windows refuses a pipeline
   whose program is given as longer; ours were given rounded up to whole words.

@@ -347,6 +347,15 @@ static const vertex_reg_info reg_table[] =
 
 void VKVertexDecompilerThread::insertOutputs(fmt::text_writer& OS, const std::vector<ParamType>& /*outputs*/)
 {
+	if (glsl::g_glsl_bytecode != glsl::glsl_bytecode_spirv)
+	{
+		// A game lays its depth down with one program and shades where the
+		// depth is equal with another. Direct3D lets a driver work a sum out
+		// one way in the one and another way in the other, unless told that
+		// the position has to come out the same
+		OS << "invariant gl_Position;\n";
+	}
+
 	for (auto &i : reg_table)
 	{
 		if (i.need_declare)
