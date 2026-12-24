@@ -86,6 +86,23 @@ static bool rsx_d3d12_pipeline_is_one(ID3D12PipelineState *object)
    return (size_t)object > 2;
 }
 
+/* A program as Direct3D is given it. A DXIL container says how long it is,
+ * to the byte, and Direct3D refuses one whose length is given as another;
+ * what comes from the compiler or from disk is whole words, up to three
+ * bytes more. */
+static void rsx_d3d12_pipeline_program(D3D12_SHADER_BYTECODE *out, const void *program, size_t size)
+{
+   out->pShaderBytecode = program;
+   out->BytecodeLength  = size;
+   if (program && size >= 32 && !memcmp(program, "DXBC", 4))
+   {
+      uint32_t own;
+      memcpy(&own, (const uint8_t*)program + 24, sizeof(own));
+      if (own >= 32 && own <= size)
+         out->BytecodeLength = own;
+   }
+}
+
 /* The pipeline of a key, made: of nothing but what it is given, so that
  * any thread can */
 static ID3D12PipelineState *rsx_d3d12_pipeline_build(ID3D12Device *device, ID3D12RootSignature *root,
@@ -106,12 +123,10 @@ static ID3D12PipelineState *rsx_d3d12_pipeline_build(ID3D12Device *device, ID3D1
    rsx_d3d11_state_raster_desc(&key->pipeline_raster, &raster);
 
    memset(&desc, 0, sizeof(desc));
-   desc.pRootSignature     = root;
-   desc.VS.pShaderBytecode = vertex;
-   desc.VS.BytecodeLength  = vertex_size;
-   desc.PS.pShaderBytecode = fragment;
-   desc.PS.BytecodeLength  = fragment_size;
-   desc.SampleMask         = 0xFFFFFFFFu;
+   desc.pRootSignature = root;
+   desc.SampleMask     = 0xFFFFFFFFu;
+   rsx_d3d12_pipeline_program(&desc.VS, vertex, vertex_size);
+   rsx_d3d12_pipeline_program(&desc.PS, fragment, fragment_size);
 
    desc.BlendState.AlphaToCoverageEnable  = blend.AlphaToCoverageEnable;
    desc.BlendState.IndependentBlendEnable = blend.IndependentBlendEnable;

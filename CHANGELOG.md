@@ -4,6 +4,16 @@ What changed in the libretro core of this fork, newest first. Changes that come 
 
 ## Unreleased
 
+- **Direct3D 12: programs are given to Direct3D by their exact length.** A
+  DXIL program says how long it is to the byte, and Windows refuses a pipeline
+  whose program is given as longer; ours were given rounded up to whole words.
+  Most programs were refused for it: all of the renderer's own (scaled
+  copies, some clears, the emulator's messages and compilation screen) and
+  nearly every textured one of a game's, which left a black screen with a
+  shape or two on it. Programs already kept on disk are right as they are.
+  Pipelines Direct3D refuses while a game draws are told of in the log. Not
+  confirmed on Windows yet.
+
 - **Direct3D 11 and Direct3D 12: games that wait for the flip run at speed,
   and the emulator's own messages are shown.** A flip put off to the next
   vertical blank was not made while the game's commands waited for that very

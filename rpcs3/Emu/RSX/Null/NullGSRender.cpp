@@ -6884,6 +6884,7 @@ struct D3D12GSRender::draw_state
 	// Whether a draw waits for a pipeline that is not there (Shader Mode)
 	bool pipelines_wait = true;
 	ID3D12PipelineState* set_pipeline = nullptr;
+	u32 told_refused = 0;       // pipelines_refused as last told
 	bool set_pipeline_valid = false;
 	D3D12_RECT set_scissor{};
 	f32 set_blend_factor[4]{};
@@ -8238,6 +8239,11 @@ struct D3D12GSRender::draw_state
 
 		if (!set_pipeline)
 		{
+			if (pipelines.pipelines_refused != told_refused)
+			{
+				told_refused = pipelines.pipelines_refused;
+				rsx_log.error("Direct3D 12: %u pipelines were refused by Direct3D; what is drawn with them is missing", told_refused);
+			}
 			return false;
 		}
 
