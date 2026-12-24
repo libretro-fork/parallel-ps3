@@ -4,6 +4,13 @@ What changed in the libretro core of this fork, newest first. Changes that come 
 
 ## Unreleased
 
+- **A game's thread is no longer ended when its wait runs out twice in quick
+  succession.** The scheduler tells a thread that its time is up. When the
+  thread had woken by itself just before, and slept again, it could be told a
+  second time before it had seen the first, which was taken for an error that
+  cannot be: the thread was ended, and the game hung - on a loading screen,
+  for one.
+
 - **Direct3D 11 and Direct3D 12: what is drawn is drawn with the vertex
   program the game chose.** When a game wrote or chose another vertex program
   and changed nothing else, the draw went on with the one before. Where a game

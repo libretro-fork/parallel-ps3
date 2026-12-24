@@ -1561,8 +1561,10 @@ static void sched_tail(sched_notes& notes, u64 current_time)
 				continue;
 			}
 
-			// Change cpu_thread::state for the lightweight notification to work
-			ensure(!target->state.test_and_set(cpu_flag::notify));
+			// Change cpu_thread::state for the lightweight notification to work.
+			// It may be set already: the thread woke by itself from a timeout
+			// told here before, and sleeps again
+			target->state += cpu_flag::notify;
 
 			// Otherwise notify it to wake itself
 			sched_notify(&notes, target);
@@ -1851,8 +1853,13 @@ bool lv2_obj::sleep_unlocked(cpu_thread& thread, u64 timeout, u64 current_time)
 			{
 				val += cpu_flag::suspend;
 
-				// Flag used for forced timeout notification
-				ensure(!timeout || !(val & cpu_flag::notify));
+				// Told of a timeout before this one, whose sleep has ended by
+				// itself: this one's is not set yet
+				if (timeout)
+				{
+					val -= cpu_flag::notify;
+				}
+
 				return true;
 			}
 
