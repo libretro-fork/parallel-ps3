@@ -6,6 +6,8 @@
 
 #include "vk_heap.h"
 
+#include <vector>
+
 #include <memory>
 
 namespace vk

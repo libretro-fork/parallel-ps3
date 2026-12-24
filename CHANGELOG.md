@@ -4,6 +4,18 @@ What changed in the libretro core of this fork, newest first. Changes that come 
 
 ## Unreleased
 
+- **Vulkan and OpenGL: a picture that a game reads back is not left out
+  when only a part of it was to be.** Where two pictures lie over each other
+  in memory, the part that belongs to the other is left alone. Whether all
+  of a picture was such a part was asked the wrong way round, and one with
+  any such part whole inside it was not written at all.
+
+- **Less is allocated when a game reads what was drawn** (Vulkan, OpenGL):
+  the lists of what is to be written, and of the pages to unlock, have room
+  for a few in themselves; the list of address ranges is C89
+  (Utilities/range_list.c). With Vulkan the event each such copy ends with is
+  used again, where one was made and destroyed for each.
+
 - **Direct3D 11 and Direct3D 12: the programs a game was seen to use are
   ready before it draws, with a new build of the core too.** What was kept
   between runs was only good for the build that made it, so that every update

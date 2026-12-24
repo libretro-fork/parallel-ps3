@@ -63,9 +63,9 @@ namespace rsx
 			bool flushed = false;
 			bool invalidate_samplers = false;
 			invalidation_cause cause;
-			std::vector<section_storage_type*> sections_to_flush; // Sections to be flushed
-			std::vector<section_storage_type*> sections_to_unprotect; // These sections are to be unpotected and discarded by caller
-			std::vector<section_storage_type*> sections_to_exclude; // These sections are do be excluded from protection manipulation (subtracted from other sections)
+			rsx::simple_array<section_storage_type*> sections_to_flush; // Sections to be flushed
+			rsx::simple_array<section_storage_type*> sections_to_unprotect; // These sections are to be unpotected and discarded by caller
+			rsx::simple_array<section_storage_type*> sections_to_exclude; // These sections are do be excluded from protection manipulation (subtracted from other sections)
 			u32 num_flushable = 0;
 			u32 num_excluded = 0;  // Sections-to-exclude + sections that would have been excluded but are false positives
 			u32 num_discarded = 0;
@@ -1004,7 +1004,7 @@ namespace rsx
 
 
 		// Merges the protected ranges of the sections in "sections" into "result"
-		void merge_protected_ranges(address_range_vector32 &result, const std::vector<section_storage_type*> &sections)
+		void merge_protected_ranges(address_range_vector32 &result, const rsx::simple_array<section_storage_type*> &sections)
 		{
 			result.reserve(result.size() + sections.size());
 
@@ -1037,7 +1037,7 @@ namespace rsx
 				//rsx_log.error("Set protection of %d blocks to 0x%x", count, static_cast<u32>(prot));
 			};
 
-			auto discard_set = [](std::vector<section_storage_type*>& _set)
+			auto discard_set = [](rsx::simple_array<section_storage_type*>& _set)
 			{
 				for (auto* section : _set)
 				{

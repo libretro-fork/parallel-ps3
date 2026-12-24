@@ -191,6 +191,7 @@ SOURCES_RPCS3 := \
 	$(CORE_DIR)/Utilities/lf_sig_table.c \
 	$(CORE_DIR)/Utilities/lf_hazard.c \
 	$(CORE_DIR)/Utilities/lf_u64_map.c \
+	$(CORE_DIR)/Utilities/range_list.c \
 	$(CORE_DIR)/Utilities/object_pack.c \
 	$(CORE_DIR)/Utilities/StrFmt.cpp \
 	$(CORE_DIR)/Utilities/Thread.cpp \

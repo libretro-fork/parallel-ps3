@@ -71,7 +71,7 @@ namespace vk
 			m_device = &cmd.get_command_pool().get_owner();
 		}
 
-		if (dma_fence)
+		if (dma_fence && !dma_fence_free)
 		{
 			// NOTE: This can be reached if previously synchronized, or a special path happens.
 			// If a hard flush occurred while this surface was flush_always the cache would have reset its protection afterwards.
@@ -357,8 +357,13 @@ namespace vk
 			.size = valid_range.length()
 		};
 
-		// Create event object for this transfer and queue signal op
-		dma_fence = std::make_unique<vk::event>(*m_device, sync_domain::host);
+		// Event object for this transfer, the last one's when it is done, and queue signal op
+		if (!dma_fence)
+		{
+			dma_fence = std::make_unique<vk::event>(*m_device, sync_domain::host);
+		}
+
+		dma_fence_free = false;
 		dma_fence->signal(cmd,
 		{
 			.sType = VK_STRUCTURE_TYPE_DEPENDENCY_INFO,
@@ -415,7 +420,8 @@ namespace vk
 		const auto dst_aspect = dst->aspect();
 		const auto dst_bpp = vk::get_format_texel_width(dst->format());
 
-		std::unordered_set<decltype(sections_to_transfer.front().src)> processed_input_images;
+		// (a few: most often one)
+		rsx::simple_array<vk::image*> processed_input_images;
 
 		// Generates a region to write data to the final destination
 		const auto get_output_region = [&](const copy_region_descriptor& section, s32 in_x, s32 in_y, u32 w, u32 h, vk::image* data_src)
@@ -466,14 +472,14 @@ namespace vk
 			const bool typeless = section.src->aspect() != dst_aspect ||
 				!formats_are_bitcast_compatible(dst, section.src);
 
-			if (!processed_input_images.contains(section.src))
+			if (std::find(processed_input_images.begin(), processed_input_images.end(), section.src) == processed_input_images.end())
 			{
 				// Avoid inserting unnecessary barrier GENERAL->TRANSFER_SRC->GENERAL in active render targets
 				const auto preferred_layout = (section.src->current_layout != VK_IMAGE_LAYOUT_GENERAL) ?
 					VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL : VK_IMAGE_LAYOUT_GENERAL;
 
 				section.src->push_layout(cmd, preferred_layout);
-				processed_input_images.insert(section.src);
+				processed_input_images.push_back(section.src);
 			}
 
 			auto src_image = section.src;

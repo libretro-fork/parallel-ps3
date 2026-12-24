@@ -3,13 +3,12 @@
 #include "util/types.hpp"
 #include "util/vm.hpp"
 #include "StrFmt.h"
-#include <vector>
+#include "range_list.h"
 #include <algorithm>
 
 namespace utils
 {
-	template <typename T>
-	class address_range_vector;
+	class address_range_vector32;
 
 	/**
 	 * Helpers
@@ -132,8 +131,8 @@ namespace utils
 			return range_inside_range(start, end, other.start, other.end);
 		}
 
-		inline bool inside(const address_range_vector<T>& vec) const;
-		inline bool overlaps(const address_range_vector<T>& vec) const;
+		inline bool inside(const address_range_vector32& vec) const;
+		inline bool overlaps(const address_range_vector32& vec) const;
 
 		bool touches(const address_range<T>& other) const
 		{
@@ -275,308 +274,79 @@ namespace utils
 	/**
 	 * Address Range Vector utility class
 	 *
-	 * Collection of address_range<T> objects. Allows for merging and removing ranges from the set.
+	 * The list is C89's (range_list.h): it has room for a few ranges in itself, where this was a std::vector that
+	 * allocated for the first. Its places are address ranges; one that is not valid is a free place.
 	 */
-	template <typename T>
-	class address_range_vector
+	class address_range_vector32
 	{
-	public:
-		using vector_type = std::vector<address_range<T>>;
-		using iterator = vector_type::iterator;
-		using const_iterator = vector_type::const_iterator;
-		using size_type = vector_type::size_type;
+		static_assert(sizeof(address_range32) == sizeof(range_list_range) && alignof(address_range32) == alignof(range_list_range));
 
-	private:
-		vector_type data;
+		range_list m_list;
 
 	public:
-		// Wrapped functions
-		inline void reserve(usz nr) { data.reserve(nr); }
-		inline void clear() { data.clear(); }
-		inline size_type size() const { return data.size(); }
-		inline bool empty() const { return data.empty(); }
-		inline address_range<T>& operator[](size_type n) { return data[n]; }
-		inline const address_range<T>& operator[](size_type n) const { return data[n]; }
-		inline iterator begin() { return data.begin(); }
-		inline const_iterator begin() const { return data.begin(); }
-		inline iterator end() { return data.end(); }
-		inline const_iterator end() const { return data.end(); }
+		using iterator = address_range32*;
+		using const_iterator = const address_range32*;
 
-		// Search for ranges that touch new_range. If found, merge instead of adding new_range.
-		// When adding a new range, re-use invalid ranges whenever possible
-		void merge(const address_range<T>& new_range)
+		address_range_vector32() { range_list_init(&m_list); }
+		address_range_vector32(const address_range_vector32& other) { range_list_init(&m_list); ensure(range_list_copy(&m_list, &other.m_list)); }
+		~address_range_vector32() { range_list_free(&m_list); }
+
+		address_range_vector32& operator=(const address_range_vector32& other)
 		{
-			// Note the case where we have
-			//   AAAA  BBBB
-			//      CCCC
-			// If we have data={A,B}, and new_range=C, we have to merge A with C, then B with A and invalidate B
-
-			if (!new_range.valid())
-			{
-				return;
-			}
-
-			address_range<T> *found = nullptr;
-			address_range<T> *invalid = nullptr;
-
-			for (auto &existing : data)
-			{
-				if (!existing.valid())
-				{
-					invalid = &existing;
-					continue;
-				}
-
-				// range1 overlaps, is immediately before, or is immediately after range2
-				if (existing.touches(new_range))
-				{
-					if (found != nullptr)
-					{
-						// Already found a match, merge and invalidate "existing"
-						found->set_min_max(existing);
-						existing.invalidate();
-					}
-					else
-					{
-						// First match, merge "new_range"
-						existing.set_min_max(new_range);
-						found = &existing;
-					}
-				}
-			}
-
-			if (found != nullptr)
-			{
-				return;
-			}
-
-			if (invalid != nullptr)
-			{
-				*invalid = new_range;
-			}
-			else
-			{
-				data.push_back(new_range);
-			}
-
-			AUDIT(check_consistency());
+			ensure(range_list_copy(&m_list, &other.m_list));
+			return *this;
 		}
 
-		void merge(const address_range_vector<T>& other)
+		void reserve(usz count) { ensure(range_list_reserve(&m_list, static_cast<u32>(count))); }
+		void clear() { range_list_clear(&m_list); }
+		usz size() const { return m_list.list_count; }
+		bool empty() const { return !m_list.list_count; }
+		iterator begin() { return reinterpret_cast<iterator>(range_list_ranges(&m_list)); }
+		iterator end() { return begin() + m_list.list_count; }
+		const_iterator begin() const { return reinterpret_cast<const_iterator>(range_list_ranges_const(&m_list)); }
+		const_iterator end() const { return begin() + m_list.list_count; }
+
+		// Adds a range, merged with those it touches
+		void merge(const address_range32& range) { ensure(range_list_merge(&m_list, range.start, range.end)); }
+
+		// Cuts ranges out of these
+		void exclude(const address_range32& range) { ensure(range_list_exclude(&m_list, range.start, range.end)); }
+
+		void exclude(const address_range_vector32& other)
 		{
-			for (const address_range<T>& new_range : other)
+			for (const address_range32& range : other)
 			{
-				merge(new_range);
+				exclude(range);
 			}
 		}
 
-		// Exclude a given range from data
-		void exclude(const address_range<T>& exclusion)
+		bool overlaps(const address_range32& range) const { return !!range_list_overlaps(&m_list, range.start, range.end); }
+
+		bool overlaps(const address_range_vector32& other) const
 		{
-			// Note the case where we have
-			//    AAAAAAA
-			//      EEE
-			// where data={A} and exclusion=E.
-			// In this case, we need to reduce A to the head (before E starts), and then create a new address_range<T> B for the tail (after E ends), i.e.
-			//    AA   BB
-			//      EEE
-
-			if (!exclusion.valid())
-			{
-				return;
-			}
-
-			address_range<T> *invalid = nullptr; // try to re-use an invalid range instead of calling push_back
-
-			// We use index access because we might have to push_back within the loop, which could invalidate the iterators
-			size_type _size = data.size();
-			for (size_type n = 0; n < _size; ++n)
-			{
-				address_range<T>& existing = data[n];
-
-				if (!existing.valid())
-				{
-					// Null
-					invalid = &existing;
-					continue;
-				}
-
-				if (!existing.overlaps(exclusion))
-				{
-					// No overlap, skip
-					continue;
-				}
-
-				const bool head_excluded = exclusion.overlaps(existing.start); // This section has its start inside excluded range
-				const bool tail_excluded = exclusion.overlaps(existing.end); // This section has its end inside excluded range
-
-				if (head_excluded && tail_excluded)
-				{
-					// Cannot be salvaged, fully excluded
-					existing.invalidate();
-					invalid = &existing;
-				}
-				else if (head_excluded)
-				{
-					// Head overlaps, truncate head
-					existing.start = exclusion.next_address();
-				}
-				else if (tail_excluded)
-				{
-					// Tail overlaps, truncate tail
-					existing.end = exclusion.prev_address();
-				}
-				else
-				{
-					// Section sits in the middle (see comment above function header)
-					AUDIT(exclusion.inside(existing));
-					const auto tail_end = existing.end;
-
-					// Head
-					existing.end = exclusion.prev_address();
-
-					// Tail
-					if (invalid != nullptr)
-					{
-						invalid->start = exclusion.next_address();
-						invalid->end = tail_end;
-						invalid = nullptr;
-					}
-					else
-					{
-						// IMPORTANT: adding to data invalidates "existing". This must be done last!
-						data.push_back(address_range<T>::start_end(exclusion.next_address(), tail_end));
-					}
-				}
-			}
-			AUDIT(check_consistency());
-			AUDIT(!overlaps(exclusion));
+			return std::any_of(other.begin(), other.end(), [this](const address_range32& range) { return range.valid() && overlaps(range); });
 		}
 
-		void exclude(const address_range_vector<T>& other)
-		{
-			for (const address_range<T>& exclusion : other)
-			{
-				exclude(exclusion);
-			}
-		}
+		// Whether all of a range is in these. (It was asked the other way round: whether one of these is in the range)
+		bool contains(const address_range32& range) const { return !!range_list_contains(&m_list, range.start, range.end); }
 
-		// Checks the consistency of this vector.
-		// Will fail if ranges within the vector overlap our touch each-other
-		bool check_consistency() const
-		{
-			const usz _size = data.size();
-
-			for (usz i = 0; i < _size; ++i)
-			{
-				const auto &r1 = data[i];
-				if (!r1.valid())
-				{
-					continue;
-				}
-
-				for (usz j = i + 1; j < _size; ++j)
-				{
-					const auto &r2 = data[j];
-					if (!r2.valid())
-					{
-						continue;
-					}
-
-					if (r1.touches(r2))
-					{
-						return false;
-					}
-				}
-			}
-			return true;
-		}
-
-		// Test for overlap with a given range
-		bool overlaps(const address_range<T>& range) const
-		{
-			return std::any_of(data.cbegin(), data.cend(), [&range](const address_range<T>& cur)
-			{
-				return cur.valid() && cur.overlaps(range);
-			});
-		}
-
-		// Test for overlap with a given address_range<T> vector
-		bool overlaps(const address_range_vector<T>& other) const
-		{
-			for (const address_range<T>& rng1 : data)
-			{
-				if (!rng1.valid())
-				{
-					continue;
-				}
-
-				for (const address_range<T>& rng2 : other.data)
-				{
-					if (!rng2.valid())
-					{
-						continue;
-					}
-
-					if (rng1.overlaps(rng2))
-					{
-						return true;
-					}
-				}
-			}
-			return false;
-		}
-
-		// Test if a given range is fully contained inside this vector
-		bool contains(const address_range<T>& range) const
-		{
-			return std::any_of(this->begin(), this->end(), [&range](const address_range<T>& cur)
-			{
-				return cur.valid() && cur.inside(range);
-			});
-		}
-
-		// Test if all ranges in this vector are full contained inside a specific range
-		bool inside(const address_range<T>& range) const
-		{
-			return std::all_of(this->begin(), this->end(), [&range](const address_range<T>& cur)
-			{
-				return !cur.valid() || cur.inside(range);
-			});
-		}
-
-		// Count valid entries
-		usz valid_count() const
-		{
-			usz count = 0;
-			for (const auto& e : data)
-			{
-				if (e.valid())
-				{
-					count++;
-				}
-			}
-			return count;
-		}
+		// Whether all of these are in a range
+		bool inside(const address_range32& range) const { return !!range_list_inside(&m_list, range.start, range.end); }
 	};
 
 
-	// These declarations must be done after address_range_vector has been defined
+	// These declarations must be done after address_range_vector32 has been defined
 	template <typename T>
-	bool address_range<T>::inside(const address_range_vector<T>& vec) const
+	bool address_range<T>::inside(const address_range_vector32& vec) const
 	{
 		return vec.contains(*this);
 	}
 
 	template <typename T>
-	bool address_range<T>::overlaps(const address_range_vector<T>& vec) const
+	bool address_range<T>::overlaps(const address_range_vector32& vec) const
 	{
 		return vec.overlaps(*this);
 	}
-
-	using address_range_vector16 = address_range_vector<u16>;
-	using address_range_vector32 = address_range_vector<u32>;
-	using address_range_vector64 = address_range_vector<u64>;
 
 } // namespace utils
 

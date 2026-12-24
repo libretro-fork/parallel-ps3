@@ -107,6 +107,7 @@ target_sources(rpcs3_emu PRIVATE
     ../../Utilities/lf_sig_table.c
     ../../Utilities/lf_hazard.c
     ../../Utilities/lf_u64_map.c
+    ../../Utilities/range_list.c
     ../../Utilities/object_pack.c
     ../../Utilities/patch_db.c
     ../../Utilities/rw_word.c
