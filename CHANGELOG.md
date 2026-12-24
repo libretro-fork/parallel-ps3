@@ -4,6 +4,11 @@ What changed in the libretro core of this fork, newest first. Changes that come 
 
 ## Unreleased
 
+- **Direct3D 11 and Direct3D 12: a polygon offset of less than one step of the
+  depth buffer is no longer none.** Direct3D takes whole steps, and the part
+  after the point was cut off; it is the next whole step now. Not confirmed on
+  a graphics card yet.
+
 - **The core says that its picture is 32 bits a pixel, whichever renderer is
   used.** It said so only when it drew without the graphics card, and the
   frontend showed 0RGB1555, what it takes a core to have that says nothing.

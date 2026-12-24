@@ -5740,7 +5740,11 @@ void D3DGSRender::d3d_state_keys(u32 wide_mode, u32 colours, rsx_d3d11_blend_key
 
 	if (regs.poly_offset_fill_enabled())
 	{
-		raster.raster_depth_bias = static_cast<s32>(regs.poly_offset_bias());
+		// Whole steps of the depth buffer, where the console's is a number
+		// with a fraction: the next one away from none, as a part of a step
+		// cut off is no offset at all
+		const f32 bias = regs.poly_offset_bias();
+		raster.raster_depth_bias = static_cast<s32>(std::clamp(bias < 0.f ? std::floor(bias) : std::ceil(bias), -16777216.f, 16777216.f));
 		raster.raster_slope_bias = regs.poly_offset_scale();
 	}
 }
