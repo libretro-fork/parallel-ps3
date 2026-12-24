@@ -883,8 +883,11 @@ bool GLGSRender::load_program()
 
 		get_current_vertex_program(vs_sampler_state);
 	}
-	else if (m_program)
+	else if (m_program && (shadermode == shader_mode::interpreter_only ||
+		(m_program_cache_hint.has_vertex_program() && m_program_cache_hint.has_fragment_program())))
 	{
+		// (with no hint the game wrote or chose another program and changed
+		// nothing else: the bits that said so are gone by here)
 		if (!m_shader_interpreter.is_interpreter(m_program)) [[likely]]
 		{
 			return true;

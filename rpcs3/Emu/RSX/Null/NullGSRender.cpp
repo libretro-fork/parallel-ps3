@@ -5268,8 +5268,10 @@ bool D3DGSRender::d3d_load_programs(Backend& backend)
 
 		m_graphics_state.clear(rsx::pipeline_state::invalidate_pipeline_bits);
 	}
-	else
+	else if (m_program_cache_hint.has_vertex_program() && m_program_cache_hint.has_fragment_program())
 	{
+		// (the hint is what says that neither program is another: that the
+		// game wrote or chose one is told before, and forgotten by here)
 		looked_up = false;
 	}
 
@@ -5861,6 +5863,8 @@ void D3DGSRender::d3d_emit_geometry(Backend& backend, u32 sub_index)
 
 	if (state_flags & rsx::vertex_arrays_changed)
 	{
+		// (one the game switched off keeps no place from a draw before)
+		layout.attribute_placement.fill(rsx::attribute_buffer_placement::none);
 		m_draw_processor.analyse_inputs_interleaved(layout, current_vp_metadata);
 	}
 	else if (state_flags & rsx::vertex_base_changed)

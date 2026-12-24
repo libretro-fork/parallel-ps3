@@ -4,6 +4,20 @@ What changed in the libretro core of this fork, newest first. Changes that come 
 
 ## Unreleased
 
+- **Direct3D 11 and Direct3D 12: what is drawn is drawn with the vertex
+  program the game chose.** When a game wrote or chose another vertex program
+  and changed nothing else, the draw went on with the one before. Where a game
+  lays its depth down first, with one program for what has several bones and
+  another for what has one, walls and floors went through the first of them,
+  with weights left over from some other draw: their depth came out a step or
+  two off, and what is then shaded where the depth is equal had holes, flat
+  grey or black, in stripes that changed from frame to frame. This is what the
+  rounding below was taken to be the cause of. Vulkan and OpenGL had the same
+  gap, hidden as long as something else changed with the program; closed there
+  too. And with Direct3D an input the game switches off no longer keeps the
+  place it had in a draw before. Seen, and seen gone, in a game's own scene on a software
+  renderer; not confirmed on a graphics card yet.
+
 - **A temporal upscaler (DLSS, FSR, XeSS) takes the core's frames: they are
   drawn at the size it asks for.** The core drew at its own Resolution Scale
   whatever the frontend's upscaler asked to be fed, and a frame as large as the

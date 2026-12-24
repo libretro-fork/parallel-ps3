@@ -1918,6 +1918,14 @@ bool VKGSRender::load_program()
 		m_graphics_state.clear(rsx::pipeline_state::invalidate_pipeline_bits);
 		programs_stale = true;
 	}
+	else if (shadermode != shader_mode::interpreter_only &&
+		!(m_program_cache_hint.has_vertex_program() && m_program_cache_hint.has_fragment_program()))
+	{
+		// The game wrote or chose another program and changed nothing else:
+		// the bits that said so are gone by here
+		// (thread::analyse_current_rsx_pipeline), the hint is empty
+		programs_stale = true;
+	}
 
 	// For a temporal upscaler: the programs that also say where a vertex
 	// was the frame before are other programs than the ones that do not
