@@ -79,6 +79,14 @@ static int lwcond_await(lv2_lwcond& cond, u32 slot)
 	}
 }
 
+// Whether what the thread waits for has yet to come: it is a waiter, or a
+// signal put it to sleep on the lwmutex and it sleeps there. A signal that
+// took it has it say which first: the lwmutex may be given it before that
+static bool lwcond_waits(lv2_lwcond& cond, lv2_lwmutex& mutex, u32 slot)
+{
+	return lv2_waitset_has(&cond.waiters, slot) || (lwcond_await(cond, slot) == lwcond_on_mutex && lv2_lwq_waits(&mutex.q, slot));
+}
+
 // A waiter whose time ran out: out of the waiters (true), or taken by a
 // signal, whose verdict is waited for (false)
 static bool lwcond_await_or_leave(lv2_lwcond& cond, u32 slot)
@@ -672,7 +680,7 @@ error_code _sys_lwcond_queue_wait(ppu_thread& ppu, u32 lwcond_id, u32 lwmutex_id
 			cond.append(next_owner);
 		}
 
-		if (!cond.sleep(ppu, timeout))
+		if (!cond.sleep(ppu, timeout) && !lv2_obj::sleep_again(ppu, timeout, false, [&] { return lwcond_waits(cond, *mutex, slot); }))
 		{
 			// Woken before it went to sleep: gpr[3] is what the waker gave it
 			woken_early = true;
@@ -700,6 +708,11 @@ error_code _sys_lwcond_queue_wait(ppu_thread& ppu, u32 lwcond_id, u32 lwmutex_id
 	{
 		if (state & cpu_flag::signal && ppu.state.test_and_reset(cpu_flag::signal))
 		{
+			if (lv2_obj::sleep_again(ppu, timeout, true, [&] { return lwcond_waits(*cond, *mutex, slot); }))
+			{
+				continue;
+			}
+
 			break;
 		}
 

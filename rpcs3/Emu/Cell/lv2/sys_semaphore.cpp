@@ -161,6 +161,8 @@ error_code sys_semaphore_wait(ppu_thread& ppu, u32 sem_id, u64 timeout)
 
 	const u32 slot = lv2_sema::slot_of(ppu);
 
+	const auto waits = [&] { return !!lv2_countq_waits(&sem->q, slot); };
+
 	// 1: has a count, 0: sleeps, -1: no such semaphore
 	const s32 ret = [&, notify = lv2_obj::notify_all_t()]() -> s32
 	{
@@ -194,7 +196,7 @@ error_code sys_semaphore_wait(ppu_thread& ppu, u32 sem_id, u64 timeout)
 			return lv2_countq_leave(&sem->q, slot) ? -1 : 1;
 		}
 
-		if (!sem->sleep(ppu, timeout))
+		if (!sem->sleep(ppu, timeout) && !lv2_obj::sleep_again(ppu, timeout, false, waits))
 		{
 			// Given a count before it went to sleep
 			ppu.cancel_sleep = 0;
@@ -226,6 +228,11 @@ error_code sys_semaphore_wait(ppu_thread& ppu, u32 sem_id, u64 timeout)
 	{
 		if (state & cpu_flag::signal && ppu.state.test_and_reset(cpu_flag::signal))
 		{
+			if (lv2_obj::sleep_again(ppu, timeout, true, waits))
+			{
+				continue;
+			}
+
 			break;
 		}
 

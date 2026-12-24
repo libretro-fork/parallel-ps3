@@ -483,6 +483,29 @@ public:
 
 	// Can be called before the actual sleep call in order to move it out of mutex scope
 	static void prepare_for_sleep(cpu_thread& cpu);
+
+	// A thread woken, or whose sleep was cancelled, asked whether what it waits
+	// for has come: @waits says it has not, and changes when it has, before the
+	// thread is woken for it. The wake may be an earlier wait's: one that ran
+	// out of time as it was given what it waited for ends with that, and is
+	// woken after. Then the thread sleeps again for what is left of @timeout
+	// (@slept: it has slept, so that its end is known): true. False: it has
+	// come.
+	template <typename W>
+	static bool sleep_again(cpu_thread& cpu, u64 timeout, bool slept, W&& waits)
+	{
+		while (waits()) [[unlikely]]
+		{
+			if (sleep_cancelled_wake(cpu, timeout, slept, [](void* w) -> bool { return (*static_cast<std::remove_reference_t<W>*>(w))(); }, const_cast<void*>(static_cast<const void*>(&waits))))
+			{
+				return true;
+			}
+		}
+
+		return false;
+	}
+
+	static bool sleep_cancelled_wake(cpu_thread& cpu, u64 timeout, bool slept, bool (*waits)(void*), void* ctx);
 	static ppu_thread* get_running_ppu(u32 index);
 
 	struct notify_all_t

@@ -2311,6 +2311,37 @@ void lv2_obj::prepare_for_sleep(cpu_thread& cpu)
 	cpu_counter::remove(&cpu);
 }
 
+// One go at sleeping again (sleep_again). True: asleep, its wake to come.
+// False: woken once more on the way, or it has come
+bool lv2_obj::sleep_cancelled_wake(cpu_thread& cpu, u64 timeout, bool slept, bool (*waits)(void*), void* ctx)
+{
+	ppu_thread& ppu = static_cast<ppu_thread&>(cpu);
+
+	// The wake that was not for this wait. One that was, and comes in between,
+	// has changed what is asked below
+	ppu.state -= cpu_flag::signal;
+	ppu.cancel_sleep = 1;
+
+	if (!waits(ctx))
+	{
+		ppu.cancel_sleep = 0;
+		return false;
+	}
+
+	if (timeout && slept)
+	{
+		timeout = std::max<u64>(deadline_left(ppu.end_time), 1);
+	}
+
+	const bool result = sleep(cpu, timeout);
+	ppu.cancel_sleep = 0;
+
+	// Woken on the way, it is out of the scheduler's queue all the same: asleep
+	// there. That wake may have been the one: asked again. If not, the one to
+	// come finds it asleep
+	return result || (lv2_sched_place(&g_sched, sched_slot_of(&ppu)) < 0 && waits(ctx));
+}
+
 ppu_thread* lv2_obj::get_running_ppu(u32 index)
 {
 	if (index >= run_slots())

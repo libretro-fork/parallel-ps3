@@ -272,6 +272,8 @@ error_code sys_mutex_lock(ppu_thread& ppu, u32 mutex_id, u64 timeout)
 	}
 	mutex{idm::hold<lv2_obj, lv2_mutex>(mutex_id)};
 
+	const auto waits = [&] { return !!lv2_ownq_waits(&mutex->q, lv2_mutex::slot_of(ppu)); };
+
 	if (mutex)
 	{
 		mutex.ret = [&, notify = lv2_obj::notify_all_t()](lv2_mutex& mutex)
@@ -284,7 +286,7 @@ error_code sys_mutex_lock(ppu_thread& ppu, u32 mutex_id, u64 timeout)
 
 			ppu.cancel_sleep = 1;
 
-			if (mutex.try_own(ppu) || !mutex.sleep(ppu, timeout))
+			if (mutex.try_own(ppu) || (!mutex.sleep(ppu, timeout) && !lv2_obj::sleep_again(ppu, timeout, false, waits)))
 			{
 				result = {};
 			}
@@ -335,6 +337,11 @@ error_code sys_mutex_lock(ppu_thread& ppu, u32 mutex_id, u64 timeout)
 	{
 		if (state & cpu_flag::signal && ppu.state.test_and_reset(cpu_flag::signal))
 		{
+			if (lv2_obj::sleep_again(ppu, timeout, true, waits))
+			{
+				continue;
+			}
+
 			break;
 		}
 

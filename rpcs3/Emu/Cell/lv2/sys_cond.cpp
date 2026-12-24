@@ -550,7 +550,7 @@ error_code sys_cond_wait(ppu_thread& ppu, u32 cond_id, u64 timeout)
 		}
 
 		// Sleep current thread and schedule mutex waiter
-		if (!cond.sleep(ppu, timeout))
+		if (!cond.sleep(ppu, timeout) && !lv2_obj::sleep_again(ppu, timeout, false, [&] { return !cond.mutex->owned_by(ppu); }))
 		{
 			// Given the mutex before it went to sleep: the owner already
 			woken_early = true;
@@ -586,6 +586,11 @@ error_code sys_cond_wait(ppu_thread& ppu, u32 cond_id, u64 timeout)
 	{
 		if (state & cpu_flag::signal && ppu.state.test_and_reset(cpu_flag::signal))
 		{
+			if (lv2_obj::sleep_again(ppu, timeout, true, [&] { return !cond->mutex->owned_by(ppu); }))
+			{
+				continue;
+			}
+
 			break;
 		}
 
@@ -649,7 +654,7 @@ error_code sys_cond_wait(ppu_thread& ppu, u32 cond_id, u64 timeout)
 					break;
 				}
 
-				const bool slept = cond->mutex->sleep(ppu);
+				const bool slept = cond->mutex->sleep(ppu) || lv2_obj::sleep_again(ppu, 0, false, [&] { return !cond->mutex->owned_by(ppu); });
 				ppu.cancel_sleep = 0;
 
 				if (!slept)

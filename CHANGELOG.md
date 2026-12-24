@@ -4,6 +4,12 @@ What changed in the libretro core of this fork, newest first. Changes that come 
 
 ## Unreleased
 
+- **A game's thread that is woken for a wait it is no longer in goes on
+  waiting.** A wait that ran out just as another thread ended it left a late
+  wake behind, and the thread's next wait took it for its own: it went on
+  without what it waited for. In a semaphore that ended the renderer's
+  thread, and the picture stood still, on one start in some fifteen.
+
 - **Direct3D 11 and Direct3D 12: "Write Color Buffers" does what it says.**
   Neither did anything with it. A game that reads with its processor what it
   had drawn - how bright the picture is, a small copy of it to make a glow

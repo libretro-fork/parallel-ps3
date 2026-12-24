@@ -623,8 +623,13 @@ error_code sys_event_queue_receive(ppu_thread& ppu, u32 equeue_id, vm::ptr<sys_e
 			std::tie(ppu.gpr[4], ppu.gpr[5], ppu.gpr[6], ppu.gpr[7]) = std::tie(ev[0], ev[1], ev[2], ev[3]);
 		}
 
-		if (!queued || !queue.sleep(ppu, timeout))
+		if (!queued || (!queue.sleep(ppu, timeout) && !lv2_obj::sleep_again(ppu, timeout, false, [&] { return !!lv2_evq_waits(&queue.q, slot); })))
 		{
+			if (queued)
+			{
+				lv2_evq_await(&queue.q, slot);
+			}
+
 			// An event taken, or sent to it (or cancelled) before it went to sleep:
 			// gpr[3] and gpr[4..7] are what was given
 			ppu.cancel_sleep = 0;
@@ -662,6 +667,13 @@ error_code sys_event_queue_receive(ppu_thread& ppu, u32 equeue_id, vm::ptr<sys_e
 	{
 		if (state & cpu_flag::signal && ppu.state.test_and_reset(cpu_flag::signal))
 		{
+			if (lv2_obj::sleep_again(ppu, timeout, true, [&] { return !!lv2_evq_waits(&queue->q, slot); }))
+			{
+				continue;
+			}
+
+			// (claimed: its event, or the cancel, is given it, or being given)
+			lv2_evq_await(&queue->q, slot);
 			break;
 		}
 

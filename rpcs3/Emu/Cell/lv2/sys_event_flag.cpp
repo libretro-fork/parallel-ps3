@@ -235,6 +235,9 @@ error_code sys_event_flag_wait(ppu_thread& ppu, u32 id, u64 bitptn, u32 mode, vm
 	const u32 slot = lv2_event_flag::slot_of(ppu);
 	CellError error{};
 
+	// (claimed, its result is waited for at the end)
+	const auto waits = [&] { return !!lv2_waitset_has(&flag->q.ws, slot); };
+
 	// 1: has the bits, 0: sleeps, 2: claimed by a set or a cancel before it
 	// slept (its result given, or being given), -1: error
 	const s32 ret = [&, notify = lv2_obj::notify_all_t()]() -> s32
@@ -277,7 +280,7 @@ error_code sys_event_flag_wait(ppu_thread& ppu, u32 id, u64 bitptn, u32 mode, vm
 			return 2;
 		}
 
-		if (!flag->sleep(ppu, timeout))
+		if (!flag->sleep(ppu, timeout) && !lv2_obj::sleep_again(ppu, timeout, false, waits))
 		{
 			// Woken before it went to sleep: given its result
 			ppu.cancel_sleep = 0;
@@ -315,6 +318,11 @@ error_code sys_event_flag_wait(ppu_thread& ppu, u32 id, u64 bitptn, u32 mode, vm
 
 		if (state & cpu_flag::signal && ppu.state.test_and_reset(cpu_flag::signal))
 		{
+			if (lv2_obj::sleep_again(ppu, timeout, true, waits))
+			{
+				continue;
+			}
+
 			break;
 		}
 

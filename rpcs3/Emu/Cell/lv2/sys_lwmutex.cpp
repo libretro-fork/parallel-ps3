@@ -264,6 +264,8 @@ error_code _sys_lwmutex_lock(ppu_thread& ppu, u32 lwmutex_id, u64 timeout)
 	}
 	mutex{found ? idm::hold<lv2_obj, lv2_lwmutex>(lwmutex_id) : null_ptr};
 
+	const auto waits = [&] { return !!lv2_lwq_waits(&mutex->q, lv2_lwmutex::slot_of(ppu)); };
+
 	if (mutex)
 	{
 		// The lock over all IDs kept a destroy from coming between the
@@ -296,7 +298,7 @@ error_code _sys_lwmutex_lock(ppu_thread& ppu, u32 lwmutex_id, u64 timeout)
 					return true;
 				}
 
-				const bool finished = !mutex.sleep(ppu, timeout);
+				const bool finished = !mutex.sleep(ppu, timeout) && !lv2_obj::sleep_again(ppu, timeout, false, waits);
 				notify.cleanup();
 				slept = true;
 				return finished;
@@ -338,6 +340,11 @@ error_code _sys_lwmutex_lock(ppu_thread& ppu, u32 lwmutex_id, u64 timeout)
 	{
 		if (state & cpu_flag::signal && ppu.state.test_and_reset(cpu_flag::signal))
 		{
+			if (lv2_obj::sleep_again(ppu, timeout, true, waits))
+			{
+				continue;
+			}
+
 			break;
 		}
 

@@ -227,7 +227,7 @@ error_code sys_rwlock_rlock(ppu_thread& ppu, u32 rw_lock_id, u64 timeout)
 		const int got = lv2_rwq_rlock(&rwlock.q, slot);
 		ensure(got != LV2_RWQ_BAD);
 
-		if (got != LV2_RWQ_QUEUED || !rwlock.sleep(ppu, timeout))
+		if (got != LV2_RWQ_QUEUED || (!rwlock.sleep(ppu, timeout) && !lv2_obj::sleep_again(ppu, timeout, false, [&] { return !!lv2_rwq_waits(&rwlock.q, slot); })))
 		{
 			// Taken, or given before it went to sleep
 			ppu.cancel_sleep = 0;
@@ -259,6 +259,11 @@ error_code sys_rwlock_rlock(ppu_thread& ppu, u32 rw_lock_id, u64 timeout)
 	{
 		if (state & cpu_flag::signal && ppu.state.test_and_reset(cpu_flag::signal))
 		{
+			if (lv2_obj::sleep_again(ppu, timeout, true, [&] { return !!lv2_rwq_waits(&rwlock->q, slot); }))
+			{
+				continue;
+			}
+
 			break;
 		}
 
@@ -423,7 +428,7 @@ error_code sys_rwlock_wlock(ppu_thread& ppu, u32 rw_lock_id, u64 timeout)
 			return 0;
 		}
 
-		if (!rwlock.sleep(ppu, timeout))
+		if (!rwlock.sleep(ppu, timeout) && !lv2_obj::sleep_again(ppu, timeout, false, [&] { return !!lv2_rwq_waits(&rwlock.q, slot); }))
 		{
 			// Given before it went to sleep: the writer
 			ppu.cancel_sleep = 0;
@@ -460,6 +465,11 @@ error_code sys_rwlock_wlock(ppu_thread& ppu, u32 rw_lock_id, u64 timeout)
 	{
 		if (state & cpu_flag::signal && ppu.state.test_and_reset(cpu_flag::signal))
 		{
+			if (lv2_obj::sleep_again(ppu, timeout, true, [&] { return !!lv2_rwq_waits(&rwlock->q, slot); }))
+			{
+				continue;
+			}
+
 			break;
 		}
 
