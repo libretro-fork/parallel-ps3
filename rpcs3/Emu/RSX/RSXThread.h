@@ -481,6 +481,9 @@ namespace rsx
 		// on: their faults on memory the texture cache has locked, and
 		// unmapped memory to let go of (Common/guest_faults.h)
 		void serve_guest_faults();
+		// While on_access_violation is called for another thread's, not for one
+		// of the renderer's own
+		bool m_serving_guest_fault = false;
 
 		// What the renderer waits on when it can do nothing but wait (the
 		// offloader to catch up): bumped by everything it has to answer

@@ -4,6 +4,26 @@ What changed in the libretro core of this fork, newest first. Changes that come 
 
 ## Unreleased
 
+- **Direct3D 11 and Direct3D 12: "Write Color Buffers" does what it says.**
+  Neither did anything with it. A game that reads with its processor what it
+  had drawn - how bright the picture is, a small copy of it to make a glow
+  of - read whatever was in that memory before: the picture came out darker
+  than with Vulkan, and without the glow. What was drawn is now put there
+  when the game looks. A picture that a game is known to read is copied as
+  soon as it is drawn and is there when it is asked for, so that most reads
+  wait for nothing. Depth buffers are not written back yet. Not confirmed on
+  a graphics card yet.
+
+- **Direct3D 11 and Direct3D 12: a change beside a picture is not one of the
+  picture.** A game's programs often lie in memory right behind a small
+  picture it has drawn, and it changes them for every draw. The picture was
+  taken to be overwritten each time, and read from memory instead of used as
+  it was drawn.
+
+- **The renderer answers a game's threads while it waits for room in the
+  game's event queue.** The thread that empties the queue could be waiting
+  for the renderer, to read what was drawn, and the game stood still.
+
 - **Direct3D 11 and Direct3D 12: a polygon offset of less than one step of the
   depth buffer is no longer none.** Direct3D takes whole steps, and the part
   after the point was cut off; it is the next whole step now. Not confirmed on

@@ -71,6 +71,18 @@ struct rsx_d3d12_target
    bool                        target_watched;  /* whether writes there are being told of, */
    bool                        target_stale;    /* and whether the game has written there since it was drawn to */
    bool                        target_unsure;   /* the user's: stale to be safe, not for a write that was seen */
+   /* The user's, for a game that reads what was drawn. The memory from
+    * target_behind_first to target_behind_last is not as it was drawn, and
+    * is closed to the game until it is; a copy made for that is in the
+    * readback's slot target_back - 1 (0: none), of when target_writes was
+    * target_back_writes; and is to go to memory without being asked for: */
+   bool             target_behind;
+   bool             target_back_ahead;
+   uint8_t          target_back;
+   uint32_t         target_back_writes;
+   uint32_t         target_behind_first;
+   uint32_t         target_behind_last;
+   uint64_t         target_edges[2];   /* the user's: of what is in memory where it begins and where it ends */
    bool                        target_is_depth;
 };
 

@@ -31,10 +31,14 @@ void NullGSRender::end()
 #include "Emu/RSX/D3D11/d3d11_state.h"
 #include "Emu/RSX/D3D11/d3d11_target.h"
 #include "Emu/RSX/D3D11/d3d11_texture.h"
+#include "Emu/RSX/D3D11/d3d11_readback.h"
 #include "Emu/RSX/Common/TextureUtils.h"
 #include "Emu/RSX/Common/guest_page_locks.h"
+#include "Emu/RSX/Common/guest_faults.h"
+#include "Emu/RSX/Common/drawn_memory.h"
 #include "Emu/RSX/Host/MM.h"
 #include "Emu/Memory/vm.h"
+#include "Emu/Memory/vm_locking.h"
 #include "util/vm.hpp"
 #include <retro_atomic.h>
 // libretro-common's headers are C, with C's casts
@@ -56,6 +60,7 @@ void NullGSRender::end()
 #include "Emu/RSX/D3D12/d3d12_target.h"
 #include "Emu/RSX/D3D12/d3d12_texture.h"
 #include "Emu/RSX/D3D12/d3d12_upscaler.h"
+#include "Emu/RSX/D3D12/d3d12_readback.h"
 #include "Emu/RSX/Common/draw_history.h"
 #include "Emu/RSX/Common/image_copy.h"
 #include "Emu/RSX/Overlays/overlay_manager.h"
@@ -1029,6 +1034,58 @@ namespace
 	// it (guest_page_locks.h): every texture is then read again
 	retro_atomic_int_t s_d3d11_textures_all_written;
 
+	// How many buffers have closed their memory to the game (d3d_memory_close)
+	retro_atomic_int_t s_d3d_closed;
+
+	// The pages of that memory each as what is counted for it says: closed,
+	// read-only or neither, a run of them at a time. fewer: what is counted
+	// still, and is about to be given up. A page that is somebody else's is
+	// left.
+	void d3d_memory_protect(u32 first, u32 last, u32 fewer_read_only, u32 fewer_no_access)
+	{
+		u32 run_start = 0;
+		u32 run_pages = 0;
+		utils::protection run_as = utils::protection::rw;
+
+		const auto flush_run = [&]()
+		{
+			if (run_pages)
+			{
+				rsx::mm_protect(vm::base(run_start), u64{run_pages} * 4096u, run_as);
+				run_pages = 0;
+			}
+		};
+
+		for (u64 page = first; page <= last; page += 4096)
+		{
+			u32 read_only = 0;
+			u32 no_access = 0;
+			rsx_page_locks_get(static_cast<u32>(page), &read_only, &no_access);
+
+			if (rsx_page_locks_held(static_cast<u32>(page)))
+			{
+				flush_run();
+				continue;
+			}
+
+			const auto as = no_access > fewer_no_access ? utils::protection::no : read_only > fewer_read_only ? utils::protection::ro : utils::protection::rw;
+			if (run_pages && as != run_as)
+			{
+				flush_run();
+			}
+
+			if (!run_pages)
+			{
+				run_start = static_cast<u32>(page);
+				run_as = as;
+			}
+
+			run_pages++;
+		}
+
+		flush_run();
+	}
+
 	// Writes to that memory are told of from here on: its pages are
 	// counted as locked and made read-only (the count first, so that a
 	// guest thread that faults there finds it), to be done before the
@@ -1040,6 +1097,14 @@ namespace
 		*watched = true;
 
 		rsx_page_locks_add(*watched_first, *watched_last, 0);
+
+		if (retro_atomic_load_acquire_int(&s_d3d_closed))
+		{
+			// Some of it may be closed, which it stays
+			d3d_memory_protect(*watched_first, *watched_last, 0, 0);
+			return;
+		}
+
 		rsx::mm_protect(vm::base(*watched_first), u64{*watched_last} - *watched_first + 1, utils::protection::ro);
 	}
 
@@ -1102,11 +1167,118 @@ namespace
 		d3d11_memory_unwatch(texture->texture_first, texture->texture_last, &texture->texture_watched, unmapped);
 	}
 
+	// The bytes of the console's memory a buffer stands for
+	template <typename Target>
+	u32 d3d_memory_size(const Target& target)
+	{
+		return target.target_pitch * (target.target_height * d3d_down(target) - 1) + target.target_width * d3d_across(target) * target.target_texel;
+	}
+
+	// What is in memory of a buffer in a page it does not fill; 0 for one it
+	// does, or is not in
+	template <typename Target>
+	u64 d3d_memory_edge(const Target& target, u32 page)
+	{
+		const u64 place = d3d_place(target);
+		const u64 end = place + d3d_memory_size(target);
+		const u64 first = std::max<u64>(place, page);
+		const u64 last = std::min<u64>(end, u64{page} + 4096);
+		return first >= last || last - first == 4096 ? 0 : xxh3_64(vm::get_super_ptr<u8>(static_cast<u32>(first)), last - first, 1) | 1;
+	}
+
+	template <typename Target>
+	void d3d_memory_edges(Target* target)
+	{
+		if (target->target_pitch && target->target_height && d3d_place(*target))
+		{
+			const u32 place = d3d_place(*target);
+			target->target_edges[0] = d3d_memory_edge(*target, place & ~4095u);
+			target->target_edges[1] = d3d_memory_edge(*target, (place + d3d_memory_size(*target) - 1) & ~4095u);
+		}
+	}
+
+	// d3d11_memory_watch for a buffer, whose edges are then looked at when a
+	// write in their pages is told of
+	template <typename Target>
+	void d3d_target_watch(Target* target, u32 first, u32 last)
+	{
+		d3d11_memory_watch(&target->target_first, &target->target_last, &target->target_watched, first, last);
+		d3d_memory_edges(target);
+	}
+
+	// Whether the game wrote to the buffer's memory, when it wrote somewhere
+	// in that page: a page it begins or ends in has other things too - often a
+	// program, which the game changes for every draw
+	template <typename Target>
+	bool d3d_memory_touched(const Target& target, u32 page)
+	{
+		const u32 place = d3d_place(target);
+		if (!target.target_pitch || !target.target_height || !place)
+		{
+			return true;
+		}
+
+		const u64 end = u64{place} + d3d_memory_size(target);
+		if (page >= end || u64{page} + 4096 <= place)
+		{
+			return false;
+		}
+
+		const u64 edge = d3d_memory_edge(target, page);
+		return !edge || edge != target.target_edges[page == (place & ~4095u) ? 0 : 1];
+	}
+
+	// The memory of a buffer that was drawn to is not what was drawn: closed
+	// to the game, which asks for it by reading it (on_access_violation).
+	// first, last: its bytes. The page it ends in, when it does not fill it, is
+	// left open but for one that has no other: what is behind it there is
+	// often read, and whoever reads the picture comes to the others first
+	template <typename Target>
+	void d3d_memory_close(Target* target, u32 first, u32 last)
+	{
+		target->target_behind_first = first & ~4095u;
+		target->target_behind_last = last | 4095u;
+		if (const u32 end = (last + 1) & ~4095u; last + 1 > last && end > target->target_behind_first)
+		{
+			target->target_behind_last = end - 1;
+		}
+
+		target->target_behind = true;
+		retro_atomic_fetch_add_int(&s_d3d_closed, 1);
+		rsx_page_locks_add(target->target_behind_first, target->target_behind_last, 1);
+		rsx::mm_protect(vm::base(target->target_behind_first), u64{target->target_behind_last} - target->target_behind_first + 1, utils::protection::no);
+	}
+
+	// It is, or never will be: open again. unmapped: the memory is going
+	template <typename Target>
+	void d3d_memory_open(Target* target, bool unmapped)
+	{
+		if (!target->target_behind)
+		{
+			return;
+		}
+
+		if (!unmapped)
+		{
+			d3d_memory_protect(target->target_behind_first, target->target_behind_last, 0, 1);
+		}
+
+		rsx_page_locks_remove(target->target_behind_first, target->target_behind_last, 1);
+		retro_atomic_fetch_sub_int(&s_d3d_closed, 1);
+		target->target_behind = false;
+		target->target_back = 0;
+	}
+
 	// The game wrote where the buffer stands, or that memory is going: what
 	// was drawn is no longer what is there
 	template <typename Target>
 	void d3d11_target_unwatch(Target* target, bool unmapped)
 	{
+		if (unmapped)
+		{
+			d3d_memory_open(target, true);
+		}
+
 		if (target->target_watched)
 		{
 			d3d11_memory_unwatch(target->target_first, target->target_last, &target->target_watched, unmapped);
@@ -1118,6 +1290,7 @@ namespace
 
 	void d3d11_target_release(void*, rsx_d3d11_target* target)
 	{
+		d3d_memory_open(target, false);
 		d3d11_memory_unwatch(target->target_first, target->target_last, &target->target_watched, false);
 	}
 
@@ -1734,6 +1907,14 @@ struct D3D11GSRender::draw_state
 		}
 	}
 
+	// A copy for the CPU to read (D3DGSRender::d3d_memory_back)
+	rsx_d3d11_readback readback{};
+
+	bool back_copy(u32 slot, target_type* from) { return rsx_d3d11_readback_copy(&readback, device, context, slot, from); }
+	void back_kick() { context->Flush(); }
+	const void* back_begin(u32 slot, bool wait, u32* row_pitch) { return rsx_d3d11_readback_texels(&readback, context, slot, wait, row_pitch); }
+	void back_end(u32 slot) { rsx_d3d11_readback_end(&readback, context, slot); }
+
 	// Every draw of the game's sets all of this again
 	void image_draw(target_type* from, target_type* to, u32 to_x, u32 to_y, const rsx_image_region& region, bool interpolate)
 	{
@@ -2051,6 +2232,7 @@ struct D3D11GSRender::draw_state
 			context->ClearState();
 		}
 
+		rsx_d3d11_readback_free(&readback);
 		rsx_d3d11_heap_free(&attributes);
 		rsx_d3d11_heap_free(&parameters);
 		rsx_d3d11_heap_free(&indices);
@@ -2164,6 +2346,10 @@ void D3D11GSRender::on_init_thread()
 	draw->textures.textures_release = &d3d11_texture_release;
 	draw->targets.targets_release = &d3d11_target_release;
 	draw->watch_textures = utils::get_page_size() == 4096;
+
+	// Threads that read what is drawn ask this one for it from here on
+	rsx_guest_faults_open();
+
 
 	if (!draw->ready)
 	{
@@ -2366,6 +2552,11 @@ void D3D11GSRender::clear_surface(u32 arg)
 		draw->fill(draw_colour ? &clear : nullptr, draw_depth && clear_depth, depth_value,
 			draw_depth && clear_stencil, rsx::method_registers.stencil_clear_value());
 	}
+
+	if (clear.any)
+	{
+		d3d_targets_behind(*draw);
+	}
 }
 
 namespace
@@ -2536,8 +2727,7 @@ void D3DGSRender::d3d_watch_targets(Backend& backend)
 
 			if (last <= 0xFFFFFFFFull && vm::check_addr(colour->target_address, vm::page_readable, static_cast<u32>(last - colour->target_address + 1)))
 			{
-				d3d11_memory_watch(&colour->target_first, &colour->target_last, &colour->target_watched,
-					colour->target_address, static_cast<u32>(last));
+				d3d_target_watch(colour, colour->target_address, static_cast<u32>(last));
 			}
 		}
 	}
@@ -2559,8 +2749,7 @@ void D3DGSRender::d3d_watch_targets(Backend& backend)
 
 			if (last <= 0xFFFFFFFFull && vm::check_addr(depth->target_address, vm::page_readable, static_cast<u32>(last - depth->target_address + 1)))
 			{
-				d3d11_memory_watch(&depth->target_first, &depth->target_last, &depth->target_watched,
-					depth->target_address, static_cast<u32>(last));
+				d3d_target_watch(depth, depth->target_address, static_cast<u32>(last));
 			}
 		}
 	}
@@ -2766,17 +2955,21 @@ void D3DGSRender::d3d_targets_current(Backend& backend, bool colour, bool depth)
 	m_d3d_current_kinds = kinds;
 }
 
+namespace
+{
+	bool d3d_draw_writes_colour()
+	{
+		const auto& regs = rsx::method_registers;
+		return regs.color_write_enabled(0) || regs.color_write_enabled(1) || regs.color_write_enabled(2) || regs.color_write_enabled(3);
+	}
+}
+
 template <typename Backend>
 void D3DGSRender::d3d_draw_current(Backend& backend)
 {
 	const auto& regs = rsx::method_registers;
-	bool colour = false;
-	for (int i = 0; i < 4; ++i)
-	{
-		colour = colour || regs.color_write_enabled(i);
-	}
 
-	d3d_targets_current(backend, colour, regs.depth_test_enabled() || regs.stencil_test_enabled());
+	d3d_targets_current(backend, d3d_draw_writes_colour(), regs.depth_test_enabled() || regs.stencil_test_enabled());
 }
 
 template <typename Backend>
@@ -2815,14 +3008,428 @@ void D3DGSRender::d3d_draw_writes(Backend& backend)
 	// A buffer that is only set, or only tested against, is not what is in
 	// that memory
 	const auto& regs = rsx::method_registers;
-	bool colour = false;
-	for (int i = 0; i < 4; ++i)
+
+	d3d_targets_written(backend, d3d_draw_writes_colour(), (regs.depth_test_enabled() && regs.depth_write_enabled()) ||
+		(regs.stencil_test_enabled() && (regs.stencil_mask() || (regs.two_sided_stencil_test_enabled() && regs.back_stencil_mask()))));
+}
+
+namespace
+{
+	// -1: no format that is known
+	template <typename Target>
+	int d3d_drawn_texel(const Target& target)
 	{
-		colour = colour || regs.color_write_enabled(i);
+		switch (target.target_format)
+		{
+		case DXGI_FORMAT_R8_UNORM: return RSX_DRAWN_BYTES1;
+		case DXGI_FORMAT_R8G8_UNORM: return RSX_DRAWN_HALF1;
+		case DXGI_FORMAT_R32_FLOAT: return RSX_DRAWN_WORD1;
+		case DXGI_FORMAT_R16G16B16A16_FLOAT: return RSX_DRAWN_HALF4;
+		case DXGI_FORMAT_R32G32B32A32_FLOAT: return RSX_DRAWN_WORD4;
+		case DXGI_FORMAT_B8G8R8A8_UNORM:
+			return target.target_texel == 4 ? RSX_DRAWN_WORD1 :
+				target.target_surface == static_cast<u8>(rsx::surface_color_format::r5g6b5) ? RSX_DRAWN_R5G6B5 : RSX_DRAWN_X1R5G5B5;
+		default: return -1;
+		}
+	}
+}
+
+// A copy of what was drawn there, into the slot of its place
+template <typename Backend>
+bool D3DGSRender::d3d_back_copy(Backend& backend, typename Backend::target_type* target, u32 slot, bool ahead)
+{
+	auto* draw = &backend;
+
+	for (auto& other : draw->targets.targets_colour)
+	{
+		if (other.target_back == slot + 1)
+		{
+			other.target_back = 0;
+		}
 	}
 
-	d3d_targets_written(backend, colour, (regs.depth_test_enabled() && regs.depth_write_enabled()) ||
-		(regs.stencil_test_enabled() && (regs.stencil_mask() || (regs.two_sided_stencil_test_enabled() && regs.back_stencil_mask()))));
+	if (!draw->back_copy(slot, target))
+	{
+		return false;
+	}
+
+	target->target_back = static_cast<u8>(slot + 1);
+	target->target_back_writes = target->target_writes;
+	target->target_back_ahead = ahead;
+	m_d3d_backs = m_d3d_backs || ahead;
+	return true;
+}
+
+// It is drawn to no more for now: copied, when the game reads it. True when
+// there is a copy that was not there
+template <typename Backend>
+bool D3DGSRender::d3d_back_begin(Backend& backend, typename Backend::target_type* target)
+{
+	if (!m_d3d_reads.reads_count || !target->target_behind || (target->target_back && target->target_back_writes == target->target_writes))
+	{
+		return false;
+	}
+
+	int ahead = 0;
+	const int slot = rsx_drawn_reads_drawn(&m_d3d_reads, d3d_place(*target), &ahead);
+	return slot >= 0 && d3d_back_copy(backend, target, slot, !!ahead);
+}
+
+// Before other buffers are drawn to: those that were until now
+template <typename Backend>
+void D3DGSRender::d3d_targets_left(Backend& backend, const u32* addresses, u32 count)
+{
+	auto* draw = &backend;
+	bool copies = false;
+
+	for (u32 i = 0; m_d3d_reads.reads_count && i < draw->targets.targets_now_colours_count; ++i)
+	{
+		auto* target = draw->targets.targets_now_colours[i];
+		if (std::find(addresses, addresses + count, target->target_address) == addresses + count)
+		{
+			copies |= d3d_back_begin(backend, target);
+		}
+	}
+
+	if (copies)
+	{
+		draw->back_kick();
+	}
+}
+
+// From a copy to the memory it is of
+template <typename Backend>
+bool D3DGSRender::d3d_back_write(Backend& backend, typename Backend::target_type* target, bool wait)
+{
+	auto* draw = &backend;
+	const u32 slot = target->target_back - 1u;
+	u32 row_pitch = 0;
+	const void* texels = draw->back_begin(slot, wait, &row_pitch);
+	if (!texels)
+	{
+		return false;
+	}
+
+	const u32 place = d3d_place(*target);
+	rsx_drawn_picture picture{};
+	picture.picture_texels = texels;
+	picture.picture_row_pitch = row_pitch;
+	picture.picture_scaled_width = target->target_scaled_width;
+	picture.picture_scaled_height = target->target_scaled_height;
+	picture.picture_width = target->target_width;
+	picture.picture_height = target->target_height;
+	picture.picture_across = d3d_across(*target);
+	picture.picture_down = d3d_down(*target);
+	picture.picture_texel = d3d_drawn_texel(*target);
+
+	// (through the other view of it: this one is closed)
+	rsx_drawn_to_memory(vm::get_super_ptr<u8>(place), target->target_pitch, &picture);
+	draw->back_end(slot);
+	d3d_memory_edges(target);
+	return true;
+}
+
+// Copies that were made ahead and have arrived. Only looked at
+template <typename Backend>
+void D3DGSRender::d3d_backs_arrived(Backend& backend)
+{
+	auto* draw = &backend;
+	m_d3d_backs = false;
+
+	for (auto& target : draw->targets.targets_colour)
+	{
+		if (!target.target_back || !target.target_back_ahead)
+		{
+			continue;
+		}
+
+		if (!target.target_behind || target.target_back_writes != target.target_writes)
+		{
+			target.target_back = 0;
+			continue;
+		}
+
+		// One drawn before it over the same memory would be written over
+		// this: left until the game asks
+		const u32 place = d3d_place(target);
+		const u32 size = d3d_memory_size(target);
+		bool alone = true;
+		for (auto& other : draw->targets.targets_colour)
+		{
+			alone = alone && (&other == &target || !other.target_behind || d3d_place(other) >= place + u64{size} || d3d_place(other) + u64{d3d_memory_size(other)} <= place);
+		}
+
+		if (!alone)
+		{
+			target.target_back_ahead = false;
+			continue;
+		}
+
+		if (!d3d_back_write(backend, &target, false))
+		{
+			m_d3d_backs = true;
+			continue;
+		}
+
+		d3d_memory_open(&target, false);
+	}
+}
+
+// What was drawn over that page into it, now: the game reads there, or
+// writes beside it. Here the GPU is waited for, unless it was copied ahead
+template <typename Backend>
+bool D3DGSRender::d3d_memory_back(Backend& backend, u32 page)
+{
+	auto* draw = &backend;
+	using target_type = typename Backend::target_type;
+	target_type* back[RSX_D3D11_TARGETS_MAX];
+	bool taken[RSX_D3D11_TARGETS_MAX]{};
+	u32 count = 0;
+
+	const auto take = [&](u32 i)
+	{
+		// In the order they were drawn to
+		auto* target = &draw->targets.targets_colour[i];
+		taken[i] = true;
+
+		u32 to = count++;
+		for (; to && m_d3d_writes - back[to - 1]->target_writes < m_d3d_writes - target->target_writes; --to)
+		{
+			back[to] = back[to - 1];
+		}
+		back[to] = target;
+	};
+
+	for (u32 i = 0; i < RSX_D3D11_TARGETS_MAX; ++i)
+	{
+		const auto& target = draw->targets.targets_colour[i];
+		if (target.target_behind && target.target_behind_first <= (page | 4095u) && target.target_behind_last >= (page & ~4095u))
+		{
+			take(i);
+		}
+	}
+
+	if (!count)
+	{
+		return false;
+	}
+
+	// and those drawn before one of them over the same memory, which would
+	// else go over it later
+	for (bool more = true; more;)
+	{
+		more = false;
+
+		for (u32 i = 0; i < RSX_D3D11_TARGETS_MAX; ++i)
+		{
+			const auto& target = draw->targets.targets_colour[i];
+			if (!target.target_behind || taken[i])
+			{
+				continue;
+			}
+
+			const u32 place = d3d_place(target);
+			const u32 size = d3d_memory_size(target);
+			for (u32 k = 0; k < count && !taken[i]; ++k)
+			{
+				if (m_d3d_writes - target.target_writes > m_d3d_writes - back[k]->target_writes &&
+					d3d_place(*back[k]) < place + u64{size} && place < d3d_place(*back[k]) + u64{d3d_memory_size(*back[k])})
+				{
+					take(i);
+					more = true;
+				}
+			}
+		}
+	}
+
+	for (u32 k = 0; k < count; ++k)
+	{
+		auto* target = back[k];
+		bool covered = !target->target_writes;
+
+		for (u32 j = k + 1; j < count && !covered; ++j)
+		{
+			covered = d3d_place(*back[j]) == d3d_place(*target) && back[j]->target_pitch == target->target_pitch &&
+				back[j]->target_width * d3d_across(*back[j]) * back[j]->target_texel >= target->target_width * d3d_across(*target) * target->target_texel &&
+				back[j]->target_height * d3d_down(*back[j]) >= target->target_height * d3d_down(*target);
+		}
+
+		if (!covered)
+		{
+			const u32 slot = rsx_drawn_reads_asked(&m_d3d_reads, d3d_place(*target));
+
+			if ((target->target_back == slot + 1 && target->target_back_writes == target->target_writes) || d3d_back_copy(backend, target, slot, false))
+			{
+				d3d_back_write(backend, target, true);
+			}
+		}
+
+		d3d_memory_open(target, false);
+	}
+
+	return true;
+}
+
+template <typename Backend>
+bool D3DGSRender::d3d_page_ajar(Backend& backend, u32 address, bool is_writing)
+{
+	auto* draw = &backend;
+	const u32 first = address & ~4095u;
+	const u32 last = address | 4095u;
+
+	const u32 at = static_cast<u32>(std::find(m_d3d_ajar, m_d3d_ajar + m_d3d_ajar_count, first) - m_d3d_ajar);
+	if (at == std::size(m_d3d_ajar))
+	{
+		return false;
+	}
+
+	for (const auto& target : draw->targets.targets_colour)
+	{
+		if (target.target_behind && target.target_behind_first <= last && target.target_behind_last >= first)
+		{
+			// (one that is all in this page would be open to the game too)
+			const u32 place = d3d_place(target);
+			if (target.target_behind_first == first && target.target_behind_last == last)
+			{
+				return false;
+			}
+
+			// Not beside it, or for a write not certain to end before it
+			if (place <= (is_writing ? last : std::min(address | 63u, last)) && u64{place} + d3d_memory_size(target) > address)
+			{
+				return false;
+			}
+		}
+	}
+
+	if (is_writing)
+	{
+		// What a note of the write would have done, but for the buffers it
+		// is only beside
+		for (u32 i = 0; i < RSX_D3D11_TEXTURES_SLOTS; ++i)
+		{
+			auto* texture = &draw->textures.textures_slots[i];
+			if (texture->texture_resource && texture->texture_watched && texture->texture_first <= last && texture->texture_last >= first)
+			{
+				d3d11_texture_unwatch(texture, false);
+			}
+		}
+
+		for (auto* targets : { draw->targets.targets_colour, draw->targets.targets_depth })
+		{
+			for (u32 i = 0; i < RSX_D3D11_TARGETS_MAX; ++i)
+			{
+				auto& target = targets[i];
+				if (target.target_texture && target.target_watched && target.target_first <= last && target.target_last >= first && target.target_pitch &&
+					d3d_place(target) <= last && u64{d3d_place(target)} + d3d_memory_size(target) > address)
+				{
+					d3d11_target_unwatch(&target, false);
+				}
+			}
+		}
+	}
+
+	m_d3d_ajar[at] = first;
+	m_d3d_ajar_count = std::max(m_d3d_ajar_count, at + 1);
+	utils::memory_protect(vm::base(first), 4096, is_writing ? utils::protection::rw : utils::protection::ro);
+	return true;
+}
+
+// The renderer is about to read that memory, or to have the driver read it:
+// what was drawn there is put there first. In a fault it could not be, with
+// the driver in the middle of a call
+template <typename Backend>
+void D3DGSRender::d3d_memory_wanted(Backend& backend, u32 first, u32 last)
+{
+	if (!retro_atomic_load_acquire_int(&s_d3d_closed))
+	{
+		return;
+	}
+
+	for (u64 page = first & ~4095u; page <= last; page += 4096)
+	{
+		u32 read_only = 0;
+		u32 no_access = 0;
+		rsx_page_locks_get(static_cast<u32>(page), &read_only, &no_access);
+
+		if (!no_access)
+		{
+			continue;
+		}
+
+		bool drawn = false;
+		for (const auto& target : backend.targets.targets_colour)
+		{
+			drawn = drawn || (target.target_behind && d3d_place(target) <= last && u64{d3d_place(target)} + d3d_memory_size(target) > first);
+		}
+
+		if (drawn || !d3d_page_ajar(backend, static_cast<u32>(std::max<u64>(page, first)), false))
+		{
+			d3d_memory_back(backend, static_cast<u32>(page));
+		}
+	}
+}
+
+void D3DGSRender::d3d_pages_shut()
+{
+	while (m_d3d_ajar_count)
+	{
+		const u32 page = m_d3d_ajar[--m_d3d_ajar_count];
+		d3d_memory_protect(page, page, 0, 0);
+	}
+}
+
+// What was just drawn is not in memory
+template <typename Backend>
+void D3DGSRender::d3d_target_behind(Backend& backend, typename Backend::target_type* target)
+{
+	auto* draw = &backend;
+
+	if (target->target_behind || !target->target_watched || !target->target_pitch || !g_cfg.video.write_color_buffers || d3d_drawn_texel(*target) < 0)
+	{
+		return;
+	}
+
+	const u32 place = d3d_place(*target);
+	const u64 last = place + u64{d3d_memory_size(*target)} - 1;
+	if (place < target->target_first || last > target->target_last)
+	{
+		return;
+	}
+
+	d3d_memory_close(target, place, static_cast<u32>(last));
+
+	// A texture made of it as it was is to be made again, when it is used
+	for (u32 i = 0; i < RSX_D3D11_TEXTURES_SLOTS; ++i)
+	{
+		auto* texture = &draw->textures.textures_slots[i];
+		if (texture->texture_watched && texture->texture_resource && texture->texture_first <= last && texture->texture_last >= place)
+		{
+			d3d11_texture_unwatch(texture, false);
+		}
+	}
+}
+
+// The same for the buffers now drawn to, after the draw: a page beside them
+// can be read for it
+template <typename Backend>
+void D3DGSRender::d3d_targets_behind(Backend& backend)
+{
+	auto* draw = &backend;
+	// (not rows, in memory: what is copied back is)
+	const bool rows = rsx::method_registers.surface_type() != rsx::surface_raster_type::swizzle;
+
+	for (u32 i = 0; i < draw->targets.targets_now_colours_count; ++i)
+	{
+		if (rows)
+		{
+			d3d_target_behind(backend, draw->targets.targets_now_colours[i]);
+		}
+		else
+		{
+			d3d_memory_open(draw->targets.targets_now_colours[i], false);
+		}
+	}
 }
 
 bool D3D11GSRender::d3d11_set_targets()
@@ -2834,6 +3441,8 @@ bool D3D11GSRender::d3d11_set_targets()
 
 	draw->targets.targets_scale = resolution_scaling_config.scale_percent;
 	draw->targets.targets_scale_over = resolution_scaling_config.min_scalable_dimension;
+
+	d3d_targets_left(*draw, colour_addresses, colours);
 
 	if (!rsx_d3d11_targets_set_many(&draw->targets, draw->device, draw->context,
 			colour_addresses, colours, d3d_surface_format_of(rsx::method_registers.surface_color()).format, get_zeta_surface_address(),
@@ -2848,7 +3457,21 @@ bool D3D11GSRender::d3d11_set_targets()
 
 void D3DGSRender::do_local_task(rsx::FIFO::state state)
 {
+	if (m_d3d_ajar_count)
+	{
+		d3d_pages_shut();
+	}
+
+	// Threads that wait for what was drawn (on_access_violation)
+	serve_guest_faults();
+
 	GSRender::do_local_task(state);
+
+	if (rsx_guest_faults_pending())
+	{
+		// Come after that look, and their interrupt was just cleared
+		m_eng_interrupt_mask |= rsx::backend_interrupt;
+	}
 
 	if (m_overlay_manager && (async_flip_requested & flip_request::native_ui) &&
 		(!in_begin_end || state == rsx::FIFO::state::empty) && !is_stopped())
@@ -2861,7 +3484,7 @@ void D3DGSRender::do_local_task(rsx::FIFO::state state)
 
 void D3DGSRender::on_semaphore_acquire_wait()
 {
-	if (async_flip_requested & flip_request::emu_requested)
+	if ((async_flip_requested & flip_request::emu_requested) || rsx_guest_faults_pending())
 	{
 		do_local_task(rsx::FIFO::state::lock_wait);
 	}
@@ -2889,6 +3512,40 @@ bool D3DGSRender::on_access_violation(u32 address, bool is_writing)
 		default:
 			// Another thread has just done it
 			return true;
+		}
+	}
+
+	// What was drawn there is not in memory yet: only the renderer can put it
+	// there, and the thread waits for it
+	if (retro_atomic_load_acquire_int(&s_d3d_closed))
+	{
+		u32 read_only = 0;
+		u32 no_access = 0;
+		rsx_page_locks_get(address, &read_only, &no_access);
+
+		if (no_access)
+		{
+			if (is_current_thread())
+			{
+				if (memory_back(address, is_writing))
+				{
+					return true;
+				}
+			}
+			else
+			{
+				rsx_guest_fault_t fault;
+				if (rsx_guest_faults_post(&fault, address, is_writing))
+				{
+					m_eng_interrupt_mask |= rsx::backend_interrupt;
+					attend();
+					vm::temporary_unlock();
+					rsx_guest_fault_wait(&fault);
+				}
+
+				// Tried again: there is no more to it, or it is another's
+				return true;
+			}
 		}
 	}
 
@@ -2940,6 +3597,11 @@ void D3DGSRender::d3d_invalidate_range(Backend& backend, const utils::address_ra
 	}
 }
 
+bool D3D11GSRender::memory_back(u32 address, bool is_writing)
+{
+	return m_d3d11 && m_d3d11->ready && ((!m_serving_guest_fault && d3d_page_ajar(*m_d3d11, address, is_writing)) || d3d_memory_back(*m_d3d11, address));
+}
+
 void D3D11GSRender::on_invalidate_memory_range(const utils::address_range32& range, rsx::invalidation_cause cause)
 {
 	auto* draw = m_d3d11.get();
@@ -2955,6 +3617,16 @@ template <typename Backend>
 void D3DGSRender::d3d_sync_texture_writes(Backend& backend)
 {
 	auto* draw = &backend;
+
+	if (m_d3d_ajar_count)
+	{
+		d3d_pages_shut();
+	}
+
+	if (m_d3d_backs)
+	{
+		d3d_backs_arrived(backend);
+	}
 
 	// Buffers that were not told of a copy beside them, or of one they have
 	// themselves, are watched again from here on: after the pages that were
@@ -2973,7 +3645,7 @@ void D3DGSRender::d3d_sync_texture_writes(Backend& backend)
 			auto& target = i < RSX_D3D11_TARGETS_MAX ? draw->targets.targets_colour[i] : draw->targets.targets_depth[i - RSX_D3D11_TARGETS_MAX];
 			if (d3d_holds(target) && !target.target_watched && target.target_first < target.target_last)
 			{
-				d3d11_memory_watch(&target.target_first, &target.target_last, &target.target_watched, target.target_first, target.target_last);
+				d3d_target_watch(&target, target.target_first, target.target_last);
 			}
 		}
 	};
@@ -3033,7 +3705,13 @@ void D3DGSRender::d3d_sync_texture_writes(Backend& backend)
 				if (target.target_texture && target.target_watched &&
 					target.target_first <= (page_address | 4095u) && target.target_last >= page_address)
 				{
-					d3d11_target_unwatch(&target, false);
+					// Told of the next write before this one is looked at
+					d3d_memory_protect(page_address & ~4095u, page_address & ~4095u, 0, 0);
+
+					if (d3d_memory_touched(target, page_address & ~4095u))
+					{
+						d3d11_target_unwatch(&target, false);
+					}
 				}
 			}
 		}
@@ -3069,8 +3747,7 @@ bool D3DGSRender::d3d_frame_in_memory(Backend& backend, u32 address, u32 pitch, 
 			// watched again for one that is
 			if (!target->target_watched)
 			{
-				d3d11_memory_watch(&target->target_first, &target->target_last, &target->target_watched,
-					target->target_first, target->target_last);
+				d3d_target_watch(target, target->target_first, target->target_last);
 			}
 
 			return false;
@@ -3225,7 +3902,7 @@ bool D3DGSRender::d3d_gather(Backend& backend, u32 address, u32 pitch, u32 texel
 
 	if (!all->target_watched)
 	{
-		d3d11_memory_watch(&all->target_first, &all->target_last, &all->target_watched, address, static_cast<u32>(last));
+		d3d_target_watch(all, address, static_cast<u32>(last));
 	}
 
 	return true;
@@ -3634,6 +4311,7 @@ bool D3DGSRender::d3d_copy_image(Backend& backend, u32 src_address, u32 src_pitc
 	};
 
 	bool made = false;
+	const bool was_there = !!to;
 
 	if (!to)
 	{
@@ -3820,7 +4498,7 @@ bool D3DGSRender::d3d_copy_image(Backend& backend, u32 src_address, u32 src_pitc
 
 		if (last <= 0xFFFFFFFFull && vm::check_addr(to->target_address, vm::page_readable, static_cast<u32>(last - to->target_address + 1)))
 		{
-			d3d11_memory_watch(&to->target_first, &to->target_last, &to->target_watched, to->target_address, static_cast<u32>(last));
+			d3d_target_watch(to, to->target_address, static_cast<u32>(last));
 		}
 	}
 
@@ -3843,6 +4521,24 @@ bool D3DGSRender::d3d_copy_image(Backend& backend, u32 src_address, u32 src_pitc
 		}
 
 		return false;
+	}
+
+	if (!is_depth)
+	{
+		if (swizzled)
+		{
+			// Not rows, in memory
+			d3d_memory_open(to, false);
+		}
+		else if (was_there || (region.region_width == to->target_width && region.region_height == to->target_height))
+		{
+			// (of a buffer made larger than this, the rest is not known)
+			d3d_target_behind(backend, to);
+			if (d3d_back_begin(backend, to))
+			{
+				draw->back_kick();
+			}
+		}
 	}
 
 	return true;
@@ -4960,6 +5656,7 @@ void D3DGSRender::d3d_load_texture(Backend& backend, u32 i, const Texture& tex, 
 					{
 						d3d11_memory_watch(&texture->texture_first, &texture->texture_last, &texture->texture_watched,
 							static_cast<u32>(first), static_cast<u32>(last));
+						d3d_memory_wanted(backend, static_cast<u32>(first), static_cast<u32>(last));
 					}
 				}
 
@@ -6381,6 +7078,10 @@ void D3D11GSRender::end()
 	}
 	while (draw_call.next());
 
+	if (d3d_draw_writes_colour())
+	{
+		d3d_targets_behind(*draw);
+	}
 	rsx::thread::end();
 }
 
@@ -6702,6 +7403,7 @@ namespace
 
 	void d3d12_target_release(void*, rsx_d3d12_target* target)
 	{
+		d3d_memory_open(target, false);
 		d3d11_memory_unwatch(target->target_first, target->target_last, &target->target_watched, false);
 	}
 
@@ -7261,6 +7963,36 @@ struct D3D12GSRender::draw_state
 			image_draw(from, to, to_x, to_y, region, false);
 		}
 	}
+
+	// A copy for the CPU to read (D3DGSRender::d3d_memory_back)
+	rsx_d3d12_readback readback{};
+
+	bool back_copy(u32 slot, rsx_d3d12_target* from) { return rsx_d3d12_readback_copy(&readback, &commands, slot, from); }
+	void back_kick() { run(); }
+
+	const void* back_begin(u32 slot, bool wait, u32* row_pitch)
+	{
+		if (wait)
+		{
+			const UINT64 value = readback.readback_slots[slot].slot_value;
+			if (value > commands.commands_value)
+			{
+				run();
+			}
+
+			if (value > commands.commands_value)
+			{
+				// The list was not taken
+				return nullptr;
+			}
+
+			rsx_d3d12_commands_wait(&commands, value);
+		}
+
+		return rsx_d3d12_readback_texels(&readback, &commands, slot, row_pitch);
+	}
+
+	void back_end(u32) {}
 
 	void image_draw(rsx_d3d12_target* from, rsx_d3d12_target* to, u32 to_x, u32 to_y, const rsx_image_region& region, bool interpolate)
 	{
@@ -8522,6 +9254,10 @@ void D3D12GSRender::on_init_thread()
 	draw->textures.textures_release = &d3d12_texture_release;
 	draw->targets.targets_release = &d3d12_target_release;
 	draw->watch_textures = utils::get_page_size() == 4096;
+
+	// Threads that read what is drawn ask this one for it from here on
+	rsx_guest_faults_open();
+
 	draw->ready =
 		rsx_d3d12_commands_make(&draw->commands, draw->device, draw->queue) &&
 		rsx_d3d12_bind_make(&draw->bind, draw->device) &&
@@ -8694,6 +9430,7 @@ void D3D12GSRender::on_exit()
 		rsx_vertex_ranges_free(&draw->vertex_ranges);
 		draw->upscaler_ready = false;
 		rsx_d3d12_targets_free(&draw->targets, nullptr);
+		rsx_d3d12_readback_free(&draw->readback, nullptr);
 		rsx_d3d12_textures_free(&draw->textures, nullptr);
 		// The worker goes with them: no program is with it past here
 		rsx_d3d12_pipelines_free(&draw->pipelines);
@@ -8726,6 +9463,8 @@ bool D3D12GSRender::d3d12_set_targets()
 	draw->targets.targets_scale = resolution_scaling_config.scale_percent;
 	draw->targets.targets_scale_over = resolution_scaling_config.min_scalable_dimension;
 
+	d3d_targets_left(*draw, colour_addresses, colours);
+
 	if (!rsx_d3d12_targets_set_many(&draw->targets, &draw->commands,
 			colour_addresses, colours, d3d_surface_format_of(rsx::method_registers.surface_color()).format, get_zeta_surface_address(),
 			rsx::method_registers.surface_clip_width(), rsx::method_registers.surface_clip_height()))
@@ -8735,6 +9474,11 @@ bool D3D12GSRender::d3d12_set_targets()
 
 	d3d_watch_targets(*draw);
 	return true;
+}
+
+bool D3D12GSRender::memory_back(u32 address, bool is_writing)
+{
+	return m_d3d12 && m_d3d12->ready && ((!m_serving_guest_fault && d3d_page_ajar(*m_d3d12, address, is_writing)) || d3d_memory_back(*m_d3d12, address));
 }
 
 void D3D12GSRender::on_invalidate_memory_range(const utils::address_range32& range, rsx::invalidation_cause cause)
@@ -8862,6 +9606,11 @@ void D3D12GSRender::clear_surface(u32 arg)
 	if (clear.any && !clear.whole)
 	{
 		draw->fill(clear);
+	}
+
+	if (clear.any)
+	{
+		d3d_targets_behind(*draw);
 	}
 }
 
@@ -9054,6 +9803,10 @@ void D3D12GSRender::end()
 	}
 	while (draw_call.next());
 
+	if (d3d_draw_writes_colour())
+	{
+		d3d_targets_behind(*draw);
+	}
 	rsx::thread::end();
 }
 

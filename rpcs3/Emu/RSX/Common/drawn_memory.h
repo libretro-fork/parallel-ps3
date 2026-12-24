@@ -1,0 +1,89 @@
+/* What was drawn, back into the console's memory.
+ *
+ * A game can read with its processor what it had the RSX draw: how bright
+ * the picture is, a small copy of it that it adds a glow to. The picture is
+ * the GPU's; here is what puts one that was copied back from there where the
+ * game looks for it, in the console's own format, and what keeps in mind
+ * which pictures a game does read, so that those can be copied before they
+ * are asked for.
+ *
+ * Neither knows of a graphics API. C89. */
+
+#ifndef RSX_DRAWN_MEMORY_H
+#define RSX_DRAWN_MEMORY_H
+
+#include <stddef.h>
+#include <stdint.h>
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+/* How a texel goes from the GPU's picture to the console's memory */
+enum rsx_drawn_texel
+{
+   RSX_DRAWN_BYTES1 = 0,   /* one byte, as it is */
+   RSX_DRAWN_HALF1,        /* 16 bits, the bytes the other way round */
+   RSX_DRAWN_WORD1,        /* 32 bits, so too */
+   RSX_DRAWN_HALF4,        /* four of 16 */
+   RSX_DRAWN_WORD4,        /* four of 32 */
+   RSX_DRAWN_R5G6B5,       /* from blue, green, red, alpha of 8 bits each */
+   RSX_DRAWN_X1R5G5B5
+};
+
+struct rsx_drawn_picture
+{
+   const void *picture_texels;       /* the GPU's */
+   size_t      picture_row_pitch;
+   uint32_t    picture_scaled_width; /* how large it is */
+   uint32_t    picture_scaled_height;
+   uint32_t    picture_width;        /* and for the game: one of those for each of these, */
+   uint32_t    picture_height;
+   uint32_t    picture_across;       /* which is this many of the memory's texels, */
+   uint32_t    picture_down;         /* across and down (1 or 2) */
+   int         picture_texel;        /* enum rsx_drawn_texel */
+};
+
+/* Bytes of a texel in the console's memory */
+uint32_t rsx_drawn_texel_size(int texel);
+
+/* The whole picture to memory, rows pitch apart. Between them nothing is
+ * written. Memory starts at a multiple of a texel's unit (2 or 4 bytes). */
+void rsx_drawn_to_memory(void *memory, uint32_t pitch, const struct rsx_drawn_picture *picture);
+
+/* ---- the pictures a game reads ---- */
+
+#define RSX_DRAWN_READS 16
+/* This often a picture that is put into memory before it is asked for is
+ * left for the game to ask for, to know whether it still does */
+#define RSX_DRAWN_READS_ASK 64
+
+struct rsx_drawn_read
+{
+   uint32_t read_address;     /* 0: none */
+   uint32_t read_used;        /* the clock's when it was last copied or asked for */
+   uint32_t read_ahead;       /* copies made before they were asked for */
+   int      read_asking;      /* the last copy waits to be asked for */
+};
+
+struct rsx_drawn_reads
+{
+   struct rsx_drawn_read reads_of[RSX_DRAWN_READS];
+   uint32_t              reads_clock;
+   uint32_t              reads_count;
+};
+
+/* The game asked for the picture at address: its number from here on, below
+ * RSX_DRAWN_READS; that of the one unused longest when there is no other */
+unsigned rsx_drawn_reads_asked(struct rsx_drawn_reads *reads, uint32_t address);
+
+/* The picture at address was drawn. Its number, to copy it now; or -1: the
+ * game does not read it. *ahead: whether it is to go to memory as soon as
+ * it is there, or to wait until the game asks. */
+int rsx_drawn_reads_drawn(struct rsx_drawn_reads *reads, uint32_t address, int *ahead);
+
+#ifdef __cplusplus
+}
+#endif
+
+#endif

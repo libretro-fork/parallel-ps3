@@ -233,6 +233,7 @@ bool rsx::thread::send_event(u64 data1, u64 event_flags, u64 data3)
 	while (error + 0u == CELL_EBUSY)
 	{
 		auto cpu = get_current_cpu_thread();
+		const bool is_renderer = cpu && cpu->get_class() == thread_class::rsx;
 
 		if (cpu && cpu->get_class() == thread_class::ppu)
 		{
@@ -248,11 +249,32 @@ bool rsx::thread::send_event(u64 data1, u64 event_flags, u64 data3)
 			{
 				const auto old_state = +cpu->state;
 
-				thread_ctrl::wait_on_custom<2>([&](retro_waitaddr_t* list)
+				if (is_renderer)
 				{
-					list[0] = thread_ctrl::waitaddr(cpu->state, old_state);
-					list[1] = thread_ctrl::waitaddr(queue->q.changes, seen);
-				});
+					// The thread that takes the events may itself be waiting for
+					// the renderer, to read what was drawn: answered here, before
+					// the wait and whenever one asks (attend)
+					retro_atomic_fetch_add_seq_cst_int(&m_attention.waiting, 1);
+					const int asked = rsx_wake_seen(&m_attention);
+					serve_guest_faults();
+
+					thread_ctrl::wait_on_custom<3>([&](retro_waitaddr_t* list)
+					{
+						list[0] = thread_ctrl::waitaddr(cpu->state, old_state);
+						list[1] = thread_ctrl::waitaddr(queue->q.changes, seen);
+						list[2] = thread_ctrl::waitaddr(m_attention.word, asked);
+					});
+
+					retro_atomic_fetch_add_seq_cst_int(&m_attention.waiting, -1);
+				}
+				else
+				{
+					thread_ctrl::wait_on_custom<2>([&](retro_waitaddr_t* list)
+					{
+						list[0] = thread_ctrl::waitaddr(cpu->state, old_state);
+						list[1] = thread_ctrl::waitaddr(queue->q.changes, seen);
+					});
+				}
 			}
 			else
 			{
@@ -262,7 +284,7 @@ bool rsx::thread::send_event(u64 data1, u64 event_flags, u64 data3)
 			seen = static_cast<unsigned>(retro_atomic_load_acquire_int(&queue->q.changes));
 		}
 
-		if (cpu && cpu->get_class() == thread_class::rsx)
+		if (is_renderer)
 			cpu->cpu_wait({});
 
 		if (Emu.IsStopped() || (cpu && cpu->check_state()))

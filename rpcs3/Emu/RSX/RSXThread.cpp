@@ -3192,7 +3192,9 @@ namespace rsx
 			}
 			else
 			{
+				m_serving_guest_fault = true;
 				handled = on_access_violation(fault->address, !!fault->writing);
+				m_serving_guest_fault = false;
 			}
 
 			rsx_guest_fault_finish(fault, handled);
