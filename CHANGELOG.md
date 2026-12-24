@@ -4,6 +4,11 @@ What changed in the libretro core of this fork, newest first. Changes that come 
 
 ## Unreleased
 
+- **The core says that its picture is 32 bits a pixel, whichever renderer is
+  used.** It said so only when it drew without the graphics card, and the
+  frontend showed 0RGB1555, what it takes a core to have that says nothing.
+  The picture itself was always the 32 bits.
+
 - **A game's thread is no longer ended when its wait runs out twice in quick
   succession.** The scheduler tells a thread that its time is up. When the
   thread had woken by itself just before, and slept again, it could be told a

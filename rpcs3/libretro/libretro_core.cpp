@@ -2183,13 +2183,12 @@ void retro_init(void)
         g_libretro_software_present = true;
     }
 
-    // Only the software path cares: with a hardware context the frontend takes
-    // the image from the GPU and this is ignored. XRGB8888 is B,G,R,X in
-    // memory, which is the VK_FORMAT_B8G8R8A8_UNORM the renderer hands over.
-    if (g_libretro_software_present)
+    // Said whatever the picture is handed over as: a core that says nothing has
+    // 0RGB1555. With a hardware context the frontend takes the image from the
+    // GPU, which is this format too - B,G,R,X in memory, as the renderers have it.
     {
         enum retro_pixel_format fmt = RETRO_PIXEL_FORMAT_XRGB8888;
-        if (!environ_cb(RETRO_ENVIRONMENT_SET_PIXEL_FORMAT, &fmt) && log_cb)
+        if (!environ_cb(RETRO_ENVIRONMENT_SET_PIXEL_FORMAT, &fmt) && g_libretro_software_present && log_cb)
             log_cb(RETRO_LOG_ERROR, "RPCS3: frontend refused XRGB8888, there is nothing else to draw with\n");
     }
 
