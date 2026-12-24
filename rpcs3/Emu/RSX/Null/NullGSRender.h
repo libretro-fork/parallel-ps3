@@ -123,6 +123,8 @@ protected:
 	typename Backend::texture_type* d3d_texture_drawn(Backend& draw, const Texture& tex, typename Backend::texture_type* texture,
 		const rsx_d3d11_texture_format& format, u32 gcm_format, u8* alpha);
 	template <typename Backend> bool d3d_load_programs(Backend& draw);
+	// The programs earlier runs of the game had, with a message meanwhile
+	template <typename Backend> void d3d_load_kept(Backend& draw);
 	template <typename Backend> void d3d_load_program_env(Backend& draw);
 	template <typename Backend> void d3d_emit_geometry(Backend& draw, u32 sub_index);
 

@@ -439,8 +439,10 @@ namespace rsx
 			dlg->update_msg(1, get_message(1, 0, entry_count));
 
 			// Preload everything needed to compile the shaders
-			unpacked_type unpacked;
-			uint nb_workers = g_cfg.video.renderer == video_renderer::vulkan ? utils::get_thread_count() : 1;
+			// (not on the stack: a thousand of them, with all their state)
+			const auto unpacked_list = std::make_unique<unpacked_type>();
+			unpacked_type& unpacked = *unpacked_list;
+			uint nb_workers = g_cfg.video.renderer != video_renderer::opengl ? utils::get_thread_count() : 1;
 
 			load_shaders(nb_workers, unpacked, entries, entry_count, dlg);
 

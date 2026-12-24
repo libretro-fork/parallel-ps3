@@ -4,6 +4,22 @@ What changed in the libretro core of this fork, newest first. Changes that come 
 
 ## Unreleased
 
+- **Direct3D 11 and Direct3D 12: the programs a game was seen to use are
+  ready before it draws, with a new build of the core too.** What was kept
+  between runs was only good for the build that made it, so that every update
+  of the core started from nothing, and things were missing from the picture
+  for a moment each time a program was first needed. The game's own programs
+  are kept as well now, as the Vulkan renderer keeps them, and are made ready
+  at the start by all of the processor, with a message that shows how far it
+  is. The first start with this build has none yet.
+
+- **Direct3D 12: a frame that lacks something is not shown.** Where a program
+  is new to the computer, the frame before stays for as long as it is being
+  made, for six frames at the most.
+
+- **The list of a game's shaders is not read onto the stack any more** when
+  it is loaded, with any renderer: it could be more than a thread has.
+
 - **A game's thread that is woken for a wait it is no longer in goes on
   waiting.** A wait that ran out just as another thread ended it left a late
   wake behind, and the thread's next wait took it for its own: it went on

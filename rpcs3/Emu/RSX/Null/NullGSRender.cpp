@@ -24,6 +24,8 @@ void NullGSRender::end()
 #include "Emu/RSX/Program/GLSLTypes.h"
 #include "Emu/RSX/Program/SPIRVCommon.h"
 #include "Emu/RSX/Program/ProgramStateCache.h"
+#include "Emu/RSX/rsx_cache.h"
+#include "Emu/RSX/Overlays/Shaders/shader_loading_dialog_native.h"
 #include "Emu/RSX/VK/VKVertexProgram.h"
 #include "Emu/RSX/VK/VKFragmentProgram.h"
 #include "Emu/RSX/VK/VKPipelineCompiler.h"
@@ -85,11 +87,12 @@ namespace
 	// What a Direct3D renderer keeps on disk between runs of a game, in one
 	// file (Utilities/object_pack.h) beside the Vulkan renderer's: each
 	// program's bytecode by the hash of the text it is compiled from, so
-	// that the text is compiled once and not once a run, and - the
-	// Direct3D 12 renderer's - the key of each pipeline it made, so that
-	// the next run makes them before the game draws. A record's name starts
-	// with its kind and the build of the core: another build can make
-	// other bytecode of the same text.
+	// that the text is compiled once and not once a run. A record's name
+	// starts with its kind and the build of the core: another build can make
+	// other bytecode of the same text, and starts the file anew. What it is
+	// made from - the game's own programs, and what they were drawn with - is
+	// kept beside it whatever the build is (rsx_cache.h), so that the next run
+	// has all of it before the game draws, with a new build as well.
 	struct d3d_pack
 	{
 		fs::file file;
@@ -109,7 +112,7 @@ namespace
 		void open(const char* renderer)
 		{
 			// The build, and the layout of what is kept
-			static const char build[] = "2 "
+			static const char build[] = "3 "
 #ifdef RPCS3_LIBRETRO_VERSION
 				RPCS3_LIBRETRO_VERSION
 #endif
@@ -132,21 +135,39 @@ namespace
 			path += renderer;
 			path += ".pack";
 
-			if (file.open(path, fs::read + fs::write + fs::create))
+			if (!file.open(path, fs::read + fs::write + fs::create))
 			{
-				// Mapped where it can be: bytecode is then read from the
-				// file's own pages when it is asked for
-				auto mapped = new fs::file;
-				if (!mapped->open(path, fs::read))
-				{
-					delete mapped;
-					mapped = nullptr;
-				}
-
-				object_pack_close(&pack);
-				const object_pack_io io = mapped ? object_pack_io_of(file, mapped) : object_pack_io_of(file);
-				object_pack_open(&pack, &io);
+				return;
 			}
+
+			read(path);
+
+			const name_t mark = name('B', "", 0);
+			if (!object_pack_find(&pack, mark.bytes, mark.size))
+			{
+				// Another build's, or none yet
+				object_pack_close(&pack);
+				object_pack_open(&pack, nullptr);
+				file.trunc(0);
+				read(path);
+				object_pack_add(&pack, mark.bytes, mark.size, "", 1);
+			}
+		}
+
+		void read(const std::string& path)
+		{
+			// Mapped where it can be: bytecode is then read from the
+			// file's own pages when it is asked for
+			auto mapped = new fs::file;
+			if (!mapped->open(path, fs::read))
+			{
+				delete mapped;
+				mapped = nullptr;
+			}
+
+			object_pack_close(&pack);
+			const object_pack_io io = mapped ? object_pack_io_of(file, mapped) : object_pack_io_of(file);
+			object_pack_open(&pack, &io);
 		}
 
 		struct name_t
@@ -1007,12 +1028,36 @@ namespace
 	{
 		const d3d11_vertex_program& vertex_program(rsx::program_cache_hint_t* hint, const RSXVertexProgram& vp)
 		{
-			return std::get<0>(search_vertex_program(hint, vp));
+			const auto found = search_vertex_program(hint, vp);
+			made_new |= !std::get<1>(found);
+			return std::get<0>(found);
 		}
 
 		const d3d11_fragment_program& fragment_program(rsx::program_cache_hint_t* hint, const RSXFragmentProgram& fp)
 		{
-			return std::get<0>(search_fragment_program(hint, fp));
+			const auto found = search_fragment_program(hint, fp);
+			made_new |= !std::get<1>(found);
+			return std::get<0>(found);
+		}
+
+		// Whether one was asked for that was not there
+		bool made_new = false;
+
+		// What the game's programs are kept by between runs (rsx_cache.h)
+		u64 get_hash(const RSXVertexProgram& vp) { return program_hash_util::vertex_program_utils::get_vertex_program_ucode_hash(vp); }
+		u64 get_hash(const RSXFragmentProgram& fp) { return program_hash_util::fragment_program_utils::get_fragment_program_ucode_hash(fp); }
+
+		void preload_programs(rsx::program_cache_hint_t* hint, const RSXVertexProgram& vp, const RSXFragmentProgram& fp)
+		{
+			search_vertex_program(hint, vp);
+			search_fragment_program(hint, fp);
+		}
+
+		u64 get_hash(const d3d11_no_properties&) { return 0; }
+
+		void add_pipeline_entry(const RSXVertexProgram&, const RSXFragmentProgram&, const d3d11_no_properties&)
+		{
+			// The two programs are all there is of it
 		}
 	};
 
@@ -1457,6 +1502,7 @@ struct D3D11GSRender::draw_state
 	u32 fragment_constants_size = 0;
 
 	d3d11_program_cache programs;
+	std::unique_ptr<rsx::shaders_cache<d3d11_no_properties, d3d11_program_cache>> kept_programs;
 	const d3d11_vertex_program* vertex_program = nullptr;
 	const d3d11_fragment_program* fragment_program = nullptr;
 
@@ -2357,6 +2403,14 @@ void D3D11GSRender::on_init_thread()
 	}
 
 	m_d3d11 = std::move(draw);
+
+	// The programs earlier runs of the game had, made before it draws
+	m_d3d11->kept_programs = std::make_unique<rsx::shaders_cache<d3d11_no_properties, d3d11_program_cache>>(m_d3d11->programs, "direct3d11", "v1");
+	if (m_d3d11->ready)
+	{
+		d3d_load_kept(*m_d3d11);
+		m_d3d11->programs.made_new = false;
+	}
 }
 
 void D3D11GSRender::on_exit()
@@ -5950,6 +6004,19 @@ void D3D11GSRender::d3d11_bind_textures()
 }
 
 template <typename Backend>
+void D3DGSRender::d3d_load_kept(Backend& draw)
+{
+	if (!m_overlay_manager)
+	{
+		draw.kept_programs->load(nullptr);
+		return;
+	}
+
+	rsx::shader_loading_dialog_native dialog(this);
+	draw.kept_programs->load(&dialog);
+}
+
+template <typename Backend>
 bool D3DGSRender::d3d_load_programs(Backend& backend)
 {
 	auto* draw = &backend;
@@ -6048,6 +6115,16 @@ bool D3DGSRender::d3d_load_programs(Backend& backend)
 	}
 
 	const auto* fragment_program = &draw->programs.fragment_program(&m_program_cache_hint, current_fragment_program);
+
+	if constexpr (requires { draw->programs.made_new; })
+	{
+		if (draw->programs.made_new)
+		{
+			// (Direct3D 12 keeps them with each pipeline)
+			draw->programs.made_new = false;
+			draw->kept_programs->store({}, current_vertex_program, current_fragment_program);
+		}
+	}
 
 	if (vertex_program != draw->vertex_program)
 	{
@@ -7380,6 +7457,41 @@ namespace
 		{
 			return std::get<0>(search_fragment_program(hint, fp));
 		}
+
+		// What the game's programs are kept by between runs (rsx_cache.h)
+		u64 get_hash(const RSXVertexProgram& vp) { return program_hash_util::vertex_program_utils::get_vertex_program_ucode_hash(vp); }
+		u64 get_hash(const RSXFragmentProgram& fp) { return program_hash_util::fragment_program_utils::get_fragment_program_ucode_hash(fp); }
+
+		void preload_programs(rsx::program_cache_hint_t* hint, const RSXVertexProgram& vp, const RSXFragmentProgram& fp)
+		{
+			search_vertex_program(hint, vp);
+			search_fragment_program(hint, fp);
+		}
+
+		// (of a key that names no programs)
+		u64 get_hash(const rsx_d3d12_pipeline_key& key) { return xxh3_64(&key, sizeof(key), 0); }
+
+		// The pipelines of earlier runs, for the renderer's thread to have made
+		struct kept_pipeline
+		{
+			rsx_d3d12_pipeline_key key;
+			const d3d12_vertex_program* vertex;
+			const d3d12_fragment_program* fragment;
+		};
+		lf_fifo<kept_pipeline, 1000> kept;
+
+		// Any of the threads that load them
+		void add_pipeline_entry(const RSXVertexProgram& vp, const RSXFragmentProgram& fp, const rsx_d3d12_pipeline_key& state)
+		{
+			kept_pipeline pipeline{ state, &vertex_program(nullptr, vp), &fragment_program(nullptr, fp) };
+
+			if (pipeline.vertex->usable() && pipeline.fragment->usable())
+			{
+				pipeline.key.pipeline_vertex = pipeline.vertex->dxil_hash;
+				pipeline.key.pipeline_fragment = pipeline.fragment->dxil_hash;
+				kept[kept.push_begin()] = pipeline;
+			}
+		}
 	};
 
 	// A texture as a draw has it: of no format when there is none this
@@ -7546,6 +7658,22 @@ struct D3D12GSRender::draw_state
 	u64 motion_before_tag = 0;
 
 	d3d12_program_cache programs;
+	std::unique_ptr<rsx::shaders_cache<rsx_d3d12_pipeline_key, d3d12_program_cache>> kept_programs;
+	const RSXVertexProgram* game_vertex_program = nullptr;     // the renderer's current ones
+	const RSXFragmentProgram* game_fragment_program = nullptr;
+
+	// Whether something of the frame that is drawn was left out, as its
+	// program or pipeline is still being made; for each of the game's
+	// buffers, whether what was drawn into it last lacks something; and how
+	// many such frames were kept from being shown, one after another
+	bool frame_lacks = false;
+	u32 buffers_lack = 0;
+	u32 frames_held = 0;
+
+	bool being_made() const
+	{
+		return !pipelines_wait && static_cast<u32>(retro_atomic_load_acquire_int(&pipelines.pipelines_jobs_given)) != pipelines.pipelines_jobs_taken;
+	}
 	const d3d12_vertex_program* vertex_program = nullptr;
 	const d3d12_fragment_program* fragment_program = nullptr;
 
@@ -9003,7 +9131,10 @@ struct D3D12GSRender::draw_state
 			{
 				// One this run did not have, made or being made: the next
 				// makes it before the game draws
-				pack.put('P', &key, sizeof(key), "", 1);
+				rsx_d3d12_pipeline_key state = key;
+				state.pipeline_vertex = 0;
+				state.pipeline_fragment = 0;
+				kept_programs->store(state, *game_vertex_program, *game_fragment_program);
 			}
 			set_key = key;
 			set_pipeline_valid = true;
@@ -9012,6 +9143,8 @@ struct D3D12GSRender::draw_state
 
 		if (!set_pipeline)
 		{
+			frame_lacks |= being_made();
+
 			if (pipelines.pipelines_refused != told_refused)
 			{
 				told_refused = pipelines.pipelines_refused;
@@ -9358,63 +9491,49 @@ void D3D12GSRender::on_init_thread()
 		}
 	}
 
-	if (draw->ready)
+	draw->game_vertex_program = &current_vertex_program;
+	draw->game_fragment_program = &current_fragment_program;
+	draw->kept_programs = std::make_unique<rsx::shaders_cache<rsx_d3d12_pipeline_key, d3d12_program_cache>>(draw->programs, "direct3d12", "v1");
+	m_d3d12 = std::move(draw);
+
+	if (auto* made = m_d3d12.get(); made->ready)
 	{
-		// The pipelines earlier runs of the game made, made now: a draw
-		// that needs one of them finds it, where it would have had the
-		// driver compile it in the middle of the game. By the workers and
-		// this thread together, and all there when it goes on.
-		const bool workers = rsx_d3d12_pipelines_worker_start(&draw->pipelines,
+		// The programs earlier runs of the game had, from the game's own on
+		// whatever this build does not have the bytecode of, and then the
+		// pipelines they made: a draw that needs one of them finds it, where
+		// it would have had it compiled in the middle of the game. By the
+		// workers and this thread together, and all there when it goes on.
+		d3d_load_kept(*made);
+
+		const bool workers = rsx_d3d12_pipelines_worker_start(&made->pipelines,
 			static_cast<unsigned>(vk::decay_num_worker_threads(g_cfg.video.shader_compiler_threads_count)));
-		const u32 had = draw->pipelines.pipelines_used - draw->pipelines.pipelines_refused;
 
-		object_pack_each(&draw->pack.pack, [](void* ud, const object_pack_entry* entry)
+		auto& kept = made->programs.kept;
+		for (u32 i = 0, count = kept.size(); i < count; ++i)
 		{
-			auto* draw = static_cast<draw_state*>(ud);
-			rsx_d3d12_pipeline_key key;
-
-			if (entry->name_len != 5 + sizeof(key) || entry->name[0] != 'P' || std::memcmp(entry->name + 1, &draw->pack.tag, 4))
-			{
-				return;
-			}
-
-			std::memcpy(&key, entry->name + 5, sizeof(key));
-
-			usz vertex_size = 0;
-			usz fragment_size = 0;
-			const u8* vertex = draw->pack.find('V', &key.pipeline_vertex, 8, &vertex_size);
-			const u8* fragment = draw->pack.find('F', &key.pipeline_fragment, 8, &fragment_size);
-
-			if (vertex && fragment)
-			{
-				// Made here with no worker, or with as many given as they hold
-				rsx_d3d12_pipeline_async(&draw->pipelines, &key, vertex, vertex_size, fragment, fragment_size);
-			}
-		}, draw.get());
-
-		rsx_d3d12_pipelines_finish(&draw->pipelines);
-
-		if (const u32 made = draw->pipelines.pipelines_used - draw->pipelines.pipelines_refused - had)
-		{
-			rsx_log.notice("Direct3D 12: %u pipelines of earlier runs made", made);
+			// Made here with no worker, or with as many given as they hold
+			const auto& pipeline = kept[i];
+			rsx_d3d12_pipeline_async(&made->pipelines, &pipeline.key, pipeline.vertex->dxil, pipeline.vertex->dxil_size,
+				pipeline.fragment->dxil, pipeline.fragment->dxil_size);
 		}
+
+		rsx_d3d12_pipelines_finish(&made->pipelines);
+		rsx_log.notice("Direct3D 12: %u pipelines of earlier runs", kept.size());
 
 		// From here on a pipeline no earlier run made is made by a worker,
 		// with Shader Mode at an asynchronous setting
 		const auto mode = g_cfg.video.shadermode.get();
-		draw->pipelines_wait = !workers || !(mode == shader_mode::async_recompiler || mode == shader_mode::async_with_interpreter);
+		made->pipelines_wait = !workers || !(mode == shader_mode::async_recompiler || mode == shader_mode::async_with_interpreter);
 
-		if (draw->pipelines_wait)
+		if (made->pipelines_wait)
 		{
 			// There is nothing more for them
-			rsx_d3d12_pipelines_worker_stop(&draw->pipelines);
+			rsx_d3d12_pipelines_worker_stop(&made->pipelines);
 		}
 
 		// The programs themselves are compiled by it as well
-		s_d3d12_worker = draw->pipelines_wait ? nullptr : &draw->pipelines;
+		s_d3d12_worker = made->pipelines_wait ? nullptr : &made->pipelines;
 	}
-
-	m_d3d12 = std::move(draw);
 }
 
 void D3D12GSRender::on_exit()
@@ -9766,7 +9885,10 @@ void D3D12GSRender::end()
 	// is told of is drawn range by range
 	d3d_choose_instances(*draw, have_targets && !draw->motion_wanted);
 
-	if (!d3d_load_programs(*draw) || !have_targets)
+	const bool programs = d3d_load_programs(*draw);
+	draw->frame_lacks |= !programs && draw->being_made();
+
+	if (!programs || !have_targets)
 	{
 		// A program that could not be compiled, or no target: not drawn
 		execute_nop_draw();
@@ -9833,6 +9955,12 @@ void D3D12GSRender::on_frame_end(u32 buffer, bool forced)
 		draw->upscaler_frame_end(buffer);
 	}
 
+	if (draw && is_current_thread() && buffer < 32)
+	{
+		draw->buffers_lack = (draw->buffers_lack & ~(1u << buffer)) | (draw->frame_lacks ? 1u << buffer : 0u);
+		draw->frame_lacks = false;
+	}
+
 	rsx::thread::on_frame_end(buffer, forced);
 }
 
@@ -9896,6 +10024,25 @@ void D3D12GSRender::flip(const rsx::display_flip_info_t& info)
 			}
 		}
 
+		// A frame that lacks something for a program that is new to this
+		// computer is not shown: the one before it stays, for a few frames
+		// at the most until the program is there. Then what there is is shown,
+		// until a frame lacks nothing again.
+		bool show = true;
+		if (info.emu_flip && info.buffer < 32)
+		{
+			constexpr u32 held_most = 6;
+			if (!(draw->buffers_lack & (1u << info.buffer)))
+			{
+				draw->frames_held = 0;
+			}
+			else if (draw->frames_held < held_most)
+			{
+				draw->frames_held++;
+				show = false;
+			}
+		}
+
 		auto* list = draw->commands.commands_list;
 		D3D12_CPU_DESCRIPTOR_HANDLE target{};
 
@@ -9938,7 +10085,10 @@ void D3D12GSRender::flip(const rsx::display_flip_info_t& info)
 				draw->upscaler_flip(slot, info.buffer, frame_width, frame_height, !written);
 
 				draw->run();
-				lr_d3d11_frames_publish();
+				if (show)
+				{
+					lr_d3d11_frames_publish();
+				}
 				draw->frame++;
 			}
 		}
@@ -9966,7 +10116,10 @@ void D3D12GSRender::flip(const rsx::display_flip_info_t& info)
 			}
 
 			draw->run();
-			lr_d3d12_device_readback_publish();
+			if (show)
+			{
+				lr_d3d12_device_readback_publish();
+			}
 			draw->frame++;
 		}
 	}
