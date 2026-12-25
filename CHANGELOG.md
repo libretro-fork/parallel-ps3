@@ -4,6 +4,10 @@ What changed in the libretro core of this fork, newest first. Changes that come 
 
 ## Unreleased
 
+- **Mutexes, semaphores and the like that a game makes and destroys all the
+  time are not allocated each time.** The memory of the last few is kept.
+  Dark Souls makes hundreds of them each second.
+
 - **Direct3D 11 and Direct3D 12: textures are put in place faster, with no
   copy between.** Most of a game's textures are in an order of the PS3's own
   and with their bytes the other way round. Each was put in order into memory

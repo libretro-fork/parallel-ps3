@@ -34,7 +34,7 @@ struct sys_event_flag_attribute_t
 
 class ppu_thread;
 
-struct lv2_event_flag final : lv2_obj
+struct lv2_event_flag final : lv2_obj, stx::kept_memory
 {
 	static const u32 id_base = 0x98000000;
 

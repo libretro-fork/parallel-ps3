@@ -9,6 +9,8 @@
 #include <retro_atomic.h>
 #include <rthreads/retro_waitaddr.h>
 
+#include "Utilities/lf_block_slots.h"
+
 #ifndef RETRO_ATOMIC_HAS_128
 #error "atomic_ptr needs a 128-bit compare-and-swap (x86-64 or AArch64)"
 #endif
@@ -95,6 +97,18 @@ namespace stx
 	};
 
 	struct null_ptr_t;
+
+	// For a type that is made and destroyed all the time (as a base of it):
+	// the memory of the last few is kept for the next ones, not the heap's
+	struct kept_memory
+	{
+	};
+
+	template <typename T>
+	concept keeps_memory = std::is_base_of_v<kept_memory, T>;
+
+	template <typename T>
+	inline lf_block_slots g_kept_memory{};
 
 	// Simplified unique pointer. In some cases, std::unique_ptr is preferred.
 	// This one is shared_ptr counterpart, it has a control block with refs and deleter.
@@ -252,6 +266,22 @@ namespace stx
 
 		if constexpr (!std::is_array_v<T>)
 		{
+			if constexpr (keeps_memory<T>)
+			{
+				static_assert(alignof(shared_data<T>) <= __STDCPP_DEFAULT_NEW_ALIGNMENT__);
+
+				void* const block = ensure(lf_block_take(&g_kept_memory<T>, sizeof(shared_data<T>)));
+				ptr = ::new (block) shared_data<T>(std::forward<Args>(args)...);
+				ptr->m_ctr.destroy = [](shared_counter* _this) noexcept
+				{
+					const auto data = reinterpret_cast<shared_data<T>*>(reinterpret_cast<u64>(_this) - offsetof(shared_data<T>, m_ctr));
+					data->~shared_data<T>();
+					lf_block_give(&g_kept_memory<T>, data);
+				};
+
+				return single_ptr<T>(*ptr, &ptr->m_data);
+			}
+
 			ptr = new shared_data<T>(std::forward<Args>(args)...);
 		}
 		else

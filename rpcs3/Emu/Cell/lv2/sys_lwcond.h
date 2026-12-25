@@ -22,7 +22,7 @@ struct sys_lwcond_t
 	be_t<u32> lwcond_queue; // lwcond pseudo-id
 };
 
-struct lv2_lwcond final : lv2_obj
+struct lv2_lwcond final : lv2_obj, stx::kept_memory
 {
 	static const u32 id_base = 0x97000000;
 

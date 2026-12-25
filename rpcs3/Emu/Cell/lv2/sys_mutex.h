@@ -26,7 +26,7 @@ struct sys_mutex_attribute_t
 
 class ppu_thread;
 
-struct lv2_mutex final : lv2_obj
+struct lv2_mutex final : lv2_obj, stx::kept_memory
 {
 	static const u32 id_base = 0x85000000;
 

@@ -19,7 +19,7 @@ struct sys_cond_attribute_t
 	};
 };
 
-struct lv2_cond final : lv2_obj
+struct lv2_cond final : lv2_obj, stx::kept_memory
 {
 	static const u32 id_base = 0x86000000;
 
