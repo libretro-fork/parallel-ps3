@@ -193,11 +193,11 @@ int main(void)
       TEST_CHECK(lr_d3d11_frames_take(&width, &height) == -1);
 
       pthread_create(&thread, NULL, renderer, NULL);
-      while (finished < 2)
+      while (finished < 4)
       {
          int slot;
 
-         /* once more after the renderer has ended: its last frame */
+         /* more after the renderer has ended: its last frames */
          if (retro_atomic_load_acquire_int(&s_done))
             finished++;
 
@@ -285,7 +285,7 @@ int main(void)
 
    TEST_CHECK(refused == 1);
    TEST_CHECK(shown >= 100);
-   /* three textures, made again at each of the sizes that came round */
+   /* four textures, made again at each of the sizes that came round */
    TEST_CHECK(s_makes >= 6 && s_opens >= 6);
    TEST_CHECK(s_device ? s_opens <= s_makes + s_device * LR_D3D11_FRAMES_SLOTS : s_opens <= s_makes);
    TEST_CHECK(s_device >= 1);

@@ -5,10 +5,10 @@
  * state of its is ever the frontend's to change. A frame reaches the frontend
  * in a texture both devices have open (a shared texture): the renderer
  * drawing into one, the frontend showing another (or one for each of its
- * sync indices), one more the newest finished - handed between the two
- * threads with one atomic exchange each, as the OpenGL renderer's are
- * (libretro_gl_frames.h). A texture is made when a frame is first drawn
- * into it: with one holder, three are ever made.
+ * sync indices), and up to two finished ones waiting their turn - handed
+ * between the two threads with no lock (libretro_frame_queue.h), as the
+ * OpenGL renderer's are (libretro_gl_frames.h). A texture is made when a
+ * frame is first drawn into it: with one holder, four are ever made.
  *
  * Between the two devices the order is kept by the GPU, not by a thread
  * waiting: the renderer's context signals a fence after a frame's last draw
@@ -42,8 +42,8 @@ extern "C" {
  * given the next for the same index (libretro_d3d11.h, version 2) */
 #define LR_D3D11_FRAMES_HOLDERS 8
 
-/* The renderer's, the newest finished and the holders' */
-#define LR_D3D11_FRAMES_SLOTS (LR_D3D11_FRAMES_HOLDERS + 2)
+/* The renderer's, two that wait and the holders' */
+#define LR_D3D11_FRAMES_SLOTS (LR_D3D11_FRAMES_HOLDERS + 3)
 
 struct lr_d3d11_frames_ops
 {
@@ -86,10 +86,10 @@ int lr_d3d11_frames_draw_slot(int width, int height);
 void lr_d3d11_frames_publish(void);
 
 /* retro_run, holding the frontend's context (lock_context, where the
- * interface has one): the slot of the newest frame finished since the last
- * take, open on the frontend's device and to be given to the frontend
+ * interface has one): the slot of the oldest finished frame that was not
+ * taken yet, open on the frontend's device and to be given to the frontend
  * (set_texture) before the context is let go. *width and *height say its
- * size. -1, with nothing changed, when there is none. -2 when the newest
+ * size. -1, with nothing changed, when there is none. -2 when it
  * cannot be opened: the one shown so far has gone back to the renderer, and
  * the frontend is to be given none (set_texture(NULL)) before the context
  * is let go. */

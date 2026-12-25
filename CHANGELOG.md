@@ -4,6 +4,12 @@ What changed in the libretro core of this fork, newest first. Changes that come 
 
 ## Unreleased
 
+- **Direct3D 11, Direct3D 12 and OpenGL: smoother motion at the same frame
+  rate.** Only the newest finished frame was kept for the frontend. A frame
+  that came a little late was a picture shown twice, and the next one was
+  then thrown away. Up to two wait their turn now and each is shown once, as
+  with Vulkan already. Not tried on a Windows PC yet.
+
 - **Direct3D 11 and Direct3D 12: a game is told how much of what it drew can
   be seen.** It was told that everything can. Lens flares and glows no longer
   show through walls in games that ask, and what a game leaves out when it is

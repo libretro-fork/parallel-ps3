@@ -6,9 +6,10 @@
 #include <retro_atomic.h>
 
 #include "libretro_gl_frames.h"
+#include "libretro_frame_queue.h"
 
-#define GL_FRAMES 3
-#define GL_NEW    4 /* in s_ready, beside the slot's index: not taken yet */
+/* The renderer's, retro_run's, and those that wait */
+#define GL_FRAMES (2 + LR_FRAME_QUEUE)
 
 struct gl_frame
 {
@@ -35,18 +36,24 @@ struct gl_frame
 static struct lr_gl_frames_procs gl;
 static struct gl_frame s_frames[GL_FRAMES];
 
-/* The renderer's slot, retro_run's, and the one between them (with GL_NEW
- * when it holds a frame retro_run has not taken). Zero, as static storage
- * starts, is slot 0 between them with nothing new. */
-static unsigned s_draw = 1;
-static unsigned s_show = 2;
-static retro_atomic_int_t s_ready;
+/* The renderer's slot, retro_run's, and the frames between them */
+static unsigned s_draw;
+static unsigned s_show;
+static bool s_started;
+static retro_atomic_int_t s_queue;
 static int s_draw_width;
 static int s_draw_height;
 
 void lr_gl_frames_set_procs(const struct lr_gl_frames_procs *procs)
 {
    gl = *procs;
+   if (!s_started)
+   {
+      s_draw    = 0;
+      s_show    = 1 + LR_FRAME_QUEUE;
+      lr_frame_queue_start(&s_queue, 1, 2);
+      s_started = true;
+   }
 }
 
 static void size_frame(struct gl_frame *f, int width, int height)
@@ -102,7 +109,6 @@ int lr_gl_frames_draw_height(void) { return s_draw_height; }
 void lr_gl_frames_publish(void)
 {
    struct gl_frame *f = &s_frames[s_draw];
-   int previous;
 
    if (!f->texture)
       return;
@@ -113,8 +119,7 @@ void lr_gl_frames_publish(void)
    f->drawn = gl.fence_sync(GL_SYNC_GPU_COMMANDS_COMPLETE, 0);
    gl.flush();
 
-   previous = retro_atomic_exchange_int(&s_ready, (int)s_draw | GL_NEW);
-   s_draw   = (unsigned)previous & 3;
+   s_draw = lr_frame_queue_publish(&s_queue, s_draw);
 
    f = &s_frames[s_draw];
    /* A frame the frontend never took */
@@ -136,16 +141,14 @@ void lr_gl_frames_publish(void)
 bool lr_gl_frames_blit(GLuint dst_fbo, int *width, int *height)
 {
    struct gl_frame *f;
-   int previous;
 
-   if (!(retro_atomic_load_acquire_int(&s_ready) & GL_NEW))
+   if (!s_started || !lr_frame_queue_waiting(&s_queue))
       return false;
 
-   /* The newest, and the one shown so far back to the renderer, its copy
-    * fenced */
-   previous = retro_atomic_exchange_int(&s_ready, (int)s_show);
-   s_show   = (unsigned)previous & 3;
-   f        = &s_frames[s_show];
+   /* The oldest that waits, and the one shown so far back to the renderer,
+    * its copy fenced */
+   s_show = lr_frame_queue_take(&s_queue, s_show);
+   f      = &s_frames[s_show];
    if (!f->texture)
       return false;
 
@@ -198,8 +201,6 @@ void lr_gl_frames_destroy(void)
          gl.delete_sync(f->shown);
       memset(f, 0, sizeof(*f));
    }
-   s_draw        = 1;
-   s_show        = 2;
+   s_started     = false;
    s_draw_width  = s_draw_height = 0;
-   retro_atomic_store_release_int(&s_ready, 0);
 }

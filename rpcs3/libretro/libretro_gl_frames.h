@@ -1,8 +1,8 @@
 /* The OpenGL renderer's frames on their way to the frontend, in textures
- * shared between the renderer's context and the frontend's: three of them,
- * the renderer drawing into one, retro_run showing another, the third the
- * newest finished - handed between the two threads with one atomic exchange
- * each, and between the two contexts with fences the GPU waits on, so
+ * shared between the renderer's context and the frontend's: four of them,
+ * the renderer drawing into one, retro_run showing another, two for finished
+ * frames that wait their turn - handed between the two threads with no lock
+ * (libretro_frame_queue.h), and between the two contexts with fences the GPU waits on, so
  * neither thread waits for the other and the renderer never draws into a
  * texture the frontend has yet to copy. A texture is resized only when the
  * renderer draws a frame of another size into it.
@@ -66,8 +66,8 @@ int lr_gl_frames_draw_height(void);
  * finished - fenced, flushed and handed over */
 void lr_gl_frames_publish(void);
 
-/* retro_run, the frontend's context current: the newest frame finished
- * since the last take blitted into @dst_fbo at its own size, once the GPU
+/* retro_run, the frontend's context current: the oldest finished frame that was
+ * not taken yet blitted into @dst_fbo at its own size, once the GPU
  * has finished drawing it; false, with nothing blitted, when there is none.
  * *@width and *@height say the size blitted. */
 bool lr_gl_frames_blit(GLuint dst_fbo, int *width, int *height);

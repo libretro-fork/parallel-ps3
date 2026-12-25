@@ -6,9 +6,7 @@
 #include <retro_atomic.h>
 
 #include "libretro_d3d11_frames.h"
-
-#define D3D11_FRAMES_NEW  16 /* in s_ready, beside the slot's index: not taken yet */
-#define D3D11_FRAMES_SLOT 15
+#include "libretro_frame_queue.h"
 
 struct d3d11_frame
 {
@@ -33,15 +31,13 @@ static void *s_ops_ud;
 static struct d3d11_frame s_frames[LR_D3D11_FRAMES_SLOTS];
 
 /* The renderer's slot, retro_run's (one for each texture the frontend can
- * have at a time: holder n's is slot 2 + n at first), and the one between
- * them (with D3D11_FRAMES_NEW when it holds a frame retro_run has not
- * taken). Zero, as static storage starts, is slot 0 between them with
- * nothing new. A slot's fields belong to the thread that has the slot: the
- * exchange hands them over with it. */
-static unsigned s_draw = 1;
+ * have at a time: holder n's is slot 3 + n at first), and the frames between
+ * them. A slot's fields belong to the thread that has the slot: the queue
+ * hands them over with it. */
+static unsigned s_draw;
 static unsigned s_show[LR_D3D11_FRAMES_HOLDERS];
-static bool s_show_set;
-static retro_atomic_int_t s_ready;
+static bool s_started;
+static retro_atomic_int_t s_queue;
 
 /* Each thread's count of its own fence's signals */
 static uint64_t s_drawn_count;
@@ -51,18 +47,22 @@ static bool s_showing[LR_D3D11_FRAMES_HOLDERS];
 /* retro_run's: how many times the frontend's device was another */
 static unsigned s_show_count;
 
-static void d3d11_frames_show_slots(void)
+static void d3d11_frames_start(void)
 {
    unsigned i;
    for (i = 0; i < LR_D3D11_FRAMES_HOLDERS; i++)
-      s_show[i] = 2 + i;
-   s_show_set = true;
+      s_show[i] = 1 + LR_FRAME_QUEUE + i;
+   s_draw = 0;
+   lr_frame_queue_start(&s_queue, 1, 2);
+   s_started = true;
 }
 
 void lr_d3d11_frames_set_ops(const struct lr_d3d11_frames_ops *ops, void *ud)
 {
    s_ops    = *ops;
    s_ops_ud = ud;
+   if (!s_started)
+      d3d11_frames_start();
 }
 
 int lr_d3d11_frames_draw_slot(int width, int height)
@@ -95,7 +95,6 @@ int lr_d3d11_frames_draw_slot(int width, int height)
 void lr_d3d11_frames_publish(void)
 {
    struct d3d11_frame *f = &s_frames[s_draw];
-   int previous;
 
    if (!f->made)
       return;
@@ -103,8 +102,7 @@ void lr_d3d11_frames_publish(void)
    f->drawn = ++s_drawn_count;
    s_ops.draw_signal(s_ops_ud, f->drawn);
 
-   previous = retro_atomic_exchange_int(&s_ready, (int)s_draw | D3D11_FRAMES_NEW);
-   s_draw   = (unsigned)previous & D3D11_FRAMES_SLOT;
+   s_draw = lr_frame_queue_publish(&s_queue, s_draw);
 
    /* The next frame is drawn into this one once the frontend is past it:
     * the GPU waits, not this thread. (A frame the frontend never took has
@@ -125,14 +123,8 @@ int lr_d3d11_frames_take(int *width, int *height)
 int lr_d3d11_frames_take_for(unsigned holder, int *width, int *height)
 {
    struct d3d11_frame *f;
-   int previous;
 
-   if (holder >= LR_D3D11_FRAMES_HOLDERS)
-      return -1;
-   if (!s_show_set)
-      d3d11_frames_show_slots();
-
-   if (!(retro_atomic_load_acquire_int(&s_ready) & D3D11_FRAMES_NEW))
+   if (holder >= LR_D3D11_FRAMES_HOLDERS || !s_started || !lr_frame_queue_waiting(&s_queue))
       return -1;
 
    /* The one this holder had so far goes back to the renderer. Every read
@@ -147,8 +139,7 @@ int lr_d3d11_frames_take_for(unsigned holder, int *width, int *height)
       s_ops.show_signal(s_ops_ud, f->shown);
    }
 
-   previous          = retro_atomic_exchange_int(&s_ready, (int)s_show[holder]);
-   s_show[holder]    = (unsigned)previous & D3D11_FRAMES_SLOT;
+   s_show[holder]    = lr_frame_queue_take(&s_queue, s_show[holder]);
    s_showing[holder] = false;
    f                 = &s_frames[s_show[holder]];
 
@@ -184,11 +175,9 @@ void lr_d3d11_frames_reset(void)
    memset(s_frames, 0, sizeof(s_frames));
    memset(&s_ops, 0, sizeof(s_ops));
    s_ops_ud      = NULL;
-   s_draw        = 1;
-   d3d11_frames_show_slots();
+   s_started     = false;
    memset(s_showing, 0, sizeof(s_showing));
    s_drawn_count = 0;
    s_shown_count = 0;
    s_show_count  = 0;
-   retro_atomic_store_release_int(&s_ready, 0);
 }

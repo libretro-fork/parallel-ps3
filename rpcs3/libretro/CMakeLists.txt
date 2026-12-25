@@ -8,7 +8,7 @@
 if(ANDROID OR APPLE)
     set(LIBRETRO_VIDEO_SRC libretro_video_sw.cpp)
 else()
-    set(LIBRETRO_VIDEO_SRC libretro_video.cpp libretro_gl_frames.c libretro_gl_fallback.c)
+    set(LIBRETRO_VIDEO_SRC libretro_video.cpp libretro_gl_frames.c libretro_frame_queue.c libretro_gl_fallback.c)
 endif()
 # The Direct3D 11 renderer's own device and its frames to the frontend
 if(WIN32)

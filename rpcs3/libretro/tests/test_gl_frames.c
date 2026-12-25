@@ -245,8 +245,8 @@ int main(void)
       lr_gl_frames_destroy();
       for (name = 1; name < 64; name++)
          after += is_texture(name) ? 1 : 0;
-      /* the three frames' and the frontend's own; then the frontend's alone */
-      TEST_CHECK(before == 4);
+      /* the four frames' (the fourth when it was ever needed) and the frontend's own; then the frontend's alone */
+      TEST_CHECK(before == 4 || before == 5);
       TEST_CHECK(after == 1);
       printf("gl frames: %u textures before the teardown, %u after\n", before, after);
    }
