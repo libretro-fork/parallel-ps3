@@ -303,26 +303,20 @@ void VKGSRender::frame_context_cleanup(vk::frame_context_t *ctx)
 {
 	ensure(ctx->swap_command_buffer);
 
-	// Perform hard swap here
-	const bool frame_finished = ctx->swap_command_buffer->wait(FRAME_PRESENT_TIMEOUT) == VK_SUCCESS;
-	// Lost surface/device, release swapchain
-	if (!frame_finished)
-		swapchain_unavailable = true;
-	else
-		libretro_deliver_readback(ctx);
+	// Perform hard swap here. However long the GPU takes: after 10 seconds
+	// it was taken to be done, and what it was still reading was freed or
+	// written over. A lost device ends the wait
+	ctx->swap_command_buffer->wait();
+	libretro_deliver_readback(ctx);
 
 	if (auto* readback = libretro_readback_for(ctx))
 	{
 		readback->pending = false;
 
-		// The frame is drawn: its image goes to the frontend. One that never
-		// finished is not shown, so it goes back to the swapchain instead.
+		// The frame is drawn: its image goes to the frontend
 		if (readback->hw_image != umax)
 		{
-			if (frame_finished)
-				vk::libretro::frame_ready(readback->hw_image);
-			else if (auto* swapchain = dynamic_cast<vk::swapchain_LIBRETRO*>(m_swapchain.get()))
-				swapchain->release_image(readback->hw_image);
+			vk::libretro::frame_ready(readback->hw_image);
 			readback->hw_image = umax;
 		}
 	}

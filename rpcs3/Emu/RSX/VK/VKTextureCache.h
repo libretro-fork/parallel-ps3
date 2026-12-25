@@ -313,7 +313,8 @@ namespace vk
 				// it. That submit not made yet, or a later one made (it was done first), leaves only the check below
 				if (dma_cmd && dma_fence->status() != VK_EVENT_SET && dma_cmd->submit_count() == dma_submit)
 				{
-					dma_cmd->wait_last_submit(GENERAL_WAIT_TIMEOUT);
+					// (however long that takes: what is not there yet was read after 2 seconds)
+					dma_cmd->wait_last_submit(u64{umax} / 1000);
 				}
 
 				if (vk::wait_for_event(dma_fence.get(), GENERAL_WAIT_TIMEOUT) == VK_SUCCESS)

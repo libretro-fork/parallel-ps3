@@ -24,7 +24,6 @@
 
 #define VK_MAX_ASYNC_CB_COUNT 512
 
-#define FRAME_PRESENT_TIMEOUT 10000000ull // 10 seconds
 #define GENERAL_WAIT_TIMEOUT  2000000ull  // 2 seconds
 
 namespace vk
@@ -75,7 +74,7 @@ namespace vk
 		{
 			if (retro_atomic_load_acquire_int(&is_pending) && !poke())
 			{
-				wait(FRAME_PRESENT_TIMEOUT);
+				wait();
 			}
 
 			++reset_id;

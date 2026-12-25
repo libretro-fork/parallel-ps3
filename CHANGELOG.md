@@ -4,6 +4,12 @@ What changed in the libretro core of this fork, newest first. Changes that come 
 
 ## Unreleased
 
+- **Vulkan: nothing is freed while the GPU still uses it when a frame takes
+  very long.** After 10 seconds a frame was taken to be done, and after 2 a
+  picture that was to be read back, whether they were or not. What the GPU
+  was still reading was then freed or written over. The sandbox's software
+  driver crashed on it; a real GPU would have to be very slow to get there.
+
 - **Vulkan: a frame a game drew with the processor** goes to the screen
   through images that are kept, where one was created and destroyed for each
   frame, and is copied with vector instructions.
