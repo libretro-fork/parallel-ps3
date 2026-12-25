@@ -102,16 +102,15 @@ int main(void)
    lr_upscaler_poll();
    TEST_CHECK(!lr_upscaler_wanted(&request));
 
-   TEST_CHECK(!lr_upscaler_asked());
+   TEST_CHECK(!lr_upscaler_there());
    lr_upscaler_set_interface(&iface);
    lr_upscaler_poll();
    TEST_CHECK(!lr_upscaler_wanted(&request));
-   TEST_CHECK(!lr_upscaler_asked());
+   /* there, though it takes no frames yet */
+   TEST_CHECK(lr_upscaler_there());
 
    front_on    = true;
    front_width = 2560;
-   /* asked on the spot, whatever was last polled */
-   TEST_CHECK(lr_upscaler_asked());
    TEST_CHECK(!lr_upscaler_wanted(&request));
    front_calls = 0;
    lr_upscaler_poll();
@@ -178,7 +177,10 @@ int main(void)
    lr_upscaler_set_interface(NULL);
    lr_upscaler_present(3);
    TEST_CHECK(front_sets == 1);
-   TEST_CHECK(!lr_upscaler_wanted(&request));
+   TEST_CHECK(!lr_upscaler_wanted(&request) && !lr_upscaler_there());
+
+   /* the scale is the user's again */
+   TEST_CHECK(lr_upscaler_scale(1280, 720, 150) == 150);
 
    /* an interface without its functions is none */
    iface.set_inputs = NULL;

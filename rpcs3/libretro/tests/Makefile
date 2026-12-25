@@ -1461,6 +1461,32 @@ check: all
 	./test_rsx_hold
 	./test_rsx_hold_tsan
 	./test_rsx_timestamp
+	./test_cell_sync_line
+	./test_cell_sync_line_tsan
+	./test_rsx_fp_patch
+	./test_vk_defer
+	./test_vk_defer_tsan
+	./test_lf_block_slots
+	./test_lf_block_slots_tsan
+	./test_spu_ref
+	./test_edge_geom
+	./test_draw_history
+	./test_image_copy
+	./test_range_list
+	./test_byte_cover
+	./test_drawn_memory
+	./test_index_expand
+	./test_word_swap
+	./test_texture_table
+	./test_frame_queue
+	./test_query_slots
+	./test_block_ranges
+	./test_texture_rows
+	./test_tiled_rows
+	./test_vertex_ranges
+	./test_draw_merge
+	./test_swizzle_part
+	./test_upscaler
 	./test_rpcn_reply_slots
 	./test_rpcn_reply_slots_tsan
 	./test_osk_text
