@@ -4,6 +4,10 @@ What changed in the libretro core of this fork, newest first. Changes that come 
 
 ## Unreleased
 
+- **Vulkan: less work for each draw.** Whether a render pass is open, and
+  which, is kept with the command buffer. It was looked up in a table of all
+  command buffers, several times for each draw.
+
 - **Quads, fans and line loops with indices are written up to ten times as
   fast**, on all renderers, and so are lists of triangles, lines or points
   with a restart index where the processor has no AVX-512: eight indices at a

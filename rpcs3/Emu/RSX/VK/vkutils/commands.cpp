@@ -110,6 +110,8 @@ namespace vk
 		is_open = true;
 
 		clear_state_cache();
+		open_renderpass = VK_NULL_HANDLE;
+		open_framebuffer = VK_NULL_HANDLE;
 	}
 
 	void command_buffer::end()

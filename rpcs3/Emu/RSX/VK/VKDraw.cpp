@@ -1100,25 +1100,20 @@ void VKGSRender::emit_geometry(u32 sub_index)
 	m_program->bind_uniform(volatile_buffer, vk::glsl::binding_set_index_vertex, m_vs_binding_table->vertex_buffers_location + 1);
 
 	bool reload_state = (!m_current_draw.subdraw_id++);
-	vk::renderpass_op(*m_current_command_buffer, [&](const vk::command_buffer& cmd, VkRenderPass pass, VkFramebuffer fbo)
+	if (const VkRenderPass pass = m_current_command_buffer->open_renderpass;
+		get_render_pass() != pass || m_draw_fbo->value != m_current_command_buffer->open_framebuffer)
 	{
-		if (get_render_pass() == pass && m_draw_fbo->value == fbo)
-		{
-			// Nothing to do
-			return;
-		}
-
 		if (pass)
 		{
 			// Subpass mismatch, end it before proceeding
-			vk::end_renderpass(cmd);
+			vk::end_renderpass(*m_current_command_buffer);
 		}
 
 		// Starting a new renderpass should clobber dynamic state
 		m_current_command_buffer->flags |= vk::command_buffer::cb_reload_dynamic_state;
 
 		reload_state = true;
-	});
+	}
 
 	if (current_fragment_program.ctrl & RSX_SHADER_CONTROL_PROGRAMMABLE_BLENDING)
 	{

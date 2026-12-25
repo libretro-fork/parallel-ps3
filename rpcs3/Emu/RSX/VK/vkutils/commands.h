@@ -113,6 +113,11 @@ namespace vk
 		};
 		u32 flags = 0;
 
+		// The render pass being recorded, and what it draws into: none when
+		// null (begin_renderpass, end_renderpass)
+		mutable VkRenderPass open_renderpass = VK_NULL_HANDLE;
+		mutable VkFramebuffer open_framebuffer = VK_NULL_HANDLE;
+
 	public:
 		command_buffer() = default;
 		~command_buffer() = default;
@@ -136,6 +141,8 @@ namespace vk
 			m_bound_pipelines = other.m_bound_pipelines;
 			access_hint = other.access_hint;
 			flags = other.flags;
+			open_renderpass = other.open_renderpass;
+			open_framebuffer = other.open_framebuffer;
 			return *this;
 		}
 

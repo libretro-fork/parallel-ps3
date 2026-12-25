@@ -4,21 +4,12 @@
 #include "VKRenderPass.h"
 #include "vkutils/image.h"
 
-#include "Emu/RSX/Common/unordered_map.hpp"
-
 #include "Utilities/lf_u64_map.h"
 
 namespace vk
 {
-	struct active_renderpass_info_t
-	{
-		VkRenderPass pass = VK_NULL_HANDLE;
-		VkFramebuffer fbo = VK_NULL_HANDLE;
-	};
-
 	retro_atomic_64_t g_cached_renderpass_key{0};
 	VkRenderPass  g_cached_renderpass = VK_NULL_HANDLE;
-	rsx::unordered_map<VkCommandBuffer, active_renderpass_info_t>  g_current_renderpass;
 
 	// Render passes by key, found with no lock (Utilities/lf_u64_map.h): a
 	// draw that needs one - once the shader cache has loaded, one that is
@@ -418,7 +409,6 @@ namespace vk
 		// Wipe current status
 		retro_atomic_store_release_64(&g_cached_renderpass_key, 0);
 		g_cached_renderpass = VK_NULL_HANDLE;
-		g_current_renderpass.clear();
 
 		// Destroy cache
 		lf_u64_map_each(&g_renderpass_cache.map, [](void* dev, u64, u64 renderpass)
@@ -433,12 +423,13 @@ namespace vk
 
 	void begin_renderpass(const vk::command_buffer& cmd, VkRenderPass pass, VkFramebuffer target, const coordu& framebuffer_region)
 	{
-		auto& renderpass_info = g_current_renderpass[cmd];
-		if (renderpass_info.pass == pass && renderpass_info.fbo == target)
+		// Which pass is open is the command buffer's own to say: it was looked
+		// up in a table of all of them, several times for each draw
+		if (cmd.open_renderpass == pass && cmd.open_framebuffer == target)
 		{
 			return;
 		}
-		else if (renderpass_info.pass != VK_NULL_HANDLE)
+		else if (cmd.open_renderpass != VK_NULL_HANDLE)
 		{
 			end_renderpass(cmd);
 		}
@@ -453,7 +444,8 @@ namespace vk
 		rp_begin.renderArea.extent.height = framebuffer_region.height;
 
 		vkCmdBeginRenderPass(cmd, &rp_begin, VK_SUBPASS_CONTENTS_INLINE);
-		renderpass_info = { pass, target };
+		cmd.open_renderpass = pass;
+		cmd.open_framebuffer = target;
 	}
 
 	void begin_renderpass(VkDevice dev, const vk::command_buffer& cmd, u64 renderpass_key, VkFramebuffer target, const coordu& framebuffer_region)
@@ -470,17 +462,17 @@ namespace vk
 	void end_renderpass(const vk::command_buffer& cmd)
 	{
 		vkCmdEndRenderPass(cmd);
-		g_current_renderpass[cmd] = {};
+		cmd.open_renderpass = VK_NULL_HANDLE;
+		cmd.open_framebuffer = VK_NULL_HANDLE;
 	}
 
 	bool is_renderpass_open(const vk::command_buffer& cmd)
 	{
-		return g_current_renderpass[cmd].pass != VK_NULL_HANDLE;
+		return cmd.open_renderpass != VK_NULL_HANDLE;
 	}
 
 	void renderpass_op(const vk::command_buffer& cmd, const renderpass_op_callback_t& op)
 	{
-		const auto& active = g_current_renderpass[cmd];
-		op(cmd, active.pass, active.fbo);
+		op(cmd, cmd.open_renderpass, cmd.open_framebuffer);
 	}
 }
