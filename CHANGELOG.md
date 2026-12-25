@@ -4,6 +4,13 @@ What changed in the libretro core of this fork, newest first. Changes that come 
 
 ## Unreleased
 
+- A game's commands that wait for the PPU or an SPU (a semaphore) no longer
+  keep a whole CPU core busy while they wait: the thread that reads them
+  sleeps until the value changes. The wait was given the value it waits for
+  as the one it was to change from, and so was over at once, tens of
+  thousands of times a second. For all renderers. Not measured on real
+  hardware yet.
+
 - OpenGL: textures of depth as a float, of 24 or 16 bits, were read past
   their end and drawn as other numbers. In a test with both kinds OpenGL
   draws what Vulkan does now.

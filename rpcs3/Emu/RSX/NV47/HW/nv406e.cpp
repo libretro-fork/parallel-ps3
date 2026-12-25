@@ -56,7 +56,7 @@ namespace rsx
 			u64 start = get_system_time();
 			u64 last_check_val = start;
 
-			while (vm::guest_load(sema) != arg)
+			for (auto seen = vm::guest_load(sema); seen != arg; seen = vm::guest_load(sema))
 			{
 				if (RSX(ctx)->test_stopped())
 				{
@@ -95,8 +95,9 @@ namespace rsx
 
 				RSX(ctx)->on_semaphore_acquire_wait();
 
-				// Wait until the value changes or until 100us pass.
-				utils::spin_on_cacheline_once(sema, arg, 100);
+				// Wait until it is no longer what it was just seen to be, or until 100us pass. (Given what it is to
+				// become, which it is not yet, the wait was over before it began, and this a loop on a whole core)
+				utils::spin_on_cacheline_once(sema, seen, 100);
 			}
 
 			RSX(ctx)->fifo_wake_delay();
