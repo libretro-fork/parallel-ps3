@@ -1605,7 +1605,7 @@ namespace rsx
 			// Check for size fit and attempt to correct incorrect inputs.
 			// BLUS30072 is misconfigured here and renders fine on PS3. The width fails to account for AA being active in that engine.
 			u16 corrected_width = umax;
-			std::vector<u32*> pitch_fixups;
+			rsx::simple_array<u32*> pitch_fixups;
 
 			if (!depth_buffer_unused)
 			{

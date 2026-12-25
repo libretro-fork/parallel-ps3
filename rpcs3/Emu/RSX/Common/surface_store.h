@@ -6,8 +6,8 @@
 #include "surface_cache_dma.hpp"
 #include "../gcm_enums.h"
 #include "../Utils/rsx_utils.h"
-#include <list>
 
+#include "util/byte_cover.h"
 #include "util/asm.hpp"
 #include "util/pair.hpp"
 #include "util/node_list.hpp"
@@ -56,6 +56,16 @@ namespace rsx
 
 		rsx::address_range32 m_render_targets_memory_range;
 		rsx::address_range32 m_depth_stencil_memory_range;
+
+		// The bytes of a range that surfaces lie over (remove_duplicates_fallback_impl)
+		struct covered_bytes
+		{
+			byte_cover bytes{};
+			covered_bytes() = default;
+			covered_bytes(const covered_bytes&) = delete;
+			covered_bytes& operator=(const covered_bytes&) = delete;
+			~covered_bytes() { byte_cover_free(&bytes); }
+		} m_covered;
 
 		surface_cache_dma_map m_dma_block;
 
@@ -695,7 +705,7 @@ namespace rsx
 		int remove_duplicates_fast_impl(rsx::simple_array<surface_overlap_info>& sections, const rsx::address_range32& range)
 		{
 			// Range tests to check for gaps
-			std::list<utils::address_range32> m_ranges;
+			utils::address_range_vector32 ranges;
 			bool invalidate_sections = false;
 			int removed_count = 0;
 
@@ -719,41 +729,9 @@ namespace rsx
 					continue;
 				}
 
-				// Insert the range, respecting sort order
-				bool inserted = false;
-				for (auto iter = m_ranges.begin(); iter != m_ranges.end(); ++iter)
-				{
-					if (this_range.start < iter->start)
-					{
-						// This range slots in here. Test ranges after this one to find the end position
-						auto pos = iter;
-						for (auto _p = ++iter; _p != m_ranges.end();)
-						{
-							if (_p->start > (this_range.end + 1))
-							{
-								// Gap
-								break;
-							}
-
-							// Consume
-							this_range.end = std::max(this_range.end, _p->end);
-							_p = m_ranges.erase(_p);
-						}
-
-						m_ranges.insert(pos, this_range);
-						inserted = true;
-						break;
-					}
-				}
-
-				if (!inserted)
-				{
-					m_ranges.push_back(this_range);
-				}
-				else if (m_ranges.size() == 1 && range.inside(m_ranges.front()))
-				{
-					invalidate_sections = true;
-				}
+				// One with those it touches: what is under all of the range is seen no more
+				ranges.merge(this_range);
+				invalidate_sections = ranges.contains(range);
 			}
 
 			rsx_log.notice("rsx::surface_cache::check_for_duplicates_fast analysed %u overlapping sections and removed %u", ::size32(sections), removed_count);
@@ -762,65 +740,16 @@ namespace rsx
 
 		void remove_duplicates_fallback_impl(rsx::simple_array<surface_overlap_info>& sections, const rsx::address_range32& range)
 		{
-			// Originally used to debug crashes but this function breaks often enough that I'll leave the checks in for now.
-			// Safe to remove after some time if no asserts are reported.
-			constexpr u32 overrun_cookie_value = 0xCAFEBABEu;
-
-			// Generic painter's algorithm to detect obsolete sections
+			// Generic painter's algorithm to detect obsolete sections. A bit for each byte (util/byte_cover.c), kept from
+			// one time to the next: it was a byte for each, allocated every time
 			ensure(range.length() < 64 * 0x100000);
-			std::vector<u8> marker(range.length() + sizeof(overrun_cookie_value), 0);
-
-			// Tag end
-			write_to_ptr(marker, range.length(), overrun_cookie_value);
+			ensure(byte_cover_begin(&m_covered.bytes, range.length()));
 
 			u32 removed_count = 0;
 
-			auto compare_and_tag_row = [&](u32 offset, u32 length) -> bool
+			const auto compare_and_tag_row = [&](u32 offset, u32 length) -> bool
 			{
-				u64 mask = 0;
-
-				while (length >= 8)
-				{
-					const u64 value = read_from_ptr<u64>(marker, offset);
-					const u64 block_mask = ~value;              // If the value is not all 1s, set valid to true
-					mask |= block_mask;
-					write_to_ptr<u64>(marker, offset, umax);
-
-					offset += 8;
-					length -= 8;
-				}
-
-				if (length >= 4)
-				{
-					const u32 value = read_from_ptr<u32>(marker, offset);
-					const u32 block_mask = ~value;
-					mask |= block_mask;
-					write_to_ptr<u32>(marker, offset, umax);
-
-					offset += 4;
-					length -= 4;
-				}
-
-				if (length >= 2)
-				{
-					const u16 value = read_from_ptr<u16>(marker, offset);
-					const u16 block_mask = ~value;
-					mask |= block_mask;
-					write_to_ptr<u16>(marker, offset, umax);
-
-					offset += 2;
-					length -= 2;
-				}
-
-				if (length)
-				{
-					const u8 value = read_from_ptr<u8>(marker, offset);
-					const u8 block_mask = ~value;
-					mask |= block_mask;
-					write_to_ptr<u8>(marker, offset, umax);
-				}
-
-				return !!mask;
+				return byte_cover_row(&m_covered.bytes, offset, length) != 0;
 			};
 
 			for (auto it = sections.crbegin(); it != sections.crend(); ++it)
@@ -886,9 +815,6 @@ namespace rsx
 
 			// Notify
 			rsx_log.notice("rsx::surface_cache::check_for_duplicates_fallback analysed %u overlapping sections and removed %u", ::size32(sections), removed_count);
-
-			// Verify no OOB
-			ensure(read_from_ptr<u32>(marker, range.length()) == overrun_cookie_value);
 		}
 
 	protected:

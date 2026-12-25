@@ -542,6 +542,7 @@ SOURCES_RPCS3 := \
 	$(CORE_DIR)/rpcs3/util/addr_sizes.c \
 	$(CORE_DIR)/rpcs3/util/node_list.c \
 	$(CORE_DIR)/rpcs3/util/page_words.c \
+	$(CORE_DIR)/rpcs3/util/byte_cover.c \
 	$(CORE_DIR)/rpcs3/util/pc_lists.c \
 	$(CORE_DIR)/rpcs3/util/pc_slots.c \
 	$(CORE_DIR)/rpcs3/util/view_cache.c \

@@ -4,6 +4,12 @@ What changed in the libretro core of this fork, newest first. Changes that come 
 
 ## Unreleased
 
+- **Vulkan and OpenGL: looking for pictures that lie under others allocates
+  nothing.** Which of the pictures a game drew over the same memory can still
+  be seen was found with a byte for each byte of that memory, allocated and
+  cleared every time, up to 64 MB. It is a bit for each now, kept, and gone
+  through 64 at a time (util/byte_cover.c, C89).
+
 - **A wake is not lost when it comes as a thread goes back to waiting.** A
   thread that is woken for a wait it is no longer in goes on waiting; when it
   was asleep to the scheduler already it was put to sleep once more, and the
