@@ -4,6 +4,14 @@ What changed in the libretro core of this fork, newest first. Changes that come 
 
 ## Unreleased
 
+- OpenGL: textures of depth as a float, of 24 or 16 bits, were read past
+  their end and drawn as other numbers. In a test with both kinds OpenGL
+  draws what Vulkan does now.
+- Vulkan and OpenGL: depth as a float of 16 bits that is zero stays zero.
+  In a texture it was read as 1/128, and a depth buffer written back to
+  memory had 2.0 for it; that half was found reading the code and not run.
+  Neither is confirmed on real hardware yet.
+
 - Direct3D 11 and 12: depth as a float is read. A texture of 24 bits of it
   was not there at all (black, or no shadow), one of 16 bits was read as
   another kind of float, a buffer of it that a game reads as a colour gave

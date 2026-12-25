@@ -63,6 +63,13 @@ void rsx_texels_volume_together(const struct rsx_texture_texels *texels, uint32_
  * blocks, the pitch written with is a row of texels'. */
 void rsx_texels_blocks(const struct rsx_texture_texels *texels, uint32_t kind);
 
+/* Depth that is a float of 24 bits above 8 of stencil, words in the host's
+ * order, as OpenGL has it: a float and a word with the stencil lowest */
+void rsx_texels_depth24f(uint32_t *to, const uint32_t *from, size_t count);
+
+/* That is a float of 16 bits, four of them exponent: as one of 32 */
+void rsx_texels_depth16f(uint32_t *to, const uint16_t *from, size_t count);
+
 #ifdef __cplusplus
 }
 #endif

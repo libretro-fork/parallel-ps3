@@ -249,3 +249,24 @@ void rsx_texels_blocks(const struct rsx_texture_texels *texels, uint32_t kind)
       to   += texels->texels_to_pitch * 4;
    }
 }
+
+void rsx_texels_depth24f(uint32_t *to, const uint32_t *from, size_t count)
+{
+   size_t i;
+   for (i = 0; i < count; i++)
+   {
+      const uint32_t v = from[i];
+      to[i * 2]     = v >> 8 << 7;
+      to[i * 2 + 1] = v & 0xFF;
+   }
+}
+
+void rsx_texels_depth16f(uint32_t *to, const uint16_t *from, size_t count)
+{
+   size_t i;
+   for (i = 0; i < count; i++)
+   {
+      const uint32_t v = from[i];
+      to[i] = v ? (v << 11) + (120u << 23) : 0;
+   }
+}

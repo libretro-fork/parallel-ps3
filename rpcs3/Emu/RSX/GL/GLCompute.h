@@ -117,9 +117,8 @@ namespace gl
 				"uvec2 unpack_e4m12_pack16(const in uint value)\n"
 				"{\n"
 				"	uvec2 result = uvec2(bitfieldExtract(value, 0, 16), bitfieldExtract(value, 16, 16));\n"
-				"	result <<= 11;\n"
-				"	result += (120 << 23);\n"
-				"	return result;\n"
+				"	// Zero is zero, not the least exponent\n"
+				"	return ((result << 11) + (120u << 23)) * uvec2(notEqual(result, uvec2(0)));\n"
 				"}\n\n";
 		}
 
@@ -128,7 +127,8 @@ namespace gl
 			method_declarations +=
 				"uint pack_e4m12_pack16(const in uvec2 value)\n"
 				"{\n"
-				"	uvec2 result = (value - (120 << 23)) >> 11;\n"
+				"	// What is less than the least exponent is zero\n"
+				"	uvec2 result = (max(value, uvec2(120u << 23)) - (120u << 23)) >> 11;\n"
 				"	return (result.x & 0xFFFF) | (result.y << 16);\n"
 				"}\n\n";
 		}
@@ -152,6 +152,11 @@ namespace gl
 			{
 				static_assert(sizeof(To) == 2);
 				declare_f16_contraction();
+
+				// Two words are read for each that is written
+				work_kernel =
+					"		if (index >= ((block_length + 1) >> 1))\n"
+					"			return;\n";
 
 				work_kernel +=
 					"		const uint src_offset = (index * 2) + in_offset;\n"

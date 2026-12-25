@@ -169,6 +169,18 @@ int main(void)
       TEST_CHECK(!memcmp(to, want, ROOM));
    }
 
+   {
+      /* 1.0 and 0.5 the console's way, nothing, and the stencil */
+      static const uint32_t depth24[3] = { 0x7F000012u, 0x7E0000FFu, 0x00000080u };
+      static const uint16_t depth16[4] = { 0x7000, 0x6000, 0, 0x6800 };
+      union { uint32_t words[6]; float numbers[6]; } made;
+      rsx_texels_depth24f(made.words, depth24, 3);
+      TEST_CHECK(made.numbers[0] == 1.0f && made.words[1] == 0x12 && made.numbers[2] == 0.5f && made.words[3] == 0xFF &&
+            made.numbers[4] == 0.0f && made.words[5] == 0x80);
+      rsx_texels_depth16f(made.words, depth16, 4);
+      TEST_CHECK(made.numbers[0] == 1.0f && made.numbers[1] == 0.5f && made.numbers[2] == 0.0f && made.numbers[3] == 0.75f);
+   }
+
    printf("test_texture_texels: 400 levels of seven kinds, %u wrong; pairs, volumes both ways and blocks: %s\n",
          wrong, test_failures ? "FAIL" : "ok");
    return test_failures ? 1 : 0;

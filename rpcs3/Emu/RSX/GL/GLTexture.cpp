@@ -7,6 +7,7 @@
 #include "glutils/blitter.h"
 #include "glutils/ring_buffer.h"
 
+#include "../Common/texture_texels.h"
 #include "../RSXThread.h"
 
 #include "util/asm.hpp"
@@ -780,6 +781,54 @@ namespace gl
 					fmt::throw_exception("Unreachable");
 				}
 				}
+			}
+
+			return;
+		}
+
+		if (format == CELL_GCM_TEXTURE_DEPTH24_D8_FLOAT || format == CELL_GCM_TEXTURE_DEPTH16_FLOAT)
+		{
+			// Depth as a float the console's way, which is made OpenGL's before it is uploaded
+			const bool with_stencil = format == CELL_GCM_TEXTURE_DEPTH24_D8_FLOAT;
+			const u32 texel_size = with_stencil ? 4 : 2;
+			const u32 made_size = with_stencil ? 8 : 4;
+			caps.supports_byteswap = false;
+			caps.supports_hw_deswizzle = false;
+			caps.alignment = texel_size;
+
+			for (const rsx::subresource_layout& layout : input_layouts)
+			{
+				if (layout.level >= dst->levels())
+				{
+					rsx_log.error("Invalid subresource definition for the output texture. Mip level does not exist.");
+					continue;
+				}
+
+				const usz count = usz{layout.width_in_texel} * layout.height_in_texel * layout.depth;
+				const auto made = staging_memory(count * (texel_size + made_size));
+				const auto texels = made.subspan(count * made_size);
+
+				rsx::io_buffer texels_buf = texels;
+				upload_texture_subresource(texels_buf, layout, format, is_swizzled, caps);
+
+				if (with_stencil)
+				{
+					rsx_texels_depth24f(reinterpret_cast<u32*>(made.data()), reinterpret_cast<const u32*>(texels.data()), count);
+				}
+				else
+				{
+					rsx_texels_depth16f(reinterpret_cast<u32*>(made.data()), reinterpret_cast<const u16*>(texels.data()), count);
+				}
+
+				coord3u region;
+				region.x = 0;
+				region.y = 0;
+				region.z = layout.layer;
+				region.width = layout.width_in_texel;
+				region.height = layout.height_in_texel;
+				region.depth = layout.depth;
+
+				dst->copy_from(made, static_cast<texture::format>(gl_format), static_cast<texture::type>(gl_type), layout.level, region, unpack_settings);
 			}
 
 			return;
