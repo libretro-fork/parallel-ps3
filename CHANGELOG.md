@@ -4,6 +4,12 @@ What changed in the libretro core of this fork, newest first. Changes that come 
 
 ## Unreleased
 
+- **A game no longer freezes now and then as it starts a thread.** A thread
+  that starts another of higher priority waited for it to begin, also when it
+  was itself told to make room. The new one was let run only once it had, so
+  nothing ran any more: the picture stood still, often at a movie. Dark Souls
+  did so in one of ten starts.
+
 - **Direct3D 11 and Direct3D 12: no more hitch when many textures were
   seen.** Past 1536 textures all of them were thrown away, and the next frame
   made and filled every one it shows again. The ones unused longest go now, a

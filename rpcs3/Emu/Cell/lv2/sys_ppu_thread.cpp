@@ -659,8 +659,10 @@ error_code sys_ppu_thread_start(ppu_thread& ppu, u32 thread_id)
 	{
 		// The new thread has higher priority: wait until it has started -
 		// taken its entry command. From there the scheduler decides: this
-		// thread, past the run slots, is told to stop as it leaves
-		wait_for([&]() { return (retro_atomic_load_acquire_int(&thread->entry_reached) != 0) || ::is_stopped(+thread->state); });
+		// thread, past the run slots, is told to stop as it leaves. Told
+		// already, it leaves at once: no thread is let run until all that were
+		// told to stop have, so the new one could be waiting for this one
+		wait_for([&]() { return (retro_atomic_load_acquire_int(&thread->entry_reached) != 0) || !(cpu_flag::suspend - ppu.state) || ::is_stopped(+thread->state); });
 	}
 	else
 	{

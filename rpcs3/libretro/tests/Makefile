@@ -2027,6 +2027,8 @@ check: all
 	@if grep -q "std::function<bool(rsx::primitive_type)>" ../../Emu/RSX/Common/BufferUtils.h ../../Emu/RSX/Common/BufferUtils.cpp; then echo "the index writer asks a std::function whether to expand again"; exit 1; else echo "the index writer takes whether to expand as a bool"; fi
 	@# The RSX audio timer's wait returns a period up for the data thread to take, not a call through a static std::function holding the first data thread's this
 	@if grep -q "std::function<" ../../Emu/Cell/lv2/sys_rsxaudio.h ../../Emu/Cell/lv2/sys_rsxaudio.cpp; then echo "the RSX audio timer or parameter update goes through a std::function again"; exit 1; else echo "the RSX audio timer and parameter updates take no std::function"; fi
+	@# The caller of sys_ppu_thread_start, told to stop while it waits for the new thread, leaves: no thread is let run until all that were told to stop have
+	@if ! grep -q "entry_reached) != 0) || !(cpu_flag::suspend - ppu.state)" ../../Emu/Cell/lv2/sys_ppu_thread.cpp; then echo "sys_ppu_thread_start waits for the new thread when told to stop itself again: the game hangs"; exit 1; else echo "sys_ppu_thread_start leaves when it is told to stop"; fi
 	@# suspend_all and the threads entering and leaving its list keep to a lock-free guard (cpu_guard.c), not the s_cpu_lock shared_mutex
 	@if grep -q "s_cpu_lock" ../../Emu/CPU/CPUThread.cpp || ! grep -q "cpu_guard_suspend_begin" ../../Emu/CPU/CPUThread.cpp; then echo "suspend_all goes through the s_cpu_lock shared_mutex again"; exit 1; else echo "suspend_all keeps to a lock-free guard"; fi
 	@# The emulator's callbacks to the core are plain functions, as each the core sets captures nothing: no std::function apiece
