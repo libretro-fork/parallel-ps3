@@ -692,7 +692,7 @@ namespace gl
 	}
 
 	void fill_texture(gl::command_context& cmd, texture* dst, int format,
-			const std::vector<rsx::subresource_layout> &input_layouts,
+			std::span<const rsx::subresource_layout> input_layouts,
 			bool is_swizzled, GLenum gl_format, GLenum gl_type, usz staging_size)
 	{
 		const auto& driver_caps = gl::get_driver_caps();
@@ -959,7 +959,7 @@ namespace gl
 		return decoded_remap.remap<GLenum>(swizzle_remap, GL_ZERO, GL_ONE);
 	}
 
-	void upload_texture(gl::command_context& cmd, texture* dst, u32 gcm_format, bool is_swizzled, const std::vector<rsx::subresource_layout>& subresources_layout)
+	void upload_texture(gl::command_context& cmd, texture* dst, u32 gcm_format, bool is_swizzled, std::span<const rsx::subresource_layout> subresources_layout)
 	{
 		// Calculate staging buffer size
 		u32 texture_data_sz = 0;

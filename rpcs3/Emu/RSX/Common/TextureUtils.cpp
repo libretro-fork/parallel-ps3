@@ -1,6 +1,7 @@
 #include "stdafx.h"
 #include "Emu/Memory/vm.h"
 #include "TextureUtils.h"
+#include "texture_layout.h"
 #include "texture_rows.h"
 #include "texture_texels.h"
 #include "../RSXThread.h"
@@ -150,100 +151,6 @@ namespace
 
 		return result;
 	}
-
-	/**
-	 * Texture upload template.
-	 *
-	 * Source textures are stored as following (for power of 2 textures):
-	 * - For linear texture every mipmap level share rowpitch (which is the one of mipmap 0). This means that for non 0 mipmap there's padding between row.
-	 * - For swizzled texture row pitch is texture width X pixel/block size. There's not padding between row.
-	 * - There is no padding between 2 mipmap levels. This means that next mipmap level starts at offset rowpitch X row count
-	 * - Cubemap images are 128 bytes aligned.
-	 *
-	 * The template iterates over all depth (including cubemap) and over all mipmaps.
-	 * Sometimes texture provides a pitch even if texture is swizzled (and then packed) and in such case it's ignored. It's passed via suggested_pitch and is used only if padded_row is false.
-	 */
-	template <u8 block_edge_in_texel, typename SRC_TYPE>
-	void get_subresources_layout_impl(std::vector<rsx::subresource_layout>& result, const std::byte *texture_data_pointer, u16 width_in_texel, u16 height_in_texel, u16 depth, u8 layer_count, u16 mipmap_count, u32 suggested_pitch_in_bytes, bool padded_row, bool border)
-	{
-		/**
-		* Note about size type: RSX texture width is stored in a 16 bits int and pitch is stored in a 20 bits int.
-		*/
-
-		// <= 128 so fits in u8
-		constexpr u8 block_size_in_bytes = sizeof(SRC_TYPE);
-
-		result.clear();
-		usz offset_in_src = 0;
-
-		const u8 border_size = border ? (padded_row ? 1 : 4) : 0;
-		u32 src_pitch_in_block;
-		u32 full_height_in_block;
-
-		for (unsigned layer = 0; layer < layer_count; layer++)
-		{
-			u16 miplevel_width_in_texel = width_in_texel, miplevel_height_in_texel = height_in_texel, miplevel_depth = depth;
-			for (unsigned mip_level = 0; mip_level < mipmap_count; mip_level++)
-			{
-				result.push_back({});
-				rsx::subresource_layout& current_subresource_layout = result.back();
-
-				current_subresource_layout.width_in_texel = miplevel_width_in_texel;
-				current_subresource_layout.height_in_texel = miplevel_height_in_texel;
-				current_subresource_layout.level = mip_level;
-				current_subresource_layout.layer = layer;
-				current_subresource_layout.depth = miplevel_depth;
-				current_subresource_layout.border = border_size;
-
-				if constexpr (block_edge_in_texel == 1)
-				{
-					current_subresource_layout.width_in_block = miplevel_width_in_texel;
-					current_subresource_layout.height_in_block = miplevel_height_in_texel;
-				}
-				else if constexpr (block_edge_in_texel == 4)
-				{
-					current_subresource_layout.width_in_block = utils::aligned_div(miplevel_width_in_texel, block_edge_in_texel);
-					current_subresource_layout.height_in_block = utils::aligned_div(miplevel_height_in_texel, block_edge_in_texel);
-				}
-				else
-				{
-					// Only the width is compressed
-					current_subresource_layout.width_in_block = utils::aligned_div(miplevel_width_in_texel, block_edge_in_texel);
-					current_subresource_layout.height_in_block = miplevel_height_in_texel;
-				}
-
-				if (padded_row)
-				{
-					src_pitch_in_block = suggested_pitch_in_bytes / block_size_in_bytes;
-					full_height_in_block = current_subresource_layout.height_in_block + (border_size + border_size);
-				}
-				else if (!border)
-				{
-					src_pitch_in_block = current_subresource_layout.width_in_block;
-					full_height_in_block = current_subresource_layout.height_in_block;
-				}
-				else
-				{
-					src_pitch_in_block = rsx::next_pow2(current_subresource_layout.width_in_block + border_size + border_size);
-					full_height_in_block = rsx::next_pow2(current_subresource_layout.height_in_block + border_size + border_size);
-				}
-
-				const u32 slice_sz = src_pitch_in_block * block_size_in_bytes * full_height_in_block * miplevel_depth;
-				current_subresource_layout.pitch_in_block = src_pitch_in_block;
-				current_subresource_layout.data = { texture_data_pointer + offset_in_src, slice_sz };
-
-				offset_in_src += slice_sz;
-				miplevel_width_in_texel = std::max(miplevel_width_in_texel / 2, 1);
-				miplevel_height_in_texel = std::max(miplevel_height_in_texel / 2, 1);
-				miplevel_depth = std::max(miplevel_depth / 2, 1);
-			}
-
-			if (!padded_row) // Only swizzled textures obey this restriction
-			{
-				offset_in_src = utils::align(offset_in_src, 128);
-			}
-		}
-	}
 }
 
 template<typename T>
@@ -292,7 +199,25 @@ std::tuple<u16, u16, u8> get_height_depth_layer(const RsxTextureType &tex)
 	fmt::throw_exception("Unsupported texture dimension");
 }
 
-// Common implementation for packing texture definitions into subresource layout arrays
+// A texture as texture_layout.h is told it. Compressed ones have no border
+rsx_texture_shape get_texture_shape(u32 format, u32 w, u32 h, u32 depth, u32 layers, u32 levels, u32 pitch, bool is_swizzled, bool has_border)
+{
+	rsx_texture_shape shape{};
+	shape.shape_width = w;
+	shape.shape_height = h;
+	shape.shape_depth = depth;
+	shape.shape_levels = levels;
+	shape.shape_faces = layers;
+	shape.shape_pitch = pitch;
+	shape.shape_block_bytes = rsx::get_format_block_size_in_bytes(format);
+	shape.shape_block_width = rsx::get_format_block_size_in_texel(format);
+	shape.shape_block_height = rsx::get_format_texel_rows_per_line(format);
+	shape.shape_swizzled = is_swizzled;
+	shape.shape_border = has_border && shape.shape_block_height == 1;
+	return shape;
+}
+
+// The levels of each layer, one after another
 void get_subresources_layout_impl(
 	std::vector<rsx::subresource_layout>& result,
 	const std::byte* pixels,
@@ -318,45 +243,39 @@ void get_subresources_layout_impl(
 		}
 	}
 
-	switch (format)
+	const auto shape = get_texture_shape(format, w, h, depth, layer, mipmap_count, pitch, is_swizzled, has_border);
+	rsx_texture_place place;
+	rsx_texture_place_first(&shape, &place);
+
+	result.clear();
+
+	for (u32 face = 0; face < layer; ++face)
 	{
-	case CELL_GCM_TEXTURE_B8:
-		return get_subresources_layout_impl<1, u8>(result, pixels, w, h, depth, layer, mipmap_count, pitch, !is_swizzled, has_border);
-	case CELL_GCM_TEXTURE_COMPRESSED_B8R8_G8R8:
-	case CELL_GCM_TEXTURE_COMPRESSED_R8B8_R8G8:
-		return get_subresources_layout_impl<2, u32>(result, pixels, w, h, depth, layer, mipmap_count, pitch, !is_swizzled, has_border);
-	case CELL_GCM_TEXTURE_COMPRESSED_HILO8:
-	case CELL_GCM_TEXTURE_COMPRESSED_HILO_S8:
-	case CELL_GCM_TEXTURE_DEPTH16:
-	case CELL_GCM_TEXTURE_DEPTH16_FLOAT: // Untested
-	case CELL_GCM_TEXTURE_D1R5G5B5:
-	case CELL_GCM_TEXTURE_A1R5G5B5:
-	case CELL_GCM_TEXTURE_A4R4G4B4:
-	case CELL_GCM_TEXTURE_R5G5B5A1:
-	case CELL_GCM_TEXTURE_R5G6B5:
-	case CELL_GCM_TEXTURE_R6G5B5:
-	case CELL_GCM_TEXTURE_G8B8:
-	case CELL_GCM_TEXTURE_X16:
-		return get_subresources_layout_impl<1, u16>(result, pixels, w, h, depth, layer, mipmap_count, pitch, !is_swizzled, has_border);
-	case CELL_GCM_TEXTURE_DEPTH24_D8: // Untested
-	case CELL_GCM_TEXTURE_DEPTH24_D8_FLOAT: // Untested
-	case CELL_GCM_TEXTURE_D8R8G8B8:
-	case CELL_GCM_TEXTURE_A8R8G8B8:
-	case CELL_GCM_TEXTURE_Y16_X16:
-	case CELL_GCM_TEXTURE_Y16_X16_FLOAT:
-	case CELL_GCM_TEXTURE_X32_FLOAT:
-		return get_subresources_layout_impl<1, u32>(result, pixels, w, h, depth, layer, mipmap_count, pitch, !is_swizzled, has_border);
-	case CELL_GCM_TEXTURE_W16_Z16_Y16_X16_FLOAT:
-		return get_subresources_layout_impl<1, u64>(result, pixels, w, h, depth, layer, mipmap_count, pitch, !is_swizzled, has_border);
-	case CELL_GCM_TEXTURE_W32_Z32_Y32_X32_FLOAT:
-		return get_subresources_layout_impl<1, u128>(result, pixels, w, h, depth, layer, mipmap_count, pitch, !is_swizzled, has_border);
-	case CELL_GCM_TEXTURE_COMPRESSED_DXT1:
-		return get_subresources_layout_impl<4, u64>(result, pixels, w, h, depth, layer, mipmap_count, pitch, !is_swizzled, false);
-	case CELL_GCM_TEXTURE_COMPRESSED_DXT23:
-	case CELL_GCM_TEXTURE_COMPRESSED_DXT45:
-		return get_subresources_layout_impl<4, u128>(result, pixels, w, h, depth, layer, mipmap_count, pitch, !is_swizzled, false);
+		if (face)
+		{
+			rsx_texture_place_face(&shape, &place);
+		}
+
+		for (u32 level = 0; level < mipmap_count; ++level)
+		{
+			if (level)
+			{
+				rsx_texture_place_level(&shape, &place);
+			}
+
+			auto& layout = result.emplace_back();
+			layout.data = { pixels + place.place_offset, place.place_size };
+			layout.width_in_texel = static_cast<u16>(place.place_width);
+			layout.height_in_texel = static_cast<u16>(place.place_height);
+			layout.width_in_block = static_cast<u16>(place.place_blocks_across);
+			layout.height_in_block = static_cast<u16>(place.place_blocks_down);
+			layout.depth = static_cast<u16>(place.place_depth);
+			layout.level = static_cast<u16>(level);
+			layout.layer = static_cast<u16>(face);
+			layout.border = static_cast<u8>(place.place_border);
+			layout.pitch_in_block = place.place_pitch;
+		}
 	}
-	fmt::throw_exception("Wrong format 0x%x", format);
 }
 }
 
@@ -405,20 +324,6 @@ namespace rsx
 			(texel_remap_control & GAMMA_CTRL_MASK) == GAMMA_RGB_MASK;
 	}
 
-	std::vector<rsx::subresource_layout> get_subresources_layout(const rsx::fragment_texture& texture)
-	{
-		std::vector<rsx::subresource_layout> result;
-		get_subresources_layout_impl(result, texture);
-		return result;
-	}
-
-	std::vector<rsx::subresource_layout> get_subresources_layout(const rsx::vertex_texture& texture)
-	{
-		std::vector<rsx::subresource_layout> result;
-		get_subresources_layout_impl(result, texture);
-		return result;
-	}
-
 	void get_subresources_layout(std::vector<rsx::subresource_layout>& result, const rsx::fragment_texture& texture)
 	{
 		get_subresources_layout_impl(result, texture);
@@ -429,7 +334,7 @@ namespace rsx
 		get_subresources_layout_impl(result, texture);
 	}
 
-	std::vector<rsx::subresource_layout> get_subresources_layout(const rsx::image_section_attributes_t& attrs, rsx::texture_dimension_extended type)
+	void get_subresources_layout(std::vector<rsx::subresource_layout>& result, const rsx::image_section_attributes_t& attrs, rsx::texture_dimension_extended type)
 	{
 		u16 height = attrs.height;
 		u16 depth = 1;
@@ -453,7 +358,6 @@ namespace rsx
 		}
 
 		// NOTE: This variant goes through the hv pointer.
-		std::vector<rsx::subresource_layout> result;
 		get_subresources_layout_impl(
 			result,
 			vm::get_super_ptr<const std::byte>(attrs.address),
@@ -463,7 +367,6 @@ namespace rsx
 			attrs.pitch,
 			attrs.swizzled,
 			false);
-		return result;
 	}
 
 	const std::byte* get_unconverted_subresource(const rsx::subresource_layout& layout, int format, bool is_swizzled, const texture_uploader_capabilities& caps, u32* row_pitch)
@@ -1047,7 +950,6 @@ namespace rsx
 	{
 		const auto gcm_format = format & ~(CELL_GCM_TEXTURE_LN | CELL_GCM_TEXTURE_UN);
 		const bool packed = !(format & CELL_GCM_TEXTURE_LN);
-		const auto texel_rows_per_line = get_format_texel_rows_per_line(gcm_format);
 		const bool has_border = !!border;
 
 		if (!pitch && !packed)
@@ -1062,54 +964,8 @@ namespace rsx
 			pitch = get_format_packed_pitch(gcm_format, width, has_border, packed);
 		}
 
-		u32 size = 0;
-		if (!packed)
-		{
-			// Constant pitch layout, simple scanning
-			const u32 internal_height = (height + texel_rows_per_line - 1) / texel_rows_per_line;  // Convert texels to blocks
-			for (u32 layer = 0; layer < layers; ++layer)
-			{
-				u32 mip_height = internal_height;
-				u32 mip_depth = depth;
-
-				for (u32 mipmap = 0; mipmap < mipmaps && mip_height > 0; ++mipmap)
-				{
-					const auto padded_h = has_border ? (mip_height + 2u) : mip_height;
-					size += pitch * padded_h * mip_depth;
-					mip_height = std::max(mip_height / 2u, 1u);
-					mip_depth  = std::max(mip_depth / 2u, 1u);
-				}
-			}
-		}
-		else
-		{
-			// Variable pitch per mipmap level
-			const auto texels_per_block = get_format_block_size_in_texel(gcm_format);
-			const auto bytes_per_block = get_format_block_size_in_bytes(gcm_format);
-
-			const u32 internal_height = (height + texel_rows_per_line - 1) / texel_rows_per_line;  // Convert texels to blocks
-			const u32 internal_width = (width + texels_per_block - 1) / texels_per_block;          // Convert texels to blocks
-
-			for (u32 layer = 0; layer < layers; ++layer)
-			{
-				u32 mip_height = internal_height;
-				u32 mip_width = internal_width;
-				u32 mip_depth = depth;
-
-				for (u32 mipmap = 0; mipmap < mipmaps && mip_height > 0; ++mipmap)
-				{
-					const auto padded_w = has_border ? rsx::next_pow2(mip_width + 8u) : mip_width;
-					const auto padded_h = has_border ? rsx::next_pow2(mip_height + 8u) : mip_height;
-					size += (padded_w * bytes_per_block * padded_h * mip_depth);
-
-					mip_height = std::max(mip_height / 2u, 1u);
-					mip_width = std::max(mip_width / 2u, 1u);
-					mip_depth  = std::max(mip_depth / 2u, 1u);
-				}
-			}
-		}
-
-		return size;
+		const auto shape = get_texture_shape(gcm_format, width, height, depth, layers, mipmaps, pitch, packed, has_border);
+		return rsx_texture_shape_size(&shape);
 	}
 
 	usz get_texture_size_with_mipmaps(const RSXTexture auto& texture, u16 mipmaps)

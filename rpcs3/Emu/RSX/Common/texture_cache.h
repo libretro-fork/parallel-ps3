@@ -359,8 +359,8 @@ namespace rsx
 				return guest_width && guest_height && (guest_width != width || guest_height != height);
 			}
 
-			// What is read from memory, where force_bg_load is set
-			std::vector<rsx::subresource_layout> memory_layout(rsx::texture_dimension_extended type) const
+			// What is read from memory, where force_bg_load is set: lent until this thread asks again
+			std::span<const rsx::subresource_layout> memory_layout(rsx::texture_dimension_extended type) const
 			{
 				image_section_attributes_t attr = *this;
 				if (is_upscaled())
@@ -369,7 +369,8 @@ namespace rsx
 					attr.height = guest_height;
 				}
 
-				auto layouts = rsx::get_subresources_layout(attr, type);
+				thread_local std::vector<rsx::subresource_layout> layouts;
+				rsx::get_subresources_layout(layouts, attr, type);
 				const u32 levels = exact_mip_count();
 				std::erase_if(layouts, [&](const rsx::subresource_layout& layout)
 				{
@@ -811,7 +812,7 @@ namespace rsx
 		virtual section_storage_type* create_new_texture(commandbuffer_type&, const address_range32 &rsx_range, u16 width, u16 height, u16 depth, u16 mipmaps, u32 pitch, u32 gcm_format,
 			rsx::texture_upload_context context, rsx::texture_dimension_extended type, bool swizzled, component_order swizzle_flags, rsx::flags32_t flags) = 0;
 		virtual section_storage_type* upload_image_from_cpu(commandbuffer_type&, const address_range32 &rsx_range, u16 width, u16 height, u16 depth, u16 mipmaps, u32 pitch, u32 gcm_format, texture_upload_context context,
-			const std::vector<rsx::subresource_layout>& subresource_layout, rsx::texture_dimension_extended type, bool swizzled) = 0;
+			std::span<const rsx::subresource_layout> subresource_layout, rsx::texture_dimension_extended type, bool swizzled) = 0;
 		virtual section_storage_type* create_nul_section(commandbuffer_type&, const address_range32 &rsx_range, const image_section_attributes_t& attrs, const GCM_tile_reference& tile, bool memory_load) = 0;
 		virtual void set_component_order(section_storage_type& section, u32 gcm_format, component_order expected) = 0;
 		virtual void insert_texture_barrier(commandbuffer_type&, image_storage_type* tex, bool strong_ordering = true) = 0;
@@ -1757,15 +1758,12 @@ namespace rsx
 						image_height = src_h;
 					}
 
-					thread_local std::vector<rsx::subresource_layout> subresource_layout;
-					subresource_layout.clear();
 					rsx::subresource_layout subres = {};
 					subres.width_in_block = subres.width_in_texel = image_width;
 					subres.height_in_block = subres.height_in_texel = image_height;
 					subres.pitch_in_block = full_width;
 					subres.depth = 1;
 					subres.data = { vm::_ptr<const std::byte>(image_base), static_cast<std::span<const std::byte>::size_type>(src.pitch * image_height) };
-					subresource_layout.push_back(std::move(subres));
 
 					const u32 gcm_format = helpers::get_sized_blit_format(src_is_argb8, dst_is_depth_surface, is_format_convert);
 					const auto rsx_range = address_range32::start_length(image_base, src.pitch * image_height);
@@ -1773,7 +1771,7 @@ namespace rsx
 					cache->invalidate_range_impl_base(cmd, rsx_range, invalidation_cause::read, std::forward<Args>(extras)...);
 
 					cached_src = cache->upload_image_from_cpu(cmd, rsx_range, image_width, image_height, 1, 1, src.pitch, gcm_format, texture_upload_context::blit_engine_src,
-						subresource_layout, rsx::texture_dimension_extended::texture_dimension_2d, dst.swizzled);
+						std::span(&subres, 1), rsx::texture_dimension_extended::texture_dimension_2d, dst.swizzled);
 
 					typeless_info.src_gcm_format = gcm_format;
 				}

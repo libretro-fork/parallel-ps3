@@ -1006,7 +1006,7 @@ namespace vk
 			{
 				auto image = vk::get_typeless_helper(dst->format(), dst->format_class(), region.src_w, region.src_h);
 				image->change_layout(cmd, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
-				vk::upload_image(cmd, image, { picture }, desc.gcm_format, desc.swizzled, 1,
+				vk::upload_image(cmd, image, std::span(&picture, 1), desc.gcm_format, desc.swizzled, 1,
 					image->aspect(), *vk::get_upload_heap(), desc.pitch, vk::upload_contents_inline);
 				image->change_layout(cmd, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
 
@@ -1249,7 +1249,7 @@ namespace vk
 	}
 
 	cached_texture_section* texture_cache::upload_image_from_cpu(vk::command_buffer& cmd, const utils::address_range32& rsx_range, u16 width, u16 height, u16 depth, u16 mipmaps, u32 pitch, u32 gcm_format,
-		rsx::texture_upload_context context, const std::vector<rsx::subresource_layout>& subresource_layout, rsx::texture_dimension_extended type, bool swizzled)
+		rsx::texture_upload_context context, std::span<const rsx::subresource_layout> subresource_layout, rsx::texture_dimension_extended type, bool swizzled)
 	{
 		if (context != rsx::texture_upload_context::shader_read)
 		{
@@ -1298,8 +1298,8 @@ namespace vk
 			upload_command_flags |= upload_contents_async;
 		}
 
-		std::vector<rsx::subresource_layout> tmp;
-		auto p_subresource_layout = &subresource_layout;
+		rsx::subresource_layout subres;
+		auto upload_layout = subresource_layout;
 		u32 heap_align = upload_heap_align_default;
 
 		if (auto tiled_region = rsx::get_current_renderer()->get_tiled_memory_region(rsx_range);
@@ -1315,20 +1315,19 @@ namespace vk
 				const auto bpp = rsx::get_format_block_size_in_bytes(gcm_format);
 				const auto [scratch_buf, linear_data_scratch_offset] = vk::detile_memory_block(cmd, tiled_region, rsx_range, width, height, bpp);
 
-				auto subres = subresource_layout.front();
+				subres = subresource_layout.front();
 				// FIXME: !!EVIL!!
 				subres.data = { scratch_buf, linear_data_scratch_offset };
 				subres.pitch_in_block = width;
 				upload_command_flags |= source_is_gpu_resident;
 				heap_align = width * bpp;
 
-				tmp.push_back(std::move(subres));
-				p_subresource_layout = &tmp;
+				upload_layout = std::span(&subres, 1);
 			}
 		}
 
 		const u16 layer_count = (type == rsx::texture_dimension_extended::texture_dimension_cubemap) ? 6 : 1;
-		vk::upload_image(cmd, image, *p_subresource_layout, gcm_format, input_swizzled, layer_count, image->aspect(),
+		vk::upload_image(cmd, image, upload_layout, gcm_format, input_swizzled, layer_count, image->aspect(),
 			*m_texture_upload_heap, heap_align, upload_command_flags);
 
 		vk::leave_uninterruptible();

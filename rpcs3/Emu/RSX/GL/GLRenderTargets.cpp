@@ -431,13 +431,13 @@ void gl::render_target::load_memory(gl::command_context& cmd)
 	// TODO: MSAA support
 	if (resolution_scaling_config.scale_percent == 100 && spp == 1) [[likely]]
 	{
-		gl::upload_texture(cmd, this, get_gcm_format(), is_swizzled, { subres });
+		gl::upload_texture(cmd, this, get_gcm_format(), is_swizzled, std::span(&subres, 1));
 	}
 	else
 	{
 		auto tmp = std::make_unique<gl::texture>(GL_TEXTURE_2D, subres.width_in_block, subres.height_in_block, 1, 1, 1, static_cast<GLenum>(get_internal_format()), format_class());
 		auto dst = samples() > 1 ? get_resolve_target_safe(cmd) : this;
-		gl::upload_texture(cmd, tmp.get(), get_gcm_format(), is_swizzled, { subres });
+		gl::upload_texture(cmd, tmp.get(), get_gcm_format(), is_swizzled, std::span(&subres, 1));
 
 		gl::g_hw_blitter->scale_image(cmd, tmp.get(), dst,
 			{ 0, 0, subres.width_in_block, subres.height_in_block },

@@ -353,9 +353,7 @@ namespace rsx
 	 * get all rsx::subresource_layout for texture.
 	 * The subresources are ordered per layer then per mipmap level (as in rsx memory).
 	 */
-	std::vector<subresource_layout> get_subresources_layout(const rsx::fragment_texture &texture);
-	std::vector<subresource_layout> get_subresources_layout(const rsx::vertex_texture &texture);
-	std::vector<subresource_layout> get_subresources_layout(const image_section_attributes_t& attrs, texture_dimension_extended type);
+	void get_subresources_layout(std::vector<subresource_layout>& result, const image_section_attributes_t& attrs, texture_dimension_extended type);
 	// The same into a vector of the caller's, whose memory is used again
 	void get_subresources_layout(std::vector<subresource_layout>& result, const rsx::fragment_texture &texture);
 	void get_subresources_layout(std::vector<subresource_layout>& result, const rsx::vertex_texture &texture);

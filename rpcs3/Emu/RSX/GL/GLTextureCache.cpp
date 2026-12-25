@@ -196,7 +196,7 @@ namespace gl
 						static_cast<GLenum>(dst->get_internal_format()), dst->format_class());
 				}
 
-				gl::upload_texture(cmd, image.get(), desc.gcm_format, desc.swizzled, { picture });
+				gl::upload_texture(cmd, image.get(), desc.gcm_format, desc.swizzled, std::span(&picture, 1));
 				region.src = image.get();
 				copy_transfer_regions_impl(cmd, dst, { region });
 			});

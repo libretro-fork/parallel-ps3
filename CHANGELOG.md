@@ -4,6 +4,12 @@ What changed in the libretro core of this fork, newest first. Changes that come 
 
 ## Unreleased
 
+- Vulkan and OpenGL: how much memory a texture takes is worked out as its
+  levels are laid out. It came out short for swizzled cube maps with small
+  levels and for compressed textures whose sides are no powers of two, so a
+  write to their last bytes went unseen, and their levels were looked for in
+  the wrong place. Not seen in a game yet; found reading the code.
+
 - Compressed volume textures: the small levels of one were scrambled where
   the graphics API wants room between the rows of a picture (Direct3D 12,
   Vulkan). Not seen in a game yet; found reading the code.

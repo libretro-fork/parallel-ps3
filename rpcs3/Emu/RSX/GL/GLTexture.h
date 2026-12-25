@@ -85,7 +85,7 @@ namespace gl
 	void copy_buffer_to_image(gl::command_context& cmd, const pixel_buffer_layout& unpack_info, gl::buffer* src, gl::texture* dst,
 		const void* src_offset, const int dst_level, const coord3u& dst_region, image_memory_requirements* mem_info);
 
-	void upload_texture(gl::command_context& cmd, texture* dst, u32 gcm_format, bool is_swizzled, const std::vector<rsx::subresource_layout>& subresources_layout);
+	void upload_texture(gl::command_context& cmd, texture* dst, u32 gcm_format, bool is_swizzled, std::span<const rsx::subresource_layout> subresources_layout);
 
 	void clear_attachments(gl::command_context& cmd, const clear_cmd_info& info);
 
