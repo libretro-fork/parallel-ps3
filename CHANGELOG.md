@@ -4,6 +4,14 @@ What changed in the libretro core of this fork, newest first. Changes that come 
 
 ## Unreleased
 
+- An SPU with nothing to do no longer keeps a CPU core busy where its program
+  waits for the decrementer in a loop, as those of some games do between two
+  looks for work. While the game's clock stands until the next frame the
+  thread sleeps until that comes; while it runs, a processor with UMWAIT or
+  MWAITX rests for what is left of the wait. The wait is as long as it was.
+  A function with such a loop is compiled once more. SPU recompiler (LLVM)
+  only. Not measured on real hardware yet.
+
 - Direct3D 11 and 12, with "Handle RSX Memory Tiling": a texture that the
   game has in tiled memory, and that was not drawn there, is read in the
   order the console reads it. It was scrambled. Not confirmed in a game or

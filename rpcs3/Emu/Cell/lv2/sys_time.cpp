@@ -237,6 +237,15 @@ const void* libretro_guest_clock_word()
 	return &s_clock_seq;
 }
 
+bool libretro_guest_clock_stands(u32& word)
+{
+	// (read before the clock is: a frame granted after that has changed it)
+	const int seq = retro_atomic_load_acquire_int(&s_clock_seq);
+	const clock_slave c = read_clock_slave();
+	word = static_cast<u32>(seq);
+	return !(seq & 1) && c.grant && slaved_of(c, utils::get_tsc()) >= c.grant;
+}
+
 // How long of the host's time to wait for @guest_us of the guest's to pass,
 // at the pace retro_run has been coming: a quarter of it in a 4x
 // fast-forward, where waiting it out by the host's clock made every sleep of
@@ -474,6 +483,13 @@ u64 get_timebased_time()
 #endif
 		if (result) return result - g_timebase_offs;
 	}
+}
+
+u64 libretro_timebase_wait_as_host(u32 ticks)
+{
+	const int speed = retro_atomic_load_acquire_int(&s_clock_speed);
+	const u64 guest_us = u64{ticks} * 100 / g_cfg.core.clocks_scale / (g_timebase_freq / 1000000ull);
+	return speed <= 0 ? guest_us : (guest_us << 16) / static_cast<u64>(speed);
 }
 
 // Add an offset to get_timebased_time to avoid leaking PC's uptime into the game

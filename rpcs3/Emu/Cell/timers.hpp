@@ -52,6 +52,15 @@ u64 libretro_guest_wait_as_host(u64 guest_us);
 // itself by the guest's time waits on beside its own words
 const void* libretro_guest_clock_word();
 
+// Whether the guest's clock stands at the end of the frame it was granted,
+// and does not go on before the next; @word is then what
+// libretro_guest_clock_word has until that is granted
+bool libretro_guest_clock_stands(u32& word);
+
+// How long of the host's time, in microseconds and never more than it is,
+// until the timebase has moved on by @ticks
+u64 libretro_timebase_wait_as_host(u32 ticks);
+
 // The microseconds emulated hardware paces itself by (the RSX audio path's
 // periods, the PS Move's updates): in the core the guest's clock, which
 // follows retro_run; standalone the host's

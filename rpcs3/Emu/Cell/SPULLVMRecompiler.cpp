@@ -14,9 +14,12 @@
 #include "SPUThread.h"
 #include "SPUAnalyser.h"
 #include "SPUInterpreter.h"
+#include "spu_delay_loop.h"
 #include <algorithm>
+#include <span>
 #include <thread>
 
+#include "util/asm.hpp"
 #include "util/v128.hpp"
 #include "util/simd.hpp"
 #include "util/sysinfo.hpp"
@@ -122,6 +125,10 @@ class spu_llvm_recompiler : public spu_recompiler_base, public cpu_translator
 
 	// Next opcode
 	u32 m_next_op = 0;
+
+	// The function's instructions, as they are in memory, and where they begin
+	std::span<const u32> m_func_code;
+	u32 m_func_base = 0;
 
 	// Current function (chunk)
 	llvm::Function* m_function{};
@@ -1784,6 +1791,16 @@ public:
 #endif
 		put(func.entry_point);
 		put(func.lower_bound);
+
+		for (usz i = 0; i < func.data.size(); i++)
+		{
+			// (those with none keep the name they had)
+			if (spu_delay_loop loop; find_delay_loop(func.data, i, loop))
+			{
+				put(i);
+			}
+		}
+
 		sha1_stream_update(&ctx, reinterpret_cast<const u8*>(func.data.data()), func.data.size() * 4);
 		sha1_stream_final(&ctx, output);
 
@@ -2070,6 +2087,8 @@ public:
 		spu_log.notice("Building function 0x%x... (size %u, %s)", func.entry_point, func.data.size(), m_hash);
 
 		m_pos = func.lower_bound;
+		m_func_base = func.lower_bound;
+		m_func_code = func.data;
 		m_base = func.entry_point;
 		m_size = ::size32(func.data) * 4;
 		const u32 start = m_pos;
@@ -5037,6 +5056,72 @@ public:
 		return res;
 	}
 
+	// The decrementer, for a loop that only waits until it has gone down by @enough from @base (spu_delay_loop.h).
+	// Given back when that may be so, or sooner: the loop looks for itself
+	static u32 exec_read_dec_delay(spu_thread* _spu, u32 base, u32 enough)
+	{
+		const u32 res = exec_read_dec(_spu);
+		const u32 passed = base - res;
+
+		if (passed >= enough || _spu->is_dec_frozen)
+		{
+			return res;
+		}
+
+		if (u32 word; libretro_guest_clock_stands(word))
+		{
+			// The guest's time stands still until retro_run grants a frame: nothing ends the loop before
+			const auto old = +_spu->state;
+
+			if (!(old - cpu_flag::wait))
+			{
+				_spu->state += cpu_flag::wait;
+
+				thread_ctrl::wait_on_custom<2>([&](retro_waitaddr_t* list)
+				{
+					list[0] = thread_ctrl::waitaddr(_spu->state, old + cpu_flag::wait);
+					list[1] = {libretro_guest_clock_word(), word};
+				});
+			}
+
+			static_cast<void>(_spu->test_stopped());
+			return _spu->read_dec().first;
+		}
+
+#if defined(ARCH_X64)
+		static const bool can_watch = utils::has_waitpkg() || utils::has_waitx();
+
+		if (can_watch)
+		{
+			// At rest for what is left of it, less what it takes to go on: UMWAIT or MWAITX, on the word the next
+			// frame changes. No longer than 50 us at once, for a thread that wants this one to stop
+			if (const u64 left = libretro_timebase_wait_as_host(enough - passed); left > 2)
+			{
+				const auto& clock = *static_cast<const u32*>(libretro_guest_clock_word());
+				utils::spin_on_cacheline_once(clock, static_cast<u32>(retro_atomic_load_acquire_int(static_cast<retro_atomic_int_t*>(const_cast<void*>(libretro_guest_clock_word())))), std::min<u64>(left - 1, 50));
+				return _spu->read_dec().first;
+			}
+		}
+#endif
+
+		return res;
+	}
+
+	// The instructions around the one at @index of the function's, for spu_delay_loop_at
+	static bool find_delay_loop(std::span<const u32> data, usz index, spu_delay_loop& loop)
+	{
+		std::array<u32, 20> code;
+		const usz first = index < 4 ? 0 : index - 4;
+		const usz count = std::min<usz>(data.size() - first, code.size());
+
+		for (usz i = 0; i < count; i++)
+		{
+			code[i] = std::bit_cast<be_t<u32>>(data[first + i]);
+		}
+
+		return spu_delay_loop_at(code.data(), static_cast<u32>(count), static_cast<u32>(index - first), &loop) != 0;
+	}
+
 	static u32 exec_read_events(spu_thread* _spu)
 	{
 		// TODO
@@ -5148,6 +5233,27 @@ public:
 			break;
 		}
 		case SPU_RdDec:
+			if (spu_delay_loop loop; find_delay_loop(m_func_code, (m_pos - m_func_base) / 4, loop))
+			{
+				update_pc();
+				ensure_gpr_stores();
+
+				// (the two registers where instructions have ra and rb)
+				const spu_opcode_t regs{loop.delay_base << 7 | (loop.delay_limit & 127) << 14};
+				const auto base = eval(extract(get_vr(regs.ra), 3));
+				value_t<u32> enough;
+				enough.value = loop.delay_limit < 128 ? eval(extract(get_vr(regs.rb), 3)).value : m_ir->getInt32(loop.delay_value);
+
+				if (loop.delay_past)
+				{
+					// More than that. (Nothing is more than all bits: 0, which waits for nothing)
+					enough.value = m_ir->CreateAdd(enough.value, m_ir->getInt32(1));
+				}
+
+				res.value = call("spu_read_decrementer_delay", &exec_read_dec_delay, m_thread, base.value, enough.value);
+				break;
+			}
+
 			res.value = call("spu_read_decrementer", &exec_read_dec, m_thread);
 			break;
 		case SPU_RdEventMask:
