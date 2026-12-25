@@ -4,6 +4,14 @@ What changed in the libretro core of this fork, newest first. Changes that come 
 
 ## Unreleased
 
+- **Direct3D 11 and Direct3D 12: textures are put in place faster, with no
+  copy between.** Most of a game's textures are in an order of the PS3's own
+  and with their bytes the other way round. Each was put in order into memory
+  allocated for it, then turned over into where the GPU reads it. Both are
+  done at once now, straight to there: 0.4 ms for 1024 by 1024 where the two
+  steps were several times that. The small textures of Vulkan and OpenGL go
+  the same way. C89 (Emu/RSX/Common/texture_rows.c).
+
 - **Vulkan: nothing is freed while the GPU still uses it when a frame takes
   very long.** After 10 seconds a frame was taken to be done, and after 2 a
   picture that was to be read back, whether they were or not. What the GPU

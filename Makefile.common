@@ -518,6 +518,7 @@ SOURCES_RPCS3 := \
 	$(CORE_DIR)/rpcs3/Emu/RSX/Common/image_copy.c \
 	$(CORE_DIR)/rpcs3/Emu/RSX/Common/drawn_memory.c \
 	$(CORE_DIR)/rpcs3/Emu/RSX/Common/index_expand.c \
+	$(CORE_DIR)/rpcs3/Emu/RSX/Common/texture_rows.c \
 	$(CORE_DIR)/rpcs3/Emu/RSX/Common/swizzle_part.c \
 	$(CORE_DIR)/rpcs3/Emu/RSX/Common/vertex_ranges.c \
 	$(CORE_DIR)/rpcs3/Emu/RSX/Common/guest_faults.c \

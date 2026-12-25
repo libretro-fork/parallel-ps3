@@ -1,6 +1,7 @@
 #include "stdafx.h"
 #include "Emu/Memory/vm.h"
 #include "TextureUtils.h"
+#include "texture_rows.h"
 #include "../RSXThread.h"
 #include "../Utils/rsx_utils.h"
 #include "../Utils/color_utils.hpp"
@@ -10,6 +11,7 @@
 #include <formats/rdds.h>
 
 #include "util/asm.hpp"
+#include "util/sysinfo.hpp"
 
 // Unaligned u128 alias
 union x128
@@ -185,115 +187,63 @@ struct convert_16_block_32_swizzled
 };
 #endif
 
-struct copy_unmodified_block
+// A level whose blocks stay what they are, straight to where they go: put in
+// rows when it is swizzled, and the bytes of its words (word_size of 2 or 4)
+// turned over
+void copy_level_rows(std::span<std::byte> dst, std::span<const std::byte> src, u32 block_size, u32 word_size,
+	u32 width_in_block, u32 row_count, u32 depth, u32 border, u32 dst_pitch_in_block, u32 src_pitch_in_block, bool is_swizzled)
 {
-	// The same type is copied as bytes (memcpy: the spans do not overlap, where copy_n used memmove); a byte
-	// swapped one (be_t) word by word, which the compiler vectorises
-	template <typename T, typename U>
-	static void copy_words(T* dst, const U* src, usz count)
+	static const bool s_has_ssse3 = utils::has_ssse3();
+
+	rsx_texture_rows rows{};
+	rows.rows_from = src.data();
+	rows.rows_to = dst.data();
+	rows.rows_to_pitch = usz{dst_pitch_in_block} * block_size;
+	rows.rows_word = word_size;
+	rows.rows_ssse3 = s_has_ssse3;
+
+	if (is_swizzled)
 	{
-		if constexpr (std::is_same_v<std::remove_cv_t<T>, std::remove_cv_t<U>> && std::is_trivially_copyable_v<T>)
-		{
-			std::memcpy(dst, src, count * sizeof(T));
-		}
-		else
-		{
-			for (usz i = 0; i < count; i++)
-			{
-				dst[i] = src[i];
-			}
-		}
+		// Maximum block size on RSX is 4 bytes. Wider blocks are stored as multiple texels.
+		const u32 texels_per_block = block_size > 4 ? block_size / 4 : 1;
+		const u32 padded_width = border ? rsx::next_pow2(width_in_block + border + border) : width_in_block;
+		const u32 padded_height = border ? rsx::next_pow2(row_count + border + border) : row_count;
+
+		rows.rows_texel = block_size / texels_per_block;
+		rows.rows_width = width_in_block * texels_per_block;
+		rows.rows_height = row_count;
+		rows.rows_depth = depth;
+		rsx_texture_rows_swizzled(&rows, padded_width * texels_per_block, padded_height, border * texels_per_block, border);
+		return;
 	}
 
-	template<typename T, typename U>
-	static void copy_mipmap_level(std::span<T> dst, std::span<const U> src, u16 words_per_block, u16 width_in_block, u16 row_count, u16 depth, u8 border, u32 dst_pitch_in_block, u32 src_pitch_in_block)
+	rows.rows_texel = block_size;
+	rows.rows_width = width_in_block;
+	rows.rows_from_pitch = usz{src_pitch_in_block} * block_size;
+	rows.rows_depth = 1;
+
+	const usz row_size = usz{width_in_block} * block_size;
+	const auto rows_in = [&](usz size, usz pitch) -> usz
 	{
-		static_assert(sizeof(T) == sizeof(U), "Type size doesn't match.");
+		return size < row_size ? 0 : pitch ? (size - row_size) / pitch + 1 : 1;
+	};
 
-		if (src_pitch_in_block == dst_pitch_in_block && !border)
-		{
-			// Fast copy
-			const auto data_length = src_pitch_in_block * words_per_block * row_count * depth;
-			copy_words(dst.data(), src.data(), std::min<usz>({data_length, src.size(), dst.size()}));
-			return;
-		}
-
-		const u32 width_in_words = width_in_block * words_per_block;
-		const u32 src_pitch_in_words = src_pitch_in_block * words_per_block;
-		const u32 dst_pitch_in_words = dst_pitch_in_block * words_per_block;
-
-		const u32 h_porch = border * words_per_block;
-		const u32 v_porch = src_pitch_in_words * border;
-		u32 src_offset = h_porch, dst_offset = 0;
-
-		for (int layer = 0; layer < depth; ++layer)
-		{
-			// Front
-			src_offset += v_porch;
-
-			for (int row = 0; row < row_count; ++row)
-			{
-				// NOTE: src_offset is already shifted along the border at initialization
-				copy_words(dst.data() + dst_offset, src.data() + src_offset, width_in_words);
-
-				src_offset += src_pitch_in_words;
-				dst_offset += dst_pitch_in_words;
-			}
-
-			// Back
-			src_offset += v_porch;
-		}
-	}
-};
-
-struct copy_unmodified_block_swizzled
-{
-	// NOTE: Pixel channel types are T (out) and const U (in). V is the pixel block type that consumes one whole pixel.
-	// e.g 4x16-bit format can use u16, be_t<u16>, u64 as arguments
-	template<typename T, typename U>
-	static void copy_mipmap_level(std::span<T> dst, std::span<const U> src, u16 words_per_block, u16 width_in_block, u16 row_count, u16 depth, u8 border, u32 dst_pitch_in_block)
+	if (!border)
 	{
-		if (std::is_same_v<T, U> && dst_pitch_in_block == width_in_block && words_per_block == 1 && !border)
-		{
-			rsx::convert_linear_swizzle_3d<T>(src.data(), dst.data(), width_in_block, row_count, depth);
-			return;
-		}
-
-		u32 padded_width, padded_height;
-		if (border)
-		{
-			padded_width = rsx::next_pow2(width_in_block + border + border);
-			padded_height = rsx::next_pow2(row_count + border + border);
-		}
-		else
-		{
-			padded_width = width_in_block;
-			padded_height = row_count;
-		}
-
-		const u32 size_in_block = padded_width * padded_height * depth * 2;
-		rsx::simple_array<U, sizeof(u128)> tmp(size_in_block * words_per_block);
-
-		switch (const u16 block_size = words_per_block * sizeof(T))
-		{
-		case 1:
-			rsx::convert_linear_swizzle_3d<u8>(src.data(), tmp.data(), padded_width, padded_height, depth);
-			break;
-		case 2:
-			rsx::convert_linear_swizzle_3d<u16>(src.data(), tmp.data(), padded_width, padded_height, depth);
-			break;
-		case 4:
-		case 8:
-		case 16:
-			// Maximum block size on RSX is 4 bytes. Wider blocks are stored as multiple texels.
-			rsx::convert_linear_swizzle_3d<u32>(src.data(), tmp.data(), padded_width * (block_size / 4), padded_height, depth);
-			break;
-		}
-
-		std::span<const U> src_span = tmp;
-		copy_unmodified_block::copy_mipmap_level(dst, src_span, words_per_block, width_in_block, row_count, depth, border, dst_pitch_in_block, padded_width);
+		rows.rows_height = static_cast<u32>(std::min<usz>({ usz{row_count} * depth, rows_in(src.size(), rows.rows_from_pitch), rows_in(dst.size(), rows.rows_to_pitch) }));
+		rsx_texture_rows_linear(&rows);
+		return;
 	}
-};
+
+	rows.rows_height = row_count;
+
+	for (u32 layer = 0; layer < depth; ++layer)
+	{
+		rows.rows_from = src.data() + (usz{layer} * (row_count + border + border) + border) * rows.rows_from_pitch + border * block_size;
+		rows.rows_to = dst.data() + usz{layer} * row_count * rows.rows_to_pitch;
+		rsx_texture_rows_linear(&rows);
+	}
+}
 
 struct copy_unmodified_block_vtc
 {
@@ -1174,7 +1124,7 @@ namespace rsx
 				break;
 			}
 
-			copy_unmodified_block::copy_mipmap_level(dst_buffer.as_span<u64>(), src_layout.data.as_span<const u64>(), 1, w, h, depth, 0, get_row_pitch_in_block<u64>(w, caps.alignment), src_layout.pitch_in_block);
+			copy_level_rows(dst_buffer.as_span<std::byte>(), src_layout.data.as_span<const std::byte>(), 8, 1, w, h, depth, 0, get_row_pitch_in_block<u64>(w, caps.alignment), src_layout.pitch_in_block, false);
 			break;
 		}
 
@@ -1234,13 +1184,7 @@ namespace rsx
 				break;
 			}
 
-			if (src_layout.data.is_naturally_aligned<u128>())
-			{
-				copy_unmodified_block::copy_mipmap_level(dst_buffer.as_span<u128>(), src_layout.data.as_span<const u128>(), 1, w, h, depth, 0, get_row_pitch_in_block<u128>(w, caps.alignment), src_layout.pitch_in_block);
-				break;
-			}
-
-			copy_unmodified_block::copy_mipmap_level(dst_buffer.as_span<x128>(), src_layout.data.as_span<const x128>(), 1, w, h, depth, 0, get_row_pitch_in_block<u128>(w, caps.alignment), src_layout.pitch_in_block);
+			copy_level_rows(dst_buffer.as_span<std::byte>(), src_layout.data.as_span<const std::byte>(), 16, 1, w, h, depth, 0, get_row_pitch_in_block<u128>(w, caps.alignment), src_layout.pitch_in_block, false);
 			break;
 		}
 
@@ -1273,41 +1217,17 @@ namespace rsx
 				result.require_upload = true;
 				result.deferred_cmds = build_transfer_cmds(src_layout.data.data(), word_size * words_per_block, w, h, depth, src_layout.border, dst_pitch_in_block, src_layout.pitch_in_block);
 			}
-			else if (word_size == 1)
+			else
 			{
-				copy_unmodified_block::copy_mipmap_level(dst_buffer.as_span<u8>(), src_layout.data.as_span<const u8>(), words_per_block, w, h, depth, src_layout.border, dst_pitch_in_block, src_layout.pitch_in_block);
-			}
-			else if (word_size == 2)
-			{
-				copy_unmodified_block::copy_mipmap_level(dst_buffer.as_span<u16>(), src_layout.data.as_span<const u16>(), words_per_block, w, h, depth, src_layout.border, dst_pitch_in_block, src_layout.pitch_in_block);
-			}
-			else if (word_size == 4)
-			{
-				copy_unmodified_block::copy_mipmap_level(dst_buffer.as_span<u32>(), src_layout.data.as_span<const u32>(), words_per_block, w, h, depth, src_layout.border, dst_pitch_in_block, src_layout.pitch_in_block);
+				copy_level_rows(dst_buffer.as_span<std::byte>(), src_layout.data.as_span<const std::byte>(), word_size * words_per_block, 1,
+					w, h, depth, src_layout.border, dst_pitch_in_block, src_layout.pitch_in_block, false);
 			}
 
 			return result;
 		}
 
-		if (word_size == 1)
-		{
-			ensure(is_swizzled);
-			copy_unmodified_block_swizzled::copy_mipmap_level(dst_buffer.as_span<u8>(), src_layout.data.as_span<const u8>(), words_per_block, w, h, depth, src_layout.border, dst_pitch_in_block);
-		}
-		else if (word_size == 2)
-		{
-			if (is_swizzled)
-				copy_unmodified_block_swizzled::copy_mipmap_level(dst_buffer.as_span<u16>(), src_layout.data.as_span<const be_t<u16>>(), words_per_block, w, h, depth, src_layout.border, dst_pitch_in_block);
-			else
-				copy_unmodified_block::copy_mipmap_level(dst_buffer.as_span<u16>(), src_layout.data.as_span<const be_t<u16>>(), words_per_block, w, h, depth, src_layout.border, dst_pitch_in_block, src_layout.pitch_in_block);
-		}
-		else if (word_size == 4)
-		{
-			if (is_swizzled)
-				copy_unmodified_block_swizzled::copy_mipmap_level(dst_buffer.as_span<u32>(), src_layout.data.as_span<const be_t<u32>>(), words_per_block, w, h, depth, src_layout.border, dst_pitch_in_block);
-			else
-				copy_unmodified_block::copy_mipmap_level(dst_buffer.as_span<u32>(), src_layout.data.as_span<const be_t<u32>>(), words_per_block, w, h, depth, src_layout.border, dst_pitch_in_block, src_layout.pitch_in_block);
-		}
+		copy_level_rows(dst_buffer.as_span<std::byte>(), src_layout.data.as_span<const std::byte>(), word_size * words_per_block, word_size,
+			w, h, depth, src_layout.border, dst_pitch_in_block, src_layout.pitch_in_block, is_swizzled);
 
 		return result;
 	}
