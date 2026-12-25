@@ -2,31 +2,17 @@
 #include "Emu/Memory/vm.h"
 #include "TextureUtils.h"
 #include "texture_rows.h"
+#include "texture_texels.h"
 #include "../RSXThread.h"
 #include "../Utils/rsx_utils.h"
 #include "../Utils/color_utils.hpp"
 #include "../Utils/image_utils.hpp"
 
-// BC1-BC3 blocks decoded on the CPU for a GPU without BCn, into BGRA8
-#include <formats/rdds.h>
-
 #include "util/asm.hpp"
 #include "util/sysinfo.hpp"
 
-// Unaligned u128 alias
-union x128
-{
-	u8 _u8[16];
-};
-
 namespace utils
 {
-	template <typename T, typename U>
-	[[nodiscard]] auto bless(const std::span<U>& span)
-	{
-		return std::span<T>(bless<T>(span.data()), sizeof(U) * span.size() / sizeof(T));
-	}
-
 	template <typename T> requires(std::is_integral_v<T> && std::is_unsigned_v<T>)
 	bool is_power_of_2(T value)
 	{
@@ -36,156 +22,6 @@ namespace utils
 
 namespace
 {
-
-#if !defined(__APPLE__) || !defined(ARCH_X64)
-u16 convert_rgb655_to_rgb565(const u16 bits)
-{
-	// g6 = g5
-	// r5 = (((bits & 0xFC00) >> 1) & 0xFC00) << 1 is equivalent to truncating the least significant bit
-	return (bits & 0xF81F) | (bits & 0x3E0) << 1;
-}
-#else
-u32 convert_rgb565_to_bgra8(const u16 bits)
-{
-	const u8 r5 = ((bits >> 11) & 0x1F);
-	const u8 g6 = ((bits >> 5) & 0x3F);
-	const u8 b5 = (bits & 0x1F);
-
-	const u8 b8 = ((b5 * 527) + 23) >> 6;
-	const u8 g8 = ((g6 * 259) + 33) >> 6;
-	const u8 r8 = ((r5 * 527) + 23) >> 6;
-	const u8 a8 = 255;
-
-	return b8 | (g8 << 8) | (r8 << 16) | (a8 << 24);
-}
-
-u32 convert_argb4_to_bgra8(const u16 bits)
-{
-	const u8 b8 = (bits & 0xF0);
-	const u8 g8 = ((bits >> 4) & 0xF0);
-	const u8 r8 = ((bits >> 8) & 0xF0);
-	const u8 a8 = ((bits << 4) & 0xF0);
-
-	return b8 | (g8 << 8) | (r8 << 16) | (a8 << 24);
-}
-
-u32 convert_a1rgb5_to_bgra8(const u16 bits)
-{
-	const u8 a1 = ((bits >> 11) & 0x80);
-	const u8 r5 = ((bits >> 10) & 0x1F);
-	const u8 g5 = ((bits >> 5) & 0x1F);
-	const u8 b5 = (bits & 0x1F);
-
-	const u8 b8 = ((b5 * 527) + 23) >> 6;
-	const u8 g8 = ((g5 * 527) + 23) >> 6;
-	const u8 r8 = ((r5 * 527) + 23) >> 6;
-	const u8 a8 = a1;
-
-	return b8 | (g8 << 8) | (r8 << 16) | (a8 << 24);
-}
-
-u32 convert_rgb5a1_to_bgra8(const u16 bits)
-{
-	const u8 r5 = ((bits >> 11) & 0x1F);
-	const u8 g5 = ((bits >> 6) & 0x1F);
-	const u8 b5 = ((bits >> 1) & 0x1F);
-	const u8 a1 = (bits & 0x80);
-
-	const u8 b8 = ((b5 * 527) + 23) >> 6;
-	const u8 g8 = ((g5 * 527) + 23) >> 6;
-	const u8 r8 = ((r5 * 527) + 23) >> 6;
-	const u8 a8 = a1;
-
-	return b8 | (g8 << 8) | (r8 << 16) | (a8 << 24);
-}
-
-u32 convert_rgb655_to_bgra8(const u16 bits)
-{
-	const u8 r6 = ((bits >> 10) & 0x3F);
-	const u8 g5 = ((bits >> 5) & 0x1F);
-	const u8 b5 = ((bits) & 0x1F);
-
-	const u8 b8 = ((b5 * 527) + 23) >> 6;
-	const u8 g8 = ((g5 * 527) + 23) >> 6;
-	const u8 r8 = ((r6 * 259) + 33) >> 6;
-	const u8 a8 = 1;
-
-	return b8 | (g8 << 8) | (r8 << 16) | (a8 << 24);
-}
-
-u32 convert_d1rgb5_to_bgra8(const u16 bits)
-{
-	const u8 r5 = ((bits >> 10) & 0x1F);
-	const u8 g5 = ((bits >> 5) & 0x1F);
-	const u8 b5 = (bits & 0x1F);
-
-	const u8 b8 = ((b5 * 527) + 23) >> 6;
-	const u8 g8 = ((g5 * 527) + 23) >> 6;
-	const u8 r8 = ((r5 * 527) + 23) >> 6;
-	const u8 a8 = 1;
-
-	return b8 | (g8 << 8) | (r8 << 16) | (a8 << 24);
-}
-
-struct convert_16_block_32
-{
-	template<typename T>
-	static void copy_mipmap_level(std::span<u32> dst, std::span<const T> src, u16 width_in_block, u16 row_count, u16 depth, u8 border, u32 dst_pitch_in_block, u32 src_pitch_in_block, u32 (*converter)(const u16))
-	{
-		static_assert(sizeof(T) == 2, "Type size doesn't match.");
-
-		u32 src_offset = 0, dst_offset = 0;
-		const u32 v_porch = src_pitch_in_block * border;
-
-		for (int layer = 0; layer < depth; ++layer)
-		{
-			// Front
-			src_offset += v_porch;
-
-			for (u32 row = 0; row < row_count; ++row)
-			{
-				for (int col = 0; col < width_in_block; ++col)
-				{
-					dst[dst_offset + col] = converter(src[src_offset + col + border]);
-				}
-
-				src_offset += src_pitch_in_block;
-				dst_offset += dst_pitch_in_block;
-			}
-
-			// Back
-			src_offset += v_porch;
-		}
-	}
-};
-
-struct convert_16_block_32_swizzled
-{
-	template<typename T, typename U>
-	static void copy_mipmap_level(std::span<T> dst, std::span<const U> src, u16 width_in_block, u16 row_count, u16 depth, u8 border, u32 dst_pitch_in_block, u32 (*converter)(const u16))
-	{
-		u32 padded_width, padded_height;
-		if (border)
-		{
-			padded_width = rsx::next_pow2(width_in_block + border + border);
-			padded_height = rsx::next_pow2(row_count + border + border);
-		}
-		else
-		{
-			padded_width = width_in_block;
-			padded_height = row_count;
-		}
-
-		u32 size = padded_width * padded_height * depth * 2;
-		rsx::simple_array<U> tmp(size);
-
-		rsx::convert_linear_swizzle_3d<U>(src.data(), tmp.data(), padded_width, padded_height, depth);
-
-		std::span<const U> src_span = tmp;
-		convert_16_block_32::copy_mipmap_level(dst, src_span, width_in_block, row_count, depth, border, dst_pitch_in_block, padded_width, converter);
-	}
-};
-#endif
 
 // A level whose blocks stay what they are, straight to where they go: put in
 // rows when it is swizzled, and the bytes of its words (word_size of 2 or 4)
@@ -245,289 +81,22 @@ void copy_level_rows(std::span<std::byte> dst, std::span<const std::byte> src, u
 	}
 }
 
-struct copy_unmodified_block_vtc
+// A level whose texels are made into others (texture_texels.h). block_size
+// is what a block, or a texel, is in the console's memory; to_pitch the bytes
+// from one row to the next
+rsx_texture_texels level_texels(std::span<std::byte> dst, const rsx::subresource_layout& layout, u32 block_size, usz to_pitch)
 {
-	template<typename T, typename U>
-	static void copy_mipmap_level(std::span<T> dst, std::span<const U> src, u16 width_in_block, u16 row_count, u16 depth, u32 dst_pitch_in_block, u32 /*src_pitch_in_block*/)
-	{
-		static_assert(sizeof(T) == sizeof(U), "Type size doesn't match.");
-		u32 plane_size = dst_pitch_in_block * row_count;
-		u32 row_element_count = width_in_block * row_count;
-		u32 dst_offset = 0;
-		u32 src_offset = 0;
-		const u16 depth_4 = (depth >> 2) * 4;	// multiple of 4
-
-		// Undo Nvidia VTC tiling - place each 2D texture slice back to back in linear memory
-		//
-		// More info:
-		// https://www.khronos.org/registry/OpenGL/extensions/NV/NV_texture_compression_vtc.txt
-		//
-		// Note that the memory is tiled 4 planes at a time in the depth direction.
-		// e.g.  d0, d1, d2, d3 is tiled as a group then d4, d5, d6, d7
-		//
-
-		//  Tile as 4x4x4
-		for (int d = 0; d < depth_4; d++)
-		{
-			// Copy one slice of the 3d texture
-			for (u32 i = 0; i < row_element_count; i += 1)
-			{
-				// Copy one span (8 bytes for DXT1 or 16 bytes for DXT5)
-				dst[dst_offset + i] = src[src_offset + i * 4];
-			}
-
-			dst_offset += plane_size;
-
-			// Last plane in the group of 4?
-			if ((d & 0x3) == 0x3)
-			{
-				// Move forward to next group of 4 planes
-				src_offset += row_element_count * 4 - 3;
-			}
-			else
-			{
-				src_offset += 1;
-			}
-		}
-
-		// End Case - tile as 4x4x3 or 4x4x2 or 4x4x1
-		const int vtc_tile_count = depth - depth_4;
-		for (int d = 0; d < vtc_tile_count; d++)
-		{
-			// Copy one slice of the 3d texture
-			for (u32 i = 0; i < row_element_count; i += 1)
-			{
-				// Copy one span (8 bytes for DXT1 or 16 bytes for DXT5)
-				dst[dst_offset + i] = src[src_offset + i * vtc_tile_count];
-			}
-
-			dst_offset += plane_size;
-			src_offset += 1;
-		}
-	}
-};
-
-struct copy_linear_block_to_vtc
-{
-	template<typename T, typename U>
-	static void copy_mipmap_level(std::span<T> dst, std::span<const U> src, u16 width_in_block, u16 row_count, u16 depth, u32 /*dst_pitch_in_block*/, u32 src_pitch_in_block)
-	{
-		static_assert(sizeof(T) == sizeof(U), "Type size doesn't match.");
-		u32 plane_size = src_pitch_in_block * row_count;
-		u32 row_element_count = width_in_block * row_count;
-		u32 dst_offset = 0;
-		u32 src_offset = 0;
-		const u16 depth_4 = (depth >> 2) * 4;	// multiple of 4
-
-		// Convert incoming linear texture to VTC compressed texture
-		// https://www.khronos.org/registry/OpenGL/extensions/NV/NV_texture_compression_vtc.txt
-
-		//  Tile as 4x4x4
-		for (int d = 0; d < depth_4; d++)
-		{
-			// Copy one slice of the 3d texture
-			for (u32 i = 0; i < row_element_count; i += 1)
-			{
-				// Copy one span (8 bytes for DXT1 or 16 bytes for DXT5)
-				dst[dst_offset + i * 4] = src[src_offset + i];
-			}
-
-			src_offset += plane_size;
-
-			// Last plane in the group of 4?
-			if ((d & 0x3) == 0x3)
-			{
-				// Move forward to next group of 4 planes
-				dst_offset += row_element_count * 4 - 3;
-			}
-			else
-			{
-				dst_offset ++;
-			}
-		}
-
-		// End Case - tile as 4x4x3 or 4x4x2 or 4x4x1
-		const int vtc_tile_count = depth - depth_4;
-		for (int d = 0; d < vtc_tile_count; d++)
-		{
-			// Copy one slice of the 3d texture
-			for (u32 i = 0; i < row_element_count; i += 1)
-			{
-				// Copy one span (8 bytes for DXT1 or 16 bytes for DXT5)
-				dst[dst_offset + i * vtc_tile_count] = src[src_offset + i];
-			}
-
-			src_offset += row_element_count;
-			dst_offset ++;
-		}
-	}
-};
-
-struct copy_decoded_rb_rg_block
-{
-	template <bool SwapWords = false, typename T>
-	static void copy_mipmap_level(std::span<u32> dst, std::span<const T> src, u16 width_in_block, u16 row_count, u16 depth, u32 dst_pitch_in_block, u32 src_pitch_in_block)
-	{
-		static_assert(sizeof(T) == 4, "Type size doesn't match.");
-
-		u32 src_offset = 0;
-		u32 dst_offset = 0;
-
-		// Temporaries
-		u32 red0, red1, blue, green;
-
-		for (int row = 0; row < row_count * depth; ++row)
-		{
-			for (int col = 0; col < width_in_block; ++col)
-			{
-				// Decompress one block to 2 pixels at a time and write output in BGRA format
-				const auto data = src[src_offset + col];
-
-				if constexpr (SwapWords)
-				{
-					// BR_GR
-					blue = (data >> 0) & 0xFF;
-					red0 = (data >> 8) & 0xFF;
-					green = (data >> 16) & 0XFF;
-					red1 = (data >> 24) & 0xFF;
-				}
-				else
-				{
-					// RB_RG
-					red0 = (data >> 0) & 0xFF;
-					blue = (data >> 8) & 0xFF;
-					red1 = (data >> 16) & 0XFF;
-					green = (data >> 24) & 0xFF;
-				}
-
-				dst[dst_offset + (col * 2)] = blue | (green << 8) | (red0 << 16) | (0xFF << 24);
-				dst[dst_offset + (col * 2 + 1)] = blue | (green << 8) | (red1 << 16) | (0xFF << 24);
-			}
-
-			src_offset += src_pitch_in_block;
-			dst_offset += dst_pitch_in_block;
-		}
-	}
-};
-
-struct copy_rgb655_block
-{
-	template<typename T>
-	static void copy_mipmap_level(std::span<u16> dst, std::span<const T> src, u16 width_in_block, u16 row_count, u16 depth, u8 border, u32 dst_pitch_in_block, u32 src_pitch_in_block)
-	{
-		static_assert(sizeof(T) == 2, "Type size doesn't match.");
-
-		u32 src_offset = 0, dst_offset = 0;
-		const u32 v_porch = src_pitch_in_block * border;
-
-		for (int layer = 0; layer < depth; ++layer)
-		{
-			// Front
-			src_offset += v_porch;
-
-			for (u32 row = 0; row < row_count; ++row)
-			{
-				for (int col = 0; col < width_in_block; ++col)
-				{
-					dst[dst_offset + col] = convert_rgb655_to_rgb565(src[src_offset + col + border]);
-				}
-
-				src_offset += src_pitch_in_block;
-				dst_offset += dst_pitch_in_block;
-			}
-
-			// Back
-			src_offset += v_porch;
-		}
-	}
-};
-
-struct copy_rgb655_block_swizzled
-{
-	template<typename T, typename U>
-	static void copy_mipmap_level(std::span<T> dst, std::span<const U> src, u16 width_in_block, u16 row_count, u16 depth, u8 border, u32 dst_pitch_in_block)
-	{
-		u32 padded_width, padded_height;
-		if (border)
-		{
-			padded_width = rsx::next_pow2(width_in_block + border + border);
-			padded_height = rsx::next_pow2(row_count + border + border);
-		}
-		else
-		{
-			padded_width = width_in_block;
-			padded_height = row_count;
-		}
-
-		u32 size = padded_width * padded_height * depth * 2;
-		rsx::simple_array<U> tmp(size);
-
-		rsx::convert_linear_swizzle_3d<U>(src.data(), tmp.data(), padded_width, padded_height, depth);
-
-		std::span<const U> src_span = tmp;
-		copy_rgb655_block::copy_mipmap_level(dst, src_span, width_in_block, row_count, depth, border, dst_pitch_in_block, padded_width);
-	}
-};
-
-struct copy_decoded_bc1_block
-{
-	static void copy_mipmap_level(std::span<u32> dst, std::span<const u64> src, u16 width_in_block, u32 row_count, u16 depth, u32 dst_pitch_in_block, u32 src_pitch_in_block)
-	{
-		u32 src_offset = 0, dst_offset = 0, destinationPitch = dst_pitch_in_block * 4;
-		for (u32 row = 0; row < row_count * depth; row++)
-		{
-			for (u32 col = 0; col < width_in_block; col++)
-			{
-				const u8* compressedBlock = reinterpret_cast<const u8*>(&src[src_offset + col]);
-				u8* decompressedBlock = reinterpret_cast<u8*>(&dst[dst_offset + col * 4]);
-				rdds_decode_block_bc1_bgra(compressedBlock, decompressedBlock, destinationPitch);
-			}
-
-			src_offset += src_pitch_in_block;
-			dst_offset += destinationPitch;
-		}
-	}
-};
-
-struct copy_decoded_bc2_block
-{
-	static void copy_mipmap_level(std::span<u32> dst, std::span<const x128> src, u16 width_in_block, u32 row_count, u16 depth, u32 dst_pitch_in_block, u32 src_pitch_in_block)
-	{
-		u32 src_offset = 0, dst_offset = 0, destinationPitch = dst_pitch_in_block * 4;
-		for (u32 row = 0; row < row_count * depth; row++)
-		{
-			for (u32 col = 0; col < width_in_block; col++)
-			{
-				const u8* compressedBlock = src[src_offset + col]._u8;
-				u8* decompressedBlock = reinterpret_cast<u8*>(&dst[dst_offset + col * 4]);
-				rdds_decode_block_bc2_bgra(compressedBlock, decompressedBlock, destinationPitch);
-			}
-
-			src_offset += src_pitch_in_block;
-			dst_offset += destinationPitch;
-		}
-	}
-};
-
-struct copy_decoded_bc3_block
-{
-	static void copy_mipmap_level(std::span<u32> dst, std::span<const x128> src, u16 width_in_block, u32 row_count, u16 depth, u32 dst_pitch_in_block, u32 src_pitch_in_block)
-	{
-		u32 src_offset = 0, dst_offset = 0, destinationPitch = dst_pitch_in_block * 4;
-		for (u32 row = 0; row < row_count * depth; row++)
-		{
-			for (u32 col = 0; col < width_in_block; col++)
-			{
-				const u8* compressedBlock = src[src_offset + col]._u8;
-				u8* decompressedBlock = reinterpret_cast<u8*>(&dst[dst_offset + col * 4]);
-				rdds_decode_block_bc3_bgra(compressedBlock, decompressedBlock, destinationPitch);
-			}
-
-			src_offset += src_pitch_in_block;
-			dst_offset += destinationPitch;
-		}
-	}
-};
+	rsx_texture_texels texels{};
+	texels.texels_from = layout.data.as_span<const std::byte>().data();
+	texels.texels_to = dst.data();
+	texels.texels_to_pitch = to_pitch;
+	texels.texels_from_pitch = usz{layout.pitch_in_block} * block_size;
+	texels.texels_width = layout.width_in_block;
+	texels.texels_height = layout.height_in_block;
+	texels.texels_depth = layout.depth;
+	texels.texels_border = layout.border;
+	return texels;
+}
 
 namespace
 {
@@ -963,24 +532,18 @@ namespace rsx
 		}
 
 		case CELL_GCM_TEXTURE_COMPRESSED_B8R8_G8R8:
-		{
-			copy_decoded_rb_rg_block::copy_mipmap_level<true>(dst_buffer.as_span<u32>(), src_layout.data.as_span<const u32>(), w, h, depth, get_row_pitch_in_block<u32>(src_layout.width_in_texel, caps.alignment), src_layout.pitch_in_block);
-			break;
-		}
-
 		case CELL_GCM_TEXTURE_COMPRESSED_R8B8_R8G8:
 		{
-			copy_decoded_rb_rg_block::copy_mipmap_level(dst_buffer.as_span<u32>(), src_layout.data.as_span<const u32>(), w, h, depth, get_row_pitch_in_block<u32>(src_layout.width_in_texel, caps.alignment), src_layout.pitch_in_block);
+			const auto texels = level_texels(dst_buffer.as_span<std::byte>(), src_layout, 4, usz{get_row_pitch_in_block<u32>(src_layout.width_in_texel, caps.alignment)} * 4);
+			rsx_texels_pairs(&texels, format == CELL_GCM_TEXTURE_COMPRESSED_B8R8_G8R8);
 			break;
 		}
 
 #if !defined(__APPLE__) || !defined(ARCH_X64)
 		case CELL_GCM_TEXTURE_R6G5B5:
 		{
-			if (is_swizzled)
-				copy_rgb655_block_swizzled::copy_mipmap_level(dst_buffer.as_span<u16>(), src_layout.data.as_span<const be_t<u16>>(), w, h, depth, src_layout.border, get_row_pitch_in_block<u16>(w, caps.alignment));
-			else
-				copy_rgb655_block::copy_mipmap_level(dst_buffer.as_span<u16>(), src_layout.data.as_span<const be_t<u16>>(), w, h, depth, src_layout.border, get_row_pitch_in_block<u16>(w, caps.alignment), src_layout.pitch_in_block);
+			const auto texels = level_texels(dst_buffer.as_span<std::byte>(), src_layout, 2, usz{get_row_pitch_in_block<u16>(w, caps.alignment)} * 2);
+			rsx_texels_convert(&texels, RSX_TEXELS_R6G5B5_R5G6B5, is_swizzled);
 			break;
 		}
 
@@ -992,51 +555,20 @@ namespace rsx
 #else
 		// convert the following formats to B8G8R8A8_UNORM, because they are not supported by Metal
 		case CELL_GCM_TEXTURE_R6G5B5:
-		{
-			if (is_swizzled)
-				convert_16_block_32_swizzled::copy_mipmap_level(dst_buffer.as_span<u32>(), src_layout.data.as_span<const be_t<u16>>(), w, h, depth, src_layout.border, get_row_pitch_in_block<u32>(w, caps.alignment), &convert_rgb655_to_bgra8);
-			else
-				convert_16_block_32::copy_mipmap_level(dst_buffer.as_span<u32>(), src_layout.data.as_span<const be_t<u16>>(), w, h, depth, src_layout.border, get_row_pitch_in_block<u32>(w, caps.alignment), src_layout.pitch_in_block, &convert_rgb655_to_bgra8);
-			break;
-		}
 		case CELL_GCM_TEXTURE_D1R5G5B5:
-		{
-			if (is_swizzled)
-				convert_16_block_32_swizzled::copy_mipmap_level(dst_buffer.as_span<u32>(), src_layout.data.as_span<const be_t<u16>>(), w, h, depth, src_layout.border, get_row_pitch_in_block<u32>(w, caps.alignment), &convert_d1rgb5_to_bgra8);
-			else
-				convert_16_block_32::copy_mipmap_level(dst_buffer.as_span<u32>(), src_layout.data.as_span<const be_t<u16>>(), w, h, depth, src_layout.border, get_row_pitch_in_block<u32>(w, caps.alignment), src_layout.pitch_in_block, &convert_d1rgb5_to_bgra8);
-			break;
-		}
 		case CELL_GCM_TEXTURE_A1R5G5B5:
-		{
-			if (is_swizzled)
-				convert_16_block_32_swizzled::copy_mipmap_level(dst_buffer.as_span<u32>(), src_layout.data.as_span<const be_t<u16>>(), w, h, depth, src_layout.border, get_row_pitch_in_block<u32>(w, caps.alignment), &convert_a1rgb5_to_bgra8);
-			else
-				convert_16_block_32::copy_mipmap_level(dst_buffer.as_span<u32>(), src_layout.data.as_span<const be_t<u16>>(), w, h, depth, src_layout.border, get_row_pitch_in_block<u32>(w, caps.alignment), src_layout.pitch_in_block, &convert_a1rgb5_to_bgra8);
-			break;
-		}
 		case CELL_GCM_TEXTURE_A4R4G4B4:
-		{
-			if (is_swizzled)
-				convert_16_block_32_swizzled::copy_mipmap_level(dst_buffer.as_span<u32>(), src_layout.data.as_span<const be_t<u16>>(), w, h, depth, src_layout.border, get_row_pitch_in_block<u32>(w, caps.alignment), &convert_argb4_to_bgra8);
-			else
-				convert_16_block_32::copy_mipmap_level(dst_buffer.as_span<u32>(), src_layout.data.as_span<const be_t<u16>>(), w, h, depth, src_layout.border, get_row_pitch_in_block<u32>(w, caps.alignment), src_layout.pitch_in_block, &convert_argb4_to_bgra8);
-			break;
-		}
 		case CELL_GCM_TEXTURE_R5G5B5A1:
-		{
-			if (is_swizzled)
-				convert_16_block_32_swizzled::copy_mipmap_level(dst_buffer.as_span<u32>(), src_layout.data.as_span<const be_t<u16>>(), w, h, depth, src_layout.border, get_row_pitch_in_block<u32>(w, caps.alignment), &convert_rgb5a1_to_bgra8);
-			else
-				convert_16_block_32::copy_mipmap_level(dst_buffer.as_span<u32>(), src_layout.data.as_span<const be_t<u16>>(), w, h, depth, src_layout.border, get_row_pitch_in_block<u32>(w, caps.alignment), src_layout.pitch_in_block, &convert_rgb5a1_to_bgra8);
-			break;
-		}
 		case CELL_GCM_TEXTURE_R5G6B5:
 		{
-			if (is_swizzled)
-				convert_16_block_32_swizzled::copy_mipmap_level(dst_buffer.as_span<u32>(), src_layout.data.as_span<const be_t<u16>>(), w, h, depth, src_layout.border, get_row_pitch_in_block<u32>(w, caps.alignment), &convert_rgb565_to_bgra8);
-			else
-				convert_16_block_32::copy_mipmap_level(dst_buffer.as_span<u32>(), src_layout.data.as_span<const be_t<u16>>(), w, h, depth, src_layout.border, get_row_pitch_in_block<u32>(w, caps.alignment), src_layout.pitch_in_block, &convert_rgb565_to_bgra8);
+			const auto kind =
+				format == CELL_GCM_TEXTURE_R6G5B5 ? RSX_TEXELS_R6G5B5 :
+				format == CELL_GCM_TEXTURE_D1R5G5B5 ? RSX_TEXELS_D1R5G5B5 :
+				format == CELL_GCM_TEXTURE_A1R5G5B5 ? RSX_TEXELS_A1R5G5B5 :
+				format == CELL_GCM_TEXTURE_A4R4G4B4 ? RSX_TEXELS_A4R4G4B4 :
+				format == CELL_GCM_TEXTURE_R5G5B5A1 ? RSX_TEXELS_R5G5B5A1 : RSX_TEXELS_R5G6B5;
+			const auto texels = level_texels(dst_buffer.as_span<std::byte>(), src_layout, 2, usz{get_row_pitch_in_block<u32>(w, caps.alignment)} * 4);
+			rsx_texels_convert(&texels, kind, is_swizzled);
 			break;
 		}
 #endif
@@ -1090,101 +622,47 @@ namespace rsx
 		}
 
 		case CELL_GCM_TEXTURE_COMPRESSED_DXT1:
-		{
-			if (!caps.supports_dxt)
-			{
-				copy_decoded_bc1_block::copy_mipmap_level(dst_buffer.as_span<u32>(), src_layout.data.as_span<const u64>(), w, h, depth, get_row_pitch_in_block<u32>(w, caps.alignment), src_layout.pitch_in_block);
-				break;
-			}
-
-			const bool is_3d = depth > 1;
-			const bool is_po2 = utils::is_power_of_2(src_layout.width_in_texel) && utils::is_power_of_2(src_layout.height_in_texel);
-
-			if (is_3d && is_po2 && !caps.supports_vtc_decoding)
-			{
-				// PS3 uses the Nvidia VTC memory layout for compressed 3D textures.
-				// This is only supported using Nvidia OpenGL.
-				// Remove the VTC tiling to support ATI and Vulkan.
-				copy_unmodified_block_vtc::copy_mipmap_level(dst_buffer.as_span<u64>(), src_layout.data.as_span<const u64>(), w, h, depth, get_row_pitch_in_block<u64>(w, caps.alignment), src_layout.pitch_in_block);
-				break;
-			}
-
-			if (is_3d && !is_po2 && caps.supports_vtc_decoding)
-			{
-				// In this case, hardware expects us to feed it a VTC input, but on PS3 we only have a linear one.
-				// We need to compress the 2D-planar DXT input into a VTC output
-				copy_linear_block_to_vtc::copy_mipmap_level(dst_buffer.as_span<u64>(), src_layout.data.as_span<const u64>(), w, h, depth, get_row_pitch_in_block<u64>(w, caps.alignment), src_layout.pitch_in_block);
-				break;
-			}
-
-			if (caps.supports_zero_copy)
-			{
-				result.require_upload = true;
-				result.deferred_cmds = build_transfer_cmds(src_layout.data.data(), 8, w, h, depth, 0, get_row_pitch_in_block<u64>(w, caps.alignment), src_layout.pitch_in_block);
-				break;
-			}
-
-			copy_level_rows(dst_buffer.as_span<std::byte>(), src_layout.data.as_span<const std::byte>(), 8, 1, w, h, depth, 0, get_row_pitch_in_block<u64>(w, caps.alignment), src_layout.pitch_in_block, false);
-			break;
-		}
-
 		case CELL_GCM_TEXTURE_COMPRESSED_DXT23:
-		{
-			if (!caps.supports_dxt)
-			{
-				copy_decoded_bc2_block::copy_mipmap_level(dst_buffer.as_span<u32>(), src_layout.data.as_span<const x128>(), w, h, depth, get_row_pitch_in_block<u32>(w, caps.alignment), src_layout.pitch_in_block);
-				break;
-			}
-			[[fallthrough]];
-		}
 		case CELL_GCM_TEXTURE_COMPRESSED_DXT45:
 		{
+			const u32 block_size = format == CELL_GCM_TEXTURE_COMPRESSED_DXT1 ? 8 : 16;
+
 			if (!caps.supports_dxt)
 			{
-				copy_decoded_bc3_block::copy_mipmap_level(dst_buffer.as_span<u32>(), src_layout.data.as_span<const x128>(), w, h, depth, get_row_pitch_in_block<u32>(w, caps.alignment), src_layout.pitch_in_block);
+				const auto texels = level_texels(dst_buffer.as_span<std::byte>(), src_layout, block_size, usz{get_row_pitch_in_block<u32>(w, caps.alignment)} * 4);
+				rsx_texels_blocks(&texels, format == CELL_GCM_TEXTURE_COMPRESSED_DXT1 ? 1 : format == CELL_GCM_TEXTURE_COMPRESSED_DXT23 ? 2 : 3);
 				break;
 			}
 
 			const bool is_3d = depth > 1;
 			const bool is_po2 = utils::is_power_of_2(src_layout.width_in_texel) && utils::is_power_of_2(src_layout.height_in_texel);
+			dst_pitch_in_block = get_row_pitch_in_block(static_cast<u16>(block_size), w, caps.alignment);
 
-			if (is_3d && is_po2 && !caps.supports_vtc_decoding)
+			if (is_3d && is_po2 != caps.supports_vtc_decoding)
 			{
-				// PS3 uses the Nvidia VTC memory layout for compressed 3D textures.
-				// This is only supported using Nvidia OpenGL.
-				// Remove the VTC tiling to support ATI and Vulkan.
-				if (src_layout.data.is_naturally_aligned<u128>())
+				// The console uses the Nvidia VTC memory layout for compressed 3D textures with sides of powers of two,
+				// four slices together, and a linear one for others. Nvidia's OpenGL takes the first alone, all others
+				// the second alone.
+				const auto texels = level_texels(dst_buffer.as_span<std::byte>(), src_layout, block_size, usz{dst_pitch_in_block} * block_size);
+				if (is_po2)
 				{
-					copy_unmodified_block_vtc::copy_mipmap_level(dst_buffer.as_span<u128>(), src_layout.data.as_span<const u128>(), w, h, depth, get_row_pitch_in_block<u128>(w, caps.alignment), src_layout.pitch_in_block);
-					break;
+					rsx_texels_volume_apart(&texels, block_size);
 				}
-
-				copy_unmodified_block_vtc::copy_mipmap_level(dst_buffer.as_span<x128>(), src_layout.data.as_span<const x128>(), w, h, depth, get_row_pitch_in_block<u128>(w, caps.alignment), src_layout.pitch_in_block);
-				break;
-			}
-
-			if (is_3d && !is_po2 && caps.supports_vtc_decoding)
-			{
-				// In this case, hardware expects us to feed it a VTC input, but on PS3 we only have a linear one.
-				// We need to compress the 2D-planar DXT input into a VTC output
-				if (src_layout.data.is_naturally_aligned<u128>())
+				else
 				{
-					copy_linear_block_to_vtc::copy_mipmap_level(dst_buffer.as_span<u128>(), src_layout.data.as_span<const u128>(), w, h, depth, get_row_pitch_in_block<u128>(w, caps.alignment), src_layout.pitch_in_block);
-					break;
+					rsx_texels_volume_together(&texels, block_size);
 				}
-
-				copy_linear_block_to_vtc::copy_mipmap_level(dst_buffer.as_span<x128>(), src_layout.data.as_span<const x128>(), w, h, depth, get_row_pitch_in_block<u128>(w, caps.alignment), src_layout.pitch_in_block);
 				break;
 			}
 
 			if (caps.supports_zero_copy)
 			{
 				result.require_upload = true;
-				result.deferred_cmds = build_transfer_cmds(src_layout.data.data(), 16, w, h, depth, 0, get_row_pitch_in_block<u128>(w, caps.alignment), src_layout.pitch_in_block);
+				result.deferred_cmds = build_transfer_cmds(src_layout.data.data(), static_cast<u16>(block_size), w, h, depth, 0, dst_pitch_in_block, src_layout.pitch_in_block);
 				break;
 			}
 
-			copy_level_rows(dst_buffer.as_span<std::byte>(), src_layout.data.as_span<const std::byte>(), 16, 1, w, h, depth, 0, get_row_pitch_in_block<u128>(w, caps.alignment), src_layout.pitch_in_block, false);
+			copy_level_rows(dst_buffer.as_span<std::byte>(), src_layout.data.as_span<const std::byte>(), block_size, 1, w, h, depth, 0, dst_pitch_in_block, src_layout.pitch_in_block, false);
 			break;
 		}
 

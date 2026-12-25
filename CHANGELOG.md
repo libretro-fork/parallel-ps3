@@ -4,6 +4,12 @@ What changed in the libretro core of this fork, newest first. Changes that come 
 
 ## Unreleased
 
+- Compressed volume textures: the small levels of one were scrambled where
+  the graphics API wants room between the rows of a picture (Direct3D 12,
+  Vulkan). Not seen in a game yet; found reading the code.
+- Vulkan on an Intel Mac: textures of 16 bits with one bit of alpha were
+  always transparent, and those without alpha nearly so. Not run on one yet.
+
 - Vulkan and OpenGL: a shader that is new to this computer is translated by
   worker threads too, where the renderer's thread did it in the middle of a
   frame (on Vulkan its compilation to SPIR-V as well). What is drawn with it
