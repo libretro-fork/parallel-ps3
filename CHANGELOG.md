@@ -4,6 +4,11 @@ What changed in the libretro core of this fork, newest first. Changes that come 
 
 ## Unreleased
 
+- Direct3D 11 and 12, with "Handle RSX Memory Tiling": a texture that the
+  game has in tiled memory, and that was not drawn there, is read in the
+  order the console reads it. It was scrambled. Not confirmed in a game or
+  on real hardware yet.
+
 - A game's commands that wait for the PPU or an SPU (a semaphore) no longer
   keep a whole CPU core busy while they wait: the thread that reads them
   sleeps until the value changes. The wait was given the value it waits for

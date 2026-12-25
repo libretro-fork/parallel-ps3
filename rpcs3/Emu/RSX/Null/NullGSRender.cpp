@@ -6342,6 +6342,14 @@ void D3DGSRender::d3d_load_texture(Backend& backend, u32 i, const Texture& tex, 
 					texture = draw->texture_add(key, format);
 				}
 
+				// Rows in tiled memory: what the RSX reads there is not in
+				// the order it lies in. They are put in it first (below,
+				// once the memory is watched), in memory of ours
+				rsx_tiled_region tiled{};
+				u32 tiled_offset = 0;
+				const bool is_tiled = layouts.size() == 1 && key.key_kind == RSX_D3D11_TEXTURE_2D && (tex.format() & CELL_GCM_TEXTURE_LN) &&
+					d3d_tiled_region(key.key_address, static_cast<u32>(layouts.front().data.raw().second), tiled, tiled_offset) && tiled.tiled_pitch == key.key_pitch;
+
 				if (texture && draw->watch_textures && !layouts.empty())
 				{
 					// Watched before it is read: a write that comes while
@@ -6356,12 +6364,39 @@ void D3DGSRender::d3d_load_texture(Backend& backend, u32 i, const Texture& tex, 
 						last = std::max<u64>(last, at + size - 1);
 					}
 
+					if (is_tiled)
+					{
+						// A row of tiles has its 64 rows all over it
+						const u32 tiles = tiled.tiled_pitch * 64;
+						first = tiled.tiled_address + tiled_offset / tiles * tiles;
+						last = tiled.tiled_address + std::min<u64>(utils::align<u64>(last + 1 - tiled.tiled_address, tiles), tiled.tiled_size) - 1;
+					}
+
 					if (first <= last && last <= 0xFFFFFFFFull)
 					{
 						d3d11_memory_watch(&texture->texture_first, &texture->texture_last, &texture->texture_watched,
 							static_cast<u32>(first), static_cast<u32>(last));
 						d3d_memory_wanted(backend, static_cast<u32>(first), static_cast<u32>(last));
 					}
+				}
+
+				if (is_tiled)
+				{
+					auto& layout = layouts.front();
+					const u32 size = static_cast<u32>(layout.data.raw().second);
+					const u32 pitch = tiled.tiled_pitch;
+					const u32 rows = (size + pitch - 1) / pitch;
+
+					if (m_d3d_rows.size() < usz{pitch} * rows)
+					{
+						m_d3d_rows.resize(usz{pitch} * rows);
+					}
+
+					// (of the last row, what is the texture's; of what is
+					// between the rows, nothing)
+					const u32 row_size = size - pitch * (rows - 1);
+					rsx_tiled_rows_read(&tiled, tiled_offset, m_d3d_rows.data(), pitch, row_size, rows);
+					layout.data = { reinterpret_cast<const std::byte*>(m_d3d_rows.data()), size };
 				}
 
 				u64 tag = 1;
