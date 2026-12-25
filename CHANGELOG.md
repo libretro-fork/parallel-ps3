@@ -4,6 +4,13 @@ What changed in the libretro core of this fork, newest first. Changes that come 
 
 ## Unreleased
 
+- Vulkan and OpenGL: a shader that is new to this computer is translated by
+  worker threads too, where the renderer's thread did it in the middle of a
+  frame (on Vulkan its compilation to SPIR-V as well). What is drawn with it
+  is missing until it is there, as before while its pipeline was made. And a
+  pipeline is no longer made twice when a shader leaves one of the picture's
+  channels unwritten.
+
 - Direct3D 11: a shader that is new to this computer is made by worker threads
   while the game goes on, as on Direct3D 12, where before the picture stood
   still for each of them. Until it is there the frame before stays for up to

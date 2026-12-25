@@ -8,26 +8,23 @@ namespace vk
 {
 	struct VKTraits
 	{
-		using vertex_program_type = VKVertexProgram;
-		using fragment_program_type = VKFragmentProgram;
+		using vertex_program_type = rsx::new_program_of<VKVertexProgram, RSXVertexProgram>;
+		using fragment_program_type = rsx::new_program_of<VKFragmentProgram, RSXFragmentProgram>;
 		using pipeline_type = vk::glsl::program;
 		using pipeline_storage_type = std::unique_ptr<vk::glsl::program>;
 		using pipeline_properties = vk::pipeline_props;
 
-		static
-			void recompile_fragment_program(const RSXFragmentProgram& RSXFP, fragment_program_type& fragmentProgramData, usz ID)
+		// Text and SPIR-V, on any thread
+		template <typename Game, typename Program>
+		static void make_program(const Game& game, Program& program)
 		{
-			fragmentProgramData.Decompile(RSXFP);
-			fragmentProgramData.id = static_cast<u32>(ID);
-			fragmentProgramData.Compile();
+			program.Decompile(game);
+			program.Compile();
 		}
 
-		static
-			void recompile_vertex_program(const RSXVertexProgram& RSXVP, vertex_program_type& vertexProgramData, usz ID)
+		template <typename Program>
+		static void finish_program(Program&)
 		{
-			vertexProgramData.Decompile(RSXVP);
-			vertexProgramData.id = static_cast<u32>(ID);
-			vertexProgramData.Compile();
 		}
 
 		static

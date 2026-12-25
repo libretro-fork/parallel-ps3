@@ -321,14 +321,17 @@ GLVertexProgram::~GLVertexProgram()
 
 void GLVertexProgram::Decompile(const RSXVertexProgram& prog)
 {
-	std::string source;
 	GLVertexDecompilerThread decompiler(prog, source, parr);
 	decompiler.Task();
 
 	has_indexed_constants = decompiler.properties.has_indexed_constants;
 	constant_ids = std::vector<u16>(decompiler.m_constant_ids.begin(), decompiler.m_constant_ids.end());
+}
 
+void GLVertexProgram::Create()
+{
 	shader.create(::glsl::program_domain::glsl_vertex_program, source);
+	source = {};
 	id = shader.id();
 }
 

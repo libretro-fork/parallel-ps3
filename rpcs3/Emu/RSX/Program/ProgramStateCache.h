@@ -7,6 +7,7 @@
 #include "util/logs.hpp"
 #include "util/fnv_hash.hpp"
 #include "util/v128.hpp"
+#include "../Common/call_workers.h"
 #include <util/bless.hpp>
 
 #include <span>
@@ -253,6 +254,42 @@ public:
 	}
 };
 
+namespace rsx
+{
+	// A program that a worker (Common/call_workers.h) may make while the
+	// game goes on
+	struct new_program
+	{
+		enum : int
+		{
+			is_making = 0, // all of it is the maker's
+			is_made = 1,   // but for what the thread that draws is to do
+			is_ready = 2,
+		};
+
+		void (*new_make)(new_program* self) = nullptr;
+		mutable retro_atomic_int_t new_state;
+
+		new_program()
+		{
+			retro_atomic_store_release_int(&new_state, is_making);
+		}
+
+		static void call(void* thing)
+		{
+			auto* self = static_cast<new_program*>(thing);
+			self->new_make(self);
+		}
+	};
+
+	template <typename Program, typename Game>
+	struct new_program_of : new_program, Program
+	{
+		// The cache's own copy of the game's program, which stays
+		const Game* new_from = nullptr;
+	};
+}
+
 /**
 * Cache for program help structure (blob, string...)
 * The class is responsible for creating the object so the state only has to call getGraphicPipelineState
@@ -266,6 +303,9 @@ public:
 * - static void recompile_fragment_program(RSXFragmentProgram *RSXFP, FragmentProgramData& fragmentProgramData, usz ID);
 * - static void recompile_vertex_program(RSXVertexProgram *RSXVP, VertexProgramData& vertexProgramData, usz ID);
 *   (the game's program is the cache's own copy, which stays: a backend may go back to it later, from another thread)
+* - or, where the two program types are rsx::new_program_of, instead of these two, for each of them:
+*   static void make_program(const RSX...Program&, ...ProgramData&), called on any thread, and
+*   static void finish_program(...ProgramData&), called after it on the thread that draws or loads
 * - static PipelineData build_program(VertexProgramData &vertexProgramData, FragmentProgramData &fragmentProgramData, const pipeline_properties &pipeline_properties, const ExtraData& extraData);
 * - static void validate_pipeline_properties(const VertexProgramData &vertexProgramData, const FragmentProgramData &fragmentProgramData, pipeline_properties& props);
 */
@@ -338,7 +378,8 @@ protected:
 	/// bool here to inform that the program was preexisting.
 	std::tuple<const vertex_program_type&, bool> search_vertex_program(
 		rsx::program_cache_hint_t* cache_hint,
-		const RSXVertexProgram& rsx_vp)
+		const RSXVertexProgram& rsx_vp,
+		bool async = false)
 	{
 		if (cache_hint && cache_hint->has_vertex_program())
 		{
@@ -360,7 +401,7 @@ protected:
 
 		if (recompile)
 		{
-			backend_traits::recompile_vertex_program(entry->key, *new_shader, static_cast<usz>(retro_atomic_fetch_add_64(&m_next_id, 1)));
+			this->recompile(entry->key, *new_shader, async);
 		}
 
 		rsx::program_cache_hint_t::cache_vertex_program(cache_hint, rsx_vp, new_shader);
@@ -368,7 +409,7 @@ protected:
 	}
 
 	/// bool here to inform that the program was preexisting.
-	std::tuple<const fragment_program_type&, bool> search_fragment_program(rsx::program_cache_hint_t* cache_hint, const RSXFragmentProgram& rsx_fp)
+	std::tuple<const fragment_program_type&, bool> search_fragment_program(rsx::program_cache_hint_t* cache_hint, const RSXFragmentProgram& rsx_fp, bool async = false)
 	{
 		if (cache_hint && cache_hint->has_fragment_program())
 		{
@@ -389,7 +430,7 @@ protected:
 		rsx_log.trace("FP not found in buffer!");
 
 		entry->key.clone_data();
-		backend_traits::recompile_fragment_program(entry->key, *new_shader, static_cast<usz>(retro_atomic_fetch_add_64(&m_next_id, 1)));
+		this->recompile(entry->key, *new_shader, async);
 
 		rsx::program_cache_hint_t::cache_fragment_program(cache_hint, rsx_fp, new_shader);
 		return std::forward_as_tuple(*new_shader, false);
@@ -439,10 +480,90 @@ public:
 		}
 	};
 
+	// The threads that make a program that is new while the game goes on,
+	// when they are started: of the backends whose programs are
+	// rsx::new_program_of
+	rsx_call_workers m_workers{};
+
+	template <typename Program>
+	static void make_apart(rsx::new_program* self)
+	{
+		auto& program = *static_cast<Program*>(self);
+		backend_traits::make_program(*program.new_from, program);
+		retro_atomic_store_release_int(&program.new_state, rsx::new_program::is_made);
+	}
+
+	template <typename Program, typename Game>
+	void recompile(const Game& game, Program& program, bool async)
+	{
+		const usz id = static_cast<usz>(retro_atomic_fetch_add_64(&m_next_id, 1));
+
+		if constexpr (requires { program.new_from; })
+		{
+			program.id = static_cast<u32>(id);
+			program.new_from = &game;
+			program.new_make = &make_apart<Program>;
+
+			if (async && rsx_call_workers_give(&m_workers, static_cast<rsx::new_program*>(&program)))
+			{
+				return;
+			}
+
+			backend_traits::make_program(game, program);
+			backend_traits::finish_program(program);
+			retro_atomic_store_release_int(&program.new_state, rsx::new_program::is_ready);
+		}
+		else if constexpr (std::is_same_v<Game, RSXVertexProgram>)
+		{
+			backend_traits::recompile_vertex_program(game, program, id);
+		}
+		else
+		{
+			backend_traits::recompile_fragment_program(game, program, id);
+		}
+	}
+
+	// Whether all of a program is there; what is left of it for the thread
+	// that draws is done here
+	template <typename Program>
+	static bool is_program_ready(const Program& program)
+	{
+		if constexpr (requires { program.new_from; })
+		{
+			const int state = retro_atomic_load_acquire_int(&program.new_state);
+
+			if (state == rsx::new_program::is_made)
+			{
+				backend_traits::finish_program(const_cast<Program&>(program));
+				retro_atomic_store_release_int(&program.new_state, rsx::new_program::is_ready);
+				return true;
+			}
+
+			return state == rsx::new_program::is_ready;
+		}
+		else
+		{
+			return true;
+		}
+	}
+
 public:
 	program_state_cache() = default;
+
 	~program_state_cache()
-	{}
+	{
+		rsx_call_workers_stop(&m_workers);
+	}
+
+	// Once what earlier runs had is loaded. With none, or before, a program
+	// is made where it is asked for
+	void start_workers(int count)
+	{
+		if (!m_workers.workers_count)
+		{
+			rsx_call_workers_start(&m_workers, static_cast<unsigned>(count), &rsx::new_program::call);
+		}
+	}
 
 	template<typename... Args>
 	pipeline_data_type get_graphics_pipeline(
@@ -455,13 +576,24 @@ public:
 		Args&& ...args
 	)
 	{
-		const auto& vp_search = search_vertex_program(cache_hint, vertex_shader);
-		const auto& fp_search = search_fragment_program(cache_hint, fragment_shader);
+		const auto& vp_search = search_vertex_program(cache_hint, vertex_shader, compile_async);
+		const auto& fp_search = search_fragment_program(cache_hint, fragment_shader, compile_async);
 
-		const bool already_existing_fragment_program = std::get<1>(fp_search);
-		const bool already_existing_vertex_program = std::get<1>(vp_search);
 		const vertex_program_type& vertex_program = std::get<0>(vp_search);
 		const fragment_program_type& fragment_program = std::get<0>(fp_search);
+
+		// Both looked at: each may have something left to do
+		const bool vertex_ready = is_program_ready(vertex_program);
+		const bool fragment_ready = is_program_ready(fragment_program);
+
+		if (!vertex_ready || !fragment_ready)
+		{
+			// Being made: nothing of it is to be read, and the pipeline is
+			// asked for again with the next draw
+			m_cache_miss_flag = true;
+			return { nullptr, nullptr, nullptr };
+		}
+
 		// The properties' hash (FNV over the whole state, a few hundred bytes, one multiply after
 		// another) once for as long as they stay the same: a draw changes programs far more often than
 		// its fixed-function state. The same bytes give the same hash, so a look at the bytes is exact;
@@ -483,12 +615,6 @@ public:
 		const pipeline_key& key = t_key;
 
 		m_cache_miss_flag = true;
-
-		if (already_existing_vertex_program && already_existing_fragment_program)
-		{
-			// There is a high chance the pipeline object was compiled if the two shaders already existed before
-			backend_traits::validate_pipeline_properties(vertex_program, fragment_program, pipeline_properties);
-		}
 
 		// No lock: the pipeline's entry is found, or made here as the
 		// placeholder that keeps the same pipeline from being linked twice
@@ -543,10 +669,15 @@ public:
 			};
 		}
 
+		// In a copy: were it done to the caller's, its next draw would ask
+		// for a pipeline of other properties, and have the same one made twice
+		std::remove_reference_t<decltype(pipeline_properties)> valid_properties = pipeline_properties;
+		backend_traits::validate_pipeline_properties(vertex_program, fragment_program, valid_properties);
+
 		auto result = backend_traits::build_pipeline(
 			vertex_program,                 // VS, must already be decompiled and recompiled above
 			fragment_program,               // FS, must already be decompiled and recompiled above
-			pipeline_properties,             // Pipeline state
+			valid_properties,               // Pipeline state
 			compile_async,                  // Allow asynchronous compilation
 			callback,                       // Insertion and notification callback
 			std::forward<Args>(args)...);   // Other arguments
@@ -554,7 +685,8 @@ public:
 		return { result, &vertex_program, &fragment_program };
 	}
 
-	void fill_fragment_constants_buffer(std::span<f32> dst_buffer, const fragment_program_type& fragment_program, const RSXFragmentProgram& rsx_prog, bool sanitize = false) const
+	template <typename Program> // the backend's own, or fragment_program_type
+	void fill_fragment_constants_buffer(std::span<f32> dst_buffer, const Program& fragment_program, const RSXFragmentProgram& rsx_prog, bool sanitize = false) const
 	{
 		if (dst_buffer.size_bytes() < (fragment_program.constant_offsets.size() * 16))
 		{
@@ -569,6 +701,7 @@ public:
 	void clear()
 	{
 		// When nothing else uses the cache: the renderer is going
+		rsx_call_workers_stop(&m_workers);
 		notify_pipeline_compiled = {};
 		m_fragment_shader_cache.clear();
 		m_vertex_shader_cache.clear();

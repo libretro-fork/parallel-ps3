@@ -392,7 +392,6 @@ void GLFragmentProgram::Decompile(const RSXFragmentProgram& prog)
 	rsx_fp_patch_actions(prog.get_data(), prog.ucode_length, &patch_actions);
 
 	u32 size;
-	std::string source;
 	GLFragmentDecompilerThread decompiler(source, parr, prog, size);
 
 	if (g_cfg.video.shader_precision == gpu_preset_level::low)
@@ -405,7 +404,12 @@ void GLFragmentProgram::Decompile(const RSXFragmentProgram& prog)
 	decompiler.Task();
 
 	constant_offsets = std::move(decompiler.properties.constant_offsets);
+}
+
+void GLFragmentProgram::Create()
+{
 	shader.create(::glsl::program_domain::glsl_fragment_program, source);
+	source = {};
 	id = shader.id();
 }
 

@@ -7,22 +7,24 @@
 
 struct GLTraits
 {
-	using vertex_program_type = GLVertexProgram;
-	using fragment_program_type = GLFragmentProgram;
+	using vertex_program_type = rsx::new_program_of<GLVertexProgram, RSXVertexProgram>;
+	using fragment_program_type = rsx::new_program_of<GLFragmentProgram, RSXFragmentProgram>;
 	using pipeline_type = gl::glsl::program;
 	using pipeline_storage_type = std::unique_ptr<gl::glsl::program>;
 	using pipeline_properties = void*;
 
-	static
-	void recompile_fragment_program(const RSXFragmentProgram &RSXFP, fragment_program_type& fragmentProgramData, usz /*ID*/)
+	// The text, on any thread: no context is needed
+	template <typename Game, typename Program>
+	static void make_program(const Game& game, Program& program)
 	{
-		fragmentProgramData.Decompile(RSXFP);
+		program.Decompile(game);
 	}
 
-	static
-	void recompile_vertex_program(const RSXVertexProgram &RSXVP, vertex_program_type& vertexProgramData, usz /*ID*/)
+	// The shader object, on one that has a context
+	template <typename Program>
+	static void finish_program(Program& program)
 	{
-		vertexProgramData.Decompile(RSXVP);
+		program.Create();
 	}
 
 	static

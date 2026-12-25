@@ -502,6 +502,14 @@ void GLGSRender::on_init_thread()
 			m_shaders_cache->load(&dlg);
 		}
 	}
+
+	if (shadermode == shader_mode::async_recompiler || shadermode == shader_mode::async_with_interpreter)
+	{
+		// The text of a program that is new is made beside this thread from
+		// here on: none of the draws waits for it
+		m_prog_buffer.start_workers(1);
+	}
+
 	// This thread answers other threads' faults from here on
 	rsx_guest_faults_open();
 

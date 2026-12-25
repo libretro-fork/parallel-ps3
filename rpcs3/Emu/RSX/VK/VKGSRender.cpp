@@ -1341,6 +1341,13 @@ void VKGSRender::on_init_thread()
 		vk::resize_pipe_compiler(g_cfg.video.shader_compiler_threads_count);
 	}
 
+	if (const auto mode = g_cfg.video.shadermode.get(); mode == shader_mode::async_recompiler || mode == shader_mode::async_with_interpreter)
+	{
+		// The programs of what is compiled from here on are made beside this
+		// thread too
+		m_prog_buffer->start_workers(vk::decay_num_worker_threads(g_cfg.video.shader_compiler_threads_count));
+	}
+
 	// The draws' command recording on a thread of its own (vk_defer.h): this thread's command buffers
 	if (g_libretro_vk_record_thread)
 	{

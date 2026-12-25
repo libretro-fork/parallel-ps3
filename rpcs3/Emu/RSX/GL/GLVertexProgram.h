@@ -60,6 +60,11 @@ public:
 
 	void Decompile(const RSXVertexProgram& prog);
 
+	// The shader object, of the text Decompile left: on a thread with a context
+	void Create();
+
 private:
+	std::string source;
+
 	void Delete();
 };

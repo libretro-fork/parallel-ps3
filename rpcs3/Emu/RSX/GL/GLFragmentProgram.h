@@ -73,7 +73,12 @@ public:
 	 */
 	void Decompile(const RSXFragmentProgram& prog);
 
+	// The shader object, of the text Decompile left: on a thread with a context
+	void Create();
+
 private:
+	std::string source;
+
 	/** Deletes the shader and any stored information */
 	void Delete();
 };
