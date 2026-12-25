@@ -35,7 +35,7 @@ struct rsx_d3d11_readback
    } readback_slots[RSX_D3D11_READBACK_SLOTS];
 };
 
-/* The whole of a colour buffer into slot, over what was there. False when
+/* The whole of a buffer, colour or depth and stencil, into slot, over what was there. False when
  * it cannot be. */
 bool rsx_d3d11_readback_copy(struct rsx_d3d11_readback *readback, ID3D11Device *device, ID3D11DeviceContext *context,
       unsigned slot, const struct rsx_d3d11_target *from);

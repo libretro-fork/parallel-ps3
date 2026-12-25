@@ -1212,6 +1212,14 @@ namespace
 		d3d11_memory_unwatch(texture->texture_first, texture->texture_last, &texture->texture_watched, unmapped);
 	}
 
+	// The colour buffers and after them the depth buffers, by one number
+	constexpr u32 d3d_targets_all = RSX_D3D11_TARGETS_MAX * 2;
+	template <typename Backend>
+	auto& d3d_target_of(Backend& draw, u32 number)
+	{
+		return number < RSX_D3D11_TARGETS_MAX ? draw.targets.targets_colour[number] : draw.targets.targets_depth[number - RSX_D3D11_TARGETS_MAX];
+	}
+
 	// The bytes of the console's memory a buffer stands for
 	template <typename Target>
 	u32 d3d_memory_size(const Target& target)
@@ -1958,7 +1966,7 @@ struct D3D11GSRender::draw_state
 
 	bool back_copy(u32 slot, target_type* from) { return rsx_d3d11_readback_copy(&readback, device, context, slot, from); }
 	void back_kick() { context->Flush(); }
-	const void* back_begin(u32 slot, bool wait, u32* row_pitch) { return rsx_d3d11_readback_texels(&readback, context, slot, wait, row_pitch); }
+	const void* back_begin(u32 slot, bool wait, u32* row_pitch, const u8**, u32*) { return rsx_d3d11_readback_texels(&readback, context, slot, wait, row_pitch); }
 	void back_end(u32 slot) { rsx_d3d11_readback_end(&readback, context, slot); }
 
 	// Every draw of the game's sets all of this again
@@ -2607,10 +2615,7 @@ void D3D11GSRender::clear_surface(u32 arg)
 			draw_depth && clear_stencil, rsx::method_registers.stencil_clear_value());
 	}
 
-	if (clear.any)
-	{
-		d3d_targets_behind(*draw);
-	}
+	d3d_targets_behind(*draw, clear.any, clear_depth || clear_stencil);
 }
 
 namespace
@@ -2792,6 +2797,7 @@ void D3DGSRender::d3d_watch_targets(Backend& backend)
 		depth->target_down = down;
 
 		const auto depth_format = rsx::method_registers.surface_depth_fmt();
+		depth->target_surface = static_cast<u8>(depth_format);
 		depth->target_texel = depth_format == rsx::surface_depth_format2::z16_uint || depth_format == rsx::surface_depth_format2::z16_float ? 2 : 4;
 
 		const u32 pitch = std::max<u32>(rsx::method_registers.surface_z_pitch(), depth->target_width * across * depth->target_texel);
@@ -3016,6 +3022,13 @@ namespace
 		const auto& regs = rsx::method_registers;
 		return regs.color_write_enabled(0) || regs.color_write_enabled(1) || regs.color_write_enabled(2) || regs.color_write_enabled(3);
 	}
+
+	bool d3d_draw_writes_depth()
+	{
+		const auto& regs = rsx::method_registers;
+		return (regs.depth_test_enabled() && regs.depth_write_enabled()) ||
+			(regs.stencil_test_enabled() && (regs.stencil_mask() || (regs.two_sided_stencil_test_enabled() && regs.back_stencil_mask())));
+	}
 }
 
 template <typename Backend>
@@ -3061,10 +3074,7 @@ void D3DGSRender::d3d_draw_writes(Backend& backend)
 {
 	// A buffer that is only set, or only tested against, is not what is in
 	// that memory
-	const auto& regs = rsx::method_registers;
-
-	d3d_targets_written(backend, d3d_draw_writes_colour(), (regs.depth_test_enabled() && regs.depth_write_enabled()) ||
-		(regs.stencil_test_enabled() && (regs.stencil_mask() || (regs.two_sided_stencil_test_enabled() && regs.back_stencil_mask()))));
+	d3d_targets_written(backend, d3d_draw_writes_colour(), d3d_draw_writes_depth());
 }
 
 namespace
@@ -3073,6 +3083,17 @@ namespace
 	template <typename Target>
 	int d3d_drawn_texel(const Target& target)
 	{
+		if (d3d_is_depth(target))
+		{
+			switch (static_cast<rsx::surface_depth_format2>(target.target_surface))
+			{
+			case rsx::surface_depth_format2::z24s8_uint: return target.target_texel == 4 ? RSX_DRAWN_Z24S8 : -1;
+			case rsx::surface_depth_format2::z24s8_float: return target.target_texel == 4 ? RSX_DRAWN_Z24FS8 : -1;
+			case rsx::surface_depth_format2::z16_uint: return target.target_texel == 2 ? RSX_DRAWN_Z16 : -1;
+			default: return -1;
+			}
+		}
+
 		switch (target.target_format)
 		{
 		case DXGI_FORMAT_R8_UNORM: return RSX_DRAWN_BYTES1;
@@ -3094,9 +3115,9 @@ bool D3DGSRender::d3d_back_copy(Backend& backend, typename Backend::target_type*
 {
 	auto* draw = &backend;
 
-	for (auto& other : draw->targets.targets_colour)
+	for (u32 i = 0; i < d3d_targets_all; ++i)
 	{
-		if (other.target_back == slot + 1)
+		if (auto& other = d3d_target_of(*draw, i); other.target_back == slot + 1)
 		{
 			other.target_back = 0;
 		}
@@ -3131,7 +3152,7 @@ bool D3DGSRender::d3d_back_begin(Backend& backend, typename Backend::target_type
 
 // Before other buffers are drawn to: those that were until now
 template <typename Backend>
-void D3DGSRender::d3d_targets_left(Backend& backend, const u32* addresses, u32 count)
+void D3DGSRender::d3d_targets_left(Backend& backend, const u32* addresses, u32 count, u32 depth_address)
 {
 	auto* draw = &backend;
 	bool copies = false;
@@ -3143,6 +3164,11 @@ void D3DGSRender::d3d_targets_left(Backend& backend, const u32* addresses, u32 c
 		{
 			copies |= d3d_back_begin(backend, target);
 		}
+	}
+
+	if (auto* target = draw->targets.targets_now_depth; target && m_d3d_reads.reads_count && target->target_address != depth_address)
+	{
+		copies |= d3d_back_begin(backend, target);
 	}
 
 	if (copies)
@@ -3158,7 +3184,9 @@ bool D3DGSRender::d3d_back_write(Backend& backend, typename Backend::target_type
 	auto* draw = &backend;
 	const u32 slot = target->target_back - 1u;
 	u32 row_pitch = 0;
-	const void* texels = draw->back_begin(slot, wait, &row_pitch);
+	u32 stencil_pitch = 0;
+	const u8* stencil = nullptr;
+	const void* texels = draw->back_begin(slot, wait, &row_pitch, &stencil, &stencil_pitch);
 	if (!texels)
 	{
 		return false;
@@ -3175,6 +3203,8 @@ bool D3DGSRender::d3d_back_write(Backend& backend, typename Backend::target_type
 	picture.picture_across = d3d_across(*target);
 	picture.picture_down = d3d_down(*target);
 	picture.picture_texel = d3d_drawn_texel(*target);
+	picture.picture_stencil = stencil;
+	picture.picture_stencil_pitch = stencil_pitch;
 
 	// (through the other view of it: this one is closed)
 	rsx_drawn_to_memory(vm::get_super_ptr<u8>(place), target->target_pitch, &picture);
@@ -3190,8 +3220,9 @@ void D3DGSRender::d3d_backs_arrived(Backend& backend)
 	auto* draw = &backend;
 	m_d3d_backs = false;
 
-	for (auto& target : draw->targets.targets_colour)
+	for (u32 i = 0; i < d3d_targets_all; ++i)
 	{
+		auto& target = d3d_target_of(*draw, i);
 		if (!target.target_back || !target.target_back_ahead)
 		{
 			continue;
@@ -3208,8 +3239,9 @@ void D3DGSRender::d3d_backs_arrived(Backend& backend)
 		const u32 place = d3d_place(target);
 		const u32 size = d3d_memory_size(target);
 		bool alone = true;
-		for (auto& other : draw->targets.targets_colour)
+		for (u32 k = 0; k < d3d_targets_all; ++k)
 		{
+			auto& other = d3d_target_of(*draw, k);
 			alone = alone && (&other == &target || !other.target_behind || d3d_place(other) >= place + u64{size} || d3d_place(other) + u64{d3d_memory_size(other)} <= place);
 		}
 
@@ -3236,14 +3268,14 @@ bool D3DGSRender::d3d_memory_back(Backend& backend, u32 page)
 {
 	auto* draw = &backend;
 	using target_type = typename Backend::target_type;
-	target_type* back[RSX_D3D11_TARGETS_MAX];
-	bool taken[RSX_D3D11_TARGETS_MAX]{};
+	target_type* back[d3d_targets_all];
+	bool taken[d3d_targets_all]{};
 	u32 count = 0;
 
 	const auto take = [&](u32 i)
 	{
 		// In the order they were drawn to
-		auto* target = &draw->targets.targets_colour[i];
+		auto* target = &d3d_target_of(*draw, i);
 		taken[i] = true;
 
 		u32 to = count++;
@@ -3254,9 +3286,9 @@ bool D3DGSRender::d3d_memory_back(Backend& backend, u32 page)
 		back[to] = target;
 	};
 
-	for (u32 i = 0; i < RSX_D3D11_TARGETS_MAX; ++i)
+	for (u32 i = 0; i < d3d_targets_all; ++i)
 	{
-		const auto& target = draw->targets.targets_colour[i];
+		const auto& target = d3d_target_of(*draw, i);
 		if (target.target_behind && target.target_behind_first <= (page | 4095u) && target.target_behind_last >= (page & ~4095u))
 		{
 			take(i);
@@ -3274,9 +3306,9 @@ bool D3DGSRender::d3d_memory_back(Backend& backend, u32 page)
 	{
 		more = false;
 
-		for (u32 i = 0; i < RSX_D3D11_TARGETS_MAX; ++i)
+		for (u32 i = 0; i < d3d_targets_all; ++i)
 		{
-			const auto& target = draw->targets.targets_colour[i];
+			const auto& target = d3d_target_of(*draw, i);
 			if (!target.target_behind || taken[i])
 			{
 				continue;
@@ -3337,8 +3369,9 @@ bool D3DGSRender::d3d_page_ajar(Backend& backend, u32 address, bool is_writing)
 		return false;
 	}
 
-	for (const auto& target : draw->targets.targets_colour)
+	for (u32 i = 0; i < d3d_targets_all; ++i)
 	{
+		const auto& target = d3d_target_of(*draw, i);
 		if (target.target_behind && target.target_behind_first <= last && target.target_behind_last >= first)
 		{
 			// (one that is all in this page would be open to the game too)
@@ -3412,8 +3445,9 @@ void D3DGSRender::d3d_memory_wanted(Backend& backend, u32 first, u32 last)
 		}
 
 		bool drawn = false;
-		for (const auto& target : backend.targets.targets_colour)
+		for (u32 i = 0; i < d3d_targets_all; ++i)
 		{
+			const auto& target = d3d_target_of(backend, i);
 			drawn = drawn || (target.target_behind && d3d_place(target) <= last && u64{d3d_place(target)} + d3d_memory_size(target) > first);
 		}
 
@@ -3439,7 +3473,7 @@ void D3DGSRender::d3d_target_behind(Backend& backend, typename Backend::target_t
 {
 	auto* draw = &backend;
 
-	if (target->target_behind || !target->target_watched || !target->target_pitch || !g_cfg.video.write_color_buffers || d3d_drawn_texel(*target) < 0)
+	if (target->target_behind || !target->target_watched || !target->target_pitch || !(d3d_is_depth(*target) ? g_cfg.video.write_depth_buffer : g_cfg.video.write_color_buffers) || d3d_drawn_texel(*target) < 0)
 	{
 		return;
 	}
@@ -3467,13 +3501,13 @@ void D3DGSRender::d3d_target_behind(Backend& backend, typename Backend::target_t
 // The same for the buffers now drawn to, after the draw: a page beside them
 // can be read for it
 template <typename Backend>
-void D3DGSRender::d3d_targets_behind(Backend& backend)
+void D3DGSRender::d3d_targets_behind(Backend& backend, bool colour, bool depth)
 {
 	auto* draw = &backend;
 	// (not rows, in memory: what is copied back is)
 	const bool rows = rsx::method_registers.surface_type() != rsx::surface_raster_type::swizzle;
 
-	for (u32 i = 0; i < draw->targets.targets_now_colours_count; ++i)
+	for (u32 i = 0; colour && i < draw->targets.targets_now_colours_count; ++i)
 	{
 		if (rows)
 		{
@@ -3483,6 +3517,11 @@ void D3DGSRender::d3d_targets_behind(Backend& backend)
 		{
 			d3d_memory_open(draw->targets.targets_now_colours[i], false);
 		}
+	}
+
+	if (depth && rows && draw->targets.targets_now_depth)
+	{
+		d3d_target_behind(backend, draw->targets.targets_now_depth);
 	}
 }
 
@@ -3496,7 +3535,7 @@ bool D3D11GSRender::d3d11_set_targets()
 	draw->targets.targets_scale = resolution_scaling_config.scale_percent;
 	draw->targets.targets_scale_over = resolution_scaling_config.min_scalable_dimension;
 
-	d3d_targets_left(*draw, colour_addresses, colours);
+	d3d_targets_left(*draw, colour_addresses, colours, get_zeta_surface_address());
 
 	if (!rsx_d3d11_targets_set_many(&draw->targets, draw->device, draw->context,
 			colour_addresses, colours, d3d_surface_format_of(rsx::method_registers.surface_color()).format, get_zeta_surface_address(),
@@ -7155,10 +7194,7 @@ void D3D11GSRender::end()
 	}
 	while (draw_call.next());
 
-	if (d3d_draw_writes_colour())
-	{
-		d3d_targets_behind(*draw);
-	}
+	d3d_targets_behind(*draw, d3d_draw_writes_colour(), d3d_draw_writes_depth());
 	rsx::thread::end();
 }
 
@@ -8098,7 +8134,7 @@ struct D3D12GSRender::draw_state
 	bool back_copy(u32 slot, rsx_d3d12_target* from) { return rsx_d3d12_readback_copy(&readback, &commands, slot, from); }
 	void back_kick() { run(); }
 
-	const void* back_begin(u32 slot, bool wait, u32* row_pitch)
+	const void* back_begin(u32 slot, bool wait, u32* row_pitch, const u8** stencil, u32* stencil_pitch)
 	{
 		if (wait)
 		{
@@ -8117,7 +8153,14 @@ struct D3D12GSRender::draw_state
 			rsx_d3d12_commands_wait(&commands, value);
 		}
 
-		return rsx_d3d12_readback_texels(&readback, &commands, slot, row_pitch);
+		const void* texels = rsx_d3d12_readback_texels(&readback, &commands, slot, row_pitch);
+		if (const auto& from = readback.readback_slots[slot]; texels && from.slot_stencil)
+		{
+			*stencil = static_cast<const u8*>(texels) + from.slot_stencil;
+			*stencil_pitch = from.slot_stencil_pitch;
+		}
+
+		return texels;
 	}
 
 	void back_end(u32) {}
@@ -9582,7 +9625,7 @@ bool D3D12GSRender::d3d12_set_targets()
 	draw->targets.targets_scale = resolution_scaling_config.scale_percent;
 	draw->targets.targets_scale_over = resolution_scaling_config.min_scalable_dimension;
 
-	d3d_targets_left(*draw, colour_addresses, colours);
+	d3d_targets_left(*draw, colour_addresses, colours, get_zeta_surface_address());
 
 	if (!rsx_d3d12_targets_set_many(&draw->targets, &draw->commands,
 			colour_addresses, colours, d3d_surface_format_of(rsx::method_registers.surface_color()).format, get_zeta_surface_address(),
@@ -9727,10 +9770,7 @@ void D3D12GSRender::clear_surface(u32 arg)
 		draw->fill(clear);
 	}
 
-	if (clear.any)
-	{
-		d3d_targets_behind(*draw);
-	}
+	d3d_targets_behind(*draw, clear.any, clear_depth || clear_stencil);
 }
 
 void D3D12GSRender::d3d12_set_state()
@@ -9925,10 +9965,7 @@ void D3D12GSRender::end()
 	}
 	while (draw_call.next());
 
-	if (d3d_draw_writes_colour())
-	{
-		d3d_targets_behind(*draw);
-	}
+	d3d_targets_behind(*draw, d3d_draw_writes_colour(), d3d_draw_writes_depth());
 	rsx::thread::end();
 }
 

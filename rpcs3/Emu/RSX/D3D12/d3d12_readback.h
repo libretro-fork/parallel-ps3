@@ -34,11 +34,13 @@ struct rsx_d3d12_readback
       void           *slot_mapped;
       UINT64          slot_size;
       uint32_t        slot_row_pitch;
+      uint32_t        slot_stencil;     /* where a depth buffer's stencil starts, 0: it has none */
+      uint32_t        slot_stencil_pitch;
       UINT64          slot_value;       /* the fence's once the copy is there */
    } readback_slots[RSX_D3D12_READBACK_SLOTS];
 };
 
-/* The whole of a colour buffer into slot, over what was there. False when
+/* The whole of a buffer, colour or depth and stencil, into slot, over what was there. False when
  * it cannot be. */
 bool rsx_d3d12_readback_copy(struct rsx_d3d12_readback *readback, struct rsx_d3d12_commands *commands,
       unsigned slot, struct rsx_d3d12_target *from);

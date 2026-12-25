@@ -33,10 +33,17 @@ static uint32_t rsx_d3d12_readback_texel(DXGI_FORMAT format)
 bool rsx_d3d12_readback_copy(struct rsx_d3d12_readback *readback, struct rsx_d3d12_commands *commands,
       unsigned slot, struct rsx_d3d12_target *from)
 {
-   const uint32_t texel = rsx_d3d12_readback_texel(from->target_format);
+   /* Depth is a plane of 32 bits a texel, and the stencil another, of a
+    * byte each, which goes after it */
+   const uint32_t texel = from->target_is_depth ? 4 : rsx_d3d12_readback_texel(from->target_format);
    const uint32_t pitch = (from->target_scaled_width * texel + D3D12_TEXTURE_DATA_PITCH_ALIGNMENT - 1)
       & ~(uint32_t)(D3D12_TEXTURE_DATA_PITCH_ALIGNMENT - 1);
-   const UINT64 size    = (UINT64)pitch * from->target_scaled_height;
+   const uint32_t stencil_pitch = !from->target_is_depth ? 0
+      : (from->target_scaled_width + D3D12_TEXTURE_DATA_PITCH_ALIGNMENT - 1) & ~(uint32_t)(D3D12_TEXTURE_DATA_PITCH_ALIGNMENT - 1);
+   const uint32_t stencil = !from->target_is_depth ? 0
+      : (pitch * from->target_scaled_height + D3D12_TEXTURE_DATA_PLACEMENT_ALIGNMENT - 1) & ~(uint32_t)(D3D12_TEXTURE_DATA_PLACEMENT_ALIGNMENT - 1);
+   const UINT64 size    = from->target_is_depth ? stencil + (UINT64)stencil_pitch * from->target_scaled_height
+      : (UINT64)pitch * from->target_scaled_height;
    D3D12_TEXTURE_COPY_LOCATION dst, src;
    D3D12_RESOURCE_STATES was;
 
@@ -82,7 +89,7 @@ bool rsx_d3d12_readback_copy(struct rsx_d3d12_readback *readback, struct rsx_d3d
    src.Type      = D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX;
    dst.pResource = readback->readback_slots[slot].slot_buffer;
    dst.Type      = D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT;
-   dst.PlacedFootprint.Footprint.Format   = from->target_format;
+   dst.PlacedFootprint.Footprint.Format   = from->target_is_depth ? DXGI_FORMAT_R32_TYPELESS : from->target_format;
    dst.PlacedFootprint.Footprint.Width    = from->target_scaled_width;
    dst.PlacedFootprint.Footprint.Height   = from->target_scaled_height;
    dst.PlacedFootprint.Footprint.Depth    = 1;
@@ -92,9 +99,19 @@ bool rsx_d3d12_readback_copy(struct rsx_d3d12_readback *readback, struct rsx_d3d
    was = from->target_state;
    rsx_d3d12_target_state(commands, from, D3D12_RESOURCE_STATE_COPY_SOURCE);
    ID3D12GraphicsCommandList_CopyTextureRegion(commands->commands_list, &dst, 0, 0, 0, &src, NULL);
+   if (from->target_is_depth)
+   {
+      src.SubresourceIndex                   = 1;
+      dst.PlacedFootprint.Offset             = stencil;
+      dst.PlacedFootprint.Footprint.Format   = DXGI_FORMAT_R8_TYPELESS;
+      dst.PlacedFootprint.Footprint.RowPitch = stencil_pitch;
+      ID3D12GraphicsCommandList_CopyTextureRegion(commands->commands_list, &dst, 0, 0, 0, &src, NULL);
+   }
    rsx_d3d12_target_state(commands, from, was);
 
    readback->readback_slots[slot].slot_row_pitch = pitch;
+   readback->readback_slots[slot].slot_stencil   = stencil;
+   readback->readback_slots[slot].slot_stencil_pitch = stencil_pitch;
    readback->readback_slots[slot].slot_value     = commands->commands_value + 1;
    return true;
 }

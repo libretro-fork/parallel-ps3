@@ -4,6 +4,14 @@ What changed in the libretro core of this fork, newest first. Changes that come 
 
 ## Unreleased
 
+- **Direct3D 11 and Direct3D 12: "Write Depth Buffers" does something.** With
+  the option on, a game that reads the depth and stencil it drew finds them in
+  its memory, as with Vulkan: 24 bits with stencil, whole numbers or floats,
+  and 16 bits. 16-bit floats are still left out. They are copied back only
+  when they are read, in the way the colour buffers are, and nothing changes
+  with the option off, which is the default. Tried in the sandbox against the
+  Vulkan renderer only, on software drivers; not yet on Windows.
+
 - **Vulkan and OpenGL: looking for pictures that lie under others allocates
   nothing.** Which of the pictures a game drew over the same memory can still
   be seen was found with a byte for each byte of that memory, allocated and

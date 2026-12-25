@@ -129,7 +129,7 @@ protected:
 	template <typename Backend> void d3d_emit_geometry(Backend& draw, u32 sub_index);
 
 	// What was drawn, for a game that reads it with its processor (its
-	// "write color buffers"). The memory of a buffer that is drawn to is
+	// "write color buffers" and "write depth buffers"). The memory of a buffer that is drawn to is
 	// closed to the game. When the game reads there, or writes beside it,
 	// what was drawn is copied back first; and of a buffer it is known to
 	// read a copy is made as soon as it is drawn, and put there when it has
@@ -148,9 +148,9 @@ protected:
 	template <typename Backend> bool d3d_back_begin(Backend& draw, typename Backend::target_type* target);
 	template <typename Backend> bool d3d_back_write(Backend& draw, typename Backend::target_type* target, bool wait);
 	template <typename Backend> void d3d_backs_arrived(Backend& draw);
-	template <typename Backend> void d3d_targets_left(Backend& draw, const u32* addresses, u32 count);
+	template <typename Backend> void d3d_targets_left(Backend& draw, const u32* addresses, u32 count, u32 depth_address);
 	template <typename Backend> void d3d_target_behind(Backend& draw, typename Backend::target_type* target);
-	template <typename Backend> void d3d_targets_behind(Backend& draw);
+	template <typename Backend> void d3d_targets_behind(Backend& draw, bool colour, bool depth);
 	rsx_drawn_reads m_d3d_reads{};
 	bool m_d3d_backs = false;   // whether copies are on their way
 

@@ -20,7 +20,9 @@ static void one(int texel, uint32_t width, uint32_t height, uint32_t scale, uint
    const uint32_t unit  = texel >= RSX_DRAWN_R5G6B5 ? 4 : size;
    const uint32_t part  = texel == RSX_DRAWN_BYTES1 ? 1 : (texel == RSX_DRAWN_WORD1 || texel == RSX_DRAWN_WORD4) ? 4 : 2;
    const uint32_t pitch = width * across * size + 16;
+   static uint8_t stencil[1 << 20];
    struct rsx_drawn_picture p;
+   const int apart = texel >= RSX_DRAWN_Z24S8 && rnd() % 2;
    uint32_t x, y, k;
 
    p.picture_scaled_width  = width * scale / 100;
@@ -32,6 +34,10 @@ static void one(int texel, uint32_t width, uint32_t height, uint32_t scale, uint
    p.picture_down   = down;
    p.picture_texel  = texel;
    p.picture_texels = from;
+   p.picture_stencil       = apart ? stencil : NULL;
+   p.picture_stencil_pitch = p.picture_row_pitch / 4 + 3;
+   for (x = 0; apart && x < p.picture_stencil_pitch * p.picture_scaled_height; x++)
+      stencil[x] = (uint8_t)rnd();
    for (x = 0; x < p.picture_row_pitch * p.picture_scaled_height; x++)
       from[x] = (uint8_t)rnd();
    memset(to, 0xA5, pitch * height * down);
@@ -47,6 +53,31 @@ static void one(int texel, uint32_t width, uint32_t height, uint32_t scale, uint
          if (texel < RSX_DRAWN_R5G6B5)
             for (k = 0; k < size; k++)
                t[k] = f[k / part * part + part - 1 - k % part];
+         else if (texel >= RSX_DRAWN_Z24S8)
+         {
+            const uint32_t z = f[0] | (uint32_t)f[1] << 8 | (uint32_t)f[2] << 16;
+            const uint8_t s = apart ? stencil[sy * p.picture_stencil_pitch + sx] : f[3];
+            if (texel == RSX_DRAWN_Z16)
+            {
+               const unsigned c = (unsigned)(z / 16777215.0 * 65535.0 + 0.5);
+               t[0] = (uint8_t)(c >> 8);
+               t[1] = (uint8_t)c;
+            }
+            else
+            {
+               uint32_t v = z;
+               if (texel == RSX_DRAWN_Z24FS8)
+               {
+                  const float number = (float)z / 16777215.0f;
+                  memcpy(&v, &number, 4);
+                  v >>= 7;
+               }
+               t[0] = (uint8_t)(v >> 16);
+               t[1] = (uint8_t)(v >> 8);
+               t[2] = (uint8_t)v;
+               t[3] = s;
+            }
+         }
          else
          {
             const int wide = texel == RSX_DRAWN_R5G6B5;
@@ -68,7 +99,7 @@ int main(void)
    int texel, ahead, at;
    unsigned s, i;
 
-   for (texel = 0; texel <= RSX_DRAWN_X1R5G5B5; texel++)
+   for (texel = 0; texel <= RSX_DRAWN_Z16; texel++)
       for (s = 0; s < 5; s++)
          for (i = 0; i < 20; i++)
             one(texel, 2 + rnd() % 40, 2 + rnd() % 30, scales[s], 1 + rnd() % 2, 1 + rnd() % 2);

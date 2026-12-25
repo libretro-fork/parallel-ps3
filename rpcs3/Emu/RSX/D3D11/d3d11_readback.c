@@ -16,13 +16,16 @@
 bool rsx_d3d11_readback_copy(struct rsx_d3d11_readback *readback, ID3D11Device *device, ID3D11DeviceContext *context,
       unsigned slot, const struct rsx_d3d11_target *from)
 {
+   /* (a depth buffer has no format of its own: depth and stencil together) */
+   const DXGI_FORMAT format = from->target_format == DXGI_FORMAT_UNKNOWN ? DXGI_FORMAT_R24G8_TYPELESS : from->target_format;
+
    if (slot >= RSX_D3D11_READBACK_SLOTS || !from->target_texture)
       return false;
 
    if (     !readback->readback_slots[slot].slot_texture
          || readback->readback_slots[slot].slot_width  != from->target_scaled_width
          || readback->readback_slots[slot].slot_height != from->target_scaled_height
-         || readback->readback_slots[slot].slot_format != from->target_format)
+         || readback->readback_slots[slot].slot_format != format)
    {
       D3D11_TEXTURE2D_DESC desc;
       ID3D11Texture2D *texture = NULL;
@@ -32,7 +35,7 @@ bool rsx_d3d11_readback_copy(struct rsx_d3d11_readback *readback, ID3D11Device *
       desc.Height           = from->target_scaled_height;
       desc.MipLevels        = 1;
       desc.ArraySize        = 1;
-      desc.Format           = from->target_format;
+      desc.Format           = format;
       desc.SampleDesc.Count = 1;
       desc.Usage            = D3D11_USAGE_STAGING;
       desc.CPUAccessFlags   = D3D11_CPU_ACCESS_READ;

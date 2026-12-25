@@ -9,6 +9,8 @@ uint32_t rsx_drawn_texel_size(int texel)
    switch (texel)
    {
       case RSX_DRAWN_BYTES1: return 1;
+      case RSX_DRAWN_Z24S8:
+      case RSX_DRAWN_Z24FS8:
       case RSX_DRAWN_WORD1:  return 4;
       case RSX_DRAWN_HALF4:  return 8;
       case RSX_DRAWN_WORD4:  return 16;
@@ -56,8 +58,37 @@ static uint16_t drawn_x1r5g5b5(uint32_t v)
    return (uint16_t)((v >> 31 << 15) | (r << 10) | (g << 5) | b);
 }
 
+/* 24 bits of depth as the highest 24 of a float with no sign, which is 1.0
+ * at the most */
+static uint32_t drawn_z24f(uint32_t depth)
+{
+   union { float number; uint32_t bits; } value;
+   value.number = (float)depth / 16777215.0f;
+   return value.bits >> 7;
+}
+
+static void drawn_row_depth(void *to, const uint32_t *from, const uint8_t *stencil, uint32_t width, int texel)
+{
+   uint32_t i;
+   if (texel == RSX_DRAWN_Z16)
+      for (i = 0; i < width; i++)
+      {
+         /* the nearest of 16 bits, which is what was drawn */
+         const uint16_t z = (uint16_t)(((uint64_t)(from[i] & 0xFFFFFFu) * 0xFFFFu + 0x7FFFFFu) / 0xFFFFFFu);
+         ((uint16_t*)to)[i] = DRAWN_SWAP16(z);
+      }
+   else
+      for (i = 0; i < width; i++)
+      {
+         const uint32_t depth = from[i] & 0xFFFFFFu;
+         const uint32_t v     = ((texel == RSX_DRAWN_Z24FS8 ? drawn_z24f(depth) : depth) << 8)
+            | (stencil ? stencil[i] : from[i] >> 24);
+         ((uint32_t*)to)[i] = DRAWN_SWAP32(v);
+      }
+}
+
 /* A row whose texels are the picture's, one for one */
-static void drawn_row(void *to, const void *from, uint32_t width, int texel)
+static void drawn_row(void *to, const void *from, const uint8_t *stencil, uint32_t width, int texel)
 {
    uint32_t i;
    switch (texel)
@@ -76,6 +107,11 @@ static void drawn_row(void *to, const void *from, uint32_t width, int texel)
          break;
       case RSX_DRAWN_WORD4:
          drawn_row_swap32((uint32_t*)to, (const uint32_t*)from, width * 4);
+         break;
+      case RSX_DRAWN_Z24S8:
+      case RSX_DRAWN_Z24FS8:
+      case RSX_DRAWN_Z16:
+         drawn_row_depth(to, (const uint32_t*)from, stencil, width, texel);
          break;
       default:
          for (i = 0; i < width; i++)
@@ -106,20 +142,21 @@ void rsx_drawn_to_memory(void *memory, uint32_t pitch, const struct rsx_drawn_pi
 
    for (y = 0; y < p->picture_height; y++)
    {
-      const uint8_t *texels = (const uint8_t*)p->picture_texels
-         + p->picture_row_pitch * (p->picture_scaled_height == p->picture_height ? y
-               : drawn_at(y, p->picture_height, p->picture_scaled_height));
+      const uint32_t line    = p->picture_scaled_height == p->picture_height ? y
+         : drawn_at(y, p->picture_height, p->picture_scaled_height);
+      const uint8_t *texels  = (const uint8_t*)p->picture_texels + p->picture_row_pitch * line;
+      const uint8_t *stencil = p->picture_stencil ? (const uint8_t*)p->picture_stencil + p->picture_stencil_pitch * line : NULL;
       uint8_t *first = row;
 
       if (plain)
-         drawn_row(row, texels, p->picture_width, p->picture_texel);
+         drawn_row(row, texels, stencil, p->picture_width, p->picture_texel);
       else
          for (x = 0; x < p->picture_width; x++)
          {
             const uint32_t at = p->picture_scaled_width == p->picture_width ? x
                : drawn_at(x, p->picture_width, p->picture_scaled_width);
             for (k = 0; k < p->picture_across; k++)
-               drawn_row(row + (x * p->picture_across + k) * size, texels + (size_t)at * from, 1, p->picture_texel);
+               drawn_row(row + (x * p->picture_across + k) * size, texels + (size_t)at * from, stencil ? stencil + at : NULL, 1, p->picture_texel);
          }
       row += pitch;
       for (k = 1; k < p->picture_down; k++, row += pitch)

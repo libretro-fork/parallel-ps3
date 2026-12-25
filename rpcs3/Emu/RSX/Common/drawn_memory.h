@@ -28,7 +28,12 @@ enum rsx_drawn_texel
    RSX_DRAWN_HALF4,        /* four of 16 */
    RSX_DRAWN_WORD4,        /* four of 32 */
    RSX_DRAWN_R5G6B5,       /* from blue, green, red, alpha of 8 bits each */
-   RSX_DRAWN_X1R5G5B5
+   RSX_DRAWN_X1R5G5B5,
+   /* Depth. From 32 bits: 24 of depth, the lowest, and the stencil in the
+    * highest 8 or in rows of its own */
+   RSX_DRAWN_Z24S8,        /* depth above stencil */
+   RSX_DRAWN_Z24FS8,       /* the depth a float of 24 bits */
+   RSX_DRAWN_Z16
 };
 
 struct rsx_drawn_picture
@@ -42,6 +47,8 @@ struct rsx_drawn_picture
    uint32_t    picture_across;       /* which is this many of the memory's texels, */
    uint32_t    picture_down;         /* across and down (1 or 2) */
    int         picture_texel;        /* enum rsx_drawn_texel */
+   const void *picture_stencil;      /* the stencil, a byte each, when it is not beside the depth; else NULL */
+   size_t      picture_stencil_pitch;
 };
 
 /* Bytes of a texel in the console's memory */
