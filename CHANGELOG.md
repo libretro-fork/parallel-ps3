@@ -4,6 +4,11 @@ What changed in the libretro core of this fork, newest first. Changes that come 
 
 ## Unreleased
 
+- **Vulkan and OpenGL: a game's framebuffers are kept.** One unused for two
+  frames was removed. A game that takes turns with three pictures to show
+  comes back to each every third frame, so it had all its framebuffers and
+  their views made again and again.
+
 - **Mutexes, semaphores and the like that a game makes and destroys all the
   time are not allocated each time.** The memory of the last few is kept.
   Dark Souls makes hundreds of them each second.

@@ -2943,6 +2943,7 @@ void VKGSRender::prepare_rtts(rsx::framebuffer_creation_context context)
 	}
 
 	m_draw_fbo = vk::get_framebuffer(*m_device, fbo_width, fbo_height, vk::to_bool32(!input_attachments.empty()), m_cached_renderpass, m_fbo_images);
+	m_draw_fbo->idle_frames = vk::framebuffer_holder::surface_idle_frames;
 	m_draw_fbo->add_ref();
 
 	set_viewport();

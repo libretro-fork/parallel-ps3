@@ -116,10 +116,19 @@ namespace vk
 	void remove_unused_framebuffers()
 	{
 		// Remove stale framebuffers. Ref counted to prevent use-after-free
-		remove_framebuffers_with_filter([](const auto& fbo)
+		// (with the table half full, none is kept for longer than it was)
+		static u32 s_framebuffers_left = 0;
+		const bool crowded = s_framebuffers_left > max_framebuffers / 2;
+		u32 left = 0;
+
+		remove_framebuffers_with_filter([&](const auto& fbo)
 		{
-			return (fbo->unused_check_count() >= 2);
+			const bool unused = fbo->unused_check_count() >= (crowded ? u8{2} : fbo->idle_frames);
+			left += !unused;
+			return unused;
 		});
+
+		s_framebuffers_left = left;
 	}
 
 	void remove_framebuffers_with_image(const vk::image* image)

@@ -707,9 +707,13 @@ void GLGSRender::flip(const rsx::display_flip_info_t& info)
 	m_vertex_cache->purge();
 
 	auto removed_textures = m_rtts.trim(cmd);
+	// A game with three buffers to show comes back to each every third frame:
+	// after two unused, all its framebuffers were made again each time. One
+	// whose attachments go does not stay for as long as this
+	const u8 idle_frames = m_framebuffer_cache.size() > 64 ? 2 : 120;
 	m_framebuffer_cache.remove_if([&](auto& fbo)
 	{
-		if (fbo.unused_check_count() >= 2) return true; // Remove if stale
+		if (fbo.unused_check_count() >= idle_frames) return true; // Remove if stale
 		if (fbo.references_any(removed_textures)) return true; // Remove if any of the attachments is invalid
 
 		return false;
