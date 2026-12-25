@@ -6814,7 +6814,7 @@ void D3DGSRender::d3d_emit_geometry(Backend& backend, u32 sub_index)
 		index_count = draw_call.get_elements_count();
 		if (emulated)
 		{
-			index_count = get_index_count(primitive, index_count);
+			index_count = get_index_room(primitive, index_count, rsx::method_registers.restart_index_enabled());
 		}
 
 		const u32 upload_size = index_count * type_size;

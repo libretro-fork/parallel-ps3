@@ -129,7 +129,7 @@ namespace
 
 			u32 index_count = rsx::method_registers.current_draw_clause.get_elements_count();
 			if (primitives_emulated)
-				index_count = get_index_count(primitive, index_count);
+				index_count = get_index_room(primitive, index_count, rsx::method_registers.restart_index_enabled());
 			u32 upload_size = index_count * type_size;
 
 			if (emulate_restart) upload_size *= 2;

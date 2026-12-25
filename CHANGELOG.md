@@ -4,6 +4,18 @@ What changed in the libretro core of this fork, newest first. Changes that come 
 
 ## Unreleased
 
+- **Quads, fans and line loops with indices are written up to ten times as
+  fast**, on all renderers, and so are lists of triangles, lines or points
+  with a restart index where the processor has no AVX-512: eight indices at a
+  time (SSE 4.1) where it was one. It is C89 now
+  (Emu/RSX/Common/index_expand.c).
+
+- **Vulkan and Direct3D: a line loop with indices is closed.** The line back
+  to the first point was put one place too far, past the end of what was
+  allocated for the indices, and was not drawn. With a restart index each
+  part is closed. Not seen in a game yet: from reading the code, with a test.
+
+
 - **Direct3D 11 and Direct3D 12: "Write Depth Buffers" does something.** With
   the option on, a game that reads the depth and stencil it drew finds them in
   its memory, as with Vulkan: 24 bits with stencil, whole numbers or floats,

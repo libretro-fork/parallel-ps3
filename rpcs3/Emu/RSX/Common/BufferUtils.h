@@ -20,6 +20,12 @@ bool is_primitive_disjointed(rsx::primitive_type draw_mode);
 u32 get_index_count(rsx::primitive_type m_draw_mode, u32 initial_index_count);
 
 /**
+ * The most indices write_index_array_data_to_buffer writes for an emulated primitive: get_index_count, and for a
+ * line loop with a restart index one more for each part it may have
+ */
+u32 get_index_room(rsx::primitive_type draw_mode, u32 initial_index_count, bool restart_index_enabled);
+
+/**
  * Returns index type size in byte
  */
 u32 get_index_type_size(rsx::index_array_type type);

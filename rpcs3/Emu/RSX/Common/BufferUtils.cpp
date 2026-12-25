@@ -1,5 +1,6 @@
 #include "stdafx.h"
 #include "BufferUtils.h"
+#include "index_expand.h"
 #include "util/to_endian.hpp"
 #include "util/sysinfo.hpp"
 #include "Utilities/JIT.h"
@@ -426,23 +427,17 @@ namespace
 	};
 
 	template <typename T>
-	NEVER_INLINE std::tuple<T, T, u32> upload_untouched_skip_restart(std::span<to_be_t<const T>> src, std::span<T> dst, T restart_index)
+	std::tuple<T, T, u32> index_span_tuple(const rsx_index_span& span)
 	{
-		T min_index = index_limit<T>();
-		T max_index = 0;
-		u32 written = 0;
-		u32 length = ::size32(src);
+		return std::make_tuple(static_cast<T>(span.index_min), static_cast<T>(span.index_max), span.index_written);
+	}
 
-		for (u32 i = written; i < length; ++i)
-		{
-			T index = src[i];
-			if (index != restart_index)
-			{
-				dst[written++] = min_max(min_index, max_index, index);
-			}
-		}
-
-		return std::make_tuple(min_index, max_index, written);
+	template <typename T>
+	std::tuple<T, T, u32> upload_untouched_skip_restart(std::span<to_be_t<const T>> src, std::span<T> dst, T restart_index)
+	{
+		rsx_index_span span;
+		rsx_index_skip(dst.data(), src.data(), ::size32(src), sizeof(T), restart_index, s_use_sse4_1, &span);
+		return index_span_tuple<T>(span);
 	}
 
 	const upload_untouched_skip_restart_dispatch s_generic_upload_untouched_skip_restart_dispatch =
@@ -512,99 +507,6 @@ namespace
 		}
 
 		return primitive_restart_impl::upload_untouched(src, dst, static_cast<U>(primitive_restart_index));
-	}
-
-	template<typename T>
-	std::tuple<T, T, u32> expand_indexed_triangle_fan(std::span<to_be_t<const T>> src, std::span<T> dst, bool is_primitive_restart_enabled, u32 primitive_restart_index)
-	{
-		const T invalid_index = index_limit<T>();
-
-		T min_index = invalid_index;
-		T max_index = 0;
-
-		ensure((dst.size() >= 3 * (src.size() - 2)));
-
-		u32 dst_idx = 0;
-
-		bool needs_anchor = true;
-		T anchor = invalid_index;
-		T last_index = invalid_index;
-
-		for (const T index : src)
-		{
-			if (needs_anchor)
-			{
-				if (is_primitive_restart_enabled && index == primitive_restart_index)
-					continue;
-
-				anchor = min_max(min_index, max_index, index);
-				needs_anchor = false;
-				continue;
-			}
-
-			if (is_primitive_restart_enabled && index == primitive_restart_index)
-			{
-				needs_anchor = true;
-				last_index = invalid_index;
-				continue;
-			}
-
-			if (last_index == invalid_index)
-			{
-				//Need at least one anchor and one outer index to create a triangle
-				last_index = min_max(min_index, max_index, index);
-				continue;
-			}
-
-			dst[dst_idx++] = anchor;
-			dst[dst_idx++] = last_index;
-			dst[dst_idx++] = min_max(min_index, max_index, index);
-
-			last_index = index;
-		}
-
-		return std::make_tuple(min_index, max_index, dst_idx);
-	}
-
-	template<typename T>
-	std::tuple<T, T, u32> expand_indexed_quads(std::span<to_be_t<const T>> src, std::span<T> dst, bool is_primitive_restart_enabled, u32 primitive_restart_index)
-	{
-		T min_index = index_limit<T>();
-		T max_index = 0;
-
-		ensure((4 * dst.size_bytes() >= 6 * src.size_bytes()));
-
-		u32 dst_idx = 0;
-		u8 set_size = 0;
-		T tmp_indices[4];
-
-		for (const T index : src)
-		{
-			if (is_primitive_restart_enabled && index == primitive_restart_index)
-			{
-				//empty temp buffer
-				set_size = 0;
-				continue;
-			}
-
-			tmp_indices[set_size++] = min_max(min_index, max_index, index);
-
-			if (set_size == 4)
-			{
-				// First triangle
-				dst[dst_idx++] = tmp_indices[0];
-				dst[dst_idx++] = tmp_indices[1];
-				dst[dst_idx++] = tmp_indices[2];
-				// Second triangle
-				dst[dst_idx++] = tmp_indices[2];
-				dst[dst_idx++] = tmp_indices[3];
-				dst[dst_idx++] = tmp_indices[0];
-
-				set_size = 0;
-			}
-		}
-
-		return std::make_tuple(min_index, max_index, dst_idx);
 	}
 }
 
@@ -813,12 +715,19 @@ u32 get_index_count(rsx::primitive_type draw_mode, u32 initial_index_count)
 		return initial_index_count + 1;
 	case rsx::primitive_type::polygon:
 	case rsx::primitive_type::triangle_fan:
-		return (initial_index_count - 2) * 3;
+		return rsx_index_fan_count(initial_index_count);
 	case rsx::primitive_type::quads:
-		return (6 * initial_index_count) / 4;
+		return rsx_index_quads_count(initial_index_count);
 	default:
 		return 0;
 	}
+}
+
+u32 get_index_room(rsx::primitive_type draw_mode, u32 initial_index_count, bool restart_index_enabled)
+{
+	return draw_mode == rsx::primitive_type::line_loop
+		? rsx_index_loop_count(initial_index_count, restart_index_enabled)
+		: get_index_count(draw_mode, initial_index_count);
 }
 
 u32 get_index_type_size(rsx::index_array_type type)
@@ -842,25 +751,10 @@ void write_index_array_for_non_indexed_non_native_primitive_to_buffer(char* dst,
 		return;
 	case rsx::primitive_type::triangle_fan:
 	case rsx::primitive_type::polygon:
-		for (unsigned i = 0; i < (count - 2); i++)
-		{
-			typedDst[3 * i] = 0;
-			typedDst[3 * i + 1] = i + 2 - 1;
-			typedDst[3 * i + 2] = i + 2;
-		}
+		rsx_index_make_fan(typedDst, count);
 		return;
 	case rsx::primitive_type::quads:
-		for (unsigned i = 0; i < count / 4; i++)
-		{
-			// First triangle
-			typedDst[6 * i] = 4 * i;
-			typedDst[6 * i + 1] = 4 * i + 1;
-			typedDst[6 * i + 2] = 4 * i + 2;
-			// Second triangle
-			typedDst[6 * i + 3] = 4 * i + 2;
-			typedDst[6 * i + 4] = 4 * i + 3;
-			typedDst[6 * i + 5] = 4 * i;
-		}
+		rsx_index_make_quads(typedDst, count);
 		return;
 	case rsx::primitive_type::quad_strip:
 	case rsx::primitive_type::points:
@@ -888,27 +782,30 @@ namespace
 			return upload_untouched<T>(src, dst, draw_mode, restart_index_enabled, restart_index);
 		}
 
+		// (a restart index that does not fit the type never comes up)
+		const u64 restart = restart_index_enabled ? u64{restart_index} : RSX_INDEX_NO_RESTART;
+		const u32 count = ::size32(src);
+		rsx_index_span span;
+
+		ensure(dst.size() >= get_index_room(draw_mode, count, restart_index_enabled));
+
 		switch (draw_mode)
 		{
 		case rsx::primitive_type::line_loop:
-		{
-			const auto &returnvalue = upload_untouched<T>(src, dst, draw_mode, restart_index_enabled, restart_index);
-			const auto index_count = dst.size_bytes() / sizeof(T);
-			dst[index_count] = src[0];
-			return returnvalue;
-		}
+			rsx_index_loop(dst.data(), src.data(), count, sizeof(T), restart, &span);
+			break;
 		case rsx::primitive_type::polygon:
 		case rsx::primitive_type::triangle_fan:
-		{
-			return expand_indexed_triangle_fan<T>(src, dst, restart_index_enabled, restart_index);
-		}
+			rsx_index_fan(dst.data(), src.data(), count, sizeof(T), restart, &span);
+			break;
 		case rsx::primitive_type::quads:
-		{
-			return expand_indexed_quads<T>(src, dst, restart_index_enabled, restart_index);
-		}
+			rsx_index_quads(dst.data(), src.data(), count, sizeof(T), restart, s_use_sse4_1, &span);
+			break;
 		default:
 			fmt::throw_exception("Unknown draw mode (0x%x)", static_cast<u8>(draw_mode));
 		}
+
+		return index_span_tuple<T>(span);
 	}
 }
 
