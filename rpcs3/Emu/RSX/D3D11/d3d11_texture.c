@@ -170,24 +170,68 @@ bool rsx_d3d11_textures_make(struct rsx_d3d11_textures *textures)
 {
    memset(textures, 0, sizeof(*textures));
    textures->textures_slots = (struct rsx_d3d11_texture*)calloc(RSX_D3D11_TEXTURES_SLOTS, sizeof(struct rsx_d3d11_texture));
+   rsx_texture_table_reset(&textures->textures_table);
    return textures->textures_slots != NULL;
+}
+
+/* How many textures go in a frame when there are many */
+#define RSX_D3D11_TEXTURES_A_FRAME 8
+
+static void rsx_d3d11_texture_gone(struct rsx_d3d11_textures *textures,
+      struct rsx_d3d11_texture *texture)
+{
+   if (textures->textures_release)
+      textures->textures_release(textures->textures_release_user, texture);
+   if (texture->texture_view)
+      ID3D11ShaderResourceView_Release(texture->texture_view);
+   ID3D11Resource_Release(texture->texture_resource);
+   memset(texture, 0, sizeof(*texture));
 }
 
 void rsx_d3d11_textures_empty(struct rsx_d3d11_textures *textures)
 {
    unsigned i;
+   if (!textures->textures_slots)
+      return;
    for (i = 0; i < RSX_D3D11_TEXTURES_SLOTS; i++)
+      if (textures->textures_slots[i].texture_resource)
+         rsx_d3d11_texture_gone(textures, &textures->textures_slots[i]);
+   rsx_texture_table_reset(&textures->textures_table);
+}
+
+static void rsx_d3d11_textures_oldest(struct rsx_d3d11_textures *textures, uint32_t slot)
+{
+   rsx_d3d11_texture_gone(textures, &textures->textures_slots[slot]);
+   rsx_texture_table_remove(&textures->textures_table, slot);
+}
+
+void rsx_d3d11_textures_room(struct rsx_d3d11_textures *textures, uint32_t count)
+{
+   while (RSX_D3D11_TEXTURES_SLOTS - textures->textures_table.table_used < count)
    {
-      struct rsx_d3d11_texture *texture = &textures->textures_slots[i];
-      if (texture->texture_resource && textures->textures_release)
-         textures->textures_release(textures->textures_release_user, texture);
-      if (texture->texture_view)
-         ID3D11ShaderResourceView_Release(texture->texture_view);
-      if (texture->texture_resource)
-         ID3D11Resource_Release(texture->texture_resource);
+      const uint32_t slot = rsx_texture_table_unused(&textures->textures_table);
+      if (slot == RSX_TEXTURE_TABLE_NONE)
+      {
+         rsx_d3d11_textures_empty(textures);
+         textures->textures_emptied++;
+         return;
+      }
+      rsx_d3d11_textures_oldest(textures, slot);
    }
-   memset(textures->textures_slots, 0, RSX_D3D11_TEXTURES_SLOTS * sizeof(struct rsx_d3d11_texture));
-   textures->textures_used = 0;
+}
+
+void rsx_d3d11_textures_frame(struct rsx_d3d11_textures *textures)
+{
+   unsigned i;
+
+   textures->textures_table.table_frame++;
+   for (i = 0; i < RSX_D3D11_TEXTURES_A_FRAME && textures->textures_table.table_used > RSX_D3D11_TEXTURES_SLOTS / 4 * 3; i++)
+   {
+      const uint32_t slot = rsx_texture_table_unused(&textures->textures_table);
+      if (slot == RSX_TEXTURE_TABLE_NONE)
+         return;
+      rsx_d3d11_textures_oldest(textures, slot);
+   }
 }
 
 void rsx_d3d11_textures_free(struct rsx_d3d11_textures *textures)
@@ -200,7 +244,7 @@ void rsx_d3d11_textures_free(struct rsx_d3d11_textures *textures)
    memset(textures, 0, sizeof(*textures));
 }
 
-static uint32_t rsx_d3d11_texture_key_slot(const struct rsx_d3d11_texture_key *key)
+static uint32_t rsx_d3d11_texture_key_hash(const struct rsx_d3d11_texture_key *key)
 {
    /* FNV-1a over the key's bytes */
    const uint8_t *bytes = (const uint8_t*)key;
@@ -208,22 +252,23 @@ static uint32_t rsx_d3d11_texture_key_slot(const struct rsx_d3d11_texture_key *k
    size_t i;
    for (i = 0; i < sizeof(*key); i++)
       hash = (hash ^ bytes[i]) * 16777619u;
-   return hash & (RSX_D3D11_TEXTURES_SLOTS - 1);
+   return hash;
 }
 
 struct rsx_d3d11_texture *rsx_d3d11_textures_find(struct rsx_d3d11_textures *textures,
       const struct rsx_d3d11_texture_key *key)
 {
-   uint32_t slot = rsx_d3d11_texture_key_slot(key);
-   for (;;)
+   uint32_t slot = rsx_texture_table_first(&textures->textures_table, rsx_d3d11_texture_key_hash(key));
+   for (; slot != RSX_TEXTURE_TABLE_NONE; slot = rsx_texture_table_next(&textures->textures_table, slot))
    {
       struct rsx_d3d11_texture *texture = &textures->textures_slots[slot];
-      if (!texture->texture_resource)
-         return NULL;
       if (!memcmp(&texture->texture_key, key, sizeof(*key)))
+      {
+         rsx_texture_table_use(&textures->textures_table, slot);
          return texture;
-      slot = (slot + 1) & (RSX_D3D11_TEXTURES_SLOTS - 1);
+      }
    }
+   return NULL;
 }
 
 struct rsx_d3d11_texture *rsx_d3d11_textures_add(struct rsx_d3d11_textures *textures,
@@ -313,16 +358,8 @@ struct rsx_d3d11_texture *rsx_d3d11_textures_add(struct rsx_d3d11_textures *text
       return NULL;
    }
 
-   if (textures->textures_used >= RSX_D3D11_TEXTURES_SLOTS / 4 * 3)
-   {
-      rsx_d3d11_textures_empty(textures);
-      textures->textures_emptied++;
-   }
-
-   slot = rsx_d3d11_texture_key_slot(key);
-   while (textures->textures_slots[slot].texture_resource)
-      slot = (slot + 1) & (RSX_D3D11_TEXTURES_SLOTS - 1);
-
+   rsx_d3d11_textures_room(textures, 1);
+   slot    = rsx_texture_table_add(&textures->textures_table, rsx_d3d11_texture_key_hash(key));
    texture = &textures->textures_slots[slot];
    texture->texture_key      = *key;
    texture->texture_resource = resource;
@@ -334,7 +371,6 @@ struct rsx_d3d11_texture *rsx_d3d11_textures_add(struct rsx_d3d11_textures *text
    texture->texture_last     = 0;
    texture->texture_watched  = false;
    texture->texture_levels   = key->key_levels;
-   textures->textures_used++;
    textures->textures_made++;
    return texture;
 }

@@ -29,6 +29,8 @@
 #include <stdint.h>
 #include <boolean.h>
 
+#include "../Common/texture_table.h"
+
 #ifdef __cplusplus
 extern "C" {
 #endif
@@ -132,12 +134,12 @@ struct rsx_d3d11_texture
    bool                         texture_watched;
 };
 
-#define RSX_D3D11_TEXTURES_SLOTS 2048
+#define RSX_D3D11_TEXTURES_SLOTS RSX_TEXTURE_TABLE_SLOTS
 
 struct rsx_d3d11_textures
 {
    struct rsx_d3d11_texture *textures_slots;   /* RSX_D3D11_TEXTURES_SLOTS of them */
-   uint32_t                  textures_used;
+   struct rsx_texture_table  textures_table;
    /* Called with each texture that is about to go, when there is one */
    void                    (*textures_release)(void *user, struct rsx_d3d11_texture *texture);
    void                     *textures_release_user;
@@ -151,6 +153,15 @@ struct rsx_d3d11_textures
 bool rsx_d3d11_textures_make(struct rsx_d3d11_textures *textures);
 void rsx_d3d11_textures_free(struct rsx_d3d11_textures *textures);
 
+/* Room for count more: of the textures not used in this frame those unused
+ * longest go. When all are, the whole table is emptied, which
+ * textures_emptied tells: textures found before are gone. */
+void rsx_d3d11_textures_room(struct rsx_d3d11_textures *textures, uint32_t count);
+
+/* The next frame begins. Past three quarters of the table a few of those
+ * unused longest go in each. */
+void rsx_d3d11_textures_frame(struct rsx_d3d11_textures *textures);
+
 /* Every texture goes: handed to textures_release, then let go of. What a
  * draw has bound stays alive until it is unbound. */
 void rsx_d3d11_textures_empty(struct rsx_d3d11_textures *textures);
@@ -161,8 +172,7 @@ struct rsx_d3d11_texture *rsx_d3d11_textures_find(struct rsx_d3d11_textures *tex
 
 /* A new texture with that key, of that Direct3D format (read as view_format
  * when that is not DXGI_FORMAT_UNKNOWN), with nothing in it yet: every level and face is then written with rsx_d3d11_texture_write.
- * When the table is three quarters full it is emptied first, and textures
- * are made again as they are next used. NULL when Direct3D does not make
+ * There is room made for it (rsx_d3d11_textures_room). NULL when Direct3D does not make
  * it. */
 struct rsx_d3d11_texture *rsx_d3d11_textures_add(struct rsx_d3d11_textures *textures,
       ID3D11Device *device, const struct rsx_d3d11_texture_key *key, DXGI_FORMAT format,

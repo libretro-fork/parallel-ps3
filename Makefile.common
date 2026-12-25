@@ -521,6 +521,7 @@ SOURCES_RPCS3 := \
 	$(CORE_DIR)/rpcs3/Emu/RSX/Common/index_expand.c \
 	$(CORE_DIR)/rpcs3/Emu/RSX/Common/word_swap.c \
 	$(CORE_DIR)/rpcs3/Emu/RSX/Common/query_slots.c \
+	$(CORE_DIR)/rpcs3/Emu/RSX/Common/texture_table.c \
 	$(CORE_DIR)/rpcs3/Emu/RSX/Common/texture_rows.c \
 	$(CORE_DIR)/rpcs3/Emu/RSX/Common/tiled_rows.c \
 	$(CORE_DIR)/rpcs3/Emu/RSX/Common/swizzle_part.c \

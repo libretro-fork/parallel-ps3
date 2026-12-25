@@ -67,7 +67,7 @@ struct rsx_d3d12_textures
 {
    ID3D12Device             *textures_device;
    struct rsx_d3d12_texture *textures_slots;   /* RSX_D3D12_TEXTURES_SLOTS of them */
-   uint32_t                  textures_used;
+   struct rsx_texture_table  textures_table;
    /* a slot's descriptor, and after the slots' one of no texture */
    ID3D12DescriptorHeap     *textures_views;
    D3D12_CPU_DESCRIPTOR_HANDLE textures_views_start;
@@ -106,6 +106,15 @@ bool rsx_d3d12_textures_make(struct rsx_d3d12_textures *textures, ID3D12Device *
 /* With no commands the queue is idle and all goes at once; else what lists
  * may read goes once the GPU is past them */
 void rsx_d3d12_textures_free(struct rsx_d3d12_textures *textures, struct rsx_d3d12_commands *commands);
+
+/* Room for count more: of the textures not used in this frame those unused
+ * longest go. When all are, the whole table is emptied, which
+ * textures_emptied tells: textures found before are gone. */
+void rsx_d3d12_textures_room(struct rsx_d3d12_textures *textures, struct rsx_d3d12_commands *commands, uint32_t count);
+
+/* The next frame begins. Past three quarters of the table a few of those
+ * unused longest go in each. */
+void rsx_d3d12_textures_frame(struct rsx_d3d12_textures *textures, struct rsx_d3d12_commands *commands);
 
 /* Every texture given up */
 void rsx_d3d12_textures_empty(struct rsx_d3d12_textures *textures, struct rsx_d3d12_commands *commands);

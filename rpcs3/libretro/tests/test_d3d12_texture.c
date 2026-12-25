@@ -148,9 +148,14 @@ int main(void)
       TEST_CHECK(texture->texture_state == RSX_D3D12_TEXTURE_READ);
       copy_out(&c, texture, out, (UINT64)i * PITCH * SIDE, SIDE, SIDE, PITCH);
       if ((i % 16u) == 15u)
+      {
          rsx_d3d12_commands_run(&c);
+         rsx_d3d12_textures_frame(&textures, &c);
+      }
    }
-   TEST_CHECK(textures.textures_emptied >= 1 && released >= RSX_D3D12_TEXTURES_SLOTS / 4 * 3);
+   /* the old ones went, never all at once */
+   TEST_CHECK(!textures.textures_emptied && released + textures.textures_table.table_used == TEXTURES);
+   TEST_CHECK(TEXTURES <= RSX_D3D12_TEXTURES_SLOTS || released >= TEXTURES - RSX_D3D12_TEXTURES_SLOTS);
 
    /* a level larger than a page: a row of it is read back */
    key.key_address = 0x7000000u;

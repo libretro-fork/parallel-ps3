@@ -1613,11 +1613,7 @@ struct D3D11GSRender::draw_state
 	// table the first is in
 	void textures_room()
 	{
-		if (textures.textures_used + 2 > RSX_D3D11_TEXTURES_SLOTS / 4 * 3)
-		{
-			rsx_d3d11_textures_empty(&textures);
-			textures.textures_emptied++;
-		}
+		rsx_d3d11_textures_room(&textures, 2);
 	}
 
 	void texture_copy(texture_type* texture, u32 level, u32 layer, u32 x, u32 y, u32 z, target_type* from, u32 from_x, u32 from_y, u32 width, u32 height)
@@ -7809,6 +7805,7 @@ void D3D11GSRender::flip(const rsx::display_flip_info_t& info)
 		if (draw)
 		{
 			draw->frame++;
+			rsx_d3d11_textures_frame(&draw->textures);
 		}
 	}
 
@@ -9179,11 +9176,7 @@ struct D3D12GSRender::draw_state
 	// table the first is in
 	void textures_room()
 	{
-		if (textures.textures_used + 2 > RSX_D3D12_TEXTURES_SLOTS / 4 * 3)
-		{
-			rsx_d3d12_textures_empty(&textures, &commands);
-			textures.textures_emptied++;
-		}
+		rsx_d3d12_textures_room(&textures, &commands, 2);
 	}
 
 	void texture_copy(texture_type* texture, u32 level, u32 layer, u32 x, u32 y, u32 z, target_type* from, u32 from_x, u32 from_y, u32 width, u32 height)
@@ -10710,6 +10703,7 @@ void D3D12GSRender::flip(const rsx::display_flip_info_t& info)
 					lr_d3d11_frames_publish();
 				}
 				draw->frame++;
+				rsx_d3d12_textures_frame(&draw->textures, &draw->commands);
 			}
 		}
 		else if (ID3D12Resource* texture = lr_d3d12_device_readback_target(static_cast<int>(frame_width), static_cast<int>(frame_height), &target))
@@ -10741,6 +10735,7 @@ void D3D12GSRender::flip(const rsx::display_flip_info_t& info)
 				lr_d3d12_device_readback_publish();
 			}
 			draw->frame++;
+			rsx_d3d12_textures_frame(&draw->textures, &draw->commands);
 		}
 	}
 

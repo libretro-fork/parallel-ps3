@@ -4,6 +4,11 @@ What changed in the libretro core of this fork, newest first. Changes that come 
 
 ## Unreleased
 
+- **Direct3D 11 and Direct3D 12: no more hitch when many textures were
+  seen.** Past 1536 textures all of them were thrown away, and the next frame
+  made and filled every one it shows again. The ones unused longest go now, a
+  few in each frame. Not tried on a Windows PC yet.
+
 - **Direct3D 11, Direct3D 12 and OpenGL: smoother motion at the same frame
   rate.** Only the newest finished frame was kept for the frontend. A frame
   that came a little late was a picture shown twice, and the next one was
