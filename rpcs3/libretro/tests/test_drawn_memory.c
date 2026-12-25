@@ -130,6 +130,43 @@ static void back(int texel, uint32_t width, uint32_t across)
       TEST_CHECK(!memcmp((uint8_t*)again + x * size, (uint8_t*)memory + x * across * size, size));
 }
 
+static int same(float value, uint32_t bits)
+{
+   uint32_t got;
+   memcpy(&got, &value, sizeof(got));
+   return got == bits;
+}
+
+static void cleared(void)
+{
+   float c[4];
+   uint32_t half;
+
+   TEST_CHECK(rsx_drawn_cleared(c, 0x3F800000u, RSX_DRAWN_WORD1) && same(c[0], 0x3F800000u));
+   TEST_CHECK(rsx_drawn_cleared(c, 0x80402010u, RSX_DRAWN_WORD4) && same(c[0], 0x80402010u) && same(c[3], 0x80402010u));
+   TEST_CHECK(rsx_drawn_cleared(c, 0x3C00B800u, RSX_DRAWN_HALF4) && c[0] == 1.0f && c[1] == -0.5f && c[2] == 1.0f && c[3] == -0.5f);
+   TEST_CHECK(rsx_drawn_cleared(c, 0xFF00FF00u, RSX_DRAWN_HALF1) && c[0] == 0.0f && c[1] == 1.0f);
+   TEST_CHECK(!rsx_drawn_cleared(c, 0xFF000000u, RSX_DRAWN_HALF1));
+   TEST_CHECK(rsx_drawn_cleared(c, 0xFFFFFFFFu, RSX_DRAWN_BYTES1) && c[0] == 1.0f);
+   TEST_CHECK(!rsx_drawn_cleared(c, 0xFF000000u, RSX_DRAWN_BYTES1));
+   TEST_CHECK(!rsx_drawn_cleared(c, 0, RSX_DRAWN_Z24S8));
+
+   /* every half that is a number, in order, each a step over the last */
+   for (half = 1; half < 0x7C00u; half++)
+   {
+      float last[4];
+      const uint32_t up = half >> 10 ? (half >> 10) - 1 : 0;
+      rsx_drawn_cleared(last, (half - 1) << 16 | (half | 0x8000u), RSX_DRAWN_HALF4);
+      rsx_drawn_cleared(c, half << 16, RSX_DRAWN_HALF4);
+      TEST_CHECK(last[1] == -c[0]);
+      TEST_CHECK(half % 1024 == 0 || c[0] - last[0] == (float)((uint32_t)1 << up) / 16777216.0f);
+      TEST_CHECK(c[0] > last[0]);
+   }
+
+   rsx_drawn_cleared(c, 0x7C00FC00u, RSX_DRAWN_HALF4);
+   TEST_CHECK(same(c[0], 0x7F800000u) && same(c[1], 0xFF800000u));
+}
+
 int main(void)
 {
    static const uint32_t scales[] = { 100, 150, 200, 300, 50 };
@@ -145,6 +182,8 @@ int main(void)
    for (texel = 0; texel <= RSX_DRAWN_Z16; texel++)
       for (i = 0; i < 40; i++)
          back(texel, 1 + rnd() % 200, 1 + i % 2);
+
+   cleared();
 
    memset(&reads, 0, sizeof(reads));
    TEST_CHECK(rsx_drawn_reads_drawn(&reads, 0x1000, &ahead) == -1);

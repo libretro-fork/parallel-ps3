@@ -99,6 +99,12 @@ unsigned rsx_drawn_reads_asked(struct rsx_drawn_reads *reads, uint32_t address);
  * it is there, or to wait until the game asks. */
 int rsx_drawn_reads_drawn(struct rsx_drawn_reads *reads, uint32_t address, int *ahead);
 
+/* Memory that is the same word all over, as one that was cleared, as the
+ * colour a buffer of the texels of texel over it is all of: 0 when that is
+ * not one colour or not one that is known. (The console clears no float
+ * format: a game clears that memory as one of 32 bits.) */
+int rsx_drawn_cleared(float *colour, uint32_t word, int texel);
+
 #ifdef __cplusplus
 }
 #endif

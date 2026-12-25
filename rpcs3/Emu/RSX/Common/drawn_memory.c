@@ -301,3 +301,59 @@ int rsx_drawn_reads_drawn(struct rsx_drawn_reads *reads, uint32_t address, int *
       *ahead = 1;
    return at;
 }
+
+static float drawn_half(uint32_t half)
+{
+   union { uint32_t word; float value; } v;
+   const uint32_t sign = (half & 0x8000u) << 16;
+   const uint32_t bits = half & 0x7FFFu;
+
+   if (bits >= 0x7C00u)
+      v.word = sign | 0x7F800000u | (bits & 0x3FFu) << 13;
+   else if (bits >= 0x400u)
+      v.word = sign | ((bits << 13) + (112u << 23));
+   else
+   {
+      v.value = (float)bits / 16777216.0f;
+      v.word |= sign;
+   }
+
+   return v.value;
+}
+
+int rsx_drawn_cleared(float *colour, uint32_t word, int texel)
+{
+   union { uint32_t word; float value; } v;
+   const uint32_t high = word >> 16;
+   const uint32_t low  = word & 0xFFFFu;
+
+   v.word    = word;
+   colour[0] = colour[1] = colour[2] = colour[3] = 0.0f;
+
+   switch (texel)
+   {
+      case RSX_DRAWN_WORD1:
+         colour[0] = v.value;
+         return 1;
+      case RSX_DRAWN_WORD4:
+         colour[0] = colour[1] = colour[2] = colour[3] = v.value;
+         return 1;
+      case RSX_DRAWN_HALF4:
+         colour[0] = colour[2] = drawn_half(high);
+         colour[1] = colour[3] = drawn_half(low);
+         return 1;
+      case RSX_DRAWN_HALF1:
+         if (high != low)
+            return 0;
+         colour[0] = (float)(low & 0xFFu) / 255.0f;
+         colour[1] = (float)(low >> 8) / 255.0f;
+         return 1;
+      case RSX_DRAWN_BYTES1:
+         if (word != (word & 0xFFu) * 0x01010101u)
+            return 0;
+         colour[0] = (float)(word & 0xFFu) / 255.0f;
+         return 1;
+      default:
+         return 0;
+   }
+}

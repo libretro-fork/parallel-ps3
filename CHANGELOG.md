@@ -4,6 +4,13 @@ What changed in the libretro core of this fork, newest first. Changes that come 
 
 ## Unreleased
 
+- **Direct3D 11 and Direct3D 12: a float buffer a game cleared is cleared.**
+  The PS3 clears no float buffer, so games clear its memory as one of 32
+  bits a pixel and then draw floats there. That clear was lost: the buffer
+  kept what it had, or with "Read Color Buffers" began as whatever was left
+  in that memory, which made a game's own exposure, and so all of the
+  picture, too dark. Not run on a Windows PC yet.
+
 - **Direct3D 11 and Direct3D 12: "Read Depth Buffers" works, and "Read Color
   Buffers" reads every colour format.** What the game or the SPUs wrote into
   the memory of a depth buffer is in it as it is drawn into, as with Vulkan.

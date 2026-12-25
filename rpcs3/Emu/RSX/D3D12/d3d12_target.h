@@ -67,6 +67,8 @@ struct rsx_d3d12_target
                                  * since it was made or, its place taken, used again */
    uint32_t                    target_seen;     /* the user's: target_writes of the last buffer over the same memory that it has the
                                  * picture of */
+   uint32_t         target_cleared;  /* the user's: target_writes of when all of it was cleared, */
+   uint32_t         target_clear_word;   /* to this, as the console's memory has it */
    bool                        target_kept;     /* its place taken: whether it still holds what was drawn there */
    bool                        target_watched;  /* whether writes there are being told of, */
    bool                        target_stale;    /* and whether the game has written there since it was drawn to */

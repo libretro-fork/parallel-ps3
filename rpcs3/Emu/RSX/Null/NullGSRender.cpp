@@ -864,6 +864,10 @@ namespace
 	template <typename Target> u32 d3d_across(const Target& target) { return std::max<u32>(target.target_across, 1); }
 	template <typename Target> u32 d3d_down(const Target& target) { return std::max<u32>(target.target_down, 1); }
 
+	const f32 s_d3d_nothing[4]{};
+
+	template <typename Target> int d3d_drawn_texel(const Target& target);
+
 	// Whether a buffer has what was drawn to it, and nothing was written to
 	// that memory since; and where it is there. One whose place another
 	// took has it as well
@@ -874,6 +878,24 @@ namespace
 	}
 
 	template <typename Target> u32 d3d_place(const Target& target) { return target.target_address ? target.target_address : target.target_was; }
+
+	// Whether the memory of a buffer is all in that of another
+	template <typename Target>
+	bool d3d_covers(const Target& other, const Target& target)
+	{
+		const u32 pitch = target.target_pitch;
+		const u32 at = d3d_place(other);
+		const u32 place = d3d_place(target);
+		if (!pitch || other.target_pitch != pitch || at > place)
+		{
+			return false;
+		}
+
+		const u32 x = (place - at) % pitch;
+		const u32 y = (place - at) / pitch;
+		return x + target.target_width * d3d_across(target) * target.target_texel <= other.target_width * d3d_across(other) * other.target_texel &&
+			y + target.target_height * d3d_down(target) <= other.target_height * d3d_down(other);
+	}
 
 	// A part of a buffer, counted in the console's texels, counted in the
 	// buffer's own
@@ -1948,10 +1970,9 @@ struct D3D11GSRender::draw_state
 		return true;
 	}
 
-	void image_clear(target_type* to)
+	void image_clear(target_type* to, const f32* colour = s_d3d_nothing)
 	{
-		const f32 nothing[4]{};
-		context->ClearRenderTargetView(static_cast<ID3D11RenderTargetView*>(to->target_view), nothing);
+		context->ClearRenderTargetView(static_cast<ID3D11RenderTargetView*>(to->target_view), colour);
 	}
 
 	// Texel for texel; drawn where the two buffers are not of one scale
@@ -2576,6 +2597,27 @@ namespace
 	}
 }
 
+namespace
+{
+	// All of the buffers drawn to is that colour now: the word their memory
+	// is all of, for the buffers of other formats there
+	template <typename Targets>
+	void d3d_targets_cleared(Targets& targets, const f32* colour)
+	{
+		const auto part = [&](u32 channel) { return static_cast<u32>(colour[channel] * 255.f + 0.5f); };
+
+		for (u32 i = 0; i < targets.targets_now_colours_count; ++i)
+		{
+			auto* target = targets.targets_now_colours[i];
+			if (target->target_format == DXGI_FORMAT_B8G8R8A8_UNORM && target->target_texel == 4)
+			{
+				target->target_cleared = target->target_writes;
+				target->target_clear_word = part(3) << 24 | part(0) << 16 | part(1) << 8 | part(2);
+			}
+		}
+	}
+}
+
 void D3D11GSRender::clear_surface(u32 arg)
 {
 	if (arg & RSX_GCM_CLEAR_COLOR_RGBA_MASK)
@@ -2608,6 +2650,10 @@ void D3D11GSRender::clear_surface(u32 arg)
 	const bool clear_part = !d3d_clear_everywhere(draw->targets);
 	d3d_targets_current(*draw, clear.any && (clear_part || !clear.whole), clear_part && (clear_depth || clear_stencil));
 	d3d_targets_written(*draw, clear.any, clear_depth || clear_stencil);
+	if (clear.whole && !clear_part)
+	{
+		d3d_targets_cleared(draw->targets, clear.colour);
+	}
 
 	const u32 max_depth = rsx::method_registers.surface_depth_fmt() == rsx::surface_depth_format2::z16_uint ||
 		rsx::method_registers.surface_depth_fmt() == rsx::surface_depth_format2::z16_float ? 0xFFFFu : 0xFFFFFFu;
@@ -2901,12 +2947,44 @@ void D3DGSRender::d3d_target_current(Backend& backend, typename Backend::target_
 	const u32 width = target->target_width * across;
 	const u32 height = target->target_height * down;
 
+	// Cleared as a buffer of another format, as games do with the float
+	// ones, which the console clears none of: so is this one
+	const typename Backend::target_type* cleared = nullptr;
+	if (!is_depth && target->target_format != DXGI_FORMAT_B8G8R8A8_UNORM)
+	{
+		for (u32 i = 0; i < RSX_D3D11_TARGETS_MAX; ++i)
+		{
+			const auto& other = draw->targets.targets_colour[i];
+			if (d3d_holds(other) && other.target_cleared == other.target_writes && m_d3d_writes - other.target_writes < m_d3d_writes - seen &&
+				(!cleared || m_d3d_writes - other.target_writes < m_d3d_writes - cleared->target_writes) && d3d_covers(other, *target))
+			{
+				cleared = &other;
+			}
+		}
+
+		f32 colour[4];
+		if (cleared && rsx_drawn_cleared(colour, cleared->target_clear_word, d3d_drawn_texel(*target)))
+		{
+			draw->image_clear(target, colour);
+		}
+		else
+		{
+			cleared = nullptr;
+		}
+	}
+
 	for (u32 i = 0; i < RSX_D3D11_TARGETS_MAX * 2; ++i)
 	{
 		auto& other = i < RSX_D3D11_TARGETS_MAX ? draw->targets.targets_colour[i] : draw->targets.targets_depth[i - RSX_D3D11_TARGETS_MAX];
 		if (!d3d_holds(other) || &other == target || m_d3d_writes - other.target_writes >= m_d3d_writes - seen ||
 			other.target_pitch != pitch || other.target_texel != texel)
 		{
+			continue;
+		}
+
+		if (cleared && m_d3d_writes - other.target_writes > m_d3d_writes - cleared->target_writes)
+		{
+			// Before that clear
 			continue;
 		}
 
@@ -2941,6 +3019,15 @@ void D3DGSRender::d3d_target_current(Backend& backend, typename Backend::target_
 	}
 
 	bool copied = false;
+
+	if (cleared)
+	{
+		// (written, though nothing was drawn to it)
+		target->target_stale = false;
+		target->target_unsure = false;
+		target->target_writes = m_d3d_writes;
+		copied = true;
+	}
 
 	for (u32 i = 0; i < count; ++i)
 	{
@@ -4222,6 +4309,19 @@ void D3DGSRender::d3d_targets_from_memory(Backend& backend, bool colour, bool de
 		if ((target->target_writes && !target->target_stale) || target->target_behind || !target->target_pitch || !target->target_height)
 		{
 			return;
+		}
+
+		// What was drawn over all of it since, as another format, is what is
+		// there and not in memory: a clear is taken over (d3d_target_current)
+		// and the rest is left, as without this option
+		for (u32 i = 0; i < d3d_targets_all; ++i)
+		{
+			const auto& other = d3d_target_of(*draw, i);
+			if (&other != target && d3d_holds(other) && m_d3d_writes - other.target_writes < m_d3d_writes - target->target_seen &&
+				(other.target_format != target->target_format || other.target_texel != target->target_texel) && d3d_covers(other, *target))
+			{
+				return;
+			}
 		}
 
 		// Told of a write from here on, before it is read
@@ -8332,11 +8432,10 @@ struct D3D12GSRender::draw_state
 		return true;
 	}
 
-	void image_clear(rsx_d3d12_target* to)
+	void image_clear(rsx_d3d12_target* to, const f32* colour = s_d3d_nothing)
 	{
-		const f32 nothing[4]{};
 		rsx_d3d12_target_state(&commands, to, D3D12_RESOURCE_STATE_RENDER_TARGET);
-		commands.commands_list->ClearRenderTargetView(to->target_view, nothing, 0, nullptr);
+		commands.commands_list->ClearRenderTargetView(to->target_view, colour, 0, nullptr);
 	}
 
 	// Texel for texel; drawn where the two buffers are not of one scale
@@ -9986,6 +10085,10 @@ void D3D12GSRender::clear_surface(u32 arg)
 	const bool clear_part = !d3d_clear_everywhere(draw->targets);
 	d3d_targets_current(*draw, clear.any && (clear_part || !clear.whole), clear_part && (clear_depth || clear_stencil));
 	d3d_targets_written(*draw, clear.any, clear_depth || clear_stencil);
+	if (clear.whole && !clear_part)
+	{
+		d3d_targets_cleared(draw->targets, clear.colour);
+	}
 
 	const u32 max_depth = rsx::method_registers.surface_depth_fmt() == rsx::surface_depth_format2::z16_uint ||
 		rsx::method_registers.surface_depth_fmt() == rsx::surface_depth_format2::z16_float ? 0xFFFFu : 0xFFFFFFu;
