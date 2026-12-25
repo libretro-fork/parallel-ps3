@@ -82,6 +82,8 @@ struct rsx_d3d12_target
    uint32_t         target_back_writes;
    uint32_t         target_behind_first;
    uint32_t         target_behind_last;
+   uint32_t         target_tiled_size;   /* the user's: the bytes it is spread over in tiled memory, 0: that is not tiled */
+   uint32_t         target_tiled_lead;   /* and how many of the same row of tiles are before it */
    uint64_t         target_edges[2];   /* the user's: of what is in memory where it begins and where it ends */
    bool                        target_is_depth;
 };

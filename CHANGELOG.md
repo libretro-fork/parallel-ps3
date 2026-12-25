@@ -4,6 +4,17 @@ What changed in the libretro core of this fork, newest first. Changes that come 
 
 ## Unreleased
 
+- **Direct3D 11 and Direct3D 12: "Read Color Buffers" and "Handle RSX Memory
+  Tiling" do something.** With the first, a picture that a game has put into
+  memory itself is there when it draws over it. With the second, what was
+  drawn is put into tiled memory (Write Color Buffers, Write Depth Buffers)
+  and read from it in the order the PS3 keeps it in. Both did nothing with
+  Direct3D, and the settings for known games turn them on where they are
+  needed: several hundred have one or the other. Colour buffers of 32 bits
+  and R5G6B5 are read; other formats, and "Read Depth Buffers", are not yet.
+  The same picture as Vulkan's in the sandbox, on software drivers; not yet
+  on Windows.
+
 - **Vulkan and OpenGL: a game's framebuffers are kept.** One unused for two
   frames was removed. A game that takes turns with three pictures to show
   comes back to each every third frame, so it had all its framebuffers and

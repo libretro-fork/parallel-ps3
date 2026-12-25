@@ -1224,7 +1224,8 @@ namespace
 	template <typename Target>
 	u32 d3d_memory_size(const Target& target)
 	{
-		return target.target_pitch * (target.target_height * d3d_down(target) - 1) + target.target_width * d3d_across(target) * target.target_texel;
+		return target.target_tiled_size ? target.target_tiled_size
+			: target.target_pitch * (target.target_height * d3d_down(target) - 1) + target.target_width * d3d_across(target) * target.target_texel;
 	}
 
 	// What is in memory of a buffer in a page it does not fill; 0 for one it
@@ -2740,6 +2741,46 @@ bool D3DGSRender::d3d_logic_targets(Backend& backend)
 	return true;
 }
 
+bool D3DGSRender::d3d_tiled_region(u32 address, u32 size, rsx_tiled_region& region, u32& offset) const
+{
+	if (!g_cfg.video.handle_tiled_memory || !size)
+	{
+		return false;
+	}
+
+	const auto tiled = get_tiled_memory_region(utils::address_range32::start_length(address, size));
+
+	if (!tiled || tiled.tile->pitch < 256 || address < tiled.base_address || !vm::check_addr(tiled.base_address, vm::page_readable, tiled.tile->size))
+	{
+		return false;
+	}
+
+	region.tiled_memory = vm::get_super_ptr<u8>(tiled.base_address);
+	region.tiled_address = tiled.base_address;
+	region.tiled_size = tiled.tile->size;
+	region.tiled_pitch = tiled.tile->pitch;
+	region.tiled_bank = tiled.tile->bank;
+	offset = address - tiled.base_address;
+	return true;
+}
+
+// In how many bytes from address on a buffer's rows are in tiled memory: to
+// the end of the last row of tiles, of 64 lines each; and how many before it
+// from where the first one begins. 0: it is not tiled
+void D3DGSRender::d3d_target_tiled(u32 address, u32 pitch, u32 rows, u32& size, u32& lead) const
+{
+	rsx_tiled_region region{};
+	u32 offset = 0;
+	size = lead = 0;
+
+	if (d3d_tiled_region(address, pitch, region, offset) && region.tiled_pitch == pitch)
+	{
+		const u64 end = utils::align<u64>(offset + u64{pitch} * rows, u64{pitch} * 64);
+		size = static_cast<u32>(std::min<u64>(end, region.tiled_size) - offset);
+		lead = offset % (pitch * 64);
+	}
+}
+
 template <typename Backend>
 void D3DGSRender::d3d_watch_targets(Backend& backend)
 {
@@ -2779,14 +2820,15 @@ void D3DGSRender::d3d_watch_targets(Backend& backend)
 		const u32 index = i < surfaces_count ? u32{surfaces[i]} : 0u;
 		const u32 pitch = std::max<u32>(rsx::method_registers.surface_pitch(index), colour->target_width * across * colour->target_texel);
 		colour->target_pitch = pitch;
+		d3d_target_tiled(colour->target_address, pitch, colour->target_height * down, colour->target_tiled_size, colour->target_tiled_lead);
 
 		if (!colour->target_watched && draw->watch_textures)
 		{
-			const u64 last = u64{colour->target_address} + u64{pitch} * colour->target_height * down - 1;
+			const u64 last = u64{colour->target_address} + std::max<u64>(u64{pitch} * colour->target_height * down, colour->target_tiled_size) - 1;
 
 			if (last <= 0xFFFFFFFFull && vm::check_addr(colour->target_address, vm::page_readable, static_cast<u32>(last - colour->target_address + 1)))
 			{
-				d3d_target_watch(colour, colour->target_address, static_cast<u32>(last));
+				d3d_target_watch(colour, colour->target_address - colour->target_tiled_lead, static_cast<u32>(last));
 			}
 		}
 	}
@@ -2802,14 +2844,15 @@ void D3DGSRender::d3d_watch_targets(Backend& backend)
 
 		const u32 pitch = std::max<u32>(rsx::method_registers.surface_z_pitch(), depth->target_width * across * depth->target_texel);
 		depth->target_pitch = pitch;
+		d3d_target_tiled(depth->target_address, pitch, depth->target_height * down, depth->target_tiled_size, depth->target_tiled_lead);
 
 		if (!depth->target_watched && draw->watch_textures)
 		{
-			const u64 last = u64{depth->target_address} + u64{pitch} * depth->target_height * down - 1;
+			const u64 last = u64{depth->target_address} + std::max<u64>(u64{pitch} * depth->target_height * down, depth->target_tiled_size) - 1;
 
 			if (last <= 0xFFFFFFFFull && vm::check_addr(depth->target_address, vm::page_readable, static_cast<u32>(last - depth->target_address + 1)))
 			{
-				d3d_target_watch(depth, depth->target_address, static_cast<u32>(last));
+				d3d_target_watch(depth, depth->target_address - depth->target_tiled_lead, static_cast<u32>(last));
 			}
 		}
 	}
@@ -2993,6 +3036,11 @@ void D3DGSRender::d3d_targets_current(Backend& backend, bool colour, bool depth)
 {
 	auto* draw = &backend;
 	const u32 kinds = (colour ? 1u : 0u) | (depth ? 2u : 0u);
+
+	if (colour && g_cfg.video.read_color_buffers)
+	{
+		d3d_targets_from_memory(backend);
+	}
 
 	// Nothing was drawn to others while the same ones are drawn to
 	if (m_d3d_current_writes == m_d3d_writes && m_d3d_current_clock == draw->targets.targets_clock && (m_d3d_current_kinds & kinds) == kinds)
@@ -3207,7 +3255,26 @@ bool D3DGSRender::d3d_back_write(Backend& backend, typename Backend::target_type
 	picture.picture_stencil_pitch = stencil_pitch;
 
 	// (through the other view of it: this one is closed)
-	rsx_drawn_to_memory(vm::get_super_ptr<u8>(place), target->target_pitch, &picture);
+	rsx_tiled_region tiled{};
+	u32 offset = 0;
+	if (target->target_tiled_size && d3d_tiled_region(place, target->target_tiled_size, tiled, offset))
+	{
+		// In rows first, then each piece of them to its place
+		const u32 row_size = picture.picture_width * picture.picture_across * target->target_texel;
+		const u32 rows = picture.picture_height * picture.picture_down;
+		if (m_d3d_rows.size() < usz{row_size} * rows)
+		{
+			m_d3d_rows.resize(usz{row_size} * rows);
+		}
+
+		rsx_drawn_to_memory(m_d3d_rows.data(), row_size, &picture);
+		rsx_tiled_rows_write(&tiled, offset, m_d3d_rows.data(), row_size, row_size, rows);
+	}
+	else
+	{
+		rsx_drawn_to_memory(vm::get_super_ptr<u8>(place), target->target_pitch, &picture);
+	}
+
 	draw->back_end(slot);
 	d3d_memory_edges(target);
 	return true;
@@ -3376,13 +3443,14 @@ bool D3DGSRender::d3d_page_ajar(Backend& backend, u32 address, bool is_writing)
 		{
 			// (one that is all in this page would be open to the game too)
 			const u32 place = d3d_place(target);
+			const u32 begins = place - target.target_tiled_lead;
 			if (target.target_behind_first == first && target.target_behind_last == last)
 			{
 				return false;
 			}
 
 			// Not beside it, or for a write not certain to end before it
-			if (place <= (is_writing ? last : std::min(address | 63u, last)) && u64{place} + d3d_memory_size(target) > address)
+			if (begins <= (is_writing ? last : std::min(address | 63u, last)) && u64{place} + d3d_memory_size(target) > address)
 			{
 				return false;
 			}
@@ -3478,8 +3546,8 @@ void D3DGSRender::d3d_target_behind(Backend& backend, typename Backend::target_t
 		return;
 	}
 
-	const u32 place = d3d_place(*target);
-	const u64 last = place + u64{d3d_memory_size(*target)} - 1;
+	const u32 place = d3d_place(*target) - target->target_tiled_lead;
+	const u64 last = d3d_place(*target) + u64{d3d_memory_size(*target)} - 1;
 	if (place < target->target_first || last > target->target_last)
 	{
 		return;
@@ -4027,6 +4095,140 @@ namespace
 			const u32 blue = value & 31;
 			row[x] = 0xFF000000u | (((red << 3) | (red >> 2)) << 16) | (((green << 2) | (green >> 4)) << 8) | ((blue << 3) | (blue >> 2));
 		}
+	}
+}
+
+// The picture in memory where a colour buffer is, into that buffer
+template <typename Backend>
+bool D3DGSRender::d3d_target_from_memory(Backend& backend, typename Backend::target_type* target)
+{
+	auto* draw = &backend;
+	const u32 address = target->target_address;
+	const u32 pitch = target->target_pitch;
+	const u32 texel = target->target_texel;
+	const u32 across = d3d_across(*target);
+	const u32 down = d3d_down(*target);
+	const u32 width = target->target_width;
+	const u32 height = target->target_height;
+	const auto surface = static_cast<rsx::surface_color_format>(target->target_surface);
+
+	// (the common format only, for now)
+	if (target->target_format != DXGI_FORMAT_B8G8R8A8_UNORM || (texel != 4 && surface != rsx::surface_color_format::r5g6b5))
+	{
+		return false;
+	}
+
+	if (rsx::method_registers.surface_type() == rsx::surface_raster_type::swizzle)
+	{
+		return across == 1 && down == 1 && d3d_memory_swizzled(backend, address, texel, target, target);
+	}
+
+	const u32 row_size = width * across * texel;
+	const u32 rows = height * down;
+	const u64 size = u64{pitch} * (rows - 1) + row_size;
+	if (address + size > 0x100000000ull || !vm::check_addr(address, vm::page_readable, static_cast<u32>(size)))
+	{
+		return false;
+	}
+
+	// (through the view that is never closed)
+	const u8* from = vm::get_super_ptr<u8>(address);
+	u32 from_pitch = pitch;
+	rsx_tiled_region tiled{};
+	u32 offset = 0;
+
+	if (target->target_tiled_size && d3d_tiled_region(address, target->target_tiled_size, tiled, offset))
+	{
+		if (m_d3d_rows.size() < usz{row_size} * rows)
+		{
+			m_d3d_rows.resize(usz{row_size} * rows);
+		}
+
+		rsx_tiled_rows_read(&tiled, offset, m_d3d_rows.data(), row_size, row_size, rows);
+		from = m_d3d_rows.data();
+		from_pitch = row_size;
+	}
+
+	const auto* before = draw->target_colour_at(d3d_memory_address);
+	auto* picture = draw->image_make(d3d_memory_address,
+		before ? std::max(width, before->target_width) : width, before ? std::max(height, before->target_height) : height,
+		DXGI_FORMAT_B8G8R8A8_UNORM, target, true);
+
+	if (!picture || !draw->image_fill(picture, width, height, [&](u8* row, u32 row_pitch)
+	{
+		for (u32 y = 0; y < height; ++y, row += row_pitch, from += usz{from_pitch} * down)
+		{
+			if (across == 1)
+			{
+				d3d_texels_from_memory(reinterpret_cast<u32*>(row), from, width, texel);
+				continue;
+			}
+
+			// The first of the samples that a texel of the buffer is
+			for (u32 x = 0; x < width; ++x)
+			{
+				d3d_texels_from_memory(reinterpret_cast<u32*>(row) + x, from + usz{x} * across * texel, 1, texel);
+			}
+		}
+	}))
+	{
+		return false;
+	}
+
+	picture->target_stale = true;
+	picture->target_pitch = 0;
+	picture->target_across = picture->target_down = 1;
+
+	rsx_image_region region{};
+	if (!d3d_image_whole(picture->target_width, picture->target_height, width, height, region))
+	{
+		return false;
+	}
+
+	draw->image_copy(picture, target, 0, 0, region);
+	return true;
+}
+
+template <typename Backend>
+void D3DGSRender::d3d_targets_from_memory(Backend& backend)
+{
+	auto* draw = &backend;
+	bool loaded = false;
+
+	for (u32 i = 0; i < draw->targets.targets_now_colours_count; ++i)
+	{
+		auto* target = draw->targets.targets_now_colours[i];
+
+		if ((target->target_writes && !target->target_stale) || target->target_behind || !target->target_pitch || !target->target_height)
+		{
+			continue;
+		}
+
+		// Told of a write from here on, before it is read
+		if (!target->target_watched && draw->watch_textures)
+		{
+			const u64 last = u64{target->target_address} + std::max<u64>(u64{target->target_pitch} * target->target_height * d3d_down(*target), target->target_tiled_size) - 1;
+
+			if (last <= 0xFFFFFFFFull && vm::check_addr(target->target_address, vm::page_readable, static_cast<u32>(last - target->target_address + 1)))
+			{
+				d3d_target_watch(target, target->target_address - target->target_tiled_lead, static_cast<u32>(last));
+			}
+		}
+
+		if (d3d_target_from_memory(backend, target))
+		{
+			// (target_seen is left: what was drawn over that memory since,
+			// and is not in it, comes after: d3d_target_current)
+			target->target_stale = false;
+			target->target_unsure = false;
+			target->target_writes = ++m_d3d_writes ? m_d3d_writes : ++m_d3d_writes;
+			loaded = true;
+		}
+	}
+
+	if (loaded)
+	{
+		set_targets();
 	}
 }
 

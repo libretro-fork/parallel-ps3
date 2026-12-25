@@ -1,6 +1,7 @@
 #pragma once
 #include "Emu/RSX/GSRender.h"
 #include "Emu/RSX/Common/drawn_memory.h"
+#include "Emu/RSX/Common/tiled_rows.h"
 
 class NullGSRender : public GSRender
 {
@@ -135,6 +136,8 @@ protected:
 	// read a copy is made as soon as it is drawn, and put there when it has
 	// arrived, so that nobody waits.
 	virtual bool memory_back(u32 address, bool is_writing) = 0;
+	// What the game draws to, set again after something else was drawn to
+	virtual bool set_targets() = 0;
 	// For the renderer itself, that reads or writes beside such a picture -
 	// a program of the game's in the same page: nothing is copied, that one
 	// page is open until the next draw
@@ -146,6 +149,14 @@ protected:
 	template <typename Backend> bool d3d_memory_back(Backend& draw, u32 page);
 	template <typename Backend> bool d3d_back_copy(Backend& draw, typename Backend::target_type* target, u32 slot, bool ahead);
 	template <typename Backend> bool d3d_back_begin(Backend& draw, typename Backend::target_type* target);
+	// The tiled memory that size bytes from address on are in ("handle RSX
+	// memory tiling"), and how far into it; false: it is not
+	bool d3d_tiled_region(u32 address, u32 size, rsx_tiled_region& region, u32& offset) const;
+	void d3d_target_tiled(u32 address, u32 pitch, u32 rows, u32& size, u32& lead) const;
+	// What the game has in memory where these buffers are, into those that
+	// nothing was drawn to since it was written ("read color buffers")
+	template <typename Backend> void d3d_targets_from_memory(Backend& draw);
+	template <typename Backend> bool d3d_target_from_memory(Backend& draw, typename Backend::target_type* target);
 	template <typename Backend> bool d3d_back_write(Backend& draw, typename Backend::target_type* target, bool wait);
 	template <typename Backend> void d3d_backs_arrived(Backend& draw);
 	template <typename Backend> void d3d_targets_left(Backend& draw, const u32* addresses, u32 count, u32 depth_address);
@@ -211,6 +222,7 @@ private:
 	bool buffer_from_memory(u32 src_address, u32 src_pitch, u32 dst_address, u32 dst_pitch, u32 line_length, u32 line_count) override;
 
 	bool d3d11_set_targets();
+	bool set_targets() override { return d3d11_set_targets(); }
 	void d3d11_bind_textures();
 	void d3d11_set_state();
 
@@ -255,6 +267,7 @@ private:
 	void on_invalidate_memory_range(const utils::address_range32& range, rsx::invalidation_cause cause) override;
 
 	bool d3d12_set_targets();
+	bool set_targets() override { return d3d12_set_targets(); }
 	void d3d12_bind_textures();
 	void d3d12_set_state();
 
