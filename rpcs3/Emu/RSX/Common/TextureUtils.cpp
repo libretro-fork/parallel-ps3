@@ -99,60 +99,6 @@ rsx_texture_texels level_texels(std::span<std::byte> dst, const rsx::subresource
 	return texels;
 }
 
-namespace
-{
-	/**
-	 * Generates copy instructions required to build the texture GPU side without actually copying anything.
-	 * Returns a set of addresses and data lengths to use. This can be used to generate a GPU task to avoid CPU doing the heavy lifting.
-	 */
-	std::span<const rsx::memory_transfer_cmd>
-	build_transfer_cmds(const void* src, u16 block_size_in_bytes, u16 width_in_block, u16 row_count, u16 depth, u8 border, u32 dst_pitch_in_block, u32 src_pitch_in_block)
-	{
-		// Lent until the next list this thread has made
-		thread_local std::vector<rsx::memory_transfer_cmd> result;
-		result.clear();
-
-		if (src_pitch_in_block == dst_pitch_in_block && !border)
-		{
-			// Fast copy
-			rsx::memory_transfer_cmd cmd;
-			cmd.src = src;
-			cmd.dst = nullptr;
-			cmd.length = src_pitch_in_block * block_size_in_bytes * row_count * depth;
-			result.push_back(cmd);
-			return result;
-		}
-
-		const u32 width_in_bytes = width_in_block * block_size_in_bytes;
-		const u32 src_pitch_in_bytes = src_pitch_in_block * block_size_in_bytes;
-		const u32 dst_pitch_in_bytes = dst_pitch_in_block * block_size_in_bytes;
-
-		const u32 h_porch = border * block_size_in_bytes;
-		const u32 v_porch = src_pitch_in_bytes * border;
-
-		auto src_ = static_cast<const char*>(src) + h_porch;
-		auto dst_ = static_cast<const char*>(nullptr);
-
-		for (int layer = 0; layer < depth; ++layer)
-		{
-			// Front
-			src_ += v_porch;
-
-			for (int row = 0; row < row_count; ++row)
-			{
-				result.push_back(rsx::memory_transfer_cmd{ dst_, src_, width_in_bytes });
-				src_ += src_pitch_in_bytes;
-				dst_ += dst_pitch_in_bytes;
-			}
-
-			// Back
-			src_ += v_porch;
-		}
-
-		return result;
-	}
-}
-
 template<typename T>
 u32 get_row_pitch_in_block(u16 width_in_block, usz alignment)
 {
@@ -558,10 +504,11 @@ namespace rsx
 				break;
 			}
 
-			if (caps.supports_zero_copy)
+			if (caps.supports_zero_copy && dst_pitch_in_block == src_layout.pitch_in_block)
 			{
 				result.require_upload = true;
-				result.deferred_cmds = build_transfer_cmds(src_layout.data.data(), static_cast<u16>(block_size), w, h, depth, 0, dst_pitch_in_block, src_layout.pitch_in_block);
+				result.upload_from = src_layout.data.data();
+				result.upload_size = pitch * block_size * h * depth;
 				break;
 			}
 
@@ -581,10 +528,13 @@ namespace rsx
 		result.element_size = word_size;
 		result.block_length = words_per_block;
 
-		bool require_cpu_swizzle = !caps.supports_hw_deswizzle && is_swizzled;
+		// A border is left out as the rows are copied, which the GPU's part
+		// knows nothing of: a swizzled level has it all through its texels
+		const bool gpu_deswizzle = caps.supports_hw_deswizzle && is_swizzled && !src_layout.border;
+		bool require_cpu_swizzle = is_swizzled && !gpu_deswizzle;
 		bool require_cpu_byteswap = word_size > 1 && !caps.supports_byteswap;
 
-		if (is_swizzled && caps.supports_hw_deswizzle)
+		if (gpu_deswizzle)
 		{
 			result.require_deswizzle = true;
 		}
@@ -593,10 +543,11 @@ namespace rsx
 		{
 			result.require_swap = (word_size > 1);
 
-			if (caps.supports_zero_copy)
+			if (caps.supports_zero_copy && !src_layout.border && dst_pitch_in_block == src_layout.pitch_in_block)
 			{
 				result.require_upload = true;
-				result.deferred_cmds = build_transfer_cmds(src_layout.data.data(), word_size * words_per_block, w, h, depth, src_layout.border, dst_pitch_in_block, src_layout.pitch_in_block);
+				result.upload_from = src_layout.data.data();
+				result.upload_size = pitch * word_size * words_per_block * h * depth;
 			}
 			else
 			{

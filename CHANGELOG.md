@@ -4,6 +4,12 @@ What changed in the libretro core of this fork, newest first. Changes that come 
 
 ## Unreleased
 
+- Vulkan: textures with a border were black or scrambled when they were
+  larger than a kilobyte. All four renderers now draw them alike in a test
+  made for it. On OpenGL those that are swizzled as well were read in the
+  wrong order; that part was found reading the code and not run. Not
+  confirmed on real hardware yet.
+
 - Vulkan and OpenGL: how much memory a texture takes is worked out as its
   levels are laid out. It came out short for swizzled cube maps with small
   levels and for compressed textures whose sides are no powers of two, so a

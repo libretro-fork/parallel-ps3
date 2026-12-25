@@ -944,51 +944,30 @@ namespace vk
 
 		ensure(job);
 
-		auto next_layer = sections.front().imageSubresource.baseArrayLayer;
-		auto next_level = sections.front().imageSubresource.mipLevel;
-		unsigned base = 0;
-		unsigned lods = 0;
-
-		std::vector<std::pair<unsigned, unsigned>> packets;
-		for (unsigned i = 0; i < sections.size(); ++i)
+		// The levels of a layer that follow one another, at once
+		for (unsigned base = 0, lods; base < sections.size(); base += lods)
 		{
-			ensure(sections[i].bufferRowLength);
+			const auto& first = sections[base].imageSubresource;
 
-			const auto layer = sections[i].imageSubresource.baseArrayLayer;
-			const auto level = sections[i].imageSubresource.mipLevel;
-
-			if (layer == next_layer &&
-				level == next_level)
+			for (lods = 1; base + lods < sections.size(); ++lods)
 			{
-				next_level++;
-				lods++;
-				continue;
+				const auto& next = sections[base + lods].imageSubresource;
+				if (next.baseArrayLayer != first.baseArrayLayer || next.mipLevel != first.mipLevel + lods)
+				{
+					break;
+				}
 			}
 
-			packets.emplace_back(base, lods);
-			next_layer = layer;
-			next_level = 1;
-			base = i;
-			lods = 1;
-		}
-
-		if (packets.empty() ||
-			(packets.back().first + packets.back().second) < sections.size())
-		{
-			packets.emplace_back(base, lods);
-		}
-
-		for (const auto &packet : packets)
-		{
-			const auto& section = sections[packet.first];
+			const auto& section = sections[base];
 			const auto src_offset = section.bufferOffset;
 
 			// Align output to 128-byte boundary to keep some drivers happy
 			dst_offset = utils::align(dst_offset, 128);
 
 			u32 data_length = 0;
-			for (unsigned i = 0, j = packet.first; i < packet.second; ++i, ++j)
+			for (unsigned i = 0, j = base; i < lods; ++i, ++j)
 			{
+				ensure(sections[j].bufferRowLength);
 				const u32 packed_size = sections[j].imageExtent.width * sections[j].imageExtent.height * sections[j].imageExtent.depth * block_size;
 				sections[j].bufferOffset = dst_offset;
 				dst_offset += packed_size;
@@ -999,7 +978,7 @@ namespace vk
 			const u32 src_off32 = static_cast<u32>(src_offset);
 
 			job->run(cmd, scratch_buf, buf_off32, scratch_buf, src_off32, data_length,
-				section.imageExtent.width * scale_x, section.imageExtent.height, section.imageExtent.depth, packet.second);
+				section.imageExtent.width * scale_x, section.imageExtent.height, section.imageExtent.depth, lods);
 		}
 
 		ensure(dst_offset <= scratch_buf->size());
@@ -1214,11 +1193,8 @@ namespace vk
 
 			if (opt.require_upload)
 			{
-				ensure(!opt.deferred_cmds.empty());
-
-				auto base_addr = static_cast<const char*>(opt.deferred_cmds.front().src);
-				auto end_addr = static_cast<const char*>(opt.deferred_cmds.back().src) + opt.deferred_cmds.back().length;
-				auto data_length = static_cast<u32>(end_addr - base_addr);
+				const auto base_addr = opt.upload_from;
+				const u32 data_length = opt.upload_size;
 				u64 src_address = 0;
 
 				if (uptr(base_addr) > uptr(vm::g_sudo_addr))
@@ -1245,6 +1221,8 @@ namespace vk
 				// This can happen in special cases, e.g mipN having different processing than mip0 as is the case with the last VTC mip
 				caps.supports_zero_copy = false;
 			}
+
+			bool copy_is_new = true;
 
 			if (opt.require_swap || opt.require_deswizzle || requires_depth_processing)
 			{
@@ -1278,24 +1256,22 @@ namespace vk
 				}
 
 				// Copy from upload heap to scratch mem
-				if (opt.require_upload)
+				if (opt.require_upload || upload_buffer != scratch_buf || offset_in_upload_buffer != scratch_offset)
 				{
-					for (const auto& copy_cmd : opt.deferred_cmds)
+					const u64 copy_size = opt.require_upload ? opt.upload_size : image_linear_size;
+
+					if (!buffer_copies.empty() && (!opt.require_upload || upload_buffer->value == upload_commands.back().first) &&
+						buffer_copies.back().srcOffset + buffer_copies.back().size == offset_in_upload_buffer &&
+						buffer_copies.back().dstOffset + buffer_copies.back().size == scratch_offset)
 					{
-						buffer_copies.push_back({});
-						auto& copy = buffer_copies.back();
-						copy.srcOffset = uptr(copy_cmd.dst) + offset_in_upload_buffer;
-						copy.dstOffset = scratch_offset;
-						copy.size = copy_cmd.length;
+						// Where the level before it ends, there and here
+						buffer_copies.back().size += copy_size;
+						copy_is_new = false;
 					}
-				}
-				else if (upload_buffer != scratch_buf || offset_in_upload_buffer != scratch_offset)
-				{
-					buffer_copies.push_back({});
-					auto& copy = buffer_copies.back();
-					copy.srcOffset = offset_in_upload_buffer;
-					copy.dstOffset = scratch_offset;
-					copy.size = image_linear_size;
+					else
+					{
+						buffer_copies.push_back({ offset_in_upload_buffer, scratch_offset, copy_size });
+					}
 				}
 
 				// Point data source to scratch mem
@@ -1305,7 +1281,7 @@ namespace vk
 				ensure((scratch_offset + image_linear_size) <= scratch_buf->size()); // "Out of scratch memory"
 			}
 
-			if (opt.require_upload)
+			if (opt.require_upload && (copy_is_new || !scratch_buf))
 			{
 				if (upload_commands.empty() || upload_buffer->value != upload_commands.back().first)
 				{
@@ -1315,8 +1291,6 @@ namespace vk
 				{
 					upload_commands.back().second++;
 				}
-
-				copy_info.bufferRowLength = upload_pitch_in_texel;
 			}
 		}
 

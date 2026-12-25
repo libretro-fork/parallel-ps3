@@ -263,13 +263,6 @@ namespace rsx
 		u32 pitch_in_block;
 	};
 
-	struct memory_transfer_cmd
-	{
-		const void* dst;
-		const void* src;
-		u32 length;
-	};
-
 	struct texture_memory_info
 	{
 		int element_size;
@@ -278,8 +271,10 @@ namespace rsx
 		bool require_deswizzle;
 		bool require_upload;
 
-		// This thread's, until it asks for another texture's
-		std::span<const memory_transfer_cmd> deferred_cmds;
+		// With require_upload: the level as the GPU is to have it, where the
+		// game has it. Nothing was copied
+		const u8* upload_from;
+		u32 upload_size;
 	};
 
 	struct texture_uploader_capabilities
