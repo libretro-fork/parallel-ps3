@@ -2328,6 +2328,15 @@ bool lv2_obj::sleep_cancelled_wake(cpu_thread& cpu, u64 timeout, bool slept, boo
 		return false;
 	}
 
+	if (lv2_sched_place(&g_sched, sched_slot_of(&ppu)) < 0)
+	{
+		// Asleep already, to the scheduler: left so. Put to sleep once more it
+		// could take the wake that comes at this moment with it: that has put it
+		// in the run queue, and its signal may not be seen here yet
+		ppu.cancel_sleep = 0;
+		return waits(ctx);
+	}
+
 	if (timeout && slept)
 	{
 		timeout = std::max<u64>(deadline_left(ppu.end_time), 1);

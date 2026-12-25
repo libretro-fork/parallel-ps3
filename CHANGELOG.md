@@ -4,6 +4,11 @@ What changed in the libretro core of this fork, newest first. Changes that come 
 
 ## Unreleased
 
+- **A wake is not lost when it comes as a thread goes back to waiting.** A
+  thread that is woken for a wait it is no longer in goes on waiting; when it
+  was asleep to the scheduler already it was put to sleep once more, and the
+  wake it waited for could go with that if it came at the same moment.
+
 - **Vulkan and OpenGL: a picture that a game reads back is not left out
   when only a part of it was to be.** Where two pictures lie over each other
   in memory, the part that belongs to the other is left alone. Whether all
