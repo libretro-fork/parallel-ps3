@@ -92,6 +92,44 @@ static void one(int texel, uint32_t width, uint32_t height, uint32_t scale, uint
    TEST_CHECK(!memcmp(to, want, pitch * height * down));
 }
 
+/* There and back: what memory has is what it had */
+static void back(int texel, uint32_t width, uint32_t across)
+{
+   static uint32_t memory[4096], host[4096], again[4096];
+   const uint32_t size = rsx_drawn_texel_size(texel);
+   struct rsx_drawn_picture p;
+   uint32_t x, k;
+
+   for (x = 0; x < width * across * size; x++)
+      ((uint8_t*)memory)[x] = (uint8_t)rnd();
+   if (texel == RSX_DRAWN_Z24FS8)
+      for (x = 0; x < width * across; x++)
+      {
+         /* of numbers from 0.5 to 1.0, whose steps are not finer than 24 bits have */
+         ((uint8_t*)memory)[x * 4]     = 0x7E;
+         ((uint8_t*)memory)[x * 4 + 1] = (uint8_t)rnd();
+      }
+
+   memset(host, 0xA5, sizeof(host));
+   rsx_drawn_from_memory(host, memory, size * across, width, texel);
+   for (k = width * rsx_drawn_texel_host(texel); k < sizeof(host); k++)
+      TEST_CHECK(((uint8_t*)host)[k] == 0xA5);
+
+   /* (depth as a colour has it: as a word of colour) */
+   memset(&p, 0, sizeof(p));
+   if (texel >= RSX_DRAWN_Z24S8)
+      for (x = 0; x < width; x++)
+         host[x] = host[x] >> 8 | host[x] << 24;
+   p.picture_texels       = host;
+   p.picture_row_pitch    = sizeof(host);
+   p.picture_scaled_width = p.picture_width = width;
+   p.picture_scaled_height = p.picture_height = p.picture_across = p.picture_down = 1;
+   p.picture_texel        = texel;
+   rsx_drawn_to_memory(again, sizeof(again), &p);
+   for (x = 0; x < width; x++)
+      TEST_CHECK(!memcmp((uint8_t*)again + x * size, (uint8_t*)memory + x * across * size, size));
+}
+
 int main(void)
 {
    static const uint32_t scales[] = { 100, 150, 200, 300, 50 };
@@ -103,6 +141,10 @@ int main(void)
       for (s = 0; s < 5; s++)
          for (i = 0; i < 20; i++)
             one(texel, 2 + rnd() % 40, 2 + rnd() % 30, scales[s], 1 + rnd() % 2, 1 + rnd() % 2);
+
+   for (texel = 0; texel <= RSX_DRAWN_Z16; texel++)
+      for (i = 0; i < 40; i++)
+         back(texel, 1 + rnd() % 200, 1 + i % 2);
 
    memset(&reads, 0, sizeof(reads));
    TEST_CHECK(rsx_drawn_reads_drawn(&reads, 0x1000, &ahead) == -1);

@@ -167,7 +167,8 @@ void *rsx_d3d12_frame_begin(struct rsx_d3d12_textures *textures, struct rsx_d3d1
  * large), which is in to_state and is left in it */
 void rsx_d3d12_frame_end(struct rsx_d3d12_textures *textures, struct rsx_d3d12_commands *commands,
       uint32_t width, uint32_t height, uint32_t row_pitch, uint32_t offset,
-      ID3D12Resource *to, D3D12_RESOURCE_STATES to_state);
+      ID3D12Resource *to, D3D12_RESOURCE_STATES to_state,
+      DXGI_FORMAT format);
 
 /* A picture of the emulator's own, not the game's: a letter, a symbol of a
  * message over the game */

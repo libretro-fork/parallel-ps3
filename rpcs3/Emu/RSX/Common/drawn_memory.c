@@ -124,6 +124,79 @@ static void drawn_row(void *to, const void *from, const uint8_t *stencil, uint32
    }
 }
 
+uint32_t rsx_drawn_texel_host(int texel)
+{
+   return texel >= RSX_DRAWN_R5G6B5 ? 4 : rsx_drawn_texel_size(texel);
+}
+
+/* Each channel's upper bits again below it */
+static uint32_t drawn_from_r5g6b5(uint32_t v)
+{
+   const uint32_t r = v >> 11, g = (v >> 5) & 63, b = v & 31;
+   return 0xFF000000u | (((r << 3) | (r >> 2)) << 16) | (((g << 2) | (g >> 4)) << 8) | ((b << 3) | (b >> 2));
+}
+
+static uint32_t drawn_from_x1r5g5b5(uint32_t v)
+{
+   const uint32_t r = (v >> 10) & 31, g = (v >> 5) & 31, b = v & 31;
+   return ((v >> 15) ? 0xFF000000u : 0) | (((r << 3) | (r >> 2)) << 16) | (((g << 3) | (g >> 2)) << 8) | ((b << 3) | (b >> 2));
+}
+
+static uint32_t drawn_from_z24f(uint32_t depth)
+{
+   union { float number; uint32_t bits; } value;
+   value.bits = depth << 7;
+   /* (more than 1.0, or no number, is all there is) */
+   return !(value.number < 1.0f) ? 0xFFFFFFu : (uint32_t)((double)value.number * 16777215.0 + 0.5);
+}
+
+/* The steps are what the compiler knows where they are a texel's */
+#define DRAWN_FROM(type, unit, from_expr) \
+   do { \
+      const uint8_t *at = (const uint8_t*)memory; \
+      if (step == (unit)) \
+         for (i = 0; i < width; i++, at += (unit)) \
+         { const type v = *(const type*)at; ((uint32_t*)to)[i] = (from_expr); } \
+      else \
+         for (i = 0; i < width; i++, at += step) \
+         { const type v = *(const type*)at; ((uint32_t*)to)[i] = (from_expr); } \
+   } while (0)
+
+void rsx_drawn_from_memory(void *to, const void *memory, uint32_t step, uint32_t width, int texel)
+{
+   const uint32_t size = rsx_drawn_texel_size(texel);
+   uint32_t i;
+
+   switch (texel)
+   {
+      case RSX_DRAWN_WORD1:
+      case RSX_DRAWN_Z24S8:
+         DRAWN_FROM(uint32_t, 4, DRAWN_SWAP32(v));
+         return;
+      case RSX_DRAWN_Z24FS8:
+         DRAWN_FROM(uint32_t, 4, drawn_from_z24f(DRAWN_SWAP32(v) >> 8) << 8 | v >> 24);
+         return;
+      case RSX_DRAWN_Z16:
+         DRAWN_FROM(uint16_t, 2, (uint32_t)(((uint64_t)DRAWN_SWAP16(v) * 0xFFFFFFu + 0x7FFFu) / 0xFFFFu) << 8);
+         return;
+      case RSX_DRAWN_R5G6B5:
+         DRAWN_FROM(uint16_t, 2, drawn_from_r5g6b5(DRAWN_SWAP16(v)));
+         return;
+      case RSX_DRAWN_X1R5G5B5:
+         DRAWN_FROM(uint16_t, 2, drawn_from_x1r5g5b5(DRAWN_SWAP16(v)));
+         return;
+      default:
+         break;
+   }
+
+   /* What stays as it is, but for the order of the bytes */
+   if (step == size)
+      drawn_row(to, memory, NULL, width, texel);
+   else
+      for (i = 0; i < width; i++)
+         drawn_row((uint8_t*)to + (size_t)i * size, (const uint8_t*)memory + (size_t)i * step, NULL, 1, texel);
+}
+
 /* The middle of the at-th of of, as one of scaled */
 static uint32_t drawn_at(uint32_t at, uint32_t of, uint32_t scaled)
 {

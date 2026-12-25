@@ -154,8 +154,9 @@ protected:
 	bool d3d_tiled_region(u32 address, u32 size, rsx_tiled_region& region, u32& offset) const;
 	void d3d_target_tiled(u32 address, u32 pitch, u32 rows, u32& size, u32& lead) const;
 	// What the game has in memory where these buffers are, into those that
-	// nothing was drawn to since it was written ("read color buffers")
-	template <typename Backend> void d3d_targets_from_memory(Backend& draw);
+	// nothing was drawn to since it was written ("read color buffers", "read depth
+	// buffers")
+	template <typename Backend> void d3d_targets_from_memory(Backend& draw, bool colour, bool depth);
 	template <typename Backend> bool d3d_target_from_memory(Backend& draw, typename Backend::target_type* target);
 	template <typename Backend> bool d3d_back_write(Backend& draw, typename Backend::target_type* target, bool wait);
 	template <typename Backend> void d3d_backs_arrived(Backend& draw);

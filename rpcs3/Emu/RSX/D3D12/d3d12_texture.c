@@ -514,7 +514,8 @@ void *rsx_d3d12_frame_begin(struct rsx_d3d12_textures *textures, struct rsx_d3d1
 
 void rsx_d3d12_frame_end(struct rsx_d3d12_textures *textures, struct rsx_d3d12_commands *commands,
       uint32_t width, uint32_t height, uint32_t row_pitch, uint32_t offset,
-      ID3D12Resource *to, D3D12_RESOURCE_STATES to_state)
+      ID3D12Resource *to, D3D12_RESOURCE_STATES to_state,
+      DXGI_FORMAT format)
 {
    D3D12_TEXTURE_COPY_LOCATION dst, src;
 
@@ -523,7 +524,7 @@ void rsx_d3d12_frame_end(struct rsx_d3d12_textures *textures, struct rsx_d3d12_c
    src.pResource = rsx_d3d12_heap_page(&textures->textures_upload);
    src.Type      = D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT;
    src.PlacedFootprint.Offset             = offset;
-   src.PlacedFootprint.Footprint.Format   = DXGI_FORMAT_B8G8R8A8_UNORM;
+   src.PlacedFootprint.Footprint.Format   = format;
    src.PlacedFootprint.Footprint.Width    = width;
    src.PlacedFootprint.Footprint.Height   = height;
    src.PlacedFootprint.Footprint.Depth    = 1;

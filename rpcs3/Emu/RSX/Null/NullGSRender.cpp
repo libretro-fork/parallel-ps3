@@ -904,6 +904,19 @@ namespace
 	}
 
 	// The top left of a picture, as much of it as another has room for
+	// Bytes of a colour buffer's texel
+	u32 d3d_format_size(DXGI_FORMAT format)
+	{
+		switch (format)
+		{
+		case DXGI_FORMAT_R32G32B32A32_FLOAT: return 16;
+		case DXGI_FORMAT_R16G16B16A16_FLOAT: return 8;
+		case DXGI_FORMAT_R8G8_UNORM: return 2;
+		case DXGI_FORMAT_R8_UNORM: return 1;
+		default: return 4;
+		}
+	}
+
 	bool d3d_image_whole(u32 width, u32 height, u32 to_width, u32 to_height, rsx_image_region& region)
 	{
 		rsx_image_copy copy{};
@@ -1923,7 +1936,7 @@ struct D3D11GSRender::draw_state
 	template <typename Write>
 	bool image_fill(target_type* to, u32 width, u32 height, Write write)
 	{
-		const u32 row_pitch = width * 4;
+		const u32 row_pitch = utils::align(width * d3d_format_size(to->target_format), 4u);
 		if (texels.size() < usz{row_pitch} * height)
 		{
 			texels.resize(usz{row_pitch} * height);
@@ -3037,9 +3050,11 @@ void D3DGSRender::d3d_targets_current(Backend& backend, bool colour, bool depth)
 	auto* draw = &backend;
 	const u32 kinds = (colour ? 1u : 0u) | (depth ? 2u : 0u);
 
-	if (colour && g_cfg.video.read_color_buffers)
+	const bool read_colour = colour && g_cfg.video.read_color_buffers;
+	const bool read_depth = depth && g_cfg.video.read_depth_buffer;
+	if (read_colour || read_depth)
 	{
-		d3d_targets_from_memory(backend);
+		d3d_targets_from_memory(backend, read_colour, read_depth);
 	}
 
 	// Nothing was drawn to others while the same ones are drawn to
@@ -4098,34 +4113,30 @@ namespace
 	}
 }
 
-// The picture in memory where a colour buffer is, into that buffer
+// The picture in memory where a buffer is, into that buffer
 template <typename Backend>
 bool D3DGSRender::d3d_target_from_memory(Backend& backend, typename Backend::target_type* target)
 {
 	auto* draw = &backend;
 	const u32 address = target->target_address;
 	const u32 pitch = target->target_pitch;
-	const u32 texel = target->target_texel;
 	const u32 across = d3d_across(*target);
 	const u32 down = d3d_down(*target);
 	const u32 width = target->target_width;
 	const u32 height = target->target_height;
-	const auto surface = static_cast<rsx::surface_color_format>(target->target_surface);
+	const bool is_depth = d3d_is_depth(*target);
+	const int texel = d3d_drawn_texel(*target);
 
-	// (the common format only, for now)
-	if (target->target_format != DXGI_FORMAT_B8G8R8A8_UNORM || (texel != 4 && surface != rsx::surface_color_format::r5g6b5))
+	if (texel < 0 || (is_depth && !draw->image_kinds_ready()))
 	{
 		return false;
 	}
 
-	if (rsx::method_registers.surface_type() == rsx::surface_raster_type::swizzle)
-	{
-		return across == 1 && down == 1 && d3d_memory_swizzled(backend, address, texel, target, target);
-	}
-
-	const u32 row_size = width * across * texel;
+	const u32 texel_size = rsx_drawn_texel_size(texel);
+	const u32 row_size = width * across * texel_size;
 	const u32 rows = height * down;
-	const u64 size = u64{pitch} * (rows - 1) + row_size;
+	const bool swizzled = rsx::method_registers.surface_type() == rsx::surface_raster_type::swizzle;
+	const u64 size = swizzled ? u64{row_size} * rows : u64{pitch} * (rows - 1) + row_size;
 	if (address + size > 0x100000000ull || !vm::check_addr(address, vm::page_readable, static_cast<u32>(size)))
 	{
 		return false;
@@ -4136,39 +4147,42 @@ bool D3DGSRender::d3d_target_from_memory(Backend& backend, typename Backend::tar
 	u32 from_pitch = pitch;
 	rsx_tiled_region tiled{};
 	u32 offset = 0;
+	const bool is_tiled = !swizzled && target->target_tiled_size && d3d_tiled_region(address, target->target_tiled_size, tiled, offset);
 
-	if (target->target_tiled_size && d3d_tiled_region(address, target->target_tiled_size, tiled, offset))
+	if (swizzled || is_tiled)
 	{
+		// In rows first, in memory of ours
 		if (m_d3d_rows.size() < usz{row_size} * rows)
 		{
 			m_d3d_rows.resize(usz{row_size} * rows);
 		}
 
-		rsx_tiled_rows_read(&tiled, offset, m_d3d_rows.data(), row_size, row_size, rows);
+		if (is_tiled)
+		{
+			rsx_tiled_rows_read(&tiled, offset, m_d3d_rows.data(), row_size, row_size, rows);
+		}
+		else if (!rsx_swizzle_part_read(from, width * across, rows, 0, 0, width * across, rows, m_d3d_rows.data(), row_size, texel_size))
+		{
+			return false;
+		}
+
 		from = m_d3d_rows.data();
 		from_pitch = row_size;
 	}
 
+	// Depth comes as the colour whose words are the same
+	const DXGI_FORMAT format = is_depth ? DXGI_FORMAT_B8G8R8A8_UNORM : target->target_format;
 	const auto* before = draw->target_colour_at(d3d_memory_address);
 	auto* picture = draw->image_make(d3d_memory_address,
 		before ? std::max(width, before->target_width) : width, before ? std::max(height, before->target_height) : height,
-		DXGI_FORMAT_B8G8R8A8_UNORM, target, true);
+		format, target, true);
 
 	if (!picture || !draw->image_fill(picture, width, height, [&](u8* row, u32 row_pitch)
 	{
+		// (of several samples that a texel of the buffer is, the first)
 		for (u32 y = 0; y < height; ++y, row += row_pitch, from += usz{from_pitch} * down)
 		{
-			if (across == 1)
-			{
-				d3d_texels_from_memory(reinterpret_cast<u32*>(row), from, width, texel);
-				continue;
-			}
-
-			// The first of the samples that a texel of the buffer is
-			for (u32 x = 0; x < width; ++x)
-			{
-				d3d_texels_from_memory(reinterpret_cast<u32*>(row) + x, from + usz{x} * across * texel, 1, texel);
-			}
+			rsx_drawn_from_memory(row, from, across * texel_size, width, texel);
 		}
 	}))
 	{
@@ -4185,23 +4199,29 @@ bool D3DGSRender::d3d_target_from_memory(Backend& backend, typename Backend::tar
 		return false;
 	}
 
-	draw->image_copy(picture, target, 0, 0, region);
+	if (is_depth)
+	{
+		draw->image_draw_depth(picture, target, 0, 0, region);
+	}
+	else
+	{
+		draw->image_copy(picture, target, 0, 0, region);
+	}
+
 	return true;
 }
 
 template <typename Backend>
-void D3DGSRender::d3d_targets_from_memory(Backend& backend)
+void D3DGSRender::d3d_targets_from_memory(Backend& backend, bool colour, bool depth)
 {
 	auto* draw = &backend;
 	bool loaded = false;
 
-	for (u32 i = 0; i < draw->targets.targets_now_colours_count; ++i)
+	const auto load = [&](typename Backend::target_type* target)
 	{
-		auto* target = draw->targets.targets_now_colours[i];
-
 		if ((target->target_writes && !target->target_stale) || target->target_behind || !target->target_pitch || !target->target_height)
 		{
-			continue;
+			return;
 		}
 
 		// Told of a write from here on, before it is read
@@ -4224,6 +4244,16 @@ void D3DGSRender::d3d_targets_from_memory(Backend& backend)
 			target->target_writes = ++m_d3d_writes ? m_d3d_writes : ++m_d3d_writes;
 			loaded = true;
 		}
+	};
+
+	if (depth && draw->targets.targets_now_depth)
+	{
+		load(draw->targets.targets_now_depth);
+	}
+
+	for (u32 i = 0; colour && i < draw->targets.targets_now_colours_count; ++i)
+	{
+		load(draw->targets.targets_now_colours[i]);
 	}
 
 	if (loaded)
@@ -8291,14 +8321,14 @@ struct D3D12GSRender::draw_state
 	{
 		u32 row_pitch = 0;
 		u32 offset = 0;
-		void* rows = frame_begin(width, height, &row_pitch, &offset);
+		void* rows = frame_begin((width * d3d_format_size(to->target_format) + 3) / 4, height, &row_pitch, &offset);
 		if (!rows)
 		{
 			return false;
 		}
 
 		write(static_cast<u8*>(rows), row_pitch);
-		rsx_d3d12_frame_end(&textures, &commands, width, height, row_pitch, offset, to->target_texture, to->target_state);
+		rsx_d3d12_frame_end(&textures, &commands, width, height, row_pitch, offset, to->target_texture, to->target_state, to->target_format);
 		return true;
 	}
 
@@ -10304,7 +10334,7 @@ void D3D12GSRender::flip(const rsx::display_flip_info_t& info)
 
 				if (written)
 				{
-					rsx_d3d12_frame_end(&draw->textures, &draw->commands, width, height, row_pitch, written_offset, texture, state);
+					rsx_d3d12_frame_end(&draw->textures, &draw->commands, width, height, row_pitch, written_offset, texture, state, DXGI_FORMAT_B8G8R8A8_UNORM);
 				}
 				else if (samples || !rsx_d3d12_targets_copy_out(&draw->targets, &draw->commands, shown, texture, state, frame_width, frame_height))
 				{
@@ -10341,7 +10371,7 @@ void D3D12GSRender::flip(const rsx::display_flip_info_t& info)
 
 			if (written)
 			{
-				rsx_d3d12_frame_end(&draw->textures, &draw->commands, width, height, row_pitch, written_offset, texture, D3D12_RESOURCE_STATE_RENDER_TARGET);
+				rsx_d3d12_frame_end(&draw->textures, &draw->commands, width, height, row_pitch, written_offset, texture, D3D12_RESOURCE_STATE_RENDER_TARGET, DXGI_FORMAT_B8G8R8A8_UNORM);
 			}
 			else if (samples || !rsx_d3d12_targets_copy_out(&draw->targets, &draw->commands, shown, texture, D3D12_RESOURCE_STATE_RENDER_TARGET, frame_width, frame_height))
 			{

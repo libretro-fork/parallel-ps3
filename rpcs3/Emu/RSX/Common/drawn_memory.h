@@ -58,6 +58,16 @@ uint32_t rsx_drawn_texel_size(int texel);
  * written. Memory starts at a multiple of a texel's unit (2 or 4 bytes). */
 void rsx_drawn_to_memory(void *memory, uint32_t pitch, const struct rsx_drawn_picture *picture);
 
+/* The other way: width texels of a row in the console's memory, step bytes
+ * from one to the next, as the GPU has them. Those of 16 bits a colour are
+ * blue, green, red, alpha of 8 bits each then; depth is the word that a
+ * colour of that kind has: 24 bits of it above the stencil, from 16 bits
+ * the nearest of 24. Written in order and not read. */
+void rsx_drawn_from_memory(void *to, const void *memory, uint32_t step, uint32_t width, int texel);
+
+/* Bytes of a texel the GPU has then */
+uint32_t rsx_drawn_texel_host(int texel);
+
 /* ---- the pictures a game reads ---- */
 
 #define RSX_DRAWN_READS 16

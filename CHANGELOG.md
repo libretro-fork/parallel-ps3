@@ -4,6 +4,13 @@ What changed in the libretro core of this fork, newest first. Changes that come 
 
 ## Unreleased
 
+- **Direct3D 11 and Direct3D 12: "Read Depth Buffers" works, and "Read Color
+  Buffers" reads every colour format.** What the game or the SPUs wrote into
+  the memory of a depth buffer is in it as it is drawn into, as with Vulkan.
+  Of the colour buffers only those of 32 bits a pixel were read; the 8, 16,
+  64 and 128 bit ones are too. A depth buffer of 16-bit floats is not read
+  yet. Not run on a Windows PC yet.
+
 - **Direct3D 11 and Direct3D 12: "Read Color Buffers" and "Handle RSX Memory
   Tiling" do something.** With the first, a picture that a game has put into
   memory itself is there when it draws over it. With the second, what was
