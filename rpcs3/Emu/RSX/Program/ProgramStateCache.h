@@ -265,6 +265,7 @@ public:
 * It should also contains the following function member :
 * - static void recompile_fragment_program(RSXFragmentProgram *RSXFP, FragmentProgramData& fragmentProgramData, usz ID);
 * - static void recompile_vertex_program(RSXVertexProgram *RSXVP, VertexProgramData& vertexProgramData, usz ID);
+*   (the game's program is the cache's own copy, which stays: a backend may go back to it later, from another thread)
 * - static PipelineData build_program(VertexProgramData &vertexProgramData, FragmentProgramData &fragmentProgramData, const pipeline_properties &pipeline_properties, const ExtraData& extraData);
 * - static void validate_pipeline_properties(const VertexProgramData &vertexProgramData, const FragmentProgramData &fragmentProgramData, pipeline_properties& props);
 */
@@ -359,7 +360,7 @@ protected:
 
 		if (recompile)
 		{
-			backend_traits::recompile_vertex_program(rsx_vp, *new_shader, static_cast<usz>(retro_atomic_fetch_add_64(&m_next_id, 1)));
+			backend_traits::recompile_vertex_program(entry->key, *new_shader, static_cast<usz>(retro_atomic_fetch_add_64(&m_next_id, 1)));
 		}
 
 		rsx::program_cache_hint_t::cache_vertex_program(cache_hint, rsx_vp, new_shader);
@@ -388,7 +389,7 @@ protected:
 		rsx_log.trace("FP not found in buffer!");
 
 		entry->key.clone_data();
-		backend_traits::recompile_fragment_program(rsx_fp, *new_shader, static_cast<usz>(retro_atomic_fetch_add_64(&m_next_id, 1)));
+		backend_traits::recompile_fragment_program(entry->key, *new_shader, static_cast<usz>(retro_atomic_fetch_add_64(&m_next_id, 1)));
 
 		rsx::program_cache_hint_t::cache_fragment_program(cache_hint, rsx_fp, new_shader);
 		return std::forward_as_tuple(*new_shader, false);

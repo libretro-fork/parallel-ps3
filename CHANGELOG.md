@@ -4,6 +4,11 @@ What changed in the libretro core of this fork, newest first. Changes that come 
 
 ## Unreleased
 
+- Direct3D 12: a shader that is new to this computer no longer holds up the
+  picture while it is translated. The renderer's thread worked out its text
+  from the game's code before it gave it to a worker to compile, which took as
+  long again; the worker does both now. Not run on Windows itself yet.
+
 - Direct3D 12: a new texture no longer takes video memory from Windows on its
   own in the middle of a frame. Textures lie in blocks of 64 MB, two of them
   had at the start; when little is left the next is asked for by a thread of

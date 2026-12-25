@@ -6635,6 +6635,16 @@ bool D3DGSRender::d3d_load_programs(Backend& backend)
 	{
 		draw->motion_now = draw->motion_wanted;
 
+		if (draw->motion_wanted && !vertex_program->usable())
+		{
+			// Whether it can be run for the frame before is not known
+			// until it is made. The other program meanwhile, and both are
+			// looked at again with the next draw
+			draw->programs.fragment_program(&m_program_cache_hint, current_fragment_program);
+			draw->vertex_program = nullptr;
+			return false;
+		}
+
 		if (draw->motion_wanted && vertex_program->binding_table.upscaler_before_location == umax)
 		{
 			// A vertex program that cannot be run for the frame before:
@@ -7824,9 +7834,10 @@ namespace
 	// of those as states the program is drawn in.
 	// The bytecode is lent from the file an earlier run left it in, or -
 	// compiled in this run - kept here.
-	// The renderer's pipelines when their worker runs: a program no earlier
-	// run compiled is then compiled by it, and nothing is drawn with the
-	// program until it is.
+	// The renderer's pipelines when their workers run: a program that is new
+	// is then made by one of them - from the game's code to its text and
+	// from that to the bytecode - and nothing is drawn with it, or read of
+	// it, until it is.
 	rsx_d3d12_pipelines* s_d3d12_worker = nullptr;
 
 	struct d3d12_bytecode
@@ -7838,111 +7849,64 @@ namespace
 		u64 dxil_hash = 0;
 		std::vector<u8> dxil_own;
 
-		// Given to the worker: what it compiles, and how far it is - 1 it
-		// has it, 2 the bytecode is there, 3 the compiler did not take the
-		// text. The bytecode is the worker's until 2 is read here.
-		bool dxil_given = false;
-		mutable bool dxil_unsaved = false;
-		char dxil_kind = 0;
-		::glsl::program_domain dxil_domain{};
-		const std::string* dxil_text = nullptr;
-		mutable retro_atomic_int_t dxil_worker;
+		// The game's program: the cache's own copy, which stays
+		const void* dxil_game = nullptr;
+
+		// Set last: until it is, all of the program is the worker's
+		mutable retro_atomic_int_t dxil_ready;
 
 		d3d12_bytecode()
 		{
-			retro_atomic_store_release_int(&dxil_worker, 0);
+			retro_atomic_store_release_int(&dxil_ready, 0);
 		}
 
 		bool usable() const
 		{
-			return dxil_given ? retro_atomic_load_acquire_int(&dxil_worker) == 2 : dxil_size != 0;
-		}
-
-		// What the worker compiled, into the file for the next run: asked
-		// where a pipeline is made of the program
-		void keep(d3d_pack& pack) const
-		{
-			if (dxil_unsaved)
-			{
-				pack.put(dxil_kind, &dxil_hash, 8, dxil, dxil_size);
-				dxil_unsaved = false;
-			}
-		}
-
-		// The worker's thread
-		static void compile_given(void* arg)
-		{
-			d3d12_bytecode* program = static_cast<d3d12_bytecode*>(arg);
-			const u8* bytes = nullptr;
-			usz size = 0;
-
-			if (spirv::compile_glsl_bytecode_lent(bytes, size, *program->dxil_text, program->dxil_domain, ::glsl::glsl_bytecode_dxil) && size)
-			{
-				program->dxil_own.assign(bytes, bytes + size);
-				program->dxil = program->dxil_own.data();
-				program->dxil_size = size;
-				retro_atomic_store_release_int(&program->dxil_worker, 2);
-			}
-			else
-			{
-				retro_atomic_store_release_int(&program->dxil_worker, 3);
-			}
-		}
-
-		// source: to stay where it is for as long as the program does
-		bool compile(char kind, const std::string& source, ::glsl::program_domain domain)
-		{
-			const u8* bytes = nullptr;
-			usz size = 0;
-			bool lent = false;
-
-			if (s_d3d12_worker)
-			{
-				dxil_hash = xxh3_64(source.data(), source.size(), static_cast<u64>(kind));
-
-				if (!s_d3d_pack || !s_d3d_pack->find(kind, &dxil_hash, 8, &size))
-				{
-					dxil_kind = kind;
-					dxil_domain = domain;
-					dxil_text = &source;
-					retro_atomic_store_release_int(&dxil_worker, 1);
-
-					if (rsx_d3d12_pipelines_call(s_d3d12_worker, &compile_given, this))
-					{
-						dxil_given = true;
-						dxil_unsaved = true;
-						return true;
-					}
-
-					// It has all it can hold: compiled here
-					retro_atomic_store_release_int(&dxil_worker, 0);
-				}
-			}
-
-			if (!d3d_bytecode(kind, source, domain, ::glsl::glsl_bytecode_dxil, bytes, size, dxil_hash, lent))
-			{
-				return false;
-			}
-
-			if (!lent)
-			{
-				dxil_own.assign(bytes, bytes + size);
-				bytes = dxil_own.data();
-			}
-
-			dxil = bytes;
-			dxil_size = size;
-			return true;
+			return !!retro_atomic_load_acquire_int(&dxil_ready);
 		}
 	};
 
 	struct d3d12_vertex_program : VKVertexProgram, d3d12_bytecode
 	{
+		using game_type = RSXVertexProgram;
+		static constexpr char dxil_kind = 'V';
+		static constexpr auto dxil_domain = ::glsl::glsl_vertex_program;
 	};
 
 	struct d3d12_fragment_program : VKFragmentProgram, d3d12_bytecode
 	{
+		using game_type = RSXFragmentProgram;
+		static constexpr char dxil_kind = 'F';
+		static constexpr auto dxil_domain = ::glsl::glsl_fragment_program;
 	};
+
+	// Any thread, once for a program
+	template <typename Program>
+	void d3d12_program_make(void* arg)
+	{
+		auto& program = *static_cast<Program*>(arg);
+		const u8* bytes = nullptr;
+		usz size = 0;
+		bool lent = false;
+
+		program.Decompile(*static_cast<const typename Program::game_type*>(program.dxil_game));
+
+		if (!d3d_bytecode(Program::dxil_kind, program.shader.get_source(), Program::dxil_domain, ::glsl::glsl_bytecode_dxil, bytes, size, program.dxil_hash, lent) || !size)
+		{
+			rsx_log.error("Direct3D 12: %s program %u could not be made", Program::dxil_kind == 'V' ? "vertex" : "fragment", program.id);
+			return;
+		}
+
+		if (!lent)
+		{
+			program.dxil_own.assign(bytes, bytes + size);
+			bytes = program.dxil_own.data();
+		}
+
+		program.dxil = bytes;
+		program.dxil_size = size;
+		retro_atomic_store_release_int(&program.dxil_ready, 1);
+	}
 
 	struct d3d12_traits
 	{
@@ -7952,26 +7916,27 @@ namespace
 		using pipeline_storage_type = std::unique_ptr<d3d11_no_pipeline>;
 		using pipeline_properties = d3d11_no_properties;
 
+		template <typename Program>
+		static void make(const typename Program::game_type& game, Program& program, usz ID)
+		{
+			program.id = static_cast<u32>(ID);
+			program.dxil_game = &game;
+
+			if (!s_d3d12_worker || !rsx_d3d12_pipelines_call(s_d3d12_worker, &d3d12_program_make<Program>, &program))
+			{
+				// No worker, or they have all they can hold
+				d3d12_program_make<Program>(&program);
+			}
+		}
+
 		static void recompile_fragment_program(const RSXFragmentProgram& RSXFP, fragment_program_type& program, usz ID)
 		{
-			program.Decompile(RSXFP);
-			program.id = static_cast<u32>(ID);
-
-			if (!program.compile('F', program.shader.get_source(), ::glsl::glsl_fragment_program))
-			{
-				rsx_log.error("Direct3D 12: fragment program %u could not be made", program.id);
-			}
+			make(RSXFP, program, ID);
 		}
 
 		static void recompile_vertex_program(const RSXVertexProgram& RSXVP, vertex_program_type& program, usz ID)
 		{
-			program.Decompile(RSXVP);
-			program.id = static_cast<u32>(ID);
-
-			if (!program.compile('V', program.shader.get_source(), ::glsl::glsl_vertex_program))
-			{
-				rsx_log.error("Direct3D 12: vertex program %u could not be made", program.id);
-			}
+			make(RSXVP, program, ID);
 		}
 
 		static void validate_pipeline_properties(const vertex_program_type&, const fragment_program_type&, pipeline_properties&)
@@ -9658,8 +9623,6 @@ struct D3D12GSRender::draw_state
 			// at one of its asynchronous settings. With the others the
 			// draw waits for it here.
 			const u32 made = pipelines.pipelines_used;
-			vertex_program->keep(pack);
-			fragment_program->keep(pack);
 			set_pipeline = pipelines_wait
 				? rsx_d3d12_pipeline(&pipelines, &key,
 					vertex_program->dxil, vertex_program->dxil_size,
