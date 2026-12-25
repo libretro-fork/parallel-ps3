@@ -1,6 +1,7 @@
 #pragma once
 
 #include "../gcm_enums.h"
+#include "word_swap.h"
 
 #include <span>
 
@@ -45,12 +46,17 @@ std::tuple<u32, u32, u32> write_index_array_data_to_buffer(std::span<std::byte> 
  */
 void write_index_array_for_non_indexed_non_native_primitive_to_buffer(char* dst, rsx::primitive_type draw_mode, unsigned count);
 
-// Copy and swap data in 32-bit units
-extern void(*const copy_data_swap_u32)(u32* dst, const u32* src, u32 count);
+// What the processor has, for word_swap.h and index_expand.h
+extern const int g_rsx_simd;
+
+// Copy and swap data in 32-bit units; dst may be src
+inline void copy_data_swap_u32(u32* dst, const u32* src, u32 count)
+{
+	rsx_words_swap(dst, src, count, g_rsx_simd);
+}
 
 // Copy and swap data in 32-bit units, return true if changed
-extern bool(*const copy_data_swap_u32_cmp)(u32* dst, const u32* src, u32 count);
-
-void iota16(u16* dst, u32 count);
-
-void iota32(u32* dst, u32 count);
+inline bool copy_data_swap_u32_cmp(u32* dst, const u32* src, u32 count)
+{
+	return rsx_words_swap_differ(dst, src, count, g_rsx_simd) != 0;
+}

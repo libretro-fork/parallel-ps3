@@ -4,6 +4,12 @@ What changed in the libretro core of this fork, newest first. Changes that come 
 
 ## Unreleased
 
+- **The indices of draws, and the registers a game sets in runs (shader
+  constants, vertex programs), are read by C89 code.** That was machine code
+  put together as the core started, and C++. It has SSE4.1, AVX2 and AVX-512
+  versions, and is as fast or faster (Emu/RSX/Common/word_swap.c,
+  index_expand.c). 1,000 lines less C++, and a little less to do at start.
+
 - **Direct3D 11 and Direct3D 12: a float buffer a game cleared is cleared.**
   The PS3 clears no float buffer, so games clear its memory as one of 32
   bits a pixel and then draw floats there. That clear was lost: the buffer

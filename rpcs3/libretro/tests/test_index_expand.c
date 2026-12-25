@@ -1,5 +1,5 @@
 /* A draw's indices written for the GPU (Emu/RSX/Common/index_expand.c)
- * against a plain way to do it, with and without SSE 4.1, and nothing
+ * against a plain way to do it, with all that the processor has and with less, and nothing
  * written past the room there is said to be. With an argument: how fast. */
 
 #include <stdlib.h>
@@ -9,6 +9,7 @@
 
 #include "../../Emu/RSX/Common/index_expand.h"
 #include "test_common.h"
+#include "test_simd.h"
 
 #define MOST 300
 
@@ -21,9 +22,9 @@ static uint32_t get(const uint8_t *at, unsigned size)
       : (uint32_t)at[0] << 24 | (uint32_t)at[1] << 16 | (uint32_t)at[2] << 8 | at[3];
 }
 
-enum { FAN, QUADS, LOOP, SKIP, KINDS };
+enum { FAN, QUADS, LOOP, SKIP, COPY, KINDS };
 
-static void one(int kind, unsigned size, uint32_t count, int restarts, uint64_t restart, int sse41)
+static void one(int kind, unsigned size, uint32_t count, int restarts, uint64_t restart, int simd)
 {
    static uint32_t from_words[MOST + 1], to_words[MOST * 3 + 8];
    uint32_t want[MOST * 3], part[MOST];
@@ -41,6 +42,12 @@ static void one(int kind, unsigned size, uint32_t count, int restarts, uint64_t 
          v = (uint32_t)restart;
       for (k = 0; k < size; k++)
          from[i * size + k] = (uint8_t)(v >> (8 * (size - 1 - k)));
+   }
+
+   for (i = 0; i < count && kind == COPY; i++)
+   {
+      const uint32_t v = get(from + i * size, size);
+      want[wanted++]   = v == restart ? (size == 2 ? 0xFFFFu : 0xFFFFFFFFu) : v;
    }
 
    for (i = 0; i <= count; i++)
@@ -87,11 +94,13 @@ static void one(int kind, unsigned size, uint32_t count, int restarts, uint64_t 
    if (kind == FAN)
       rsx_index_fan(to, from, count, size, restart, &span);
    else if (kind == QUADS)
-      rsx_index_quads(to, from, count, size, restart, sse41, &span);
+      rsx_index_quads(to, from, count, size, restart, simd, &span);
    else if (kind == LOOP)
       rsx_index_loop(to, from, count, size, restart, &span);
+   else if (kind == COPY)
+      rsx_index_copy(to, from, count, size, restart, simd, &span);
    else
-      rsx_index_skip(to, from, count, size, restart, sse41, &span);
+      rsx_index_skip(to, from, count, size, restart, simd, &span);
 
    TEST_CHECK(wanted <= room);
    TEST_CHECK(span.index_written == wanted);
@@ -102,55 +111,60 @@ static void one(int kind, unsigned size, uint32_t count, int restarts, uint64_t 
       TEST_CHECK(to[i] == 0xA5);
 }
 
-static void speed(void)
+static void speed(int most)
 {
    enum { N = 60000 };
    static uint16_t from[N], to[N * 2];
+   static const uint32_t counts[3] = { 24, 300, N };
+   static const char *const names[4] = { "quads", "copy", "copy, restarts", "skip" };
    struct rsx_index_span span;
-   int kind, sse41, k;
+   int kind, simd, c, k;
    uint32_t i;
    for (i = 0; i < N; i++)
       from[i] = (uint16_t)(i % 31 == 30 ? 0xFFFF : i & 0x7FFF);
-   for (kind = 0; kind < 3; kind++)
-      for (sse41 = 0; sse41 < 2; sse41++)
-      {
-         const clock_t start = clock();
-         for (k = 0; k < 4000; k++)
-            if (kind == 2)
-               rsx_index_skip(to, from, N, 2, 0xFFFF, sse41, &span);
-            else
-               rsx_index_quads(to, from, N, 2, RSX_INDEX_NO_RESTART - (kind == 1), sse41, &span);
-         printf("%s sse41 %d: %.3f ns an index\n", kind == 2 ? "skip" : "quads", sse41,
-               (double)(clock() - start) / CLOCKS_PER_SEC * 1e9 / 4000 / N);
-      }
+   for (kind = 0; kind < 4; kind++)
+      for (c = 0; c < 3; c++)
+         for (simd = 0; simd <= most; simd++)
+         {
+            const uint32_t n    = counts[c];
+            const int     times = (int)(100000000u / n);
+            const clock_t start = clock();
+            for (k = 0; k < times; k++)
+               if (kind == 3)
+                  rsx_index_skip(to, from, n, 2, 0xFFFF, simd, &span);
+               else if (kind)
+                  rsx_index_copy(to, from, n, 2, kind == 1 ? RSX_INDEX_NO_RESTART : 0xFFFF, simd, &span);
+               else
+                  rsx_index_quads(to, from, n, 2, RSX_INDEX_NO_RESTART, simd, &span);
+            printf("%s of %u, simd %d: %.3f ns an index\n", names[kind], (unsigned)n, simd,
+                  (double)(clock() - start) / CLOCKS_PER_SEC * 1e9 / times / n);
+         }
 }
 
 int main(int argc, char **argv)
 {
    uint32_t count, generated[600];
-   int kind, sse41 = 0, pass;
+   int kind, most, simd, pass;
    unsigned size;
 
    (void)argv;
-#if defined(__x86_64__)
-   __builtin_cpu_init();
-   sse41 = !!__builtin_cpu_supports("sse4.1");
-#endif
+   most = test_simd_level();
 
    if (argc > 1)
    {
-      speed();
+      speed(most);
       return 0;
    }
 
    for (kind = 0; kind < KINDS; kind++)
       for (size = 2; size <= 4; size += 2)
          for (count = 0; count < 200; count++)
-            for (pass = 0; pass < 6; pass++)
-            {
-               one(kind, size, count, 0, RSX_INDEX_NO_RESTART, pass & sse41);
-               one(kind, size, count, 1, pass < 3 ? (size == 2 ? 0xFFFFu : 0xFFFFFFFFu) : 7, pass & sse41);
-            }
+            for (simd = 0; simd <= most; simd++)
+               for (pass = 0; pass < 4; pass++)
+               {
+                  one(kind, size, count, 0, RSX_INDEX_NO_RESTART, simd);
+                  one(kind, size, count, 1, pass < 2 ? (size == 2 ? 0xFFFFu : 0xFFFFFFFFu) : 7, simd);
+               }
 
    for (count = 0; count < 100; count++)
    {
@@ -164,6 +178,11 @@ int main(int argc, char **argv)
       rsx_index_make_quads(generated, count);
       for (i = 0; i < rsx_index_quads_count(count); i++)
          TEST_CHECK(generated[i] == i / 6 * 4 + (i % 6 == 5 ? 0 : i % 6 > 2 ? i % 6 - 1 : i % 6));
+      TEST_CHECK(generated[i] == 0xA5A5A5A5u);
+      memset(generated, 0xA5, sizeof(generated));
+      rsx_index_make_loop(generated, count);
+      for (i = 0; i <= count; i++)
+         TEST_CHECK(generated[i] == (i < count ? i : 0));
       TEST_CHECK(generated[i] == 0xA5A5A5A5u);
    }
 
