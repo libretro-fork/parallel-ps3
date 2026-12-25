@@ -12,7 +12,9 @@
  *  - a texture has a descriptor, kept on a heap no program reads from, and
  *    copied into a draw's table; a sampler too, made once for each kind;
  *  - a texture that goes is freed once the GPU is past the lists that read
- *    it (rsx_d3d12_commands_retire).
+ *    it (rsx_d3d12_commands_retire);
+ *  - textures lie in blocks of memory had in advance
+ *    (d3d12_texture_memory.h).
  *
  * One thread. Windows only. C89. */
 
@@ -30,6 +32,7 @@
 
 #include "d3d12_commands.h"
 #include "d3d12_heap.h"
+#include "d3d12_texture_memory.h"
 #include "../D3D11/d3d11_texture.h"
 #include "../D3D11/d3d11_state.h"
 
@@ -50,6 +53,7 @@ struct rsx_d3d12_texture
 {
    struct rsx_d3d11_texture_key texture_key;
    ID3D12Resource              *texture_resource;   /* NULL: an empty slot */
+   struct rsx_d3d12_texture_place texture_place;    /* and where it lies */
    D3D12_CPU_DESCRIPTOR_HANDLE  texture_view;       /* to copy into a table */
    D3D12_RESOURCE_STATES        texture_state;      /* what the open list leaves it in */
    D3D12_RESOURCE_DESC          texture_desc;
@@ -68,6 +72,7 @@ struct rsx_d3d12_textures
    ID3D12Device             *textures_device;
    struct rsx_d3d12_texture *textures_slots;   /* RSX_D3D12_TEXTURES_SLOTS of them */
    struct rsx_texture_table  textures_table;
+   struct rsx_d3d12_texture_memory textures_memory;
    /* a slot's descriptor, and after the slots' one of no texture */
    ID3D12DescriptorHeap     *textures_views;
    D3D12_CPU_DESCRIPTOR_HANDLE textures_views_start;

@@ -4,6 +4,12 @@ What changed in the libretro core of this fork, newest first. Changes that come 
 
 ## Unreleased
 
+- Direct3D 12: a new texture no longer takes video memory from Windows on its
+  own in the middle of a frame. Textures lie in blocks of 64 MB, two of them
+  had at the start; when little is left the next is asked for by a thread of
+  its own that nothing waits for. A place is used again once the GPU is past
+  the lists that read it. Not run on Windows itself yet.
+
 - **A game no longer freezes now and then as it starts a thread.** A thread
   that starts another of higher priority waited for it to begin, also when it
   was itself told to make room. The new one was let run only once it had, so

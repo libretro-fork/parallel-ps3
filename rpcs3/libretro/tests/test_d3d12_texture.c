@@ -5,7 +5,10 @@
  * says and copied back out, and all the copies read at the end. One texture
  * has a level larger than a page of the upload heap, which goes through a
  * buffer of its own. More kinds of sampler than are kept, so that they are
- * started over. No list is waited for until the last.
+ * started over. Then many times the memory the textures' blocks have at the
+ * start, given up a hundred at a time while lists still read them, so that
+ * places are had again and more blocks asked for. No list is waited for
+ * until the last.
  *
  * Windows only; under wine it runs on vkd3d-proton. Not part of `check`.
  *
@@ -23,6 +26,8 @@
 #define TEXTURES 2300   /* more than three quarters of RSX_D3D12_TEXTURES_SLOTS */
 #define SIDE     8
 #define PITCH    256
+#define LARGE    512    /* a texture of 1 MB */
+#define LARGES   600
 #define BIG      2100   /* a level of more bytes than RSX_D3D12_TEXTURES_UPLOAD */
 
 EXTERN_C const GUID IID_ID3D12Resource;
@@ -43,7 +48,7 @@ static uint32_t texel_of(uint32_t texture, uint32_t x, uint32_t y)
 
 /* the texture's texels out again, to where they are read at the end */
 static void copy_out(struct rsx_d3d12_commands *c, struct rsx_d3d12_texture *texture, ID3D12Resource *out,
-      UINT64 at, unsigned width, unsigned height, unsigned pitch)
+      UINT64 at, unsigned from, unsigned width, unsigned height, unsigned pitch)
 {
    D3D12_TEXTURE_COPY_LOCATION dst, src;
    D3D12_BOX box;
@@ -62,9 +67,10 @@ static void copy_out(struct rsx_d3d12_commands *c, struct rsx_d3d12_texture *tex
    dst.PlacedFootprint.Footprint.Height   = height;
    dst.PlacedFootprint.Footprint.Depth    = 1;
    dst.PlacedFootprint.Footprint.RowPitch = pitch;
-   box.left = box.top = box.front = 0;
-   box.right  = width;
-   box.bottom = height;
+   box.left   = box.top = from;
+   box.front  = 0;
+   box.right  = from + width;
+   box.bottom = from + height;
    box.back   = 1;
    ID3D12GraphicsCommandList_CopyTextureRegion(c->commands_list, &dst, 0, 0, 0, &src, &box);
    rsx_d3d12_texture_read(c, texture);
@@ -82,6 +88,8 @@ int main(void)
    D3D12_RESOURCE_DESC desc;
    ID3D12Resource *out = NULL;
    const UINT64 big_at = (UINT64)TEXTURES * PITCH * SIDE;
+   const UINT64 large_at = big_at + 513 * PITCH;
+   uint32_t n, blocks = 0, small_in_blocks = 0, large_waits = 0, in_blocks = 0, again_had = 0;
    uint8_t *read = NULL;
    uint32_t i, x, y, wrong = 0, row_pitch = 0, rows = 0, waits = 0;
    uint32_t *texels;
@@ -103,7 +111,7 @@ int main(void)
    heap.Type = D3D12_HEAP_TYPE_READBACK;
    memset(&desc, 0, sizeof(desc));
    desc.Dimension        = D3D12_RESOURCE_DIMENSION_BUFFER;
-   desc.Width            = big_at + 513 * PITCH;
+   desc.Width            = large_at + (UINT64)LARGES * PITCH * SIDE;
    desc.Height           = 1;
    desc.DepthOrArraySize = 1;
    desc.MipLevels        = 1;
@@ -129,6 +137,7 @@ int main(void)
       TEST_CHECK(texture && rsx_d3d12_textures_find(&textures, &key) == texture);
       if (!texture)
          break;
+      small_in_blocks += texture->texture_place.memory_size != 0;
       texels = (uint32_t*)rsx_d3d12_texture_level(&textures, &c, texture, 0, 0, &row_pitch, &rows, &retry);
       if (!texels && retry)
       {
@@ -146,7 +155,7 @@ int main(void)
       rsx_d3d12_texture_level_done(&textures, &c, texture);
       rsx_d3d12_texture_read(&c, texture);
       TEST_CHECK(texture->texture_state == RSX_D3D12_TEXTURE_READ);
-      copy_out(&c, texture, out, (UINT64)i * PITCH * SIDE, SIDE, SIDE, PITCH);
+      copy_out(&c, texture, out, (UINT64)i * PITCH * SIDE, 0, SIDE, SIDE, PITCH);
       if ((i % 16u) == 15u)
       {
          rsx_d3d12_commands_run(&c);
@@ -238,6 +247,56 @@ int main(void)
       }
    }
 
+   /* 600 MB of textures, 120 at a time */
+   key.key_kind   = RSX_D3D11_TEXTURE_2D;
+   key.key_width  = LARGE;
+   key.key_height = LARGE;
+   for (i = 0; i < LARGES && c.commands_list; i++)
+   {
+      key.key_address = 0x8000000u + i * 0x100u;
+      texture = rsx_d3d12_textures_add(&textures, &c, &key, DXGI_FORMAT_B8G8R8A8_UNORM, DXGI_FORMAT_UNKNOWN);
+      TEST_CHECK(texture != NULL);
+      if (!texture)
+         break;
+      if (texture->texture_place.memory_size)
+      {
+         in_blocks++;
+         again_had += textures.textures_memory.memory_blocks[texture->texture_place.memory_block]->block_reused;
+      }
+      texels = (uint32_t*)rsx_d3d12_texture_level(&textures, &c, texture, 0, 0, &row_pitch, &rows, &retry);
+      if (!texels && retry)
+      {
+         large_waits++;
+         rsx_d3d12_commands_wait(&c, rsx_d3d12_commands_run(&c));
+         texels = (uint32_t*)rsx_d3d12_texture_level(&textures, &c, texture, 0, 0, &row_pitch, &rows, &retry);
+      }
+      TEST_CHECK(texels && rows == LARGE);
+      if (!texels)
+         break;
+      for (y = 0; y < LARGE; y++)
+         for (x = 0; x < LARGE; x++)
+            ((uint32_t*)((uint8_t*)texels + (size_t)y * row_pitch))[x] = texel_of(i, x, y);
+      rsx_d3d12_texture_level_done(&textures, &c, texture);
+      /* read out at once, or - a place had again too early shows - with the
+       * last of those it is with */
+      rsx_d3d12_texture_read(&c, texture);
+      if (i % 120 == 119 || i == LARGES - 1)
+      {
+         for (n = i - i % 120; n <= i; n++)
+         {
+            key.key_address = 0x8000000u + n * 0x100u;
+            texture = rsx_d3d12_textures_find(&textures, &key);
+            TEST_CHECK(texture != NULL);
+            if (texture)
+               copy_out(&c, texture, out, large_at + (UINT64)n * PITCH * SIDE, LARGE - SIDE, SIDE, SIDE, PITCH);
+         }
+         rsx_d3d12_textures_empty(&textures, &c);
+         rsx_d3d12_commands_run(&c);
+      }
+   }
+   TEST_CHECK(in_blocks && again_had && small_in_blocks);
+   blocks = textures.textures_memory.memory_count;
+
    /* the samplers: a kind is made once, until there are more kinds than
     * are kept */
    memset(&sampler, 0, sizeof(sampler));
@@ -277,9 +336,21 @@ int main(void)
       for (x = 0; x < 64; x++)
          if (((const uint32_t*)(read + big_at + (size_t)512 * PITCH))[x] != texel_of(77, x, 5))
             wrong++;
+      for (i = 0; i < LARGES; i++)
+      {
+         int bad = 0;
+         for (y = 0; y < SIDE; y++)
+            for (x = 0; x < SIDE; x++)
+               if (((const uint32_t*)(read + large_at + (size_t)i * PITCH * SIDE + (size_t)y * PITCH))[x]
+                     != texel_of(i, LARGE - SIDE + x, LARGE - SIDE + y))
+                  bad = 1;
+         wrong += bad;
+      }
       TEST_CHECK(wrong == 0);
    }
 
+   printf("test_d3d12_texture: %u small ones in blocks; %d of 1 MB, %u in blocks, %u of those where others may have been, %u blocks at the end, %u waits for a page\n",
+         (unsigned)small_in_blocks, LARGES, (unsigned)in_blocks, (unsigned)again_had, (unsigned)blocks, (unsigned)large_waits);
    printf("test_d3d12_texture: %d textures written and read back, the table emptied %u times with lists still to run (the queue waited for %u times for a page), one level through a buffer of its own, one texture of a single row, the samplers started over once: %u wrong: %s\n",
          TEXTURES, (unsigned)textures.textures_emptied, (unsigned)waits, (unsigned)wrong, test_failures ? "FAIL" : "ok");
 

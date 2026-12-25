@@ -65,6 +65,8 @@ bool rsx_d3d12_textures_make(struct rsx_d3d12_textures *textures, ID3D12Device *
       rsx_d3d12_textures_free(textures, NULL);
       return false;
    }
+   /* (with none each texture has memory of its own) */
+   rsx_d3d12_texture_memory_make(&textures->textures_memory, device);
 
    /* what a table has where a draw has no texture: reads as nothing */
    textures->textures_no_view.ptr = textures->textures_views_start.ptr
@@ -101,6 +103,7 @@ static void rsx_d3d12_texture_gone(struct rsx_d3d12_textures *textures, struct r
       rsx_d3d12_commands_retire(commands, (IUnknown*)texture->texture_resource);
    else
       ID3D12Resource_Release(texture->texture_resource);
+   rsx_d3d12_texture_memory_give(&textures->textures_memory, commands, &texture->texture_place);
    memset(texture, 0, sizeof(*texture));
 }
 
@@ -156,6 +159,7 @@ void rsx_d3d12_textures_free(struct rsx_d3d12_textures *textures, struct rsx_d3d
    void *user = textures->textures_release_user;
 
    rsx_d3d12_textures_empty(textures, commands);
+   rsx_d3d12_texture_memory_free(&textures->textures_memory, commands);
    free(textures->textures_slots);
    free(textures->textures_sampler_keys);
    free(textures->textures_sampler_taken);
@@ -220,14 +224,13 @@ struct rsx_d3d12_texture *rsx_d3d12_textures_add(struct rsx_d3d12_textures *text
    D3D12_HEAP_PROPERTIES heap;
    D3D12_RESOURCE_DESC desc;
    struct rsx_d3d12_texture *texture;
-   ID3D12Resource *resource = NULL;
+   struct rsx_d3d12_texture_place place;
+   ID3D12Resource *resource;
    uint32_t slot;
 
    if (!key->key_width || !key->key_levels || (!key->key_height && key->key_kind != RSX_D3D11_TEXTURE_1D))
       return NULL;
 
-   memset(&heap, 0, sizeof(heap));
-   heap.Type = D3D12_HEAP_TYPE_DEFAULT;
    memset(&desc, 0, sizeof(desc));
    desc.Dimension        = key->key_kind == RSX_D3D11_TEXTURE_3D ? D3D12_RESOURCE_DIMENSION_TEXTURE3D
       : (key->key_kind == RSX_D3D11_TEXTURE_1D ? D3D12_RESOURCE_DIMENSION_TEXTURE1D : D3D12_RESOURCE_DIMENSION_TEXTURE2D);
@@ -240,8 +243,11 @@ struct rsx_d3d12_texture *rsx_d3d12_textures_add(struct rsx_d3d12_textures *text
    desc.Format           = format;
    desc.SampleDesc.Count = 1;
    /* made to be written: its texels follow */
-   if (FAILED(ID3D12Device_CreateCommittedResource(textures->textures_device, &heap, D3D12_HEAP_FLAG_NONE, &desc,
-               D3D12_RESOURCE_STATE_COPY_DEST, NULL, &IID_ID3D12Resource, (void**)&resource)) || !resource)
+   resource = rsx_d3d12_texture_memory_texture(&textures->textures_memory, commands, &desc, &place);
+   memset(&heap, 0, sizeof(heap));
+   heap.Type = D3D12_HEAP_TYPE_DEFAULT;
+   if (!resource && (FAILED(ID3D12Device_CreateCommittedResource(textures->textures_device, &heap, D3D12_HEAP_FLAG_NONE, &desc,
+               D3D12_RESOURCE_STATE_COPY_DEST, NULL, &IID_ID3D12Resource, (void**)&resource)) || !resource))
       return NULL;
 
    rsx_d3d12_textures_room(textures, commands, 1);
@@ -250,6 +256,7 @@ struct rsx_d3d12_texture *rsx_d3d12_textures_add(struct rsx_d3d12_textures *text
    memset(texture, 0, sizeof(*texture));
    texture->texture_key      = *key;
    texture->texture_resource = resource;
+   texture->texture_place    = place;
    texture->texture_state    = D3D12_RESOURCE_STATE_COPY_DEST;
    texture->texture_desc     = desc;
    texture->texture_levels   = key->key_levels;
