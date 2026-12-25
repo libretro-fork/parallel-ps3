@@ -63,6 +63,19 @@ static void one(int texel, uint32_t width, uint32_t height, uint32_t scale, uint
                t[0] = (uint8_t)(c >> 8);
                t[1] = (uint8_t)c;
             }
+            else if (texel == RSX_DRAWN_Z16F)
+            {
+               /* 1.0 is 0x7000, each half of it 0x1000 less */
+               const double number = (double)((float)z / 16777215.0f);
+               double top = 1.0;
+               int e = 7;
+               unsigned c = 0;
+               while (e >= 0 && number < top) { top /= 2; e--; }
+               if (e >= 0)
+                  c = (unsigned)e << 12 | (unsigned)((number / top - 1) * 4096);
+               t[0] = (uint8_t)(c >> 8);
+               t[1] = (uint8_t)c;
+            }
             else
             {
                uint32_t v = z;
@@ -110,10 +123,53 @@ static void back(int texel, uint32_t width, uint32_t across)
          ((uint8_t*)memory)[x * 4 + 1] = (uint8_t)rnd();
       }
 
+   if (texel == RSX_DRAWN_Z16F)
+      for (x = 0; x < width * across; x++)
+         /* below 1.0, and more than what is taken for nothing */
+         ((uint8_t*)memory)[x * 2] = (uint8_t)(0x10 + ((uint8_t*)memory)[x * 2] % 0x60);
+
    memset(host, 0xA5, sizeof(host));
    rsx_drawn_from_memory(host, memory, size * across, width, texel);
    for (k = width * rsx_drawn_texel_host(texel); k < sizeof(host); k++)
       TEST_CHECK(((uint8_t*)host)[k] == 0xA5);
+
+   if (texel == RSX_DRAWN_Z16F && across == 1)
+   {
+      uint16_t *words = (uint16_t*)again;
+      for (x = 0; x < width; x++)
+      {
+         const uint8_t *m = (const uint8_t*)memory + x * 2;
+         words[x] = (uint16_t)(m[0] << 8 | m[1]);
+      }
+      rsx_drawn_z16f_words(words, words, width);
+      for (x = 0; x < width; x++)
+      {
+         const double off = words[x] / 65535.0 - (host[x] >> 8) / 16777215.0;
+         TEST_CHECK(off < 0.00001 && off > -0.00001);
+      }
+      words[0] = 0; words[1] = 0x7000; words[2] = 0xFFFF; words[3] = 0x6000;
+      rsx_drawn_z16f_words(words, words, 4);
+      TEST_CHECK(words[0] == 0 && words[1] == 0xFFFF && words[2] == 0xFFFF && words[3] == 0x8000);
+   }
+
+   /* (a texture's words of it, which are in the host's order already, are
+    * made the same, with the stencil where a depth buffer has it) */
+   if (texel == RSX_DRAWN_Z24FS8 && across == 1)
+   {
+      for (x = 0; x < width; x++)
+      {
+         const uint8_t *m = (const uint8_t*)&memory[x];
+         again[x] = (uint32_t)m[0] << 24 | (uint32_t)m[1] << 16 | (uint32_t)m[2] << 8 | m[3];
+      }
+      rsx_drawn_z24f_words(again, again, width);
+      for (x = 0; x < width; x++)
+         TEST_CHECK(again[x] == (host[x] >> 8 | host[x] << 24));
+      again[0] = 0xFFFFFF12u; /* no number */
+      again[1] = 0x00000034u;
+      again[2] = 0x7F000056u; /* 2.0 */
+      rsx_drawn_z24f_words(again, again, 3);
+      TEST_CHECK(again[0] == 0x12FFFFFFu && again[1] == 0x34000000u && again[2] == 0x56FFFFFFu);
+   }
 
    /* (depth as a colour has it: as a word of colour) */
    memset(&p, 0, sizeof(p));
@@ -174,12 +230,12 @@ int main(void)
    int texel, ahead, at;
    unsigned s, i;
 
-   for (texel = 0; texel <= RSX_DRAWN_Z16; texel++)
+   for (texel = 0; texel <= RSX_DRAWN_Z16F; texel++)
       for (s = 0; s < 5; s++)
          for (i = 0; i < 20; i++)
             one(texel, 2 + rnd() % 40, 2 + rnd() % 30, scales[s], 1 + rnd() % 2, 1 + rnd() % 2);
 
-   for (texel = 0; texel <= RSX_DRAWN_Z16; texel++)
+   for (texel = 0; texel <= RSX_DRAWN_Z16F; texel++)
       for (i = 0; i < 40; i++)
          back(texel, 1 + rnd() % 200, 1 + i % 2);
 

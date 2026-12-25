@@ -4,6 +4,13 @@ What changed in the libretro core of this fork, newest first. Changes that come 
 
 ## Unreleased
 
+- Direct3D 11 and 12: depth as a float is read. A texture of 24 bits of it
+  was not there at all (black, or no shadow), one of 16 bits was read as
+  another kind of float, a buffer of it that a game reads as a colour gave
+  other bytes than the console has, and one of 16 bits was neither written to
+  memory nor read from it. In a test with textures of both kinds Direct3D
+  draws what Vulkan does. Not confirmed on real hardware yet.
+
 - What the console's texture and buffer formats are is one table in C89
   (Common/texture_formats.c) where thirteen functions each had a list of
   their own. Nothing is drawn differently. Two functions nothing used are

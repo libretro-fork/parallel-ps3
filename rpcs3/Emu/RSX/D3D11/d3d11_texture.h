@@ -56,7 +56,13 @@ enum rsx_d3d11_texel_fix
    RSX_D3D11_TEXEL_FIX_RGBA5551,
    /* 32-bit words with stencil in the lowest byte: turned by a byte, to
     * stencil in the highest */
-   RSX_D3D11_TEXEL_FIX_D24S8
+   RSX_D3D11_TEXEL_FIX_D24S8,
+   /* The same where the depth is a float: made the 24 bits it is nearest to
+    * besides, as buffers that are drawn to have it */
+   RSX_D3D11_TEXEL_FIX_D24FS8,
+   /* 16-bit float depth (which is not Direct3D's 16-bit float), made the
+    * nearest of 16 bits */
+   RSX_D3D11_TEXEL_FIX_D16F
 };
 
 struct rsx_d3d11_texture_format
@@ -75,7 +81,7 @@ struct rsx_d3d11_texture_format
 
 /* The console's texture format (CELL_GCM_TEXTURE_*, without its flags) as
  * Direct3D has it. A depth format is read as one channel of depth, in red.
- * False for a format this renderer has not yet: 24-bit float depth. */
+ * False for what is no format. */
 bool rsx_d3d11_texture_format_of(uint32_t gcm_format, struct rsx_d3d11_texture_format *format);
 
 /* The bits a fragment program is told a swizzle in, to go above bit 19 of

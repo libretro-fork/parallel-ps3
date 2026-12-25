@@ -13,6 +13,7 @@
 #include <string.h>
 
 #include "d3d11_texture.h"
+#include "../Common/drawn_memory.h"
 #include "../Common/image_copy.h"
 
 /* the console's formats (CELL_GCM_TEXTURE_*) */
@@ -23,7 +24,7 @@ enum
    GCM_R8B8_R8G8 = 0x8E, GCM_R6G5B5 = 0x8F, GCM_X16 = 0x94, GCM_Y16_X16 = 0x95, GCM_R5G5B5A1 = 0x97,
    GCM_HILO8 = 0x98, GCM_HILO_S8 = 0x99, GCM_W16_Z16_Y16_X16_FLOAT = 0x9A, GCM_W32_Z32_Y32_X32_FLOAT = 0x9B,
    GCM_X32_FLOAT = 0x9C, GCM_D1R5G5B5 = 0x9D, GCM_D8R8G8B8 = 0x9E, GCM_Y16_X16_FLOAT = 0x9F,
-   GCM_DEPTH24_D8 = 0x90, GCM_DEPTH16 = 0x92, GCM_DEPTH16_FLOAT = 0x93
+   GCM_DEPTH24_D8 = 0x90, GCM_DEPTH24_D8_FLOAT = 0x91, GCM_DEPTH16 = 0x92, GCM_DEPTH16_FLOAT = 0x93
 };
 
 #define SW_R RSX_D3D11_SWIZZLE_R
@@ -119,15 +120,17 @@ bool rsx_d3d11_texture_format_of(uint32_t gcm_format, struct rsx_d3d11_texture_f
          rsx_d3d11_format_set(format, DXGI_FORMAT_R32_FLOAT, SW_R, SW_R, SW_R, SW_R, 4);
          return true;
       case GCM_DEPTH24_D8:
+      case GCM_DEPTH24_D8_FLOAT:
          rsx_d3d11_format_set(format, DXGI_FORMAT_R24G8_TYPELESS, SW_R, SW_R, SW_R, SW_R, 4);
          format->format_view_dxgi = DXGI_FORMAT_R24_UNORM_X8_TYPELESS;
-         format->format_fix       = RSX_D3D11_TEXEL_FIX_D24S8;
+         format->format_fix       = gcm_format == GCM_DEPTH24_D8 ? RSX_D3D11_TEXEL_FIX_D24S8 : RSX_D3D11_TEXEL_FIX_D24FS8;
          return true;
       case GCM_DEPTH16:
          rsx_d3d11_format_set(format, DXGI_FORMAT_R16_UNORM, SW_R, SW_R, SW_R, SW_R, 2);
          return true;
       case GCM_DEPTH16_FLOAT:
-         rsx_d3d11_format_set(format, DXGI_FORMAT_R16_FLOAT, SW_R, SW_R, SW_R, SW_R, 2);
+         rsx_d3d11_format_set(format, DXGI_FORMAT_R16_UNORM, SW_R, SW_R, SW_R, SW_R, 2);
+         format->format_fix = RSX_D3D11_TEXEL_FIX_D16F;
          return true;
       default:
          break;
@@ -162,6 +165,10 @@ void rsx_d3d11_texel_copy(void *to, const void *from, size_t size, unsigned fix)
       rsx_d3d11_texel_fix_rgba5551((uint16_t*)to, (const uint16_t*)from, size / 2);
    else if (fix == RSX_D3D11_TEXEL_FIX_D24S8)
       rsx_d3d11_texel_fix_d24s8((uint32_t*)to, (const uint32_t*)from, size / 4);
+   else if (fix == RSX_D3D11_TEXEL_FIX_D24FS8)
+      rsx_drawn_z24f_words((uint32_t*)to, (const uint32_t*)from, size / 4);
+   else if (fix == RSX_D3D11_TEXEL_FIX_D16F)
+      rsx_drawn_z16f_words((uint16_t*)to, (const uint16_t*)from, size / 2);
    else if (to != from)
       memcpy(to, from, size);
 }

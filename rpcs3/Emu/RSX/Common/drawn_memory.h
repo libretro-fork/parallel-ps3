@@ -33,7 +33,8 @@ enum rsx_drawn_texel
     * highest 8 or in rows of its own */
    RSX_DRAWN_Z24S8,        /* depth above stencil */
    RSX_DRAWN_Z24FS8,       /* the depth a float of 24 bits */
-   RSX_DRAWN_Z16
+   RSX_DRAWN_Z16,
+   RSX_DRAWN_Z16F          /* a float of 16 bits, four of them the exponent and no sign */
 };
 
 struct rsx_drawn_picture
@@ -64,6 +65,14 @@ void rsx_drawn_to_memory(void *memory, uint32_t pitch, const struct rsx_drawn_pi
  * colour of that kind has: 24 bits of it above the stencil, from 16 bits
  * the nearest of 24. Written in order and not read. */
 void rsx_drawn_from_memory(void *to, const void *memory, uint32_t step, uint32_t width, int texel);
+
+/* Words with a depth that is a float of 24 bits above the stencil, in the
+ * host's order, as the GPU has them: the stencil above 24 bits of depth. to
+ * is only written, and may be from. */
+void rsx_drawn_z24f_words(uint32_t *to, const uint32_t *from, size_t count);
+
+/* The same of depth that is a float of 16 bits: the nearest of 16 bits */
+void rsx_drawn_z16f_words(uint16_t *to, const uint16_t *from, size_t count);
 
 /* Bytes of a texel the GPU has then */
 uint32_t rsx_drawn_texel_host(int texel);

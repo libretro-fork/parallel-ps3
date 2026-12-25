@@ -3381,6 +3381,7 @@ namespace
 			case rsx::surface_depth_format2::z24s8_uint: return target.target_texel == 4 ? RSX_DRAWN_Z24S8 : -1;
 			case rsx::surface_depth_format2::z24s8_float: return target.target_texel == 4 ? RSX_DRAWN_Z24FS8 : -1;
 			case rsx::surface_depth_format2::z16_uint: return target.target_texel == 2 ? RSX_DRAWN_Z16 : -1;
+			case rsx::surface_depth_format2::z16_float: return target.target_texel == 2 ? RSX_DRAWN_Z16F : -1;
 			default: return -1;
 			}
 		}
@@ -5443,8 +5444,10 @@ namespace
 		{
 			switch (gcm_format)
 			{
-			case CELL_GCM_TEXTURE_DEPTH24_D8: return target.target_texel == 4 && backend.image_depth_ready();
-			case CELL_GCM_TEXTURE_DEPTH16: return target.target_texel == 2 && backend.image_into(format.format_dxgi);
+			case CELL_GCM_TEXTURE_DEPTH24_D8:
+			case CELL_GCM_TEXTURE_DEPTH24_D8_FLOAT: return target.target_texel == 4 && backend.image_depth_ready();
+			case CELL_GCM_TEXTURE_DEPTH16:
+			case CELL_GCM_TEXTURE_DEPTH16_FLOAT: return target.target_texel == 2 && backend.image_into(format.format_dxgi);
 			case CELL_GCM_TEXTURE_A8R8G8B8:
 			case CELL_GCM_TEXTURE_D8R8G8B8: return target.target_texel == 4 && backend.image_kinds_ready();
 			default: return false;
@@ -5463,7 +5466,7 @@ typename Backend::texture_type* D3DGSRender::d3d_texture_drawn(Backend& backend,
 	auto* draw = &backend;
 	typename Backend::target_type* pieces[RSX_D3D11_TARGETS_MAX * 2];
 	u32 count = 0;
-	const bool reads_depth = gcm_format == CELL_GCM_TEXTURE_DEPTH24_D8;
+	const bool reads_depth = gcm_format == CELL_GCM_TEXTURE_DEPTH24_D8 || gcm_format == CELL_GCM_TEXTURE_DEPTH24_D8_FLOAT;
 
 	if (texture->texture_first >= texture->texture_last)
 	{
@@ -5931,7 +5934,7 @@ auto D3DGSRender::d3d_drawn_at(Backend& backend, const rsx::fragment_texture& te
 
 	const u32 gcm_format = tex.format() & ~(CELL_GCM_TEXTURE_LN | CELL_GCM_TEXTURE_UN);
 	const bool reads_argb8 = gcm_format == CELL_GCM_TEXTURE_A8R8G8B8 || gcm_format == CELL_GCM_TEXTURE_D8R8G8B8;
-	const bool reads_depth = gcm_format == CELL_GCM_TEXTURE_DEPTH24_D8 || gcm_format == CELL_GCM_TEXTURE_DEPTH16;
+	const bool reads_depth = rsx::classify_format(gcm_format) != rsx::RSX_FORMAT_CLASS_COLOR;
 	rsx_d3d11_texture_format format;
 
 	if (!tex.enabled() || tex.get_extended_texture_dimension() != rsx::texture_dimension_extended::texture_dimension_2d ||
@@ -5941,7 +5944,7 @@ auto D3DGSRender::d3d_drawn_at(Backend& backend, const rsx::fragment_texture& te
 	}
 
 	const u32 address = rsx::get_address(tex.offset(), tex.location());
-	const u32 texel = gcm_format == CELL_GCM_TEXTURE_DEPTH16 ? 2 : reads_depth ? 4 : u32{rsx::get_format_block_size_in_bytes(gcm_format)};
+	const u32 texel = rsx::get_format_block_size_in_bytes(gcm_format);
 	const u32 width = tex.width();
 	const u32 height = tex.height();
 
@@ -6059,7 +6062,7 @@ bool D3DGSRender::d3d_gather_target(Backend& backend, const rsx::fragment_textur
 	auto* draw = &backend;
 	const u32 gcm_format = tex.format() & ~(CELL_GCM_TEXTURE_LN | CELL_GCM_TEXTURE_UN);
 	const bool reads_argb8 = gcm_format == CELL_GCM_TEXTURE_A8R8G8B8 || gcm_format == CELL_GCM_TEXTURE_D8R8G8B8;
-	const bool reads_depth = gcm_format == CELL_GCM_TEXTURE_DEPTH24_D8 || gcm_format == CELL_GCM_TEXTURE_DEPTH16;
+	const bool reads_depth = rsx::classify_format(gcm_format) != rsx::RSX_FORMAT_CLASS_COLOR;
 	rsx_d3d11_texture_format format;
 
 	if (!tex.enabled() || !(tex.format() & CELL_GCM_TEXTURE_LN) || !draw->watch_textures || tex.get_exact_mipmap_count() > 1 ||
@@ -6070,7 +6073,7 @@ bool D3DGSRender::d3d_gather_target(Backend& backend, const rsx::fragment_textur
 	}
 
 	const u32 address = rsx::get_address(tex.offset(), tex.location());
-	const u32 texel = gcm_format == CELL_GCM_TEXTURE_DEPTH16 ? 2 : reads_depth ? 4 : u32{rsx::get_format_block_size_in_bytes(gcm_format)};
+	const u32 texel = rsx::get_format_block_size_in_bytes(gcm_format);
 	const u32 width = tex.width();
 	const u32 height = tex.height();
 	const u32 pitch = tex.pitch();
@@ -6438,7 +6441,11 @@ void D3DGSRender::d3d_load_texture(Backend& backend, u32 i, const Texture& tex, 
 
 		if (texture || surface)
 		{
-			sampled->format_class = depth_as_colour ? rsx::RSX_FORMAT_CLASS_DEPTH24_UNORM_X8_PACK32 : rsx::classify_format(gcm_format);
+			// (read as colour, the program takes the bytes the console has
+			// of the depth from it: those of a float, or of 24 bits)
+			sampled->format_class = !depth_as_colour ? rsx::classify_format(gcm_format) :
+				surface->target_surface == static_cast<u8>(rsx::surface_depth_format2::z24s8_float) ? rsx::RSX_FORMAT_CLASS_DEPTH24_FLOAT_X8_PACK32 :
+				rsx::RSX_FORMAT_CLASS_DEPTH24_UNORM_X8_PACK32;
 			sampled->image_type = dimension;
 			d3d_texture_format_ex(sampled, tex);
 

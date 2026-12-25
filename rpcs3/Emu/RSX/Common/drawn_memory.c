@@ -67,6 +67,22 @@ static uint32_t drawn_z24f(uint32_t depth)
    return value.bits >> 7;
 }
 
+/* The same as four bits of exponent, from 2 to the -7 on, over twelve. What
+ * is less is nothing */
+static uint16_t drawn_z16f(uint32_t depth)
+{
+   union { float number; uint32_t bits; } value;
+   value.number = (float)depth / 16777215.0f;
+   return (uint16_t)(value.bits < 120u << 23 ? 0 : (value.bits - (120u << 23)) >> 11);
+}
+
+static float drawn_number_z16f(uint32_t depth)
+{
+   union { float number; uint32_t bits; } value;
+   value.bits = depth ? (depth << 11) + (120u << 23) : 0;
+   return value.number < 1.0f ? value.number : 1.0f;
+}
+
 static void drawn_row_depth(void *to, const uint32_t *from, const uint8_t *stencil, uint32_t width, int texel)
 {
    uint32_t i;
@@ -75,6 +91,12 @@ static void drawn_row_depth(void *to, const uint32_t *from, const uint8_t *stenc
       {
          /* the nearest of 16 bits, which is what was drawn */
          const uint16_t z = (uint16_t)(((uint64_t)(from[i] & 0xFFFFFFu) * 0xFFFFu + 0x7FFFFFu) / 0xFFFFFFu);
+         ((uint16_t*)to)[i] = DRAWN_SWAP16(z);
+      }
+   else if (texel == RSX_DRAWN_Z16F)
+      for (i = 0; i < width; i++)
+      {
+         const uint16_t z = drawn_z16f(from[i] & 0xFFFFFFu);
          ((uint16_t*)to)[i] = DRAWN_SWAP16(z);
       }
    else
@@ -111,6 +133,7 @@ static void drawn_row(void *to, const void *from, const uint8_t *stencil, uint32
       case RSX_DRAWN_Z24S8:
       case RSX_DRAWN_Z24FS8:
       case RSX_DRAWN_Z16:
+      case RSX_DRAWN_Z16F:
          drawn_row_depth(to, (const uint32_t*)from, stencil, width, texel);
          break;
       default:
@@ -150,6 +173,23 @@ static uint32_t drawn_from_z24f(uint32_t depth)
    return !(value.number < 1.0f) ? 0xFFFFFFu : (uint32_t)((double)value.number * 16777215.0 + 0.5);
 }
 
+void rsx_drawn_z24f_words(uint32_t *to, const uint32_t *from, size_t count)
+{
+   size_t i;
+   for (i = 0; i < count; i++)
+   {
+      const uint32_t v = from[i];
+      to[i] = (v << 24) | drawn_from_z24f(v >> 8);
+   }
+}
+
+void rsx_drawn_z16f_words(uint16_t *to, const uint16_t *from, size_t count)
+{
+   size_t i;
+   for (i = 0; i < count; i++)
+      to[i] = (uint16_t)(drawn_number_z16f(from[i]) * 65535.0f + 0.5f);
+}
+
 /* The steps are what the compiler knows where they are a texel's */
 #define DRAWN_FROM(type, unit, from_expr) \
    do { \
@@ -178,6 +218,9 @@ void rsx_drawn_from_memory(void *to, const void *memory, uint32_t step, uint32_t
          return;
       case RSX_DRAWN_Z16:
          DRAWN_FROM(uint16_t, 2, (uint32_t)(((uint64_t)DRAWN_SWAP16(v) * 0xFFFFFFu + 0x7FFFu) / 0xFFFFu) << 8);
+         return;
+      case RSX_DRAWN_Z16F:
+         DRAWN_FROM(uint16_t, 2, (uint32_t)((double)drawn_number_z16f(DRAWN_SWAP16(v)) * 16777215.0 + 0.5) << 8);
          return;
       case RSX_DRAWN_R5G6B5:
          DRAWN_FROM(uint16_t, 2, drawn_from_r5g6b5(DRAWN_SWAP16(v)));
