@@ -66,6 +66,7 @@ void NullGSRender::end()
 #include "Emu/RSX/D3D12/d3d12_readback.h"
 #include "Emu/RSX/D3D12/d3d12_queries.h"
 #include "Emu/RSX/Common/draw_history.h"
+#include "Emu/RSX/Common/call_workers.h"
 #include "Emu/RSX/Common/image_copy.h"
 #include "Emu/RSX/Overlays/overlay_manager.h"
 #include "Emu/RSX/Program/RSXOverlay.h"
@@ -977,35 +978,143 @@ namespace
 		return key;
 	}
 
-	struct d3d11_vertex_program : VKVertexProgram
+	// The workers that make programs that are new while the game goes on,
+	// when they run: nothing is drawn with such a program, or read of it,
+	// until it is made.
+	rsx_call_workers* s_d3d11_workers = nullptr;
+
+	template <typename Shader>
+	struct d3d11_shader
 	{
-		ID3D11VertexShader* d3d_handle = nullptr;
+		Shader* d3d_handle = nullptr;
 
-		bool usable() const { return !!d3d_handle; }
+		// The game's program: the cache's own copy, which stays
+		const void* d3d_game = nullptr;
 
-		~d3d11_vertex_program()
+		// Set last: until it is, all of the program is the worker's
+		mutable retro_atomic_int_t d3d_ready;
+
+		d3d11_shader()
+		{
+			retro_atomic_store_release_int(&d3d_ready, 0);
+		}
+
+		~d3d11_shader()
 		{
 			if (d3d_handle) d3d_handle->Release();
 		}
-	};
 
-	struct d3d11_fragment_program : VKFragmentProgram
-	{
-		ID3D11PixelShader* d3d_handle = nullptr;
-
-		bool usable() const { return !!d3d_handle; }
-
-		~d3d11_fragment_program()
+		bool usable() const
 		{
-			if (d3d_handle) d3d_handle->Release();
+			return !!retro_atomic_load_acquire_int(&d3d_ready);
 		}
 	};
+
+	// What a worker is given: the call of a program's kind, with it
+	struct d3d11_new_program
+	{
+		void (*make)(d3d11_new_program* self) = nullptr;
+	};
+
+	struct d3d11_vertex_program : d3d11_new_program, VKVertexProgram, d3d11_shader<ID3D11VertexShader>
+	{
+		using game_type = RSXVertexProgram;
+		static constexpr char d3d_kind = 'v';
+		static constexpr auto d3d_domain = ::glsl::glsl_vertex_program;
+
+		HRESULT create(const u8* bytes, usz size)
+		{
+			return lr_d3d11_device()->CreateVertexShader(bytes, size, nullptr, &d3d_handle);
+		}
+	};
+
+	struct d3d11_fragment_program : d3d11_new_program, VKFragmentProgram, d3d11_shader<ID3D11PixelShader>
+	{
+		using game_type = RSXFragmentProgram;
+		static constexpr char d3d_kind = 'f';
+		static constexpr auto d3d_domain = ::glsl::glsl_fragment_program;
+
+		HRESULT create(const u8* bytes, usz size)
+		{
+			return lr_d3d11_device()->CreatePixelShader(bytes, size, nullptr, &d3d_handle);
+		}
+	};
+
+	// From the game's code to its text, from that to the bytecode, and the
+	// shader object: any thread, once for a program
+	template <typename Program>
+	void d3d11_program_make(d3d11_new_program* self)
+	{
+		auto& program = *static_cast<Program*>(self);
+		const u8* bytes = nullptr;
+		usz size = 0;
+		u64 hash = 0;
+		bool lent = false;
+
+		program.Decompile(*static_cast<const typename Program::game_type*>(program.d3d_game));
+
+		if (!d3d_bytecode(Program::d3d_kind, program.shader.get_source(), Program::d3d_domain, ::glsl::glsl_bytecode_dxbc, bytes, size, hash, lent) ||
+			FAILED(program.create(bytes, size)) || !program.d3d_handle)
+		{
+			program.d3d_handle = nullptr;
+			rsx_log.error("Direct3D 11: %s program %u could not be made", Program::d3d_kind == 'v' ? "vertex" : "fragment", program.id);
+			return;
+		}
+
+		retro_atomic_store_release_int(&program.d3d_ready, 1);
+	}
+
+	void d3d11_worker_call(void* thing)
+	{
+		auto* program = static_cast<d3d11_new_program*>(thing);
+		program->make(program);
+	}
 
 	// Direct3D 11 links nothing: a draw has a vertex shader and a pixel
 	// shader, and its state apart from them. The cache's pipelines are not
 	// used.
 	struct d3d11_no_pipeline
 	{
+	};
+
+	// A frame that lacks something for a program that is new to this
+	// computer is not shown: the one before it stays, for a few frames at
+	// the most until the program is there. Then what there is is shown,
+	// until a frame lacks nothing again.
+	struct d3d_frames_lack
+	{
+		bool frame = false;  // the one that is drawn, up to now
+		u32 buffers = 0;     // what was drawn last into each of the game's buffers
+		u32 held = 0;        // how many were not shown, one after another
+
+		void ended(u32 buffer)
+		{
+			buffers = (buffers & ~(1u << buffer)) | (frame ? 1u << buffer : 0u);
+			frame = false;
+		}
+
+		bool shown(const rsx::display_flip_info_t& info)
+		{
+			if (!info.emu_flip || info.buffer >= 32)
+			{
+				return true;
+			}
+
+			constexpr u32 held_most = 6;
+			if (!(buffers & (1u << info.buffer)))
+			{
+				held = 0;
+				return true;
+			}
+
+			if (held >= held_most)
+			{
+				return true;
+			}
+
+			held++;
+			return false;
+		}
 	};
 
 	struct d3d11_no_properties
@@ -1022,38 +1131,28 @@ namespace
 		using pipeline_storage_type = std::unique_ptr<d3d11_no_pipeline>;
 		using pipeline_properties = d3d11_no_properties;
 
+		template <typename Program>
+		static void make(const typename Program::game_type& game, Program& program, usz ID)
+		{
+			program.id = static_cast<u32>(ID);
+			program.d3d_game = &game;
+			program.make = &d3d11_program_make<Program>;
+
+			if (!s_d3d11_workers || !rsx_call_workers_give(s_d3d11_workers, static_cast<d3d11_new_program*>(&program)))
+			{
+				// No workers, or they have all they can hold
+				program.make(&program);
+			}
+		}
+
 		static void recompile_fragment_program(const RSXFragmentProgram& RSXFP, fragment_program_type& program, usz ID)
 		{
-			program.Decompile(RSXFP);
-			program.id = static_cast<u32>(ID);
-
-			const u8* bytes = nullptr;
-			usz size = 0;
-			u64 hash = 0;
-			bool lent = false;
-			if (!d3d_bytecode('f', program.shader.get_source(), ::glsl::glsl_fragment_program, ::glsl::glsl_bytecode_dxbc, bytes, size, hash, lent) ||
-				FAILED(lr_d3d11_device()->CreatePixelShader(bytes, size, nullptr, &program.d3d_handle)))
-			{
-				program.d3d_handle = nullptr;
-				rsx_log.error("Direct3D 11: fragment program %u could not be made", program.id);
-			}
+			make(RSXFP, program, ID);
 		}
 
 		static void recompile_vertex_program(const RSXVertexProgram& RSXVP, vertex_program_type& program, usz ID)
 		{
-			program.Decompile(RSXVP);
-			program.id = static_cast<u32>(ID);
-
-			const u8* bytes = nullptr;
-			usz size = 0;
-			u64 hash = 0;
-			bool lent = false;
-			if (!d3d_bytecode('v', program.shader.get_source(), ::glsl::glsl_vertex_program, ::glsl::glsl_bytecode_dxbc, bytes, size, hash, lent) ||
-				FAILED(lr_d3d11_device()->CreateVertexShader(bytes, size, nullptr, &program.d3d_handle)))
-			{
-				program.d3d_handle = nullptr;
-				rsx_log.error("Direct3D 11: vertex program %u could not be made", program.id);
-			}
+			make(RSXVP, program, ID);
 		}
 
 		static void validate_pipeline_properties(const vertex_program_type&, const fragment_program_type&, pipeline_properties&)
@@ -1549,6 +1648,8 @@ struct D3D11GSRender::draw_state
 
 	d3d11_program_cache programs;
 	std::unique_ptr<rsx::shaders_cache<d3d11_no_properties, d3d11_program_cache>> kept_programs;
+	rsx_call_workers workers{};
+	d3d_frames_lack frames_lack;
 	const d3d11_vertex_program* vertex_program = nullptr;
 	const d3d11_fragment_program* fragment_program = nullptr;
 
@@ -2480,12 +2581,24 @@ void D3D11GSRender::on_init_thread()
 	{
 		d3d_load_kept(*m_d3d11);
 		m_d3d11->programs.made_new = false;
+
+		// From here on one no earlier run had is made by a worker, with
+		// Shader Mode at an asynchronous setting
+		const auto mode = g_cfg.video.shadermode.get();
+		if ((mode == shader_mode::async_recompiler || mode == shader_mode::async_with_interpreter) &&
+			rsx_call_workers_start(&m_d3d11->workers, static_cast<unsigned>(vk::decay_num_worker_threads(g_cfg.video.shader_compiler_threads_count)), &d3d11_worker_call))
+		{
+			s_d3d11_workers = &m_d3d11->workers;
+		}
 	}
 }
 
 void D3D11GSRender::on_exit()
 {
-	// The programs and all that is bound go before the device does
+	// The programs and all that is bound go before the device does, and
+	// the workers before the programs
+	s_d3d11_workers = nullptr;
+	if (m_d3d11) rsx_call_workers_stop(&m_d3d11->workers);
 	s_d3d_pack = nullptr;
 	m_d3d11.reset();
 	GSRender::on_exit();
@@ -7662,9 +7775,13 @@ void D3D11GSRender::end()
 	draw->wide_mode = d3d_wide_mode();
 	d3d_choose_instances(*draw, have_targets);
 
-	if (!d3d_load_programs(*draw) || !have_targets)
+	const bool programs = d3d_load_programs(*draw);
+	draw->frames_lack.frame |= !programs && rsx_call_workers_busy(&draw->workers);
+
+	if (!programs || !have_targets)
 	{
-		// A program Direct3D did not take, or no target: not drawn
+		// A program that is not made yet or that Direct3D did not take, or
+		// no target: not drawn
 		rsx_query_slots_lost(&draw->queries.queries_slots);
 		execute_nop_draw();
 		rsx::thread::end();
@@ -7702,6 +7819,16 @@ void D3D11GSRender::end()
 
 	d3d_targets_behind(*draw, d3d_draw_writes_colour(), d3d_draw_writes_depth());
 	rsx::thread::end();
+}
+
+void D3D11GSRender::on_frame_end(u32 buffer, bool forced)
+{
+	if (m_d3d11 && is_current_thread() && buffer < 32)
+	{
+		m_d3d11->frames_lack.ended(buffer);
+	}
+
+	rsx::thread::on_frame_end(buffer, forced);
 }
 
 void D3D11GSRender::flip(const rsx::display_flip_info_t& info)
@@ -7802,7 +7929,11 @@ void D3D11GSRender::flip(const rsx::display_flip_info_t& info)
 				draw->overlay_target = nullptr;
 			}
 
-			if (shared)
+			if (draw && !draw->frames_lack.shown(info))
+			{
+				// (it lacks something: the one before it stays)
+			}
+			else if (shared)
 			{
 				lr_d3d11_frames_publish();
 			}
@@ -8160,13 +8291,7 @@ struct D3D12GSRender::draw_state
 	const RSXVertexProgram* game_vertex_program = nullptr;     // the renderer's current ones
 	const RSXFragmentProgram* game_fragment_program = nullptr;
 
-	// Whether something of the frame that is drawn was left out, as its
-	// program or pipeline is still being made; for each of the game's
-	// buffers, whether what was drawn into it last lacks something; and how
-	// many such frames were kept from being shown, one after another
-	bool frame_lacks = false;
-	u32 buffers_lack = 0;
-	u32 frames_held = 0;
+	d3d_frames_lack frames_lack;
 
 	bool being_made() const
 	{
@@ -9647,7 +9772,7 @@ struct D3D12GSRender::draw_state
 
 		if (!set_pipeline)
 		{
-			frame_lacks |= being_made();
+			frames_lack.frame |= being_made();
 
 			if (pipelines.pipelines_refused != told_refused)
 			{
@@ -10464,7 +10589,7 @@ void D3D12GSRender::end()
 	d3d_choose_instances(*draw, have_targets && !draw->motion_wanted);
 
 	const bool programs = d3d_load_programs(*draw);
-	draw->frame_lacks |= !programs && draw->being_made();
+	draw->frames_lack.frame |= !programs && draw->being_made();
 
 	if (!programs || !have_targets)
 	{
@@ -10533,8 +10658,7 @@ void D3D12GSRender::on_frame_end(u32 buffer, bool forced)
 
 	if (draw && is_current_thread() && buffer < 32)
 	{
-		draw->buffers_lack = (draw->buffers_lack & ~(1u << buffer)) | (draw->frame_lacks ? 1u << buffer : 0u);
-		draw->frame_lacks = false;
+		draw->frames_lack.ended(buffer);
 	}
 
 	rsx::thread::on_frame_end(buffer, forced);
@@ -10600,24 +10724,7 @@ void D3D12GSRender::flip(const rsx::display_flip_info_t& info)
 			}
 		}
 
-		// A frame that lacks something for a program that is new to this
-		// computer is not shown: the one before it stays, for a few frames
-		// at the most until the program is there. Then what there is is shown,
-		// until a frame lacks nothing again.
-		bool show = true;
-		if (info.emu_flip && info.buffer < 32)
-		{
-			constexpr u32 held_most = 6;
-			if (!(draw->buffers_lack & (1u << info.buffer)))
-			{
-				draw->frames_held = 0;
-			}
-			else if (draw->frames_held < held_most)
-			{
-				draw->frames_held++;
-				show = false;
-			}
-		}
+		const bool show = draw->frames_lack.shown(info);
 
 		auto* list = draw->commands.commands_list;
 		D3D12_CPU_DESCRIPTOR_HANDLE target{};

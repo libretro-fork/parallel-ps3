@@ -247,6 +247,7 @@ private:
 	bool memory_back(u32 address, bool is_writing) override;
 	void on_invalidate_memory_range(const utils::address_range32& range, rsx::invalidation_cause cause) override;
 	void end() override;
+	void on_frame_end(u32 buffer, bool forced) override;
 	void flip(const rsx::display_flip_info_t& info) override;
 	bool scaled_image_from_memory(const rsx::blit_src_info& src, const rsx::blit_dst_info& dst, bool interpolate) override;
 	bool buffer_from_memory(u32 src_address, u32 src_pitch, u32 dst_address, u32 dst_pitch, u32 line_length, u32 line_count) override;

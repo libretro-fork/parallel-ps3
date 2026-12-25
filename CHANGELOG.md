@@ -4,6 +4,13 @@ What changed in the libretro core of this fork, newest first. Changes that come 
 
 ## Unreleased
 
+- Direct3D 11: a shader that is new to this computer is made by worker threads
+  while the game goes on, as on Direct3D 12, where before the picture stood
+  still for each of them. Until it is there the frame before stays for up to
+  six frames, and then what is drawn with it is missing until it is. With
+  Shader Mode at a setting that is not asynchronous it is as it was. Not run on
+  Windows itself yet.
+
 - Direct3D 12: a shader that is new to this computer no longer holds up the
   picture while it is translated. The renderer's thread worked out its text
   from the game's code before it gave it to a worker to compile, which took as
