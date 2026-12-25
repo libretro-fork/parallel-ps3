@@ -4,6 +4,10 @@ What changed in the libretro core of this fork, newest first. Changes that come 
 
 ## Unreleased
 
+- **Vulkan: a frame a game drew with the processor** goes to the screen
+  through images that are kept, where one was created and destroyed for each
+  frame, and is copied with vector instructions.
+
 - **Vulkan: less work for each draw.** Whether a render pass is open, and
   which, is kept with the command buffer. It was looked up in a table of all
   command buffers, several times for each draw.

@@ -5,6 +5,7 @@
 #include "VKAsyncScheduler.h"
 #include "vkutils/data_heap.h"
 
+#include "Emu/RSX/Common/BufferUtils.h"
 #include "util/asm.hpp"
 
 namespace vk
@@ -413,6 +414,14 @@ namespace vk
 		baseclass::clear();
 
 		drop_cached_images();
+
+		for (auto& kept : m_frame_uploads)
+		{
+			if (kept.upload_image)
+			{
+				vk::get_resource_manager()->dispose(kept.upload_image);
+			}
+		}
 	}
 
 	void texture_cache::copy_transfer_regions_impl(vk::command_buffer& cmd, vk::image* dst, const rsx::simple_array<copy_region_descriptor>& sections_to_transfer) const
@@ -1638,46 +1647,79 @@ namespace vk
 			return nullptr;
 		}
 
-		// Uploads a linear memory range as a BGRA8 texture
-		auto image = std::make_unique<vk::viewable_image>(*m_device, m_memory_types.host_visible_coherent,
-			VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT,
-			VK_IMAGE_TYPE_2D,
-			format,
-			width, height, 1, 1, 1, VK_SAMPLE_COUNT_1_BIT, VK_IMAGE_LAYOUT_PREINITIALIZED,
-			VK_IMAGE_TILING_LINEAR, VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_SAMPLED_BIT, 0,
-			VMM_ALLOCATION_POOL_SWAPCHAIN);
+		// Uploads a linear memory range as a BGRA8 texture, into an image the
+		// GPU is done with. It stays in the one layout that both the
+		// processor and the GPU may use it in.
+		frame_upload_t* upload = nullptr;
 
-		VkImageSubresource subresource{};
-		subresource.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
+		for (auto& kept : m_frame_uploads)
+		{
+			if (kept.upload_image && kept.upload_eid >= vk::last_completed_event_id())
+			{
+				continue; // still in use
+			}
 
-		VkSubresourceLayout layout{};
-		vkGetImageSubresourceLayout(*m_device, image->value, &subresource, &layout);
+			upload = &kept;
 
-		void* mem = image->memory->map(0, layout.rowPitch * height);
+			if (kept.upload_image && kept.upload_image->format() == format && kept.upload_image->width() == width &&
+				kept.upload_image->height() == height && kept.upload_image->current_layout == VK_IMAGE_LAYOUT_GENERAL)
+			{
+				break;
+			}
+		}
 
-		auto src = vm::_ptr<const char>(address);
-		auto dst = static_cast<char*>(mem);
+		// (all of them in use: one for this frame alone)
+		frame_upload_t once;
+		if (!upload)
+		{
+			upload = &once;
+		}
 
-		// TODO: SSE optimization
+		auto& image = upload->upload_image;
+
+		if (!image || image->format() != format || image->width() != width || image->height() != height ||
+			image->current_layout != VK_IMAGE_LAYOUT_GENERAL)
+		{
+			image = std::make_unique<vk::viewable_image>(*m_device, m_memory_types.host_visible_coherent,
+				VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT,
+				VK_IMAGE_TYPE_2D,
+				format,
+				width, height, 1, 1, 1, VK_SAMPLE_COUNT_1_BIT, VK_IMAGE_LAYOUT_PREINITIALIZED,
+				VK_IMAGE_TILING_LINEAR, VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_SAMPLED_BIT, 0,
+				VMM_ALLOCATION_POOL_SWAPCHAIN);
+
+			VkImageSubresource subresource{};
+			subresource.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
+
+			VkSubresourceLayout layout{};
+			vkGetImageSubresourceLayout(*m_device, image->value, &subresource, &layout);
+			upload->upload_row_pitch = static_cast<u32>(layout.rowPitch);
+		}
+
+		auto src = vm::_ptr<const u8>(address);
+		auto dst = static_cast<u8*>(image->memory->map(0, u64{upload->upload_row_pitch} * height));
+
 		for (u32 row = 0; row < height; ++row)
 		{
-			auto casted_src = reinterpret_cast<const be_t<u32>*>(src);
-			auto casted_dst = reinterpret_cast<u32*>(dst);
-
-			for (u32 col = 0; col < width; ++col)
-				casted_dst[col] = casted_src[col];
-
+			copy_data_swap_u32(reinterpret_cast<u32*>(dst), reinterpret_cast<const u32*>(src), width);
 			src += pitch;
-			dst += layout.rowPitch;
+			dst += upload->upload_row_pitch;
 		}
 
 		image->memory->unmap();
 
-		vk::change_image_layout(cmd, image.get(), VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
+		if (image->current_layout != VK_IMAGE_LAYOUT_GENERAL)
+		{
+			vk::change_image_layout(cmd, image.get(), VK_IMAGE_LAYOUT_GENERAL);
+		}
 
-		// Fully dispose immediately. These immages aren't really reusable right now.
+		upload->upload_eid = vk::current_event_id();
+
 		auto result = image.get();
-		vk::get_resource_manager()->dispose(image);
+		if (upload == &once)
+		{
+			vk::get_resource_manager()->dispose(image);
+		}
 
 		return result;
 	}

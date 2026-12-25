@@ -501,6 +501,18 @@ namespace vk
 		const u32 max_cached_image_pool_size = 256;
 		lf_item_pool m_cached_images{};
 
+		// The images a frame the game drew with the processor goes to the
+		// screen through (upload_image_simple), written where they lie: used
+		// again once the GPU is past them. One was made and destroyed for
+		// each frame.
+		struct frame_upload_t
+		{
+			std::unique_ptr<vk::viewable_image> upload_image;
+			u64 upload_eid = 0;
+			u32 upload_row_pitch = 0;
+		};
+		std::array<frame_upload_t, 4> m_frame_uploads;
+
 		void clear();
 
 		VkComponentMapping apply_component_mapping_flags(u32 gcm_format, rsx::component_order flags, const rsx::texture_channel_remap_t& remap_vector) const;
