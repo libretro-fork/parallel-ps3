@@ -34,6 +34,7 @@ void NullGSRender::end()
 #include "Emu/RSX/D3D11/d3d11_target.h"
 #include "Emu/RSX/D3D11/d3d11_texture.h"
 #include "Emu/RSX/D3D11/d3d11_readback.h"
+#include "Emu/RSX/D3D11/d3d11_queries.h"
 #include "Emu/RSX/Common/TextureUtils.h"
 #include "Emu/RSX/Common/guest_page_locks.h"
 #include "Emu/RSX/Common/guest_faults.h"
@@ -63,6 +64,7 @@ void NullGSRender::end()
 #include "Emu/RSX/D3D12/d3d12_texture.h"
 #include "Emu/RSX/D3D12/d3d12_upscaler.h"
 #include "Emu/RSX/D3D12/d3d12_readback.h"
+#include "Emu/RSX/D3D12/d3d12_queries.h"
 #include "Emu/RSX/Common/draw_history.h"
 #include "Emu/RSX/Common/image_copy.h"
 #include "Emu/RSX/Overlays/overlay_manager.h"
@@ -1915,6 +1917,7 @@ struct D3D11GSRender::draw_state
 		set.depth_front = { CELL_GCM_ALWAYS, CELL_GCM_REPLACE, CELL_GCM_REPLACE, CELL_GCM_REPLACE };
 		set.depth_back = set.depth_front;
 
+		rsx_d3d11_queries_pause(&queries);
 		context->RSSetViewports(1, &viewport);
 		context->RSSetScissorRects(1, &rect);
 		context->OMSetBlendState(rsx_d3d11_state_blend(&states, &blend), to.channels, 0xFFFFFFFFu);
@@ -1995,6 +1998,10 @@ struct D3D11GSRender::draw_state
 			image_draw(from, to, to_x, to_y, region, false);
 		}
 	}
+
+	// What was seen of what the game draws
+	rsx_d3d11_queries queries{};
+	bool query_depends = false;   // draws are skipped by the GPU (rsx_d3d11_queries_skip)
 
 	// A copy for the CPU to read (D3DGSRender::d3d_memory_back)
 	rsx_d3d11_readback readback{};
@@ -2079,6 +2086,7 @@ struct D3D11GSRender::draw_state
 			depth = d3d_image_depth_key(bit);
 		}
 
+		rsx_d3d11_queries_pause(&queries);
 		context->OMSetRenderTargets(target ? 1 : 0, target ? &target : nullptr, target_depth);
 		context->RSSetViewports(1, &viewport);
 		context->RSSetScissorRects(1, &scissor);
@@ -2235,6 +2243,7 @@ struct D3D11GSRender::draw_state
 
 		ID3D11ShaderResourceView* const views[2] = { flat ? *flat : overlay_none[0], deep ? *deep : overlay_none[1] };
 		context->PSSetShaderResources(0, 2, views);
+		rsx_d3d11_queries_pause(&queries);
 		context->IASetPrimitiveTopology(lines ? D3D11_PRIMITIVE_TOPOLOGY_LINELIST : D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
 		context->Draw(vertices, 0);
 		return true;
@@ -2247,6 +2256,21 @@ struct D3D11GSRender::draw_state
 	}
 
 	void submit(const d3d_geometry& geometry, rsx::draw_clause& draw_call)
+	{
+		rsx_d3d11_queries_count(&queries);
+
+		if (query_depends)
+		{
+			rsx_d3d11_queries_skip(&queries, true);
+			submit_draws(geometry, draw_call);
+			rsx_d3d11_queries_skip(&queries, false);
+			return;
+		}
+
+		submit_draws(geometry, draw_call);
+	}
+
+	void submit_draws(const d3d_geometry& geometry, rsx::draw_clause& draw_call)
 	{
 		rsx_d3d11_heap_flush(&attributes, context);
 		rsx_d3d11_heap_flush(&parameters, context);
@@ -2321,6 +2345,7 @@ struct D3D11GSRender::draw_state
 			context->ClearState();
 		}
 
+		rsx_d3d11_queries_free(&queries);
 		rsx_d3d11_readback_free(&readback);
 		rsx_d3d11_heap_free(&attributes);
 		rsx_d3d11_heap_free(&parameters);
@@ -2389,6 +2414,7 @@ D3D11GSRender::~D3D11GSRender()
 void D3D11GSRender::on_init_thread()
 {
 	GSRender::on_init_thread();
+	zcull_ctrl.reset(static_cast<::rsx::reports::ZCULL_control*>(this));
 
 	auto draw = std::make_unique<draw_state>();
 	draw->device = lr_d3d11_device();
@@ -2418,6 +2444,11 @@ void D3D11GSRender::on_init_thread()
 			rsx_d3d11_heap_make(&draw->stipple, draw->device, &draw->caps, RSX_D3D11_HEAP_RAW, 0x10000u) &&
 			rsx_d3d11_heap_make(&draw->instance_lookup, draw->device, &draw->caps, RSX_D3D11_HEAP_RAW, 0x200000u) &&
 			rsx_d3d11_heap_make(&draw->instance_constants, draw->device, &draw->caps, RSX_D3D11_HEAP_RAW, 0x800000u);
+	}
+
+	if (draw->ready && !rsx_d3d11_queries_make(&draw->queries, draw->device, draw->context))
+	{
+		rsx_log.warning("Direct3D 11: no visibility queries; all that is drawn is taken as seen");
 	}
 
 	if (draw->ready)
@@ -2462,6 +2493,7 @@ void D3D11GSRender::on_exit()
 	s_d3d_pack = nullptr;
 	m_d3d11.reset();
 	GSRender::on_exit();
+	zcull_ctrl.release();
 }
 
 namespace
@@ -3753,6 +3785,125 @@ void D3DGSRender::on_semaphore_acquire_wait()
 	}
 }
 
+// ---- how much of what the game drew was seen ----
+
+D3DGSRender::D3DGSRender(utils::serial* ar) noexcept : GSRender(ar)
+{
+	static_assert(::rsx::reports::occlusion_query_count <= RSX_QUERIES);
+
+	for (u32 i = 0; i < m_occlusion_query_data.size(); ++i)
+	{
+		m_occlusion_query_data[i].driver_handle = i;
+	}
+
+	backend_config.supports_hw_conditional_render = true;
+}
+
+void D3DGSRender::begin_occlusion_query(rsx::reports::occlusion_query_info* query)
+{
+	query->result = 0;
+	m_query_now = query;
+	query_begin(query->driver_handle);
+}
+
+void D3DGSRender::end_occlusion_query(rsx::reports::occlusion_query_info* query)
+{
+	ensure(query == m_query_now);
+	m_query_now = nullptr;
+	query_end();
+}
+
+void D3DGSRender::discard_occlusion_query(rsx::reports::occlusion_query_info* query)
+{
+	if (query == m_query_now)
+	{
+		end_occlusion_query(query);
+	}
+
+	query_drop(query->driver_handle);
+}
+
+bool D3DGSRender::check_occlusion_query_status(rsx::reports::occlusion_query_info* query)
+{
+	return !query->num_draws || query_done(query->driver_handle);
+}
+
+void D3DGSRender::get_occlusion_query_result(rsx::reports::occlusion_query_info* query)
+{
+	if (query->num_draws)
+	{
+		query->result += query_result(query->driver_handle);
+	}
+
+	query_drop(query->driver_handle);
+}
+
+void D3DGSRender::sync_hint(rsx::FIFO::interrupt_hint hint, rsx::reports::sync_hint_payload_t payload)
+{
+	rsx::thread::sync_hint(hint, payload);
+
+	// (for a draw that depends on it, the GPU has it as it is)
+	if (hint == rsx::FIFO::interrupt_hint::zcull_sync)
+	{
+		query_send(payload.query->driver_handle);
+	}
+}
+
+void D3DGSRender::begin_conditional_rendering(const std::vector<rsx::reports::occlusion_query_info*>& sources)
+{
+	u32 count = 0;
+	for (const auto* source : sources)
+	{
+		if (count < m_query_sources.size())
+		{
+			m_query_sources[count++] = static_cast<u16>(source->driver_handle);
+		}
+	}
+
+	m_query_unseen = query_depend(m_query_sources.data(), count) == 0;
+	rsx::thread::begin_conditional_rendering(sources);
+}
+
+void D3DGSRender::end_conditional_rendering()
+{
+	m_query_unseen = false;
+	query_depend_end();
+	rsx::thread::end_conditional_rendering();
+}
+
+void D3D11GSRender::query_begin(u32 query) { if (m_d3d11) rsx_d3d11_queries_begin(&m_d3d11->queries, query); }
+void D3D11GSRender::query_end() { if (m_d3d11) rsx_d3d11_queries_end(&m_d3d11->queries); }
+void D3D11GSRender::query_drop(u32 query) { if (m_d3d11) rsx_query_slots_drop(&m_d3d11->queries.queries_slots, query); }
+bool D3D11GSRender::query_done(u32 query) { return !m_d3d11 || !m_d3d11->queries.queries_device || rsx_d3d11_queries_done(&m_d3d11->queries, query); }
+u32 D3D11GSRender::query_result(u32 query) { return m_d3d11 ? rsx_d3d11_queries_result(&m_d3d11->queries, query) : 1; }
+
+void D3D11GSRender::query_send(u32 query)
+{
+	if (!query_done(query))
+	{
+		m_d3d11->context->Flush();
+	}
+}
+
+int D3D11GSRender::query_depend(const u16* queries, u32 count)
+{
+	const int depends = m_d3d11 ? rsx_d3d11_queries_depend(&m_d3d11->queries, queries, count) : -1;
+	if (depends > 0)
+	{
+		m_d3d11->query_depends = true;
+	}
+
+	return depends;
+}
+
+void D3D11GSRender::query_depend_end()
+{
+	if (m_d3d11)
+	{
+		m_d3d11->query_depends = false;
+	}
+}
+
 bool D3DGSRender::on_access_violation(u32 address, bool is_writing)
 {
 	// Any thread. A write to a page that textures were made from: the
@@ -3812,7 +3963,23 @@ bool D3DGSRender::on_access_violation(u32 address, bool is_writing)
 		}
 	}
 
-	if (zcull_ctrl && zcull_ctrl->on_access_violation(address))
+	if (!is_current_thread() && zcull_ctrl && zcull_ctrl->may_own(address))
+	{
+		// A page of the game's reports, which only the renderer opens
+		rsx_guest_fault_t fault;
+		if (rsx_guest_faults_post(&fault, address, is_writing))
+		{
+			m_eng_interrupt_mask |= rsx::backend_interrupt;
+			attend();
+			vm::temporary_unlock();
+			return !!rsx_guest_fault_wait(&fault);
+		}
+
+		// The renderer is going: tried again without it
+		return true;
+	}
+
+	if (is_current_thread() && zcull_ctrl && zcull_ctrl->on_access_violation(address))
 	{
 		// A page somebody else holds. When a texture shares it, nobody
 		// left a note of the write
@@ -7445,7 +7612,7 @@ void D3D11GSRender::end()
 	auto* draw = m_d3d11.get();
 	auto& draw_call = rsx::method_registers.current_draw_clause;
 
-	if (skip_current_frame || !draw || !draw->ready || cond_render_ctrl.disable_rendering())
+	if (skip_current_frame || !draw || !draw->ready || cond_render_ctrl.disable_rendering() || m_query_unseen)
 	{
 		execute_nop_draw();
 		rsx::thread::end();
@@ -7492,6 +7659,7 @@ void D3D11GSRender::end()
 	if (!d3d_load_programs(*draw) || !have_targets)
 	{
 		// A program Direct3D did not take, or no target: not drawn
+		rsx_query_slots_lost(&draw->queries.queries_slots);
 		execute_nop_draw();
 		rsx::thread::end();
 		return;
@@ -8208,6 +8376,7 @@ struct D3D12GSRender::draw_state
 
 			list->SetPipelineState(pipeline);
 			list->IASetPrimitiveTopology(other && other->lines ? D3D_PRIMITIVE_TOPOLOGY_LINELIST : D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+			rsx_d3d12_queries_pause(&queries, &commands);
 			list->DrawInstanced(other ? other->vertices : 3, 1, 0, 0);
 		}
 
@@ -8458,6 +8627,10 @@ struct D3D12GSRender::draw_state
 			image_draw(from, to, to_x, to_y, region, false);
 		}
 	}
+
+	// What was seen of what the game draws
+	rsx_d3d12_queries queries{};
+	bool query_depends = false;   // draws are skipped by the GPU (rsx_d3d12_queries_skip)
 
 	// A copy for the CPU to read (D3DGSRender::d3d_memory_back)
 	rsx_d3d12_readback readback{};
@@ -8805,6 +8978,7 @@ struct D3D12GSRender::draw_state
 	// The open list to the queue, and the next one open with nothing told
 	UINT64 run()
 	{
+		rsx_d3d12_queries_list_ends(&queries, &commands);
 		const UINT64 value = rsx_d3d12_commands_run(&commands);
 		fresh = true;
 		list_draws = 0;
@@ -9673,11 +9847,18 @@ struct D3D12GSRender::draw_state
 	{
 		if (!apply(geometry))
 		{
+			rsx_query_slots_lost(&queries.queries_slots);
 			return;
 		}
 
 		auto* list = commands.commands_list;
 		list->SetGraphicsRoot32BitConstants(RSX_D3D12_ROOT_VS_DRAW, RSX_D3D12_BIND_DRAW_WORDS, draw_words, 0);
+		rsx_d3d12_queries_count(&queries, &commands);
+
+		if (query_depends)
+		{
+			rsx_d3d12_queries_skip(&queries, &commands, true);
+		}
 
 		if (geometry.wide)
 		{
@@ -9711,6 +9892,11 @@ struct D3D12GSRender::draw_state
 					first_index += count;
 				}
 			}
+		}
+
+		if (query_depends)
+		{
+			rsx_d3d12_queries_skip(&queries, &commands, false);
 		}
 
 		if (++list_draws >= d3d12_list_draws)
@@ -9754,6 +9940,7 @@ D3D12GSRender::~D3D12GSRender()
 void D3D12GSRender::on_init_thread()
 {
 	GSRender::on_init_thread();
+	zcull_ctrl.reset(static_cast<::rsx::reports::ZCULL_control*>(this));
 
 	auto draw = std::make_unique<draw_state>();
 	draw->device = lr_d3d12_device();
@@ -9792,6 +9979,11 @@ void D3D12GSRender::on_init_thread()
 
 	draw->pack.open("d3d12");
 	s_d3d_pack = &draw->pack;
+
+	if (draw->ready && !rsx_d3d12_queries_make(&draw->queries, draw->device))
+	{
+		rsx_log.warning("Direct3D 12: no visibility queries; all that is drawn is taken as seen");
+	}
 
 	if (draw->ready)
 	{
@@ -9924,6 +10116,7 @@ void D3D12GSRender::on_exit()
 		draw->upscaler_ready = false;
 		rsx_d3d12_targets_free(&draw->targets, nullptr);
 		rsx_d3d12_readback_free(&draw->readback, nullptr);
+		rsx_d3d12_queries_free(&draw->queries);
 		rsx_d3d12_textures_free(&draw->textures, nullptr);
 		// The worker goes with them: no program is with it past here
 		rsx_d3d12_pipelines_free(&draw->pipelines);
@@ -9944,6 +10137,7 @@ void D3D12GSRender::on_exit()
 	s_d3d12_worker = nullptr;
 	m_d3d12.reset();
 	GSRender::on_exit();
+	zcull_ctrl.release();
 }
 
 bool D3D12GSRender::d3d12_set_targets()
@@ -10050,6 +10244,59 @@ void D3D12GSRender::d3d12_bind_textures()
 				draw->want_vertex_textures[at] = sampled->texture;
 			}
 		}
+	}
+}
+
+void D3D12GSRender::query_begin(u32 query) { if (m_d3d12) rsx_d3d12_queries_begin(&m_d3d12->queries, query); }
+void D3D12GSRender::query_end() { if (m_d3d12) rsx_d3d12_queries_end(&m_d3d12->queries, &m_d3d12->commands); }
+void D3D12GSRender::query_drop(u32 query) { if (m_d3d12) rsx_query_slots_drop(&m_d3d12->queries.queries_slots, query); }
+
+bool D3D12GSRender::query_done(u32 query)
+{
+	const UINT64 value = m_d3d12 ? rsx_d3d12_queries_value(&m_d3d12->queries, query) : 0;
+	return !value || (value <= m_d3d12->commands.commands_value && rsx_d3d12_commands_done(&m_d3d12->commands, value));
+}
+
+void D3D12GSRender::query_send(u32 query)
+{
+	if (m_d3d12 && rsx_d3d12_queries_value(&m_d3d12->queries, query) > m_d3d12->commands.commands_value)
+	{
+		m_d3d12->run();
+	}
+}
+
+u32 D3D12GSRender::query_result(u32 query)
+{
+	if (!m_d3d12)
+	{
+		return 1;
+	}
+
+	query_send(query);
+	if (const UINT64 value = rsx_d3d12_queries_value(&m_d3d12->queries, query); value && value <= m_d3d12->commands.commands_value)
+	{
+		rsx_d3d12_commands_wait(&m_d3d12->commands, value);
+	}
+
+	return rsx_d3d12_queries_result(&m_d3d12->queries, query);
+}
+
+int D3D12GSRender::query_depend(const u16* queries, u32 count)
+{
+	if (!m_d3d12 || !rsx_d3d12_queries_depend(&m_d3d12->queries, &m_d3d12->commands, queries, count))
+	{
+		return -1;
+	}
+
+	m_d3d12->query_depends = true;
+	return 1;
+}
+
+void D3D12GSRender::query_depend_end()
+{
+	if (m_d3d12)
+	{
+		m_d3d12->query_depends = false;
 	}
 }
 
@@ -10161,7 +10408,7 @@ void D3D12GSRender::end()
 	auto* draw = m_d3d12.get();
 	auto& draw_call = rsx::method_registers.current_draw_clause;
 
-	if (skip_current_frame || !draw || !draw->ready || !draw->commands.commands_list || cond_render_ctrl.disable_rendering())
+	if (skip_current_frame || !draw || !draw->ready || !draw->commands.commands_list || cond_render_ctrl.disable_rendering() || m_query_unseen)
 	{
 		execute_nop_draw();
 		rsx::thread::end();
@@ -10266,6 +10513,7 @@ void D3D12GSRender::end()
 	if (!programs || !have_targets)
 	{
 		// A program that could not be compiled, or no target: not drawn
+		rsx_query_slots_lost(&draw->queries.queries_slots);
 		execute_nop_draw();
 		rsx::thread::end();
 		return;

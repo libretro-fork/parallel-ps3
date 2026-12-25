@@ -28,10 +28,39 @@ struct rsx_image_copy;
 // and its vertices, indices and parameters put where the vertex program
 // reads them. What differs - where a block goes and how Direct3D is told of
 // it - is the Backend's.
-class D3DGSRender : public GSRender
+class D3DGSRender : public GSRender, public ::rsx::reports::ZCULL_control
 {
 protected:
-	D3DGSRender(utils::serial* ar) noexcept : GSRender(ar) {}
+	D3DGSRender(utils::serial* ar) noexcept;
+
+	// The game's queries of how much of what it drew was seen
+	// (RSX/Common/query_slots.h): the console's unit for them asks here.
+	// A list is run when a count is wanted that it has, and only a count
+	// the game has to have now is waited for
+	void begin_occlusion_query(rsx::reports::occlusion_query_info* query) override;
+	void end_occlusion_query(rsx::reports::occlusion_query_info* query) override;
+	void discard_occlusion_query(rsx::reports::occlusion_query_info* query) override;
+	bool check_occlusion_query_status(rsx::reports::occlusion_query_info* query) override;
+	void get_occlusion_query_result(rsx::reports::occlusion_query_info* query) override;
+	void sync_hint(rsx::FIFO::interrupt_hint hint, rsx::reports::sync_hint_payload_t payload) override;
+	// Draws that are only made when something was seen: the GPU looks
+	void begin_conditional_rendering(const std::vector<rsx::reports::occlusion_query_info*>& sources) override;
+	void end_conditional_rendering() override;
+
+	virtual void query_begin(u32 query) = 0;
+	virtual void query_end() = 0;
+	virtual void query_drop(u32 query) = 0;
+	virtual bool query_done(u32 query) = 0;
+	virtual u32 query_result(u32 query) = 0;     // waits for it
+	virtual void query_send(u32 query) = 0;      // it is wanted soon: to the GPU with it
+	// 1: the draws from here on are skipped by the GPU when none of them
+	// saw anything; 0: none did; -1: they are to be made
+	virtual int query_depend(const u16* queries, u32 count) = 0;
+	virtual void query_depend_end() = 0;
+
+	rsx::reports::occlusion_query_info* m_query_now = nullptr;
+	std::array<u16, ::rsx::reports::occlusion_query_count> m_query_sources{};
+	bool m_query_unseen = false;   // what the draws depend on was not seen
 
 	// Which of the vertex program's two ways to draw quads this draw wants
 	// (its RSX_SHADER_CONTROL_WIDE bits), or none
@@ -222,6 +251,15 @@ private:
 	bool scaled_image_from_memory(const rsx::blit_src_info& src, const rsx::blit_dst_info& dst, bool interpolate) override;
 	bool buffer_from_memory(u32 src_address, u32 src_pitch, u32 dst_address, u32 dst_pitch, u32 line_length, u32 line_count) override;
 
+	void query_begin(u32 query) override;
+	void query_end() override;
+	void query_drop(u32 query) override;
+	bool query_done(u32 query) override;
+	u32 query_result(u32 query) override;
+	void query_send(u32 query) override;
+	int query_depend(const u16* queries, u32 count) override;
+	void query_depend_end() override;
+
 	bool d3d11_set_targets();
 	bool set_targets() override { return d3d11_set_targets(); }
 	void d3d11_bind_textures();
@@ -266,6 +304,15 @@ private:
 
 	bool memory_back(u32 address, bool is_writing) override;
 	void on_invalidate_memory_range(const utils::address_range32& range, rsx::invalidation_cause cause) override;
+
+	void query_begin(u32 query) override;
+	void query_end() override;
+	void query_drop(u32 query) override;
+	bool query_done(u32 query) override;
+	u32 query_result(u32 query) override;
+	void query_send(u32 query) override;
+	int query_depend(const u16* queries, u32 count) override;
+	void query_depend_end() override;
 
 	bool d3d12_set_targets();
 	bool set_targets() override { return d3d12_set_targets(); }

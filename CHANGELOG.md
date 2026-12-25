@@ -4,6 +4,13 @@ What changed in the libretro core of this fork, newest first. Changes that come 
 
 ## Unreleased
 
+- **Direct3D 11 and Direct3D 12: a game is told how much of what it drew can
+  be seen.** It was told that everything can. Lens flares and glows no longer
+  show through walls in games that ask, and what a game leaves out when it is
+  hidden is left out: by the GPU, with nobody waiting for it. A game that
+  reads the counts itself makes the emulator wait for the GPU, as with
+  Vulkan. Not run on a Windows PC yet.
+
 - **The indices of draws, and the registers a game sets in runs (shader
   constants, vertex programs), are read by C89 code.** That was machine code
   put together as the core started, and C++. It has SSE4.1, AVX2 and AVX-512

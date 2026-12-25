@@ -520,6 +520,7 @@ SOURCES_RPCS3 := \
 	$(CORE_DIR)/rpcs3/Emu/RSX/Common/drawn_memory.c \
 	$(CORE_DIR)/rpcs3/Emu/RSX/Common/index_expand.c \
 	$(CORE_DIR)/rpcs3/Emu/RSX/Common/word_swap.c \
+	$(CORE_DIR)/rpcs3/Emu/RSX/Common/query_slots.c \
 	$(CORE_DIR)/rpcs3/Emu/RSX/Common/texture_rows.c \
 	$(CORE_DIR)/rpcs3/Emu/RSX/Common/tiled_rows.c \
 	$(CORE_DIR)/rpcs3/Emu/RSX/Common/swizzle_part.c \
@@ -822,9 +823,9 @@ SOURCES_LIBRETRO_D3D11 := $(CORE_DIR)/rpcs3/libretro/libretro_d3d11_frames.c $(C
 	$(CORE_DIR)/rpcs3/Emu/RSX/D3D12/d3d12_commands.c $(CORE_DIR)/rpcs3/Emu/RSX/D3D12/d3d12_heap.c \
 	$(CORE_DIR)/rpcs3/Emu/RSX/D3D12/d3d12_bind.c $(CORE_DIR)/rpcs3/Emu/RSX/D3D12/d3d12_pipeline.c \
 	$(CORE_DIR)/rpcs3/Emu/RSX/D3D12/d3d12_target.c $(CORE_DIR)/rpcs3/Emu/RSX/D3D12/d3d12_texture.c \
-	$(CORE_DIR)/rpcs3/Emu/RSX/D3D12/d3d12_upscaler.c $(CORE_DIR)/rpcs3/Emu/RSX/D3D12/d3d12_readback.c \
+	$(CORE_DIR)/rpcs3/Emu/RSX/D3D12/d3d12_upscaler.c $(CORE_DIR)/rpcs3/Emu/RSX/D3D12/d3d12_readback.c $(CORE_DIR)/rpcs3/Emu/RSX/D3D12/d3d12_queries.c \
 	$(CORE_DIR)/rpcs3/Emu/RSX/D3D11/d3d11_heap.c $(CORE_DIR)/rpcs3/Emu/RSX/D3D11/d3d11_state.c \
-	$(CORE_DIR)/rpcs3/Emu/RSX/D3D11/d3d11_target.c $(CORE_DIR)/rpcs3/Emu/RSX/D3D11/d3d11_readback.c \
+	$(CORE_DIR)/rpcs3/Emu/RSX/D3D11/d3d11_target.c $(CORE_DIR)/rpcs3/Emu/RSX/D3D11/d3d11_readback.c $(CORE_DIR)/rpcs3/Emu/RSX/D3D11/d3d11_queries.c \
 	$(CORE_DIR)/rpcs3/Emu/RSX/D3D11/d3d11_texture.c
 
 # Made by the build (rpcs3/libretro/make/embed.c): the data compiled in
