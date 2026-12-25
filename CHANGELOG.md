@@ -4,6 +4,11 @@ What changed in the libretro core of this fork, newest first. Changes that come 
 
 ## Unreleased
 
+- What the console's texture and buffer formats are is one table in C89
+  (Common/texture_formats.c) where thirteen functions each had a list of
+  their own. Nothing is drawn differently. Two functions nothing used are
+  gone.
+
 - Vulkan: textures with a border were black or scrambled when they were
   larger than a kilobyte. All four renderers now draw them alike in a test
   made for it. On OpenGL those that are swizzled as well were read in the

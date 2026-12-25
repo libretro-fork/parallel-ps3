@@ -337,14 +337,6 @@ namespace rsx
 	};
 
 	/**
-	* Get size to store texture in a linear fashion.
-	* Storage is assumed to use a rowPitchAlignment boundary for every row of texture.
-	*/
-	usz get_placed_texture_storage_size(u16 width, u16 height, u32 depth, u8 format, u16 mipmap, bool cubemap, usz row_pitch_alignment, usz mipmap_alignment);
-	usz get_placed_texture_storage_size(const rsx::fragment_texture &texture, usz row_pitch_alignment, usz mipmap_alignment = 0x200);
-	usz get_placed_texture_storage_size(const rsx::vertex_texture &texture, usz row_pitch_alignment, usz mipmap_alignment = 0x200);
-
-	/**
 	 * get all rsx::subresource_layout for texture.
 	 * The subresources are ordered per layer then per mipmap level (as in rsx memory).
 	 */
@@ -399,11 +391,6 @@ namespace rsx
 	* Get packed pitch
 	*/
 	u32 get_format_packed_pitch(u32 format, u16 width, bool border = false, bool swizzled = false);
-
-	/**
-	* Reverse encoding
-	*/
-	u32 get_remap_encoding(const texture_channel_remap_t& remap);
 
 	/**
 	 * Get gcm texel layout. Returns <format, byteswapped>
