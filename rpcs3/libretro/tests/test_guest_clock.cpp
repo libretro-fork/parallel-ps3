@@ -536,6 +536,34 @@ int main()
 		std::printf("test_guest_clock: a 2 ms wait with the clock at its frame's end: %d of 10 ended within 0.7 ms of the grant (worst %.2f ms)\n", quick, worst / 1000.0);
 	}
 
+	// A wait of the guest's told as the host's time, with retro_run coming late and then early: the clock catches
+	// up in that frame, and the wait is as much shorter. It was a third too long, and the game's timed sleeps and
+	// cellAudio's periods came late by it
+	{
+		s64 worst = 0;
+		for (int i = 0; i < 10; i++)
+		{
+			const auto pace = [](u64 us)
+			{
+				const u64 from = get_system_time();
+				libretro_guest_clock_grant(kFrame);
+				while (get_system_time() - from < us) {}
+			};
+			pace(16'667);
+			pace(20'000);
+			pace(12'000);
+			libretro_guest_clock_grant(kFrame);
+			const u64 guest_from = get_slaved_system_time();
+			const u64 host_from = get_system_time();
+			const u64 wait = libretro_guest_wait_as_host(3000);
+			while (get_system_time() - host_from < wait) {}
+			const s64 off = static_cast<s64>(get_slaved_system_time() - guest_from) - 3000;
+			worst = std::max<s64>(worst, off < 0 ? -off : off);
+		}
+		CHECK(worst < 500);
+		std::printf("test_guest_clock: 3 ms of the guest's in a frame that catches up: waited for within %lld us\n", static_cast<long long>(worst));
+	}
+
 	std::printf("test_guest_clock: paused 120 ms, guest moved %.1f ms; 10 frames at once, %.1f had; "
 		"60 at an uneven pace, %.1f had; %llu reads on 4 threads, %u backwards\n",
 		paused * 1000.0, ff / kFrame, paced / kFrame, static_cast<unsigned long long>(reads.load()), backwards.load());

@@ -14,6 +14,7 @@
 #ifndef RSX_WAKE_H
 #define RSX_WAKE_H
 
+#include <stdint.h>
 #include <retro_atomic.h>
 
 #ifdef __cplusplus
@@ -33,6 +34,12 @@ int rsx_wake_seen(rsx_wake_t *w);
 
 /* For the waiter: returns once the word is no longer @seen */
 void rsx_wake_wait(rsx_wake_t *w, int seen);
+
+/* For the waiter: returns once the word is no longer @seen, or the one at
+ * @other (whoever writes it wakes it, retro_waitaddr.h) is no longer @old,
+ * or @timeout_us have passed; may return early */
+void rsx_wake_wait_or(rsx_wake_t *w, int seen, const void *other,
+      uint32_t old, int64_t timeout_us);
 
 /* For anyone: the cause made visible, then this */
 void rsx_wake_signal(rsx_wake_t *w);

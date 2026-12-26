@@ -4,6 +4,18 @@ What changed in the libretro core of this fork, newest first. Changes that come 
 
 ## Unreleased
 
+- A sleep of the game's ends when it should in frames that come early or
+  late. It was told how fast frames come, not how fast the guest's clock goes
+  to catch up, and ended up to a few milliseconds late. That was hidden while
+  the sleeping threads woke five thousand times a second; since they do not,
+  cellAudio's periods could be late by it, which can be heard.
+- What an SPU thread puts in memory by DMA wakes another that sleeps for it.
+- An address a PPU thread wrote with no notice is looked at often for one or
+  two seconds after, not for good.
+- The renderer handles other threads' faults on its memory while it waits for
+  the game's handler of a user command. Each could wait for the other, for a
+  second. Found reading the code.
+
 - The game's threads that sleep do sleep. More than a few at once woke five
   thousand times a second each, on every system: the list of who waits for the
   guest's clock had no room for them (libretro-common's retro_waitaddr, as in

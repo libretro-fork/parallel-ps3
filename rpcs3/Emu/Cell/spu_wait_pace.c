@@ -2,22 +2,39 @@
 
 #include "spu_wait_pace.h"
 
-int spu_plain_writes_has(const struct spu_plain_writes *writes, uint32_t addr)
+static int spu_plain_writes_find(const struct spu_plain_writes *writes,
+      uint32_t addr)
 {
    int i;
 
-   for (i = 0; i < SPU_PLAIN_WRITES; i++)
-      if (writes->plain_addr[i] == addr)
-         return addr != 0;
-   return 0;
+   if (addr)
+      for (i = 0; i < SPU_PLAIN_WRITES; i++)
+         if (writes->plain_addr[i] == addr)
+            return i;
+   return -1;
 }
 
 void spu_plain_writes_add(struct spu_plain_writes *writes, uint32_t addr)
 {
-   if (!addr || spu_plain_writes_has(writes, addr))
+   int at = spu_plain_writes_find(writes, addr);
+
+   if (!addr)
       return;
-   writes->plain_addr[writes->plain_next % SPU_PLAIN_WRITES] = addr;
-   writes->plain_next++;
+   if (at < 0)
+      at = (int)(writes->plain_next++ % SPU_PLAIN_WRITES);
+   writes->plain_addr[at] = addr;
+   writes->plain_left[at] = SPU_PLAIN_SLEEPS;
+}
+
+int spu_plain_writes_sleep(struct spu_plain_writes *writes, uint32_t addr)
+{
+   const int at = spu_plain_writes_find(writes, addr);
+
+   if (at < 0)
+      return 0;
+   if (!--writes->plain_left[at])
+      writes->plain_addr[at] = 0;
+   return 1;
 }
 
 uint32_t spu_wait_pace_next(uint32_t *slept_us, uint32_t least_us,

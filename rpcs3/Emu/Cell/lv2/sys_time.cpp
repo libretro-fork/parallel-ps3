@@ -39,10 +39,7 @@ static retro_atomic_size_t s_clock_lag; // base - floor: the host's TSC at the g
 static retro_atomic_size_t s_clock_rate;
 static retro_atomic_size_t s_clock_floor;
 static retro_atomic_size_t s_clock_grant;
-// How fast the guest's time has been passing against the host's, 16.16
-// (retro_run's pace: 1 at the declared rate, 4 in a 4x fast-forward), and
-// the host's TSC at the last grant; retro_run's own
-static retro_atomic_int_t s_clock_speed;
+// The host's TSC at the last grant; retro_run's own
 static u64 s_clock_last_grant_tsc;
 
 struct clock_slave
@@ -112,7 +109,6 @@ void libretro_guest_clock_grant(double frame_seconds)
 	u64 grant = retro_atomic_load_relaxed_size(&s_clock_grant);
 	u64 floor;
 
-	int speed = 1 << 16;
 	u64 rate = 1 << 16;
 	if (!grant)
 	{
@@ -127,7 +123,6 @@ void libretro_guest_clock_grant(double frame_seconds)
 		// within two frames' worth, so a pause does not make the next frame
 		// crawl
 		const u64 host = std::clamp<u64>(tsc - s_clock_last_grant_tsc, std::max<u64>(frame / 64, 1), frame * 2);
-		speed = static_cast<int>(std::clamp<u64>((frame << 16) / host, 1 << 12, 64 << 16));
 
 		// On from where the guest's clock is - never back - to one more
 		// frame than asked for so far, at the rate that gets it there in as
@@ -146,7 +141,6 @@ void libretro_guest_clock_grant(double frame_seconds)
 		rate  = std::clamp<u64>(((grant - floor) << 16) / host, 1 << 12, u64{64} << 16);
 	}
 	s_clock_last_grant_tsc = tsc;
-	retro_atomic_store_release_int(&s_clock_speed, speed);
 
 	retro_atomic_store_relaxed_size(&s_clock_lag, lag);
 	retro_atomic_store_relaxed_size(&s_clock_floor, floor);
@@ -252,14 +246,17 @@ bool libretro_guest_clock_stands(u32& word)
 // the game's four times too long. While the guest's clock stands still at
 // the end of its frame (the frontend paused or slow), a millisecond at
 // least, until the next look.
+//
+// By the rate the clock itself goes at in this frame. It was retro_run's pace
+// alone, which is not that when a frame came early or late: the clock catches
+// up then, and a wait went on after its time had passed
 u64 libretro_guest_wait_as_host(u64 guest_us)
 {
-	const int speed = retro_atomic_load_acquire_int(&s_clock_speed);
-	if (speed <= 0)
-		return guest_us;
-	u64 host_us = std::max<u64>((std::min<u64>(guest_us, u64{umax} >> 16) << 16) / static_cast<u64>(speed), 1);
 	const clock_slave c = read_clock_slave();
-	if (c.grant && slaved_of(c, utils::get_tsc()) >= c.grant)
+	if (!c.grant)
+		return guest_us;
+	u64 host_us = std::max<u64>(((std::min<u64>(guest_us, u64{umax} >> 17) << 16) + c.rate - 1) / c.rate, 1);
+	if (slaved_of(c, utils::get_tsc()) >= c.grant)
 		host_us = std::max<u64>(host_us, 1000);
 	return host_us;
 }
@@ -487,9 +484,9 @@ u64 get_timebased_time()
 
 u64 libretro_timebase_wait_as_host(u32 ticks)
 {
-	const int speed = retro_atomic_load_acquire_int(&s_clock_speed);
+	const clock_slave c = read_clock_slave();
 	const u64 guest_us = u64{ticks} * 100 / g_cfg.core.clocks_scale / (g_timebase_freq / 1000000ull);
-	return speed <= 0 ? guest_us : (guest_us << 16) / static_cast<u64>(speed);
+	return !c.grant ? guest_us : (guest_us << 16) / c.rate;
 }
 
 // Add an offset to get_timebased_time to avoid leaking PC's uptime into the game

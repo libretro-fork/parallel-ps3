@@ -9,19 +9,29 @@ int main(void)
    uint32_t slept = 0, last = 0, total = 0, n = 0, i;
 
    memset(&w, 0, sizeof(w));
-   TEST_CHECK(!spu_plain_writes_has(&w, 0));
-   TEST_CHECK(!spu_plain_writes_has(&w, 0x1000));
+   TEST_CHECK(!spu_plain_writes_sleep(&w, 0));
+   TEST_CHECK(!spu_plain_writes_sleep(&w, 0x1000));
    spu_plain_writes_add(&w, 0);
    TEST_CHECK(w.plain_next == 0);
    spu_plain_writes_add(&w, 0x1000);
    spu_plain_writes_add(&w, 0x1000);
-   TEST_CHECK(w.plain_next == 1 && spu_plain_writes_has(&w, 0x1000));
+   TEST_CHECK(w.plain_next == 1 && spu_plain_writes_sleep(&w, 0x1000));
    for (i = 1; i < SPU_PLAIN_WRITES; i++)
       spu_plain_writes_add(&w, 0x1000 + i * 128);
-   TEST_CHECK(spu_plain_writes_has(&w, 0x1000));
+   TEST_CHECK(spu_plain_writes_sleep(&w, 0x1000));
    spu_plain_writes_add(&w, 0x9000);
-   TEST_CHECK(!spu_plain_writes_has(&w, 0x1000));
-   TEST_CHECK(spu_plain_writes_has(&w, 0x1080) && spu_plain_writes_has(&w, 0x9000));
+   TEST_CHECK(!spu_plain_writes_sleep(&w, 0x1000));
+   TEST_CHECK(spu_plain_writes_sleep(&w, 0x1080) && spu_plain_writes_sleep(&w, 0x9000));
+
+   /* Forgotten after so many sleeps, and counted anew by a write */
+   memset(&w, 0, sizeof(w));
+   spu_plain_writes_add(&w, 0x80);
+   for (i = 0; i < SPU_PLAIN_SLEEPS - 1; i++)
+      TEST_CHECK(spu_plain_writes_sleep(&w, 0x80));
+   spu_plain_writes_add(&w, 0x80);
+   for (i = 0; i < SPU_PLAIN_SLEEPS; i++)
+      TEST_CHECK(spu_plain_writes_sleep(&w, 0x80));
+   TEST_CHECK(!spu_plain_writes_sleep(&w, 0x80));
 
    /* Never shorter than the one before, never more than a quarter of what
     * was slept once past the least, never past the most */

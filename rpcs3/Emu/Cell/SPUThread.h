@@ -1162,6 +1162,9 @@ public:
 	u32 getllar_slept_us = 0;
 	u32 getllar_slept_others = 0;
 
+	// The last of its sleeps ran out with no notice of a write
+	bool getllar_slept_unwoken = false;
+
 	// Sleeps until @addr, or another reservation a wait is reading in turn with it, is written, or the thread is
 	// to stop; not for longer than spu_wait_pace.h has it
 	void getllar_sleep(u32 addr, u64 time);

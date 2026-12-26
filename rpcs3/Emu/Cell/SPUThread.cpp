@@ -2779,6 +2779,15 @@ void spu_thread::do_dma_transfer(spu_thread* _this, const spu_mfc_cmd& args, u8*
 		}
 		}
 
+		// The reservation's time stays, but who sleeps on it (another SPU thread, for a word put there) looks at once
+		if (args.size <= 128 && args.eal < RAW_SPU_BASE_ADDR)
+		{
+			for (u32 line = args.eal & -128; line < args.eal + args.size; line += 128)
+			{
+				vm::reservation_notifier_notify(line, vm::reservation_time(line) & -128);
+			}
+		}
+
 		if (g_cfg.core.mfc_debug && _this)
 		{
 			auto& dump = _this->mfc_history[_this->mfc_dump_idx++ % spu_thread::max_mfc_dump_idx];
@@ -4344,6 +4353,8 @@ void spu_thread::getllar_sleep(u32 addr, u64 time)
 	const u64 begin = utils::get_tsc();
 	const auto old = +state;
 
+	getllar_slept_unwoken = false;
+
 	if (is_stopped(old))
 	{
 		return;
@@ -4368,7 +4379,7 @@ void spu_thread::getllar_sleep(u32 addr, u64 time)
 	};
 
 	bool sleeps = add(addr, time);
-	bool paced = !spu_plain_writes_has(&plain_writes, addr);
+	bool paced = !spu_plain_writes_sleep(&plain_writes, addr);
 
 	// The others that are read in turn with it. Where it is not known yet that they are, it is not slept for
 	// longer: a write to one that is not waited on here is to be seen as soon as it was
@@ -4385,7 +4396,7 @@ void spu_thread::getllar_sleep(u32 addr, u64 time)
 			continue;
 		}
 
-		paced = paced && !spu_plain_writes_has(&plain_writes, p.addr);
+		paced = paced && !spu_plain_writes_sleep(&plain_writes, p.addr);
 
 		// Written since it was read: nothing to sleep for
 		sleeps = vm::check_addr(p.addr) && add(p.addr, p.rtime) && compute_rdata_hash32(vm::_ref<spu_rdata_t>(p.addr)) == p.hash;
@@ -4395,6 +4406,7 @@ void spu_thread::getllar_sleep(u32 addr, u64 time)
 	{
 		const u32 usec = paced ? spu_wait_pace_next(&getllar_slept_us, 100, 1000) : 100;
 		thread_ctrl::wait_list(list, count, usec);
+		getllar_slept_unwoken = thread_ctrl::waitaddr_unchanged(list, count);
 	}
 
 	while (count > 1)
@@ -4488,7 +4500,7 @@ bool spu_thread::process_mfc_cmd()
 				if (poll->count >= 64 && poll->hash != hash)
 				{
 					// Written; by a plain store of a PPU thread's, if its time is still the same
-					if (vm::reservation_time(addr) == time_now)
+					if (getllar_slept_unwoken && vm::reservation_time(addr) == time_now)
 					{
 						spu_plain_writes_add(&plain_writes, addr);
 					}
@@ -4768,7 +4780,11 @@ bool spu_thread::process_mfc_cmd()
 						if (new_time == this_time && vm::reservation_load(res) == this_time)
 						{
 							spu_log.trace("RTIME unchanged on address 0x%x", addr);
-							spu_plain_writes_add(&plain_writes, addr);
+
+							if (getllar_slept_unwoken)
+							{
+								spu_plain_writes_add(&plain_writes, addr);
+							}
 
 							retro_atomic_fetch_add_int(&g_unchanged, 1);
 
@@ -5977,9 +5993,12 @@ s64 spu_thread::get_ch_value(u32 ch)
 		// How long the next sleep for the reservation is: longer the more was slept, where writes to it wake this
 		u32 lr_slept_us = 0;
 
+		// The last sleep ran out with no notice of a write: one that is found after it gave none
+		bool lr_slept_unwoken = false;
+
 		auto lr_sleep_us = [&](u32 least_us) -> u32
 		{
-			if (mask1 != SPU_EVENT_LR || spu_plain_writes_has(&plain_writes, raddr))
+			if (mask1 != SPU_EVENT_LR || spu_plain_writes_sleep(&plain_writes, raddr))
 			{
 				return least_us;
 			}
@@ -6024,7 +6043,10 @@ s64 spu_thread::get_ch_value(u32 ch)
 					if (vm::reservation_time(raddr) == rtime)
 					{
 						// Changed with no notice
-						spu_plain_writes_add(&plain_writes, raddr);
+						if (lr_slept_unwoken)
+						{
+							spu_plain_writes_add(&plain_writes, raddr);
+						}
 						vm::reservation_update(raddr);
 					}
 
@@ -6168,6 +6190,7 @@ s64 spu_thread::get_ch_value(u32 ch)
 							else if (check_cache_line_waiter())
 							{
 								vm::reservation_notifier_wait(wait_var, flag_val, lr_sleep_us(200));
+								lr_slept_unwoken = static_cast<u32>(vm::reservation_waiter_load(wait_var)) == flag_val;
 							}
 
 							vm::reservation_notifier_end_wait(*wait_var);
@@ -6187,12 +6210,6 @@ s64 spu_thread::get_ch_value(u32 ch)
 					{
 						if (!cmp_rdata(rdata, *resrv_mem))
 						{
-							// Changed with no notice, if its time is the same
-							if (vm::reservation_time(_raddr) == rtime)
-							{
-								spu_plain_writes_add(&plain_writes, _raddr);
-							}
-
 							raddr = 0;
 							set_events(SPU_EVENT_LR);
 						}
@@ -6200,7 +6217,8 @@ s64 spu_thread::get_ch_value(u32 ch)
 						{
 							stat_count(stat_lr_sleeps);
 							vm::reservation_notifier_wait(wait_var, flag_val, lr_sleep_us(least_us));
-							stat_count(static_cast<u32>(vm::reservation_waiter_load(wait_var)) == flag_val ? stat_lr_timeouts : stat_lr_notified);
+							lr_slept_unwoken = static_cast<u32>(vm::reservation_waiter_load(wait_var)) == flag_val;
+							stat_count(lr_slept_unwoken ? stat_lr_timeouts : stat_lr_notified);
 						}
 
 						vm::reservation_notifier_end_wait(*wait_var);

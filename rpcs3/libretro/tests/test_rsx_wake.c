@@ -49,6 +49,15 @@ int main(void)
    TEST_CHECK(rsx_wake_seen(&ping) == seen + 1);
    TEST_CHECK(retro_atomic_load_acquire_int(&ping.waiting) == 0);
 
+   /* The other word: moved already, not waited for; then neither moves, and
+    * the time runs out; nobody is left marked as waiting */
+   retro_atomic_int_init(&pings, 5);
+   seen = rsx_wake_seen(&ping);
+   rsx_wake_wait_or(&ping, seen, &pings, 4, -1);
+   rsx_wake_wait_or(&ping, seen - 1, &pings, 5, -1);
+   rsx_wake_wait_or(&ping, seen, &pings, 5, 1000);
+   TEST_CHECK(retro_atomic_load_acquire_int(&ping.waiting) == 0);
+
    rsx_wake_init(&ping);
    rsx_wake_init(&pong);
    retro_atomic_int_init(&pings, 0);

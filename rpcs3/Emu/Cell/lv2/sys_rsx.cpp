@@ -342,9 +342,13 @@ void _sys_rsx_drain_event_queue(rsx::thread* rsxthr, u64 event_flags = umax, u64
 	// Watched: a thread joining its waiters, an event taken, wakes this one
 	lv2_evq_watch(&queue->q);
 
+	// The game's handler, which is waited for, can touch memory that the renderer has to write back first
+	const bool is_renderer = rsxthr->is_current_thread();
+
 	while (true)
 	{
 		const unsigned seen = static_cast<unsigned>(retro_atomic_load_acquire_int(&queue->q.changes));
+		const int attention = rsx_wake_seen(&rsxthr->m_attention);
 
 		// First check if the queue is empty and its handler waits. This is the
 		// most likely scenario.
@@ -374,7 +378,17 @@ void _sys_rsx_drain_event_queue(rsx::thread* rsxthr, u64 event_flags = umax, u64
 		}
 
 		// Until the queue changes, or the time to give up comes: no spin
-		lv2_evq_watch_wait(&queue->q, seen, wait_timeout_ms == umax ? s64{-1} : static_cast<s64>((wait_timeout_ms - std::min(elapsed_ms, wait_timeout_ms)) * 1000 + 1000));
+		const s64 timeout_us = wait_timeout_ms == umax ? s64{-1} : static_cast<s64>((wait_timeout_ms - std::min(elapsed_ms, wait_timeout_ms)) * 1000 + 1000);
+
+		if (is_renderer)
+		{
+			// Nor until something other threads wait for the renderer with
+			rsxthr->on_semaphore_acquire_wait();
+			rsx_wake_wait_or(&rsxthr->m_attention, attention, &queue->q.changes, seen, timeout_us);
+			continue;
+		}
+
+		lv2_evq_watch_wait(&queue->q, seen, timeout_us);
 	}
 
 	lv2_evq_unwatch(&queue->q);

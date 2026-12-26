@@ -2,7 +2,6 @@
 
 #include "rsx_wake.h"
 
-#include <stdint.h>
 #include <rthreads/retro_waitaddr.h>
 
 void rsx_wake_init(rsx_wake_t *w)
@@ -29,6 +28,24 @@ void rsx_wake_wait(rsx_wake_t *w, int seen)
 
    while ((uint32_t)retro_atomic_load_seq_cst_int(&w->word) == on.old)
       retro_waitaddr_wait(&on, 1, -1);
+
+   retro_atomic_fetch_add_seq_cst_int(&w->waiting, -1);
+}
+
+void rsx_wake_wait_or(rsx_wake_t *w, int seen, const void *other,
+      uint32_t old, int64_t timeout_us)
+{
+   retro_waitaddr_t on[2];
+
+   on[0].addr = &w->word;
+   on[0].old  = (uint32_t)seen;
+   on[1].addr = other;
+   on[1].old  = old;
+
+   retro_atomic_fetch_add_seq_cst_int(&w->waiting, 1);
+
+   if (retro_atomic_load_seq_cst_int(&w->word) == seen)
+      retro_waitaddr_wait(on, 2, timeout_us);
 
    retro_atomic_fetch_add_seq_cst_int(&w->waiting, -1);
 }
