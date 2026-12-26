@@ -28,6 +28,7 @@
 #include "Emu/Cell/timers.hpp"
 
 #include "Emu/RSX/Core/RSXReservationLock.hpp"
+#include "Emu/RSX/Common/shared_memory.h"
 #include "Emu/Cell/Modules/edge_geom.h"
 
 #include <cmath>
@@ -3500,7 +3501,7 @@ bool spu_thread::do_putllc(const spu_mfc_cmd& args)
 		const auto res = vm::reservation_word(addr);
 
 		// TODO: Limit scope!!
-		rsx::reservation_lock rsx_lock(addr, 128);
+		rsx::reservation_lock rsx_lock(addr, 128, rsx_shared_memory_locks(g_cfg.core.rsx_accurate_res_access.get(), addr));
 
 		if (rtime != vm::reservation_load(res))
 		{
@@ -3563,8 +3564,9 @@ bool spu_thread::do_putllc(const spu_mfc_cmd& args)
 				return true;
 			}
 		}
-		else
+		else if (rsx_shared_memory_has(addr) || !vm::check_addr(addr, vm::page_writable))
 		{
+			// (the renderer closes no page the RSX has no address for)
 			utils::trigger_write_page_fault(vm::base(addr));
 		}
 
@@ -3694,7 +3696,7 @@ void do_cell_atomic_128_store(u32 addr, const void* to_write)
 {
 
 	const auto cpu = get_current_cpu_thread();
-	rsx::reservation_lock rsx_lock(addr, 128);
+	rsx::reservation_lock rsx_lock(addr, 128, rsx_shared_memory_locks(g_cfg.core.rsx_accurate_res_access.get(), addr));
 
 	u64 shared_mem = vm::shmem_of(addr >> 16);
 
@@ -4831,7 +4833,7 @@ bool spu_thread::process_mfc_cmd()
 		getllar_busy_waiting_switch = umax;
 
 		u64 ntime = 0;
-		rsx::reservation_lock rsx_lock(addr, 128);
+		rsx::reservation_lock rsx_lock(addr, 128, rsx_shared_memory_locks(g_cfg.core.rsx_accurate_res_access.get(), addr));
 
 		for (u64 i = 0; i != umax; [&]()
 		{

@@ -521,6 +521,7 @@ target_sources(rpcs3_emu PRIVATE
     RSX/Common/draw_merge.c
     RSX/Common/image_copy.c
     RSX/Common/drawn_memory.c
+    RSX/Common/shared_memory.c
     RSX/Common/swizzle_part.c
     RSX/Common/vertex_ranges.c
     RSX/Common/guest_faults.c

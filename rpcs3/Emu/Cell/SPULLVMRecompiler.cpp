@@ -8,6 +8,7 @@
 #include "Emu/Cell/lv2/sys_time.h"
 #include "Emu/Memory/vm_reservation.h"
 #include "Emu/RSX/Core/RSXReservationLock.hpp"
+#include "Emu/RSX/Common/shared_memory.h"
 #include <lrc_hash.h>
 #include "Utilities/JIT.h"
 
@@ -1390,7 +1391,7 @@ class spu_llvm_recompiler : public spu_recompiler_base, public cpu_translator
 				}
 
 				{
-					rsx::reservation_lock rsx_lock(raddr, 128);
+					rsx::reservation_lock rsx_lock(raddr, 128, rsx_shared_memory_locks(g_cfg.core.rsx_accurate_res_access.get(), raddr));
 
 					// Touch memory
 					utils::trigger_write_page_fault(vm::base(dest ^ (4096 / 2)));

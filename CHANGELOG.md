@@ -4,6 +4,13 @@ What changed in the libretro core of this fork, newest first. Changes that come 
 
 ## Unreleased
 
+- An SPU or PPU thread that writes to memory it shares with others no longer
+  takes the RSX's lock for it, or touches the page first to tell the renderer,
+  where the game never gave the RSX that memory. The locks SPU programs share
+  their work by are in such memory: in Dark Souls the RSX's lock was about a
+  seventh of what the core's own code took on the busiest SPU. Memory the RSX
+  was given once is locked as before. All renderers.
+
 - Direct3D 12: a frame no longer takes the GPU from one heap of descriptors to
   another, which on some has it finish what it was drawing first. The textures'
   are all in one, made at the start, and a set of samplers that was there

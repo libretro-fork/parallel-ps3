@@ -11,6 +11,7 @@
 #include "Emu/Memory/vm_locking.h"
 #include "Emu/RSX/Core/RSXEngLock.hpp"
 #include "Emu/RSX/Core/RSXReservationLock.hpp"
+#include "Emu/RSX/Common/shared_memory.h"
 #include "Emu/RSX/Overlays/overlay_cursor.h"
 #include "Emu/RSX/Overlays/overlay_manager.h"
 #include "Emu/RSX/RSXThread.h"
@@ -736,6 +737,7 @@ error_code sys_rsx_context_iomap(cpu_thread& cpu, u32 context_id, u64 io, u64 ea
 
 		// TODO: Investigate relaxed memory ordering
 		const u32 prev_ea = table.get_ea(io + i);
+		rsx_shared_memory_give(static_cast<u32>(ea + i) << 20);
 		table.set_ea(io + i, static_cast<u32>(ea + i) << 20);
 		if (prev_ea + 1) table.set_io(prev_ea >> 20, umax); // Clear previous mapping if exists
 		table.set_io(ea + i, static_cast<u32>(io + i) << 20);

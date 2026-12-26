@@ -5,6 +5,7 @@
 #include "libretro/libretro_frame_due.h"
 #include "libretro/rsx_fp_patch.h"
 #include "Common/guest_faults.h"
+#include "Common/shared_memory.h"
 
 #include "Common/surface_store.h"
 #include "Core/RSXReservationLock.hpp"
@@ -90,6 +91,11 @@ bool serialize<rsx::rsx_iomap_table>(utils::serial& ar, rsx::rsx_iomap_table& o)
 		// Populate o.io
 		for (u32 i = 0; i < 512; i++)
 		{
+			if (saved[i] != umax)
+			{
+				rsx_shared_memory_give(saved[i]);
+			}
+
 			o.set_ea(i, saved[i]);
 
 			if (saved[i] != umax)

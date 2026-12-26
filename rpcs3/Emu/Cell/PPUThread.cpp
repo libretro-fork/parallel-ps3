@@ -14,6 +14,7 @@
 #include "Emu/Memory/vm_reservation.h"
 #include "Emu/Memory/vm_locking.h"
 #include "Emu/RSX/Core/RSXReservationLock.hpp"
+#include "Emu/RSX/Common/shared_memory.h"
 #include "Emu/VFS.h"
 #include "Emu/system_progress.hpp"
 #include "Emu/system_utils.hpp"
@@ -3838,7 +3839,7 @@ static bool ppu_store_reservation(ppu_thread& ppu, u32 addr, u64 reg_value)
 			bool success = false;
 			{
 				ppu.state += cpu_flag::wait; // for vm::writer_lock
-				rsx::reservation_lock rsx_lock(addr, 128);
+				rsx::reservation_lock rsx_lock(addr, 128, rsx_shared_memory_locks(g_cfg.core.rsx_accurate_res_access.get(), addr));
 
 				auto& super_data = *vm::get_super_ptr<spu_rdata_t>(addr);
 				success = [&]()
