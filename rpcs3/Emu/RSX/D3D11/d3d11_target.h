@@ -78,6 +78,7 @@ struct rsx_d3d11_target
     * target_back_writes; and is to go to memory without being asked for: */
    bool             target_behind;
    bool             target_back_ahead;
+   bool             target_back_asked;   /* and a thread of the game waits for the GPU to have made it */
    uint8_t          target_back;
    uint32_t         target_back_writes;
    uint32_t         target_behind_first;

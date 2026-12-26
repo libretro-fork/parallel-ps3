@@ -7,11 +7,36 @@
 #define COBJMACROS
 #endif
 #include <windows.h>
-#include <d3d11.h>
+#include <d3d11_4.h>
 
 #include <string.h>
 
 #include "d3d11_readback.h"
+
+static const GUID rsx_d3d11_readback_iid_device5  = { 0x8ffde202, 0xa0e7, 0x45df, { 0x9e, 0x01, 0xe8, 0x37, 0x80, 0x1b, 0x5e, 0xa0 } };
+static const GUID rsx_d3d11_readback_iid_context4 = { 0x917600da, 0xf58c, 0x4c33, { 0x98, 0xd8, 0x3e, 0x15, 0xb3, 0x90, 0xfa, 0x24 } };
+static const GUID rsx_d3d11_readback_iid_fence    = { 0xaffde9d1, 0x1df7, 0x4bb7, { 0x8a, 0x34, 0x0f, 0x46, 0x25, 0x1d, 0xab, 0x80 } };
+
+static void rsx_d3d11_readback_fence_make(struct rsx_d3d11_readback *readback, ID3D11Device *device, ID3D11DeviceContext *context)
+{
+   ID3D11Device5 *device5 = NULL;
+
+   readback->readback_asked = true;
+   if (FAILED(ID3D11Device_QueryInterface(device, &rsx_d3d11_readback_iid_device5, (void**)&device5)))
+      return;
+   if (SUCCEEDED(ID3D11DeviceContext_QueryInterface(context, &rsx_d3d11_readback_iid_context4, (void**)&readback->readback_signal)))
+   {
+      if (FAILED(ID3D11Device5_CreateFence(device5, 0, D3D11_FENCE_FLAG_NONE, &rsx_d3d11_readback_iid_fence, (void**)&readback->readback_fence)))
+      {
+         ID3D11DeviceContext4_Release(readback->readback_signal);
+         readback->readback_signal = NULL;
+         readback->readback_fence  = NULL;
+      }
+   }
+   else
+      readback->readback_signal = NULL;
+   ID3D11Device5_Release(device5);
+}
 
 bool rsx_d3d11_readback_copy(struct rsx_d3d11_readback *readback, ID3D11Device *device, ID3D11DeviceContext *context,
       unsigned slot, const struct rsx_d3d11_target *from)
@@ -51,6 +76,13 @@ bool rsx_d3d11_readback_copy(struct rsx_d3d11_readback *readback, ID3D11Device *
 
    ID3D11DeviceContext_CopyResource(context, (ID3D11Resource*)readback->readback_slots[slot].slot_texture,
          (ID3D11Resource*)from->target_texture);
+
+   if (!readback->readback_asked)
+      rsx_d3d11_readback_fence_make(readback, device, context);
+   readback->readback_slots[slot].slot_value = 0;
+   if (     readback->readback_fence
+         && SUCCEEDED(ID3D11DeviceContext4_Signal(readback->readback_signal, readback->readback_fence, readback->readback_value + 1)))
+      readback->readback_slots[slot].slot_value = ++readback->readback_value;
    return true;
 }
 
@@ -72,12 +104,42 @@ void rsx_d3d11_readback_end(const struct rsx_d3d11_readback *readback, ID3D11Dev
    ID3D11DeviceContext_Unmap(context, (ID3D11Resource*)readback->readback_slots[slot].slot_texture, 0);
 }
 
+ID3D11Fence *rsx_d3d11_readback_fence_of(const struct rsx_d3d11_readback *readback, unsigned slot, UINT64 *value)
+{
+   if (slot >= RSX_D3D11_READBACK_SLOTS || !readback->readback_slots[slot].slot_value)
+      return NULL;
+   *value = readback->readback_slots[slot].slot_value;
+   ID3D11Fence_AddRef(readback->readback_fence);
+   return readback->readback_fence;
+}
+
+void rsx_d3d11_readback_wait(void *fence, uint64_t value)
+{
+   ID3D11Fence *on = (ID3D11Fence*)fence;
+
+   if (ID3D11Fence_GetCompletedValue(on) < value)
+   {
+      HANDLE event = CreateEventW(NULL, FALSE, FALSE, NULL);
+      if (event)
+      {
+         if (SUCCEEDED(ID3D11Fence_SetEventOnCompletion(on, value, event)))
+            WaitForSingleObject(event, INFINITE);
+         CloseHandle(event);
+      }
+   }
+   ID3D11Fence_Release(on);
+}
+
 void rsx_d3d11_readback_free(struct rsx_d3d11_readback *readback)
 {
    unsigned i;
    for (i = 0; i < RSX_D3D11_READBACK_SLOTS; i++)
       if (readback->readback_slots[i].slot_texture)
          ID3D11Texture2D_Release(readback->readback_slots[i].slot_texture);
+   if (readback->readback_fence)
+      ID3D11Fence_Release(readback->readback_fence);
+   if (readback->readback_signal)
+      ID3D11DeviceContext4_Release(readback->readback_signal);
    memset(readback, 0, sizeof(*readback));
 }
 

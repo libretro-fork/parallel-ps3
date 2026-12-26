@@ -3208,6 +3208,7 @@ namespace rsx
 				m_serving_guest_fault = true;
 				handled = on_access_violation(fault->address, !!fault->writing);
 				m_serving_guest_fault = false;
+				fault->later = std::exchange(m_guest_fault_later, {});
 			}
 
 			rsx_guest_fault_finish(fault, handled);

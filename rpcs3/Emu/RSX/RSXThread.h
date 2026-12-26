@@ -1,6 +1,7 @@
 #pragma once
 
 #include <retro_atomic.h>
+#include "Common/guest_faults.h"
 #include "Common/rsx_wake.h"
 #include "Common/rsx_hold.h"
 #include "Common/rsx_timestamp.h"
@@ -486,6 +487,7 @@ namespace rsx
 		// While on_access_violation is called for another thread's, not for one
 		// of the renderer's own
 		bool m_serving_guest_fault = false;
+		rsx_guest_later_t m_guest_fault_later{}; // what the thread it is of is to wait for
 
 		// What the renderer waits on when it can do nothing but wait (the
 		// offloader to catch up): bumped by everything it has to answer

@@ -49,6 +49,15 @@ bool rsx_d3d12_readback_copy(struct rsx_d3d12_readback *readback, struct rsx_d3d
 const void *rsx_d3d12_readback_texels(const struct rsx_d3d12_readback *readback, const struct rsx_d3d12_commands *commands,
       unsigned slot, uint32_t *row_pitch);
 
+/* For another thread, that waits for it itself: the lists' fence, with a
+ * reference for rsx_d3d12_readback_wait. NULL when the copy is in the open
+ * list still */
+ID3D12Fence *rsx_d3d12_readback_fence(const struct rsx_d3d12_readback *readback, const struct rsx_d3d12_commands *commands,
+      unsigned slot, UINT64 *value);
+
+/* Any thread. Blocks until fence is at value, and lets go of it */
+void rsx_d3d12_readback_wait(void *fence, uint64_t value);
+
 /* The queue idle, or with commands past the open list */
 void rsx_d3d12_readback_free(struct rsx_d3d12_readback *readback, struct rsx_d3d12_commands *commands);
 

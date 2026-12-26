@@ -31,6 +31,9 @@ int rsx_guest_faults_post(rsx_guest_fault_t *fault, uint32_t address,
    fault->address = address;
    fault->writing = writing;
    fault->handled = 0;
+   fault->later.later_wait  = NULL;
+   fault->later.later_fence = NULL;
+   fault->later.later_value = 0;
    retro_atomic_store_relaxed_int(&fault->done, 0);
 
    for (;;)
@@ -56,6 +59,9 @@ int rsx_guest_fault_wait(rsx_guest_fault_t *fault)
 
    while (!retro_atomic_load_acquire_int(&fault->done))
       retro_waitaddr_wait(&on, 1, -1);
+
+   if (fault->later.later_wait)
+      fault->later.later_wait(fault->later.later_fence, fault->later.later_value);
 
    return fault->handled;
 }

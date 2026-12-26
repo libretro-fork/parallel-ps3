@@ -177,6 +177,7 @@ protected:
 	u32 m_d3d_ajar[4]{};
 	u32 m_d3d_ajar_count = 0;
 	template <typename Backend> bool d3d_memory_back(Backend& draw, u32 page);
+	template <typename Backend, typename Covered> bool d3d_memory_later(Backend& draw, typename Backend::target_type** back, u32 count, const Covered& is_covered);
 	template <typename Backend> bool d3d_back_copy(Backend& draw, typename Backend::target_type* target, u32 slot, bool ahead);
 	template <typename Backend> bool d3d_back_begin(Backend& draw, typename Backend::target_type* target);
 	// The tiled memory that size bytes from address on are in ("handle RSX

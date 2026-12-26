@@ -126,6 +126,33 @@ const void *rsx_d3d12_readback_texels(const struct rsx_d3d12_readback *readback,
    return readback->readback_slots[slot].slot_mapped;
 }
 
+ID3D12Fence *rsx_d3d12_readback_fence(const struct rsx_d3d12_readback *readback, const struct rsx_d3d12_commands *commands,
+      unsigned slot, UINT64 *value)
+{
+   if (slot >= RSX_D3D12_READBACK_SLOTS || readback->readback_slots[slot].slot_value > commands->commands_value)
+      return NULL;
+   *value = readback->readback_slots[slot].slot_value;
+   ID3D12Fence_AddRef(commands->commands_fence);
+   return commands->commands_fence;
+}
+
+void rsx_d3d12_readback_wait(void *fence, uint64_t value)
+{
+   ID3D12Fence *on = (ID3D12Fence*)fence;
+
+   if (ID3D12Fence_GetCompletedValue(on) < value)
+   {
+      HANDLE event = CreateEventW(NULL, FALSE, FALSE, NULL);
+      if (event)
+      {
+         if (SUCCEEDED(ID3D12Fence_SetEventOnCompletion(on, value, event)))
+            WaitForSingleObject(event, INFINITE);
+         CloseHandle(event);
+      }
+   }
+   ID3D12Fence_Release(on);
+}
+
 void rsx_d3d12_readback_free(struct rsx_d3d12_readback *readback, struct rsx_d3d12_commands *commands)
 {
    unsigned i;

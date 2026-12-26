@@ -1473,6 +1473,7 @@ namespace
 		retro_atomic_fetch_sub_int(&s_d3d_closed, 1);
 		target->target_behind = false;
 		target->target_back = 0;
+		target->target_back_asked = false;
 	}
 
 	// The game wrote where the buffer stands, or that memory is going: what
@@ -2128,6 +2129,47 @@ struct D3D11GSRender::draw_state
 	void back_kick() { context->Flush(); }
 	const void* back_begin(u32 slot, bool wait, u32* row_pitch, const u8**, u32*) { return rsx_d3d11_readback_texels(&readback, context, slot, wait, row_pitch); }
 	void back_end(u32 slot) { rsx_d3d11_readback_end(&readback, context, slot); }
+
+	// Whether that copy is there; and for a thread of the game to wait for
+	// it, later than until the one it has to: false, it cannot
+	bool back_done(u32 slot)
+	{
+		u32 row_pitch = 0;
+		const bool done = rsx_d3d11_readback_texels(&readback, context, slot, false, &row_pitch) != nullptr;
+		if (done)
+		{
+			rsx_d3d11_readback_end(&readback, context, slot);
+		}
+		return done;
+	}
+
+	bool back_later(u32 slot, rsx_guest_later_t& later)
+	{
+		UINT64 value = 0;
+		if (later.later_fence && later.later_value >= readback.readback_slots[slot].slot_value)
+		{
+			return readback.readback_slots[slot].slot_value != 0;
+		}
+
+		void* fence = rsx_d3d11_readback_fence_of(&readback, slot, &value);
+		if (!fence)
+		{
+			return false;
+		}
+
+		back_later_drop(later);
+		later = { &rsx_d3d11_readback_wait, fence, value };
+		return true;
+	}
+
+	static void back_later_drop(rsx_guest_later_t& later)
+	{
+		if (later.later_fence)
+		{
+			rsx_d3d11_readback_wait(later.later_fence, 0); // (not for long)
+		}
+		later = {};
+	}
 
 	// Every draw of the game's sets all of this again
 	void image_draw(target_type* from, target_type* to, u32 to_x, u32 to_y, const rsx_image_region& region, bool interpolate)
@@ -3363,8 +3405,15 @@ void D3DGSRender::d3d_targets_written(Backend& backend, bool colour, bool depth)
 	auto* draw = &backend;
 	const bool current = m_d3d_current_writes == m_d3d_writes;
 
-	const auto written = [this](auto* target)
+	const auto written = [this, &backend](auto* target)
 	{
+		if (target->target_back_asked) [[unlikely]]
+		{
+			// A thread of the game waits for it as it was before this: now
+			// or never
+			d3d_memory_back(backend, target->target_behind_first);
+		}
+
 		target->target_stale = false;
 		target->target_unsure = false;
 		target->target_writes = ++m_d3d_writes ? m_d3d_writes : ++m_d3d_writes;
@@ -3599,8 +3648,91 @@ void D3DGSRender::d3d_backs_arrived(Backend& backend)
 	}
 }
 
+// For a thread of the game that asks for these: the copies are made, and it
+// waits for the GPU itself while the renderer goes on drawing. It then asks
+// again, or finds them there (d3d_backs_arrived). False: they are there, or
+// it cannot be done
+template <typename Backend, typename Covered>
+bool D3DGSRender::d3d_memory_later(Backend& backend, typename Backend::target_type** back, u32 count, const Covered& is_covered)
+{
+	auto* draw = &backend;
+	u32 slots = 0;
+	bool copies = false;
+
+	for (u32 k = 0; k < count; ++k)
+	{
+		auto* target = back[k];
+		if (is_covered(k))
+		{
+			continue;
+		}
+
+		const bool current = target->target_back && target->target_back_writes == target->target_writes;
+		const u32 slot = rsx_drawn_reads_asked(&m_d3d_reads, d3d_place(*target));
+
+		if ((target->target_back_asked && !current) || (slots & (1u << slot)))
+		{
+			// Drawn over since it was asked for first, or two of one place
+			return false;
+		}
+
+		if (!current || target->target_back != slot + 1)
+		{
+			if (!d3d_back_copy(backend, target, slot, false))
+			{
+				return false;
+			}
+
+			copies = true;
+		}
+
+		slots |= 1u << slot;
+	}
+
+	if (copies)
+	{
+		draw->back_kick();
+	}
+
+	rsx_guest_later_t later{};
+	bool done = true;
+
+	for (u32 slot = 0; slot < RSX_DRAWN_READS; ++slot)
+	{
+		if ((slots & (1u << slot)) && !draw->back_done(slot))
+		{
+			done = false;
+
+			if (!draw->back_later(slot, later))
+			{
+				draw->back_later_drop(later);
+				return false;
+			}
+		}
+	}
+
+	if (done)
+	{
+		return false;
+	}
+
+	for (u32 k = 0; k < count; ++k)
+	{
+		if (!is_covered(k))
+		{
+			back[k]->target_back_asked = true;
+			back[k]->target_back_ahead = true;
+		}
+	}
+
+	m_d3d_backs = true;
+	m_guest_fault_later = later;
+	return true;
+}
+
 // What was drawn over that page into it, now: the game reads there, or
 // writes beside it. Here the GPU is waited for, unless it was copied ahead
+// or the thread that asks can (d3d_memory_later)
 template <typename Backend>
 bool D3DGSRender::d3d_memory_back(Backend& backend, u32 page)
 {
@@ -3666,9 +3798,9 @@ bool D3DGSRender::d3d_memory_back(Backend& backend, u32 page)
 		}
 	}
 
-	for (u32 k = 0; k < count; ++k)
+	const auto is_covered = [&](u32 k)
 	{
-		auto* target = back[k];
+		const auto* target = back[k];
 		bool covered = !target->target_writes;
 
 		for (u32 j = k + 1; j < count && !covered; ++j)
@@ -3678,7 +3810,19 @@ bool D3DGSRender::d3d_memory_back(Backend& backend, u32 page)
 				back[j]->target_height * d3d_down(*back[j]) >= target->target_height * d3d_down(*target);
 		}
 
-		if (!covered)
+		return covered;
+	};
+
+	if (m_serving_guest_fault && d3d_memory_later(backend, back, count, is_covered))
+	{
+		return true;
+	}
+
+	for (u32 k = 0; k < count; ++k)
+	{
+		auto* target = back[k];
+
+		if (!is_covered(k))
 		{
 			const u32 slot = rsx_drawn_reads_asked(&m_d3d_reads, d3d_place(*target));
 
@@ -8914,6 +9058,36 @@ struct D3D12GSRender::draw_state
 	}
 
 	void back_end(u32) {}
+
+	bool back_done(u32 slot) { return rsx_d3d12_commands_done(&commands, readback.readback_slots[slot].slot_value); }
+
+	bool back_later(u32 slot, rsx_guest_later_t& later)
+	{
+		UINT64 value = 0;
+		if (later.later_fence && later.later_value >= readback.readback_slots[slot].slot_value)
+		{
+			return true;
+		}
+
+		ID3D12Fence* fence = rsx_d3d12_readback_fence(&readback, &commands, slot, &value);
+		if (!fence)
+		{
+			return false;
+		}
+
+		back_later_drop(later);
+		later = { &rsx_d3d12_readback_wait, fence, value };
+		return true;
+	}
+
+	static void back_later_drop(rsx_guest_later_t& later)
+	{
+		if (later.later_fence)
+		{
+			static_cast<ID3D12Fence*>(later.later_fence)->Release();
+		}
+		later = {};
+	}
 
 	void image_draw(rsx_d3d12_target* from, rsx_d3d12_target* to, u32 to_x, u32 to_y, const rsx_image_region& region, bool interpolate)
 	{

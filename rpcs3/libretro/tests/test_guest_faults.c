@@ -4,6 +4,8 @@
  * - with no renderer nothing can be posted; with one, a fault posted is
  *   pending, is taken once, and its thread gets the answer given for it;
  *   a request to let go of unmapped memory is told apart from a fault;
+ * - what an answer says to wait for is waited for by the thread that
+ *   posted, once, before it has the answer;
  * - faults are taken in the order they were posted;
  * - the renderer cannot close while a fault waits, and nothing can be
  *   posted once it has closed;
@@ -38,6 +40,16 @@ static int                served_total;
 static int                bad_order;
 static uint32_t           last_of[THREADS];
 
+/* What every third answer says to wait for: counted by the thread that
+ * does */
+static int later_waited[THREADS + 1];
+
+static void later_wait(void *fence, uint64_t value)
+{
+   if (value == (uint64_t)((int*)fence - later_waited) + 7)
+      (*(int*)fence)++;
+}
+
 static int answer_for(uint32_t address, int writing)
 {
    return (int)((address * 7u + (uint32_t)writing) % 5u);
@@ -58,6 +70,12 @@ static void serve(void)
       last_of[who] = n;
       served_total++;
 
+      if (n % 3 == 0)
+      {
+         f->later.later_wait  = later_wait;
+         f->later.later_fence = &later_waited[who];
+         f->later.later_value = who + 7;
+      }
       rsx_guest_fault_finish(f, answer_for(f->address, f->writing));
       f = next;
    }
@@ -87,6 +105,7 @@ static void *poster(void *arg)
    uint32_t who = (uint32_t)(size_t)arg;
    uint32_t n;
    size_t   wrong = 0;
+   int      waited;
 
    for (n = 1; n <= FAULTS; n++)
    {
@@ -102,7 +121,10 @@ static void *poster(void *arg)
 
       retro_atomic_inc_int(&posted_total);
 
+      waited = later_waited[who];
       if (rsx_guest_fault_wait(&f) != answer_for(address, writing))
+         wrong++;
+      if (later_waited[who] != waited + (n % 3 == 0))
          wrong++;
 
       if (n == FAULTS / 2 && who == 0)

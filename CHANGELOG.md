@@ -4,6 +4,12 @@ What changed in the libretro core of this fork, newest first. Changes that come 
 
 ## Unreleased
 
+- Direct3D 11/12: Smoother in games that read back what was drawn, with Write
+  Color Buffers on. The renderer stopped until the GPU had caught up each
+  time the game asked for such a picture, which can be every frame. The game's
+  thread that asks waits for the GPU itself now, and drawing goes on
+  meanwhile.
+
 - Vulkan, OpenGL: A frame that shaders are still being made for is not shown,
   as in Direct3D: the one before it stays, for six of the game's frames at
   the most, and what is made from an incomplete picture counts as incomplete

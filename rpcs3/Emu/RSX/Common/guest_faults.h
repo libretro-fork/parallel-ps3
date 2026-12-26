@@ -11,7 +11,11 @@
  * asks the renderer to let go of it, and waits.
  *
  * A fault is a record on the faulting thread's stack: nothing is
- * allocated, and posting is one compare-and-swap. */
+ * allocated, and posting is one compare-and-swap.
+ *
+ * What is asked for can be the GPU's still. The renderer does not wait for
+ * that: it answers with what to wait for, and goes on; the thread waits
+ * there itself, and then tries again what faulted. */
 
 #ifndef RSX_GUEST_FAULTS_H
 #define RSX_GUEST_FAULTS_H
@@ -28,12 +32,23 @@ extern "C" {
  * way, in the place of a fault's writing; the address is not used. */
 #define RSX_GUEST_MEMORY_UNMAPPED 2
 
+/* What a thread is to wait for once its fault is answered */
+typedef struct rsx_guest_later
+{
+   /* On the thread that faulted. later_fence is its to let go of; NULL: nothing to
+    * wait for */
+   void   (*later_wait)(void *later_fence, uint64_t later_value);
+   void    *later_fence;
+   uint64_t later_value;
+} rsx_guest_later_t;
+
 typedef struct rsx_guest_fault
 {
    struct rsx_guest_fault *next;    /* for the renderer: the one posted after */
    uint32_t                address;
    int                     writing; /* 0, 1, or RSX_GUEST_MEMORY_UNMAPPED */
    int                     handled; /* the renderer's answer */
+   rsx_guest_later_t       later;   /* and what else it says, before it finishes it */
    retro_atomic_int_t      done;
 } rsx_guest_fault_t;
 
@@ -51,7 +66,8 @@ int rsx_guest_faults_close(void);
 int rsx_guest_faults_post(rsx_guest_fault_t *fault, uint32_t address,
       int writing);
 
-/* Blocks until the renderer has finished the fault: its answer */
+/* Blocks until the renderer has finished the fault, and then for what it
+ * said to wait for: its answer */
 int rsx_guest_fault_wait(rsx_guest_fault_t *fault);
 
 /* For the renderer. Nonzero when faults are waiting: one load */
