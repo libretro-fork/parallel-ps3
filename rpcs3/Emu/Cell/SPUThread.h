@@ -9,6 +9,7 @@
 #include "Emu/Memory/vm_range_locks.h"
 #include "MFC.h"
 #include "spu_wait_pace.h"
+#include "spu_lock_poll.h"
 
 #include "util/v128.hpp"
 #include "util/logs.hpp"
@@ -1164,6 +1165,9 @@ public:
 
 	// The last of its sleeps ran out with no notice of a write
 	bool getllar_slept_unwoken = false;
+
+	// Rounds of taking a lock and giving it back with nothing done
+	spu_lock_poll lock_poll{};
 
 	// Sleeps until @addr, or another reservation a wait is reading in turn with it, is written, or the thread is
 	// to stop; not for longer than spu_wait_pace.h has it

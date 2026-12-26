@@ -4,6 +4,12 @@ What changed in the libretro core of this fork, newest first. Changes that come 
 
 ## Unreleased
 
+- An SPU program that waits by taking a lock, finding nothing to do and
+  giving it back, over and over, as SPURS's job queues do, no longer keeps a
+  whole CPU core busy meanwhile: after 64 rounds of it the thread sleeps,
+  where the lock is free, until the queue is written. In Dark Souls the SPU
+  that sends the game's graphics commands spent most of its time so.
+
 - An SPU or PPU thread that writes to memory it shares with others no longer
   takes the RSX's lock for it, or touches the page first to tell the renderer,
   where the game never gave the RSX that memory. The locks SPU programs share

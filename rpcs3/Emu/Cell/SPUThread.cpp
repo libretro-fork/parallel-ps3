@@ -4424,6 +4424,15 @@ bool spu_thread::process_mfc_cmd()
 	if (ch_mfc_cmd.cmd != MFC_GETLLAR_CMD)
 	{
 		mfc_other_cmds++;
+
+		if (ch_mfc_cmd.cmd != MFC_PUTLLC_CMD)
+		{
+			spu_lock_poll_other(&lock_poll);
+		}
+	}
+	else
+	{
+		spu_lock_poll_read(&lock_poll, ch_mfc_cmd.eal & -128);
 	}
 
 	// Stall infinitely if MFC queue is full
@@ -5031,6 +5040,21 @@ bool spu_thread::process_mfc_cmd()
 		{
 			ch_atomic_stat.set_value(MFC_PUTLLC_SUCCESS);
 
+			const u32 addr = ch_mfc_cmd.eal & -128;
+
+			// A program that takes a lock, finds nothing to do and gives it back, over and over, sleeps where the
+			// lock is free until the line is written (spu_lock_poll.h). A few microseconds of it otherwise kept
+			// a whole host core busy, for as long as there was nothing to do
+			if (spu_lock_poll_write(&lock_poll, addr, pc, rdata, _ptr<u8>(ch_mfc_cmd.lsa & 0x3ff80), utils::get_tsc()) &&
+				!mfc_size && !interrupts_enabled && !g_cfg.core.spu_getllar_spin_optimization_disabled && !g_cfg.core.spu_reservation_busy_waiting_enabled)
+			{
+				// (rtime is the time it was read at: its own write is the one after)
+				state += cpu_flag::wait;
+				stat_count(stat_getllar_sleep);
+				getllar_sleep(addr, rtime + 128);
+				spu_lock_poll_slept(&lock_poll, utils::get_tsc());
+			}
+
 			if (is_spurs_task_wait)
 			{
 				const bool is_idle = (_ref<u8>(0x100 + 0x73) & (1u << index)) != 0;
@@ -5079,6 +5103,7 @@ bool spu_thread::process_mfc_cmd()
 		else
 		{
 			ch_atomic_stat.set_value(MFC_PUTLLC_FAILURE);
+			spu_lock_poll_other(&lock_poll);
 		}
 
 		if (dump)
