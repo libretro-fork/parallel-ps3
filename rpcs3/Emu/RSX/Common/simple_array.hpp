@@ -35,7 +35,14 @@ namespace rsx
 		using value_type = Ty;
 
 	private:
-		static constexpr u32 _local_capacity = std::max<u32>(64u / sizeof(Ty), 1u);
+		// As many as fit in 64 bytes, or as the type asks for
+		static constexpr u32 _local_capacity = []() -> u32
+		{
+			if constexpr (requires { Ty::simple_array_local; })
+				return Ty::simple_array_local;
+			else
+				return std::max<u32>(64u / sizeof(Ty), 1u);
+		}();
 		alignas(Align) char _local_storage[_local_capacity * sizeof(Ty)];
 
 		u32 _capacity = _local_capacity;
@@ -163,34 +170,27 @@ namespace rsx
 				return;
 			}
 
-			if (!_size)
-			{
-				*this = that;
-				that.clear();
-				return;
-			}
-
-			if (!that._size)
-			{
-				that = *this;
-				clear();
-				return;
-			}
-
 			if (_this_is_local != _that_is_local)
 			{
-				// Mismatched usage of the stack storage.
-				rsx::simple_array<Ty> tmp{ *this };
-				*this = that;
-				that = tmp;
+				// One has its own memory: it changes hands, nothing is allocated,
+				// and what the other holds in itself is copied across
+				simple_array& local = _this_is_local ? *this : that;
+				simple_array& heap = _this_is_local ? that : *this;
+
+				std::memcpy(static_cast<void*>(heap._local_storage), local._local_storage, local.size_bytes());
+				local._data = heap._data;
+				local._capacity = heap._capacity;
+				heap._data = reinterpret_cast<Ty*>(heap._local_storage);
+				heap._capacity = _local_capacity;
+				std::swap(_size, that._size);
 				return;
 			}
 
-			// Use memcpy to allow compiler optimizations
-			Ty _stack_alloc[_local_capacity];
+			// Both in themselves
+			alignas(Align) char _stack_alloc[_local_capacity * sizeof(Ty)];
 			std::memcpy(_stack_alloc, that._data, that.size_bytes());
-			std::memcpy(that._data, _data, size_bytes());
-			std::memcpy(_data, _stack_alloc, that.size_bytes());
+			std::memcpy(static_cast<void*>(that._data), _data, size_bytes());
+			std::memcpy(static_cast<void*>(_data), _stack_alloc, that.size_bytes());
 			std::swap(_size, that._size);
 		}
 

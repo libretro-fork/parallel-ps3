@@ -68,6 +68,25 @@ size_t lr_audio_ring_push(struct lr_audio_ring *ring, const void *data,
    return written;
 }
 
+void *lr_audio_ring_push_begin(struct lr_audio_ring *ring, size_t bytes,
+      size_t scratch)
+{
+   void  *ptr  = NULL;
+   size_t used = lr_audio_ring_used(ring);
+
+   if (!bytes || scratch < bytes || used > ring->limit || bytes > ring->limit - used)
+      return NULL;
+   if (!retro_spsc_write_reserve(&ring->q, &ptr, scratch))
+      return NULL;
+   return ptr;
+}
+
+void lr_audio_ring_push_end(struct lr_audio_ring *ring, size_t bytes)
+{
+   retro_spsc_write_end(&ring->q, bytes);
+   ring->produced += bytes;
+}
+
 void lr_audio_ring_flush(struct lr_audio_ring *ring)
 {
    ring->flushed = ring->produced;

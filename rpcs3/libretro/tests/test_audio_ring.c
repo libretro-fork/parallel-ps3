@@ -114,8 +114,65 @@ static void *writer(void *arg)
    return NULL;
 }
 
+/* Pieces made in the ring itself, with more room taken to make them in than
+ * is kept: the same bytes in the same order as pieces pushed, refused where
+ * a push would be, over many wraps, a flush now and then */
+static void pieces_made_in_place(void)
+{
+   struct lr_audio_ring made, pushed;
+   unsigned char piece[2048], a[4096], b[4096];
+   unsigned step, seed = 7, in_place = 0, refused = 0;
+
+   TEST_CHECK(lr_audio_ring_init(&made, 9000) && lr_audio_ring_init(&pushed, 9000));
+   for (step = 0; step < 200000; step++)
+   {
+      seed = seed * 1664525u + 1013904223u;
+      if (seed >> 31)
+      {
+         size_t keep = 1024, i, got;
+         void *at    = lr_audio_ring_push_begin(&made, keep, sizeof(piece));
+         size_t used = lr_audio_ring_used(&made);
+         for (i = 0; i < keep; i++)
+            piece[i] = (unsigned char)(step * 7 + i);
+         got = lr_audio_ring_push(&pushed, piece, keep, false);
+         if (at)
+         {
+            /* All of it written over, the part kept last */
+            memset(at, 0xee, sizeof(piece));
+            memcpy(at, piece, keep);
+            TEST_CHECK(lr_audio_ring_used(&made) == used);
+            lr_audio_ring_push_end(&made, keep);
+            TEST_CHECK(got == keep);
+            in_place++;
+         }
+         else
+         {
+            TEST_CHECK(lr_audio_ring_push(&made, piece, keep, false) == got);
+            refused += !got;
+         }
+      }
+      else if ((seed >> 8) % 300 == 0)
+      {
+         lr_audio_ring_flush(&made);
+         lr_audio_ring_flush(&pushed);
+      }
+      else
+      {
+         size_t want = (seed >> 8) % sizeof(a);
+         size_t x    = lr_audio_ring_read(&made, a, want);
+         TEST_CHECK(x == lr_audio_ring_read(&pushed, b, want) && !memcmp(a, b, x));
+      }
+      TEST_CHECK(lr_audio_ring_used(&made) == lr_audio_ring_used(&pushed));
+   }
+   TEST_CHECK(in_place > 50000 && refused > 100);
+   TEST_CHECK(!lr_audio_ring_push_begin(&made, 0, 10) && !lr_audio_ring_push_begin(&made, 20, 10));
+   lr_audio_ring_free(&made);
+   lr_audio_ring_free(&pushed);
+}
+
 int main(void)
 {
+   pieces_made_in_place();
    frames_in_order(8, 4800);
    frames_in_order(24, 4800);
    frames_in_order(4, 300);

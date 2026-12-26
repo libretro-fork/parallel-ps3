@@ -271,9 +271,8 @@ void VKGSRender::queue_swap_request()
 	advance_queued_frames();
 }
 
-void VKGSRender::libretro_deliver_readback(vk::frame_context_t* ctx)
+void VKGSRender::libretro_deliver_readback(libretro_readback_t* readback)
 {
-	auto* readback = libretro_readback_for(ctx);
 	if (!readback || !readback->pending)
 		return;
 
@@ -311,7 +310,7 @@ void VKGSRender::frame_context_cleanup(vk::frame_context_t *ctx)
 	// it was taken to be done, and what it was still reading was freed or
 	// written over. A lost device ends the wait
 	ctx->swap_command_buffer->wait();
-	libretro_deliver_readback(ctx);
+	libretro_deliver_readback(libretro_readback_for(ctx));
 
 	if (auto* readback = libretro_readback_for(ctx))
 	{
@@ -938,6 +937,17 @@ void VKGSRender::flip(const rsx::display_flip_info_t& info)
 			readback->is_bgra = image_to_copy->format() == VK_FORMAT_B8G8R8A8_UNORM;
 			readback->pending = true;
 		}
+		else if (readback)
+		{
+			// Now, and as above: out of the mapped buffer into the frontend's,
+			// where a picture was allocated and copied through on the way
+			flush_command_queue(true);
+			readback->width = buffer_width;
+			readback->height = buffer_height;
+			readback->is_bgra = image_to_copy->format() == VK_FORMAT_B8G8R8A8_UNORM;
+			readback->pending = true;
+			libretro_deliver_readback(readback);
+		}
 		else
 		{
 			flush_command_queue(true);
@@ -1117,23 +1127,29 @@ void VKGSRender::flip(const rsx::display_flip_info_t& info)
 		ui_fbo->release();
 
 		const usz frame_size = usz{width} * height * 4;
-		vk::buffer frame_buf(*m_device, utils::align(frame_size, 0x100000), m_device->get_memory_mapping().host_visible_coherent,
-			VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT, VK_BUFFER_USAGE_TRANSFER_DST_BIT, 0, VMM_ALLOCATION_POOL_UNDEFINED);
+
+		// The frame context's own readback buffer, as for a picture of the game's
+		libretro_readback_t* readback = ensure(libretro_readback_for(m_current_frame));
+		if (!readback->buffer || readback->buffer->size() < frame_size)
+		{
+			readback->buffer = std::make_unique<vk::buffer>(*m_device, utils::align(frame_size, 0x100000), m_device->get_memory_mapping().host_visible_coherent,
+				VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT, VK_BUFFER_USAGE_TRANSFER_DST_BIT, 0, VMM_ALLOCATION_POOL_UNDEFINED);
+		}
 
 		VkBufferImageCopy copy_info{};
 		copy_info.imageSubresource = { VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1 };
 		copy_info.imageExtent = { width, height, 1 };
 
 		m_overlay_recording_img->push_layout(*m_current_command_buffer, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
-		vk::copy_image_to_buffer(*m_current_command_buffer, m_overlay_recording_img.get(), &frame_buf, copy_info);
+		vk::copy_image_to_buffer(*m_current_command_buffer, m_overlay_recording_img.get(), readback->buffer.get(), copy_info);
 		m_overlay_recording_img->pop_layout(*m_current_command_buffer);
 
 		flush_command_queue(true);
-		std::vector<u8> frame(frame_size);
-		std::memcpy(frame.data(), frame_buf.map(0, frame_size), frame_size);
-		frame_buf.unmap();
-
-		m_frame->present_frame(std::move(frame), width * 4, width, height, format == VK_FORMAT_B8G8R8A8_UNORM);
+		readback->width = width;
+		readback->height = height;
+		readback->is_bgra = format == VK_FORMAT_B8G8R8A8_UNORM;
+		readback->pending = true;
+		libretro_deliver_readback(readback);
 	}
 
 	if (g_cfg.video.debug_overlay || has_overlay)

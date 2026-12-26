@@ -4,6 +4,20 @@ What changed in the libretro core of this fork, newest first. Changes that come 
 
 ## Unreleased
 
+- Vulkan: the renderer allocates nothing of its own from one frame to the
+  next where a scene goes on. For every framebuffer a game sets up, what
+  reaches into the next megabytes of memory was put in and taken out of a hash
+  set in each (all renderers), a name for a debugger was put together whether
+  there was one or not, the pictures that lie under a texture were listed on
+  the heap, and every picture copied for the CPU ahead of time had an event
+  made and destroyed. About twenty allocations a frame in Dark Souls.
+- Vulkan under another video driver of the frontend: a picture goes from the
+  GPU's memory into the frontend's in one copy. With the readback of a finished
+  frame off, each was copied twice, through 3.7 MB allocated and freed for it
+  at 1280x720; a dialog over black also had a buffer of the GPU's made for it.
+- The game's sound is mixed where the frontend takes it from, not copied there
+  after.
+
 - A sleep of the game's ends when it should in frames that come early or
   late. It was told how fast frames come, not how fast the guest's clock goes
   to catch up, and ended up to a few milliseconds late. That was hidden while

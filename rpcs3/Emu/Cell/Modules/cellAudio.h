@@ -379,6 +379,9 @@ private:
 		return backend->IsPlaying();
 	}
 
+	// A block mixed where the backend takes it from, between get_current_buffer and enqueue
+	float* mix_in_ring = nullptr;
+
 	void commit_data(f32* buf, u32 sample_cnt);
 	void backend_state_callback(AudioStateEvent event);
 
@@ -394,7 +397,7 @@ public:
 
 	float* get_buffer(u32 num) const;
 	static u64 get_timestamp();
-	float* get_current_buffer() const;
+	float* get_current_buffer();
 
 	u64 get_enqueued_samples() const;
 	u64 get_enqueued_playtime() const;

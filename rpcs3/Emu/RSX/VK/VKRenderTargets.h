@@ -13,6 +13,17 @@
 
 namespace vk
 {
+	// An image's name for a debugger: put together only where one can be given (it was a string made and thrown away
+	// for every render target set up)
+	template <typename CharT, usz N, typename... Args>
+	void name_image(vk::image& image, const CharT(&text)[N], const Args&... args)
+	{
+		if (vk::get_current_renderer()->get_debug_utils_support())
+		{
+			image.set_debug_name(fmt::format(text, args...));
+		}
+	}
+
 	namespace surface_cache_utils
 	{
 		void dispose(vk::buffer* buf);
@@ -277,7 +288,7 @@ namespace vk
 				VMM_ALLOCATION_POOL_SURFACE_CACHE,
 				RSX_FORMAT_CLASS_COLOR);
 
-			rtt->set_debug_name(fmt::format("RTV @0x%x, fmt=0x%x", address, static_cast<int>(format)));
+			name_image(*rtt, "RTV @0x%x, fmt=0x%x", address, static_cast<int>(format));
 			rtt->change_layout(cmd, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL);
 
 			rtt->set_format(format);
@@ -345,7 +356,7 @@ namespace vk
 				VMM_ALLOCATION_POOL_SURFACE_CACHE,
 				rsx::classify_format(format));
 
-			ds->set_debug_name(fmt::format("DSV @0x%x", address));
+			name_image(*ds, "DSV @0x%x", address);
 			ds->change_layout(cmd, VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL);
 
 			ds->set_format(format);
@@ -535,7 +546,7 @@ namespace vk
 			const auto fmt = vk::get_compatible_surface_format(format);
 			surface->set_format(format);
 			surface->set_native_component_layout(fmt.second);
-			surface->set_debug_name(fmt::format("RTV @0x%x, fmt=0x%x", address, static_cast<int>(format)));
+			name_image(*surface, "RTV @0x%x, fmt=0x%x", address, static_cast<int>(format));
 
 			int_invalidate_surface_contents(cmd, surface, address, pitch);
 		}
@@ -548,7 +559,7 @@ namespace vk
 			usz pitch)
 		{
 			surface->set_format(format);
-			surface->set_debug_name(fmt::format("DSV @0x%x", address));
+			name_image(*surface, "DSV @0x%x", address);
 
 			int_invalidate_surface_contents(cmd, surface, address, pitch);
 		}

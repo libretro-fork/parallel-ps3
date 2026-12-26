@@ -348,7 +348,7 @@ private:
 		return &m_libretro_readback[index];
 	}
 
-	void libretro_deliver_readback(vk::frame_context_t* ctx);
+	void libretro_deliver_readback(libretro_readback_t* readback);
 
 	//Vertex layout
 	rsx::vertex_input_layout m_vertex_layout;

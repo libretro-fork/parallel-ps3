@@ -36,6 +36,9 @@ namespace rsx
 	template <typename surface_type>
 	struct surface_overlap_info_t
 	{
+		// A list of these holds as many in itself before it allocates (simple_array.hpp)
+		static constexpr u32 simple_array_local = 4;
+
 		surface_type surface = nullptr;
 		u32 base_address = 0;
 		bool is_depth = false;

@@ -10,9 +10,9 @@
 #include "util/vm.hpp"
 
 #include "util/block_bits.h"
+#include "util/ptr_list.h"
 
 #include <list>
-#include <unordered_set>
 
 namespace rsx
 {
@@ -228,15 +228,16 @@ namespace rsx
 		static constexpr u32 num_blocks = ranged_storage_type::num_blocks;
 		static constexpr u32 block_size = ranged_storage_type::block_size;
 
-		using unowned_container_type = std::unordered_set<section_storage_type*>;
-		using unowned_iterator = typename unowned_container_type::iterator;
-		using unowned_const_iterator = typename unowned_container_type::const_iterator;
+		using unowned_iterator = section_storage_type* const*;
+		using unowned_const_iterator = section_storage_type* const*;
 
 	private:
 		u32 index = 0;
 		address_range32 range = {};
 		block_container_type sections = {};
-		unowned_container_type unowned; // pointers to sections from other blocks that overlap this block
+		// Pointers to sections from other blocks that overlap this block (util/ptr_list.h). Every framebuffer set up
+		// leaves the ones it reaches into and comes back, which freed and allocated a node of a hash set in each
+		ptr_list_t unowned{};
 		retro_atomic_int_t exists_count{0};
 		retro_atomic_int_t locked_count{0};
 		retro_atomic_int_t unreleased_count{0};
@@ -263,6 +264,9 @@ namespace rsx
 	public:
 		// Construction
 		ranged_storage_block() = default;
+		ranged_storage_block(const ranged_storage_block&) = delete;
+		ranged_storage_block& operator=(const ranged_storage_block&) = delete;
+		~ranged_storage_block() { ptr_list_free(&unowned); }
 
 		void initialize(u32 _index, ranged_storage_type *storage)
 		{
@@ -431,7 +435,7 @@ namespace rsx
 		 */
 		inline bool contains_unowned(section_storage_type &section) const
 		{
-			return (unowned.find(&section) != unowned.end());
+			return ptr_list_has(&unowned, &section) != 0;
 		}
 
 		inline void add_unowned_section(section_storage_type &section)
@@ -439,7 +443,7 @@ namespace rsx
 			AUDIT(overlaps(section));
 			AUDIT(section.get_section_base() < range.start);
 			AUDIT(!contains_unowned(section));
-			unowned.insert(&section);
+			ensure(ptr_list_add(&unowned, &section));
 		}
 
 		inline void remove_unowned_section(section_storage_type &section)
@@ -447,14 +451,12 @@ namespace rsx
 			AUDIT(overlaps(section));
 			AUDIT(section.get_section_base() < range.start);
 			AUDIT(contains_unowned(section));
-			unowned.erase(&section);
+			ptr_list_remove(&unowned, &section);
 		}
 
-		inline unowned_iterator unowned_begin() { return unowned.begin(); }
-		inline unowned_const_iterator unowned_begin() const { return unowned.begin(); }
-		inline unowned_iterator unowned_end() { return unowned.end(); }
-		inline unowned_const_iterator unowned_end() const { return unowned.end(); }
-		inline bool unowned_empty() const { return unowned.empty(); }
+		inline unowned_const_iterator unowned_begin() const { return reinterpret_cast<unowned_const_iterator>(unowned.items); }
+		inline unowned_const_iterator unowned_end() const { return unowned_begin() + unowned.count; }
+		inline bool unowned_empty() const { return !unowned.count; }
 	};
 
 

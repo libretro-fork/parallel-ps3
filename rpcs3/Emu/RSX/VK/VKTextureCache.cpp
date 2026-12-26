@@ -77,7 +77,8 @@ namespace vk
 			// NOTE: This can be reached if previously synchronized, or a special path happens.
 			// If a hard flush occurred while this surface was flush_always the cache would have reset its protection afterwards.
 			// DMA resource would still be present but already used to flush previously.
-			vk::get_resource_manager()->dispose(dma_fence);
+			// The event of a copy made ahead that nobody asked for: the GPU is past it by now, as a rule, and it is used again
+			release_dma_resources();
 		}
 
 		if (vk::is_renderpass_open(cmd))
@@ -757,7 +758,7 @@ namespace vk
 			view_swizzle = source->native_component_map;
 		}
 
-		image->set_debug_name(fmt::format("Temp view, fmt=0x%x", gcm_format));
+		name_image(*image, "Temp view, fmt=0x%x", gcm_format);
 		image->set_native_component_layout(view_swizzle);
 		auto view = image->get_view(remap_vector);
 
@@ -1281,7 +1282,7 @@ namespace vk
 			rsx::component_order::default_, create_flags);
 
 		auto image = section->get_raw_texture();
-		image->set_debug_name(fmt::format("Raw Texture @0x%x", rsx_range.start));
+		name_image(*image, "Raw Texture @0x%x", rsx_range.start);
 
 		vk::enter_uninterruptible();
 

@@ -227,9 +227,21 @@ static auto audio_call(F&& f) -> decltype(f())
 	return cpu_owner_call(&g_fxo->get<cell_audio>().calls, s_on_audio_thread, std::forward<F>(f));
 }
 
-float* audio_ringbuffer::get_current_buffer() const
+float* audio_ringbuffer::get_current_buffer()
 {
-	return get_buffer(cur_pos);
+	// In the backend's ring where there is room, so that what is mixed is not copied into it. It is as many samples of
+	// as many bytes or fewer once it has been fitted to the backend, in place
+	const u32 bytes_out = AUDIO_BUFFER_SAMPLES * cfg.backend_ch_cnt * cfg.audio_sample_size;
+	const u32 bytes_mixed = buf_sz * u32{sizeof(float)};
+
+	mix_in_ring = nullptr;
+
+	if (lr_audio_ring_active(ring) && bytes_out <= bytes_mixed)
+	{
+		mix_in_ring = static_cast<float*>(lr_audio_ring_push_begin(ring, bytes_out, bytes_mixed));
+	}
+
+	return mix_in_ring ? mix_in_ring : get_buffer(cur_pos);
 }
 
 u64 audio_ringbuffer::get_enqueued_samples() const
@@ -253,7 +265,11 @@ void audio_ringbuffer::enqueue(bool enqueue_silence, bool force)
 	static float silence_buffer[u32{AUDIO_MAX_CHANNELS_COUNT} * u32{AUDIO_BUFFER_SAMPLES}]{};
 	float* buf = silence_buffer;
 
-	if (!enqueue_silence)
+	if (!enqueue_silence && mix_in_ring)
+	{
+		buf = mix_in_ring;
+	}
+	else if (!enqueue_silence)
 	{
 		buf = buffer[cur_pos].get();
 		cur_pos = (cur_pos + 1) % cfg.num_allocated_buffers;
@@ -262,6 +278,7 @@ void audio_ringbuffer::enqueue(bool enqueue_silence, bool force)
 	if (!lr_audio_ring_active(ring) && !force)
 	{
 		// backend is not ready yet
+		mix_in_ring = nullptr;
 		return;
 	}
 
@@ -299,6 +316,13 @@ void audio_ringbuffer::commit_data(f32* buf, u32 sample_cnt)
 	if (cfg.backend->get_convert_to_s16())
 	{
 		AudioBackend::convert_to_s16(sample_cnt_out, buf, buf);
+	}
+
+	if (mix_in_ring)
+	{
+		mix_in_ring = nullptr;
+		lr_audio_ring_push_end(ring, sample_cnt_out * cfg.audio_sample_size);
+		return;
 	}
 
 	lr_audio_ring_push(ring, buf, sample_cnt_out * cfg.audio_sample_size, false);

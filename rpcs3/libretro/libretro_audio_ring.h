@@ -58,6 +58,18 @@ size_t lr_audio_ring_used(const struct lr_audio_ring *ring);
 size_t lr_audio_ring_push(struct lr_audio_ring *ring, const void *data,
       size_t bytes, bool force);
 
+/* A place in the ring to make the next piece in, instead of making it
+ * elsewhere and pushing it: @scratch bytes to write over in any way, of which
+ * the first @bytes are to be kept (@bytes <= @scratch). NULL where a push of
+ * @bytes would not fit, or there is no such place in one piece: push then.
+ * Nothing is waiting for the reader until lr_audio_ring_push_end, and the
+ * writer does nothing else with the ring until then. */
+void *lr_audio_ring_push_begin(struct lr_audio_ring *ring, size_t bytes,
+      size_t scratch);
+
+/* The @bytes made there are the reader's; 0 to leave it. */
+void lr_audio_ring_push_end(struct lr_audio_ring *ring, size_t bytes);
+
 /* What it holds for the writer from now on: @bytes, at most what it was set
  * up to hold. */
 void lr_audio_ring_set_limit(struct lr_audio_ring *ring, size_t bytes);

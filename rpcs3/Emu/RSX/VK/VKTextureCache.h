@@ -126,9 +126,17 @@ namespace vk
 			create(w, h, depth, mipmaps, image, rsx_pitch, managed, gcm_format, swap_bytes);
 		}
 
+		// The event of the last copy: kept where the GPU has signalled it, and with that is done with it, else left to
+		// the resource manager. One was made and destroyed for every picture copied for the CPU ahead of time
 		void release_dma_resources()
 		{
-			if (dma_fence)
+			if (dma_fence && !dma_fence_free && dma_fence->status() == VK_EVENT_SET)
+			{
+				dma_fence->reset();
+				dma_fence_free = true;
+			}
+
+			if (dma_fence && !dma_fence_free)
 			{
 				auto gc = vk::get_resource_manager();
 				gc->dispose(dma_fence);
@@ -142,7 +150,7 @@ namespace vk
 			ensure(synchronized);
 			ensure(!flushed);
 			ensure(dma_fence);
-			vk::get_resource_manager()->dispose(dma_fence);
+			release_dma_resources();
 		}
 
 		void destroy()

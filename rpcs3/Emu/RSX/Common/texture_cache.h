@@ -9,6 +9,7 @@
 #include "texture_cache_helpers.h"
 #include "texture_cache_blit_helpers.h"
 
+#include <unordered_set>
 #include <unordered_map>
 
 #include "util/key_list.h"
