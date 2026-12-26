@@ -35,6 +35,7 @@ void NullGSRender::end()
 #include "Emu/RSX/D3D11/d3d11_texture.h"
 #include "Emu/RSX/D3D11/d3d11_readback.h"
 #include "Emu/RSX/D3D11/d3d11_queries.h"
+#include "Emu/RSX/D3D11/d3d11_pace.h"
 #include "Emu/RSX/Common/TextureUtils.h"
 #include "Emu/RSX/Common/guest_page_locks.h"
 #include "Emu/RSX/Common/guest_faults.h"
@@ -2100,6 +2101,9 @@ struct D3D11GSRender::draw_state
 	rsx_d3d11_queries queries{};
 	bool query_depends = false;   // draws are skipped by the GPU (rsx_d3d11_queries_skip)
 
+	// How far ahead of the GPU it is drawn, and when the GPU starts
+	rsx_d3d11_pace pace{};
+
 	// A copy for the CPU to read (D3DGSRender::d3d_memory_back)
 	rsx_d3d11_readback readback{};
 
@@ -2443,6 +2447,7 @@ struct D3D11GSRender::draw_state
 		}
 
 		rsx_d3d11_queries_free(&queries);
+		rsx_d3d11_pace_free(&pace);
 		rsx_d3d11_readback_free(&readback);
 		rsx_d3d11_heap_free(&attributes);
 		rsx_d3d11_heap_free(&parameters);
@@ -2546,6 +2551,11 @@ void D3D11GSRender::on_init_thread()
 	if (draw->ready && !rsx_d3d11_queries_make(&draw->queries, draw->device, draw->context))
 	{
 		rsx_log.warning("Direct3D 11: no visibility queries; all that is drawn is taken as seen");
+	}
+
+	if (draw->ready && !rsx_d3d11_pace_make(&draw->pace, draw->device))
+	{
+		rsx_log.warning("Direct3D 11: nothing to pace the frames by; the driver says how far behind the GPU can be");
 	}
 
 	if (draw->ready)
@@ -7860,6 +7870,7 @@ void D3D11GSRender::end()
 	while (draw_call.next());
 
 	d3d_targets_behind(*draw, d3d_draw_writes_colour(), d3d_draw_writes_depth());
+	rsx_d3d11_pace_draw(&draw->pace, draw->context);
 	rsx::thread::end();
 }
 
@@ -7989,6 +8000,7 @@ void D3D11GSRender::flip(const rsx::display_flip_info_t& info)
 		{
 			draw->frame++;
 			rsx_d3d11_textures_frame(&draw->textures);
+			rsx_d3d11_pace_frame(&draw->pace, context);
 		}
 	}
 

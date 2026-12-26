@@ -652,6 +652,12 @@ test_d3d11_state: test_d3d11_state.c test_common.h ../../Emu/RSX/D3D11/d3d11_sta
 	$(CC) $(CFLAGS) $(TEST_STD) -Wno-long-long -o $@ test_d3d11_state.c ../../Emu/RSX/D3D11/d3d11_state.c rslc_front.o rslc_ir.o rslc_dxbc.o rslc_dxil.o $(LDFLAGS) -ld3d11 -lm
 	rm -f rslc_front.o rslc_ir.o rslc_dxbc.o rslc_dxil.o
 
+# The Direct3D 11 renderer's pace on a Direct3D 11 driver. Windows only, and
+# not part of `check`:
+#   make test_d3d11_pace && ./test_d3d11_pace.exe
+test_d3d11_pace: test_d3d11_pace.c test_common.h ../../Emu/RSX/D3D11/d3d11_pace.c ../../Emu/RSX/D3D11/d3d11_pace.h
+	$(CC) $(CFLAGS) $(TEST_STD) -Wno-long-long -o $@ test_d3d11_pace.c ../../Emu/RSX/D3D11/d3d11_pace.c $(LDFLAGS) -ld3d11
+
 test_gl_fallback: test_gl_fallback.c test_common.h ../libretro_gl_fallback.c ../libretro_gl_fallback.h ../libretro_gl_frames.h
 	$(CC) $(CFLAGS) -std=gnu99 -I../../../3rdparty/GL $(SANITIZE) -o $@ test_gl_fallback.c ../libretro_gl_fallback.c $(LDFLAGS) $(LDLIBS) -lEGL -lpthread -ldl
 
