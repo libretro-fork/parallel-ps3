@@ -6,6 +6,7 @@
 #include <retro_atomic.h>
 
 #include "libretro_gl_frames.h"
+#include "libretro_frame_due.h"
 #include "libretro_frame_queue.h"
 
 /* The renderer's, retro_run's, and those that wait */
@@ -35,6 +36,9 @@ struct gl_frame
 
 static struct lr_gl_frames_procs gl;
 static struct gl_frame s_frames[GL_FRAMES];
+/* When the frame in each can be shown, which retro_run looks at before it has
+ * the slot */
+static retro_atomic_int_t s_due[GL_FRAMES];
 
 /* The renderer's slot, retro_run's, and the frames between them */
 static unsigned s_draw;
@@ -119,6 +123,7 @@ void lr_gl_frames_publish(void)
    f->drawn = gl.fence_sync(GL_SYNC_GPU_COMMANDS_COMPLETE, 0);
    gl.flush();
 
+   retro_atomic_store_release_int(&s_due[s_draw], lr_frame_due_of());
    s_draw = lr_frame_queue_publish(&s_queue, s_draw);
 
    f = &s_frames[s_draw];
@@ -141,8 +146,13 @@ void lr_gl_frames_publish(void)
 bool lr_gl_frames_blit(GLuint dst_fbo, int *width, int *height)
 {
    struct gl_frame *f;
+   int oldest;
 
-   if (!s_started || !lr_frame_queue_waiting(&s_queue))
+   if (!s_started)
+      return false;
+
+   oldest = lr_frame_queue_oldest(&s_queue);
+   if (oldest < 0 || !lr_frame_is_due(retro_atomic_load_acquire_int(&s_due[oldest])))
       return false;
 
    /* The oldest that waits, and the one shown so far back to the renderer,

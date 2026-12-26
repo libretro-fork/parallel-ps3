@@ -2,6 +2,7 @@
 
 #include <rthreads/retro_waitaddr.h>
 #include "RSXThread.h"
+#include "libretro/libretro_frame_due.h"
 #include "libretro/rsx_fp_patch.h"
 #include "Common/guest_faults.h"
 
@@ -1205,6 +1206,9 @@ namespace rsx
 		{
 			u32 frontend_vblanks = static_cast<u32>(retro_atomic_load_acquire_int(&g_libretro_vblank_requests)); // wraps; only compared for equality
 
+			// The blanks retro_run asks for against those the game has had
+			retro_atomic_store_release_int(&m_vblanks_asked_before, static_cast<int>(frontend_vblanks - static_cast<u32>(retro_atomic_load_acquire_64(&vblank_count))));
+
 			// TODO: exit condition
 			while (!is_stopped() && !retro_atomic_load_acquire_64(&unsent_gcm_events) && thread_ctrl::state() != thread_state::aborting)
 			{
@@ -1233,6 +1237,7 @@ namespace rsx
 					else
 					{
 						frontend_vblanks++;
+						retro_atomic_store_release_int(&m_vblanks_asked_before, static_cast<int>(frontend_vblanks - static_cast<u32>(retro_atomic_load_acquire_64(&vblank_count)) - 1));
 						post_vblank_event();
 					}
 				}
@@ -3545,7 +3550,21 @@ namespace rsx
 			// Frame was not queued before flipping
 			on_frame_end(buffer, true);
 			ensure(flip_buffers_take(m_queued_flip_buffers, m_queued_flip, buffer));
+			m_queued_flip_shown = false;
 		}
+		else
+		{
+			m_queued_flip_shown = false;
+		}
+
+		const auto show = [this]()
+		{
+			m_queued_flip.emu_flip = true;
+			m_queued_flip.in_progress = true;
+			m_queued_flip.skip_frame |= g_cfg.video.disable_video_output && !g_cfg.video.perf_overlay.enabled;
+			flip(m_queued_flip);
+			m_queued_flip.in_progress = false;
+		};
 
 		double limit = 0.;
 		const auto frame_limit = (retro_atomic_load_acquire_int(&g_disable_frame_limit) != 0) ? frame_limit_type::none : g_cfg.video.frame_limit;
@@ -3608,7 +3627,18 @@ namespace rsx
 
 			if ((retro_atomic_load_acquire_int(&requested_vsync) != 0) && (exit || vblank_at_flip == static_cast<u64>(retro_atomic_load_acquire_64(&vblank_count))))
 			{
-				// Not yet signaled, handle it later
+				// Not yet signaled, handle it later. The picture is finished: it goes to retro_run
+				// now, for the blank this waits for, which retro_run then gives with the picture in
+				// hand. (Handed over after the blank it was there in time for that frame of the
+				// frontend's or for the next, by chance: an even game was shown unevenly)
+				if (exit)
+				{
+					lr_frame_due_at(retro_atomic_load_acquire_int(&m_vblanks_asked_before) + static_cast<int>(static_cast<u32>(vblank_at_flip)) + 1);
+					show();
+					lr_frame_due_any();
+					m_queued_flip_shown = true;
+				}
+
 				async_flip_requested |= flip_request::emu_requested;
 				async_flip_buffer = buffer;
 				m_queued_flip_taken = true;
@@ -3626,11 +3656,19 @@ namespace rsx
 		int_flip_index += flip_notification_count;
 
 		current_display_buffer = buffer;
-		m_queued_flip.emu_flip = true;
-		m_queued_flip.in_progress = true;
-		m_queued_flip.skip_frame |= g_cfg.video.disable_video_output && !g_cfg.video.perf_overlay.enabled;
 
-		flip(m_queued_flip);
+		if (std::exchange(m_queued_flip_shown, false))
+		{
+			// Shown before the blank it waited for: what is left of rsx::thread::flip
+			m_eng_interrupt_mask.clear(rsx::display_interrupt);
+			async_flip_requested.clear(flip_request::emu_requested);
+		}
+		else
+		{
+			show();
+		}
+
+		m_queued_flip.in_progress = true;
 		libretro_guest_flipped();
 
 		last_guest_flip_timestamp = utils::sub_saturate<u64>(get_guest_system_time(), 1000000); // the game's own time, as sys_time_get_system_time gives it

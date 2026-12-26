@@ -12,7 +12,14 @@ namespace vk
 	enum rctrl_command : u32 // callback commands
 	{
 		rctrl_queue_submit = 0x80000000,
+		rctrl_frame_ready = 0x80000001,
 	};
+
+	// Gives a swapchain image to the frontend (vk::libretro::frame_ready) once
+	// every submit made so far is, by whichever thread makes them: the queue
+	// is the frontend's too, so the GPU has the frame drawn by the time it
+	// reads it. The renderer's thread's
+	void frame_ready_after_submits(u32 image_index, int due);
 
 	struct submit_packet
 	{

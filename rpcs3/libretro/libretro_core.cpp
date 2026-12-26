@@ -15,6 +15,7 @@
 #include "libretro.h"
 #include "libretro_core.h"
 #include "libretro_core_options.h"
+#include "libretro_frame_due.h"
 #include "libretro_patch_manager.h"
 #include "Loader/PSF.h"
 
@@ -3728,6 +3729,9 @@ void retro_run(void)
         retro_atomic_fetch_add_int(&g_libretro_vblank_requests, static_cast<int>(s_output_hz ? std::max<u32>(1, g_cfg.video.vblank_rate.get() / s_output_hz) : 1));
         retro_waitaddr_notify_one(&g_libretro_vblank_requests);
     }
+
+    // The frames that wait for those can be shown from here on
+    lr_frame_due_now(retro_atomic_load_acquire_int(&g_libretro_vblank_requests));
 
     // Process audio
     if (frame_due)

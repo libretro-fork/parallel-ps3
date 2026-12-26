@@ -37,6 +37,9 @@ unsigned lr_frame_queue_publish(retro_atomic_int_t *queue, unsigned slot);
  * they are taken: the renderer only takes one to put another in its place */
 int lr_frame_queue_waiting(retro_atomic_int_t *queue);
 
+/* retro_run: the slot of the oldest that waits, or -1 */
+int lr_frame_queue_oldest(retro_atomic_int_t *queue);
+
 /* retro_run: the oldest that waits, and back, which the frontend is past, is
  * free. Only when there are any. */
 unsigned lr_frame_queue_take(retro_atomic_int_t *queue, unsigned back);

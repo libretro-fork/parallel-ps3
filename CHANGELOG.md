@@ -4,6 +4,17 @@ What changed in the libretro core of this fork, newest first. Changes that come 
 
 ## Unreleased
 
+- A game that flips evenly is shown evenly. The picture of a flip that waits
+  for the vertical blank was handed to the frontend after the blank, in time
+  for that frame of the frontend's or for the next as microseconds had it: one
+  too few, then one too many. It is handed over before, marked with the blank
+  it is for. The game also gets on sooner after the blank, as that work is
+  done by then. All renderers.
+- Vulkan: a frame goes to the frontend as soon as it is submitted, and the GPU
+  keeps the order. It went once the renderer had seen it finished, which it
+  did not look for while the game waited.
+  Neither is confirmed on real hardware yet.
+
 - An SPU with nothing to do no longer keeps a CPU core busy where its program
   waits for the decrementer in a loop, as those of some games do between two
   looks for work. While the game's clock stands until the next frame the

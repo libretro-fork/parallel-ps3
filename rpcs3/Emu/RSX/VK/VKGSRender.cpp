@@ -2971,6 +2971,12 @@ void VKGSRender::renderctl(u32 request_code, void* args)
 		free(packet);
 		break;
 	}
+	case vk::rctrl_frame_ready:
+	{
+		const uptr frame = reinterpret_cast<uptr>(args);
+		vk::libretro::frame_ready(static_cast<u32>(frame), static_cast<int>(static_cast<u32>(frame >> 32)));
+		break;
+	}
 	default:
 		rsx::thread::renderctl(request_code, args);
 	}

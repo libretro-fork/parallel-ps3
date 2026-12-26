@@ -52,6 +52,12 @@ int lr_frame_queue_waiting(retro_atomic_int_t *queue)
    return (int)QUEUE_WAITING(retro_atomic_load_acquire_int(queue));
 }
 
+int lr_frame_queue_oldest(retro_atomic_int_t *queue)
+{
+   const int q = retro_atomic_load_acquire_int(queue);
+   return QUEUE_WAITING(q) ? (int)QUEUE_FIRST(q) : -1;
+}
+
 unsigned lr_frame_queue_take(retro_atomic_int_t *queue, unsigned back)
 {
    for (;;)

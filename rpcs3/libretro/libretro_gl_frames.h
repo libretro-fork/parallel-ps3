@@ -68,7 +68,8 @@ void lr_gl_frames_publish(void);
 
 /* retro_run, the frontend's context current: the oldest finished frame that was
  * not taken yet blitted into @dst_fbo at its own size, once the GPU
- * has finished drawing it; false, with nothing blitted, when there is none.
+ * has finished drawing it; false, with nothing blitted, when there is none or
+ * it is for a later frame of the frontend's (libretro_frame_due.h).
  * *@width and *@height say the size blitted. */
 bool lr_gl_frames_blit(GLuint dst_fbo, int *width, int *height);
 

@@ -89,7 +89,8 @@ void lr_d3d11_frames_publish(void);
  * interface has one): the slot of the oldest finished frame that was not
  * taken yet, open on the frontend's device and to be given to the frontend
  * (set_texture) before the context is let go. *width and *height say its
- * size. -1, with nothing changed, when there is none. -2 when it
+ * size. -1, with nothing changed, when there is none, or it is for a later
+ * frame of the frontend's (libretro_frame_due.h). -2 when it
  * cannot be opened: the one shown so far has gone back to the renderer, and
  * the frontend is to be given none (set_texture(NULL)) before the context
  * is let go. */

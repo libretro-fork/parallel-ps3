@@ -3,6 +3,9 @@
 #include "vkutils/instance.h"
 #include "vkutils/swapchain.h"
 
+#include "libretro/libretro_frame_due.h"
+#include "vkutils/libretro_images.h"
+
 #include <retro_atomic.h>
 
 #include <algorithm>
@@ -154,9 +157,13 @@ namespace vk::libretro
 	// image and each flip waited five seconds for one (Wipeout HD).
 	constexpr usz kMaxQueued = 2;
 
-	void frame_ready(u32 image_index)
+	// When the frame in each image can be shown
+	static retro_atomic_int_t s_due[LR_MAX_IMAGES];
+
+	void frame_ready(u32 image_index, int due)
 	{
-		ensure(image_index <= 0xff);
+		ensure(image_index < LR_MAX_IMAGES);
+		retro_atomic_store_release_int(&s_due[image_index], due);
 
 		// Queued at the back; past kMaxQueued the oldest is overtaken
 		u32 overtaken = 0;
@@ -194,6 +201,8 @@ namespace vk::libretro
 			if (count == 0)
 				return false;
 			image_index = ready_at(q, 0);
+			if (!lr_frame_is_due(retro_atomic_load_acquire_int(&s_due[image_index])))
+				return false;
 			const int next = count == 1 ? 0 : ready_of(1, ready_at(q, 1), 0);
 			if (retro_atomic_cas_int(&s_ready, q, next))
 				return true;

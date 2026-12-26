@@ -100,6 +100,36 @@ namespace vk
 		}
 	}
 
+	void frame_ready_after_submits(u32 image_index, int due)
+	{
+		struct ready_frame
+		{
+			u32 image_index;
+			int due;
+		};
+
+		const ready_frame frame{image_index, due};
+
+		if (g_cfg.video.multithreaded_rsx)
+		{
+			// (both numbers in the place of a pointer)
+			static_assert(sizeof(void*) == 8);
+			g_fxo->get<rsx::dma_manager>().backend_ctrl(rctrl_frame_ready, reinterpret_cast<void*>(uptr{image_index} | uptr{static_cast<u32>(due)} << 32));
+			return;
+		}
+
+		const auto give = [](void* data)
+		{
+			const auto& ready = *static_cast<const ready_frame*>(data);
+			vk::libretro::frame_ready(ready.image_index, ready.due);
+		};
+
+		if (!vk_defer_call(give, &frame, sizeof(frame)))
+		{
+			vk::libretro::frame_ready(image_index, due);
+		}
+	}
+
 	void queue_submit(const queue_submit_t* packet)
 	{
 		// Flush-only version used by asynchronous submit processing (MTRSX)

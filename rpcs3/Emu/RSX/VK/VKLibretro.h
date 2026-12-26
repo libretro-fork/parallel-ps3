@@ -66,11 +66,13 @@ namespace vk::libretro
 	void set_shared_swapchain(vk::swapchain_base* swapchain);
 	vk::swapchain_base* shared_swapchain();
 
-	// Frame handoff. The renderer calls frame_ready once a frame's commands
-	// have finished on the GPU; the core takes the oldest waiting image in
+	// Frame handoff. frame_ready is called once a frame's commands are
+	// submitted (vk::frame_ready_after_submits); the core takes the oldest waiting image in
 	// retro_run, so each frame is shown once and in order. A few wait at
 	// most; beyond that the oldest go back to the swapchain unseen.
-	void frame_ready(u32 image_index);
+	// @due: what lr_frame_due_of said as the frame was flipped; it is not
+	// taken before that (libretro_frame_due.h).
+	void frame_ready(u32 image_index, int due);
 	bool take_frame(u32& image_index);
 	void drop_pending_frames();
 

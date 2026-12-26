@@ -4,6 +4,7 @@
 
 #include <retro_atomic.h>
 
+#include "libretro_frame_due.h"
 #include "libretro_sw_frames.h"
 
 #define SW_FRAMES 3
@@ -19,6 +20,9 @@ struct sw_frame
 };
 
 static struct sw_frame s_frames[SW_FRAMES];
+/* When the frame in each can be shown, which retro_run looks at before it has
+ * the buffer */
+static retro_atomic_int_t s_due[SW_FRAMES];
 
 /* The renderer's buffer, retro_run's, and the one between them (with
  * SW_NEW when it holds a frame retro_run has not taken). Zero, as static
@@ -50,6 +54,7 @@ void sw_frames_end(unsigned width, unsigned height, size_t pitch)
    f->width  = width;
    f->height = height;
    f->pitch  = pitch;
+   retro_atomic_store_release_int(&s_due[s_back], lr_frame_due_of());
    /* Published, and the one between taken back to fill next */
    previous  = retro_atomic_exchange_int(&s_ready, (int)s_back | SW_NEW);
    s_back    = (unsigned)previous & 3;
@@ -59,7 +64,8 @@ bool sw_frames_take(const void **data, unsigned *width, unsigned *height, size_t
 {
    struct sw_frame *f;
    int previous;
-   if (!(retro_atomic_load_acquire_int(&s_ready) & SW_NEW))
+   previous = retro_atomic_load_acquire_int(&s_ready);
+   if (!(previous & SW_NEW) || !lr_frame_is_due(retro_atomic_load_acquire_int(&s_due[previous & 3])))
       return false;
    previous = retro_atomic_exchange_int(&s_ready, (int)s_front);
    s_front  = (unsigned)previous & 3;

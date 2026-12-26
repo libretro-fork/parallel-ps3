@@ -113,6 +113,8 @@ namespace rsx
 		u64 m_cycles_counter = 0;
 
 		display_flip_info_t m_queued_flip{};
+		bool m_queued_flip_shown = false; // it was handed to retro_run already, for that blank
+		retro_atomic_int_t m_vblanks_asked_before{0}; // retro_run's count of blanks is this much ahead of vblank_count
 		bool m_queued_flip_taken = false; // it waits for the next vertical blank: off the queue, not shown yet
 		flip_buffers_t m_queued_flip_buffers{};
 

@@ -1,6 +1,8 @@
 #include "stdafx.h"
+#include "libretro/libretro_frame_due.h"
 #include "libretro/libretro_sw_frames.h"
 #include "VKGSRender.h"
+#include "VKCommandStream.h"
 #include "VKLibretro.h"
 #include "vkutils/buffer_object.h"
 #include "vkutils/memory.h"
@@ -159,12 +161,14 @@ void VKGSRender::present(vk::frame_context_t *ctx)
 {
 	ensure(ctx->present_image != umax);
 
-	// The image stays taken until the frontend has shown it; which one it was
-	// is needed once the frame has finished, and present_image is reset below.
+	// The image stays taken until the frontend has shown it, and goes to it
+	// now that the frame is submitted: what the frontend draws with it is
+	// submitted later to the same queue, and waits there for the barrier the
+	// frame ends with (flip). It went once the frame was seen to be finished,
+	// and nothing looked while the game waited for the vertical blank.
 	if (vk::libretro::hw_present())
 	{
-		if (auto* readback = libretro_readback_for(ctx))
-			readback->hw_image = ctx->present_image;
+		vk::frame_ready_after_submits(ctx->present_image, lr_frame_due_of());
 	}
 
 	// Partial CS flush
@@ -312,13 +316,6 @@ void VKGSRender::frame_context_cleanup(vk::frame_context_t *ctx)
 	if (auto* readback = libretro_readback_for(ctx))
 	{
 		readback->pending = false;
-
-		// The frame is drawn: its image goes to the frontend
-		if (readback->hw_image != umax)
-		{
-			vk::libretro::frame_ready(readback->hw_image);
-			readback->hw_image = umax;
-		}
 	}
 
 	// Resource cleanup.
@@ -1231,6 +1228,24 @@ void VKGSRender::flip(const rsx::display_flip_info_t& info)
 	if (target_layout != present_layout)
 	{
 		vk::change_image_layout(*m_current_command_buffer, target_image, target_layout, present_layout, subresource_range);
+	}
+
+	if (vk::libretro::hw_present())
+	{
+		// The frontend reads the picture, and what a temporal upscaler takes
+		// beside it, in work of its own that comes after this in the queue
+		if (vk::is_renderpass_open(*m_current_command_buffer))
+		{
+			vk::end_renderpass(*m_current_command_buffer);
+		}
+
+		VkMemoryBarrier drawn{};
+		drawn.sType = VK_STRUCTURE_TYPE_MEMORY_BARRIER;
+		drawn.srcAccessMask = VK_ACCESS_MEMORY_WRITE_BIT;
+		drawn.dstAccessMask = VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_TRANSFER_READ_BIT;
+		vkCmdPipelineBarrier(*m_current_command_buffer, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT,
+			VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT | VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT | VK_PIPELINE_STAGE_TRANSFER_BIT,
+			0, 1, &drawn, 0, nullptr, 0, nullptr);
 	}
 
 	queue_swap_request();

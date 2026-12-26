@@ -6,6 +6,7 @@
 #include <retro_atomic.h>
 
 #include "libretro_d3d11_frames.h"
+#include "libretro_frame_due.h"
 #include "libretro_frame_queue.h"
 
 struct d3d11_frame
@@ -29,6 +30,9 @@ struct d3d11_frame
 static struct lr_d3d11_frames_ops s_ops;
 static void *s_ops_ud;
 static struct d3d11_frame s_frames[LR_D3D11_FRAMES_SLOTS];
+/* When the frame in each can be shown, which retro_run looks at before it has
+ * the slot */
+static retro_atomic_int_t s_due[LR_D3D11_FRAMES_SLOTS];
 
 /* The renderer's slot, retro_run's (one for each texture the frontend can
  * have at a time: holder n's is slot 3 + n at first), and the frames between
@@ -102,6 +106,7 @@ void lr_d3d11_frames_publish(void)
    f->drawn = ++s_drawn_count;
    s_ops.draw_signal(s_ops_ud, f->drawn);
 
+   retro_atomic_store_release_int(&s_due[s_draw], lr_frame_due_of());
    s_draw = lr_frame_queue_publish(&s_queue, s_draw);
 
    /* The next frame is drawn into this one once the frontend is past it:
@@ -123,8 +128,13 @@ int lr_d3d11_frames_take(int *width, int *height)
 int lr_d3d11_frames_take_for(unsigned holder, int *width, int *height)
 {
    struct d3d11_frame *f;
+   int oldest;
 
-   if (holder >= LR_D3D11_FRAMES_HOLDERS || !s_started || !lr_frame_queue_waiting(&s_queue))
+   if (holder >= LR_D3D11_FRAMES_HOLDERS || !s_started)
+      return -1;
+
+   oldest = lr_frame_queue_oldest(&s_queue);
+   if (oldest < 0 || !lr_frame_is_due(retro_atomic_load_acquire_int(&s_due[oldest])))
       return -1;
 
    /* The one this holder had so far goes back to the renderer. Every read
