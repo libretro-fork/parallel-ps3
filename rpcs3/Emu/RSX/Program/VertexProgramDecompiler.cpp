@@ -463,7 +463,7 @@ std::string VertexProgramDecompiler::Decompile()
 
 	if (!m_prog.jump_table.empty())
 	{
-		last_label_addr = *m_prog.jump_table.rbegin();
+		last_label_addr = m_prog.jump_table.last();
 	}
 
 	auto find_jump_lvl = [this](u32 address) -> u32

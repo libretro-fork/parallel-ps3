@@ -27,7 +27,6 @@ namespace program_hash_util
 	{
 		struct vertex_program_metadata
 		{
-			bit_set<rsx::max_vertex_program_instructions> instruction_mask;
 			u32 ucode_length;
 			u32 referenced_textures_mask;
 			u16 referenced_inputs_mask;
@@ -55,6 +54,7 @@ namespace program_hash_util
 	{
 		struct fragment_program_metadata
 		{
+			u64 ucode_hash;
 			u32 program_start_offset;
 			u32 program_ucode_length;
 			u32 program_constants_buffer_length;
@@ -65,14 +65,6 @@ namespace program_hash_util
 			bool has_branch_instructions;
 			bool is_nop_shader;           // Does this affect Z-pass testing???
 		};
-
-		/**
-		* returns true if the given source Operand is a constant
-		*/
-
-		static bool is_any_src_constant(v128 sourceOperand);
-
-		static usz get_fragment_program_ucode_size(const void* ptr);
 
 		static fragment_program_metadata analyse_fragment_program(const void* ptr);
 
@@ -143,7 +135,6 @@ namespace rsx
 
 	void write_fragment_constants_to_buffer(const std::span<f32>& buffer, const RSXFragmentProgram& rsx_prog, const std::vector<u32>& offsets_cache, bool sanitize = true);
 }
-
 
 // A hash map that only gains entries until it is cleared, looked up in and
 // added to by any number of threads with no lock: the program cache's maps.

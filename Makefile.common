@@ -641,6 +641,7 @@ SOURCES_RPCS3 := \
 	$(CORE_DIR)/rpcs3/Emu/RSX/Program/CgBinaryVertexProgram.cpp \
 	$(CORE_DIR)/rpcs3/Emu/RSX/Program/FragmentProgramDecompiler.cpp \
 	$(CORE_DIR)/rpcs3/Emu/RSX/Program/GLSLCommon.cpp \
+	$(CORE_DIR)/rpcs3/Emu/RSX/Program/program_ucode.c \
 	$(CORE_DIR)/rpcs3/Emu/RSX/Program/ProgramStateCache.cpp \
 	$(CORE_DIR)/rpcs3/Emu/RSX/Program/SPIRVCommon.cpp \
 	$(CORE_DIR)/rpcs3/Emu/RSX/Program/ShaderInterpreter.cpp \

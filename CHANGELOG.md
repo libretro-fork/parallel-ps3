@@ -4,6 +4,16 @@ What changed in the libretro core of this fork, newest first. Changes that come 
 
 ## Unreleased
 
+- A shader the game changes to is read once to know what it is, where it was
+  read three times, and is told from others by a plain comparison of memory
+  when it is a vertex shader. What does it is C89 (Program/program_ucode.c)
+  and allocates nothing.
+- With a shadow filter chosen, shaders with shadow maps were looked for among
+  all others for each draw: that they were the last draw's was not seen.
+- Shader Interpreter, Vulkan and OpenGL: shaders with loops and conditions
+  are drawn by the interpreter that has them. It was not seen that they have
+  any. Found reading the code, not run.
+
 - A game that flips evenly is shown evenly. The picture of a flip that waits
   for the vertical blank was handed to the frontend after the blank, in time
   for that frame of the frontend's or for the next as microseconds had it: one

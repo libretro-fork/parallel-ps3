@@ -3,8 +3,9 @@
 #include "program_util.h"
 #include "util/bit_set.hpp"
 
+#include <array>
+#include <bit>
 #include <vector>
-#include <set>
 
 enum vp_reg_type
 {
@@ -219,6 +220,64 @@ static const std::string rsx_vp_vec_op_names[] =
 	"SEQ", "SFL", "SGT", "SLE", "SNE", "STR", "SSG", "NULL", "NULL", "TXL"
 };
 
+// Where a vertex program branches to: a set of its instructions' places, in order. A bit each: a std::set was made
+// anew, a node for each place, whenever a game loaded a program with branches
+struct vertex_jump_table
+{
+	static constexpr u32 capacity = rsx::max_vertex_program_instructions;
+	std::array<u32, capacity / 32> words{};
+
+	struct iterator
+	{
+		const vertex_jump_table* table;
+		u32 at;
+
+		u32 operator*() const { return at; }
+		iterator& operator++() { at = table->next(at + 1); return *this; }
+		bool operator==(const iterator& other) const { return at == other.at; }
+	};
+
+	u32 next(u32 from) const
+	{
+		for (; from < capacity; from = (from | 31) + 1)
+		{
+			if (const u32 rest = words[from / 32] >> (from % 32))
+			{
+				return from + std::countr_zero(rest);
+			}
+		}
+
+		return capacity;
+	}
+
+	iterator begin() const { return { this, next(0) }; }
+	iterator end() const { return { this, capacity }; }
+	bool empty() const { return next(0) == capacity; }
+	void clear() { words = {}; }
+
+	usz size() const
+	{
+		usz count = 0;
+		for (const u32 word : words) count += std::popcount(word);
+		return count;
+	}
+
+	void emplace(u32 place)
+	{
+		if (place < capacity) words[place / 32] |= 1u << (place % 32);
+	}
+
+	// The highest place. Not of an empty one
+	u32 last() const
+	{
+		usz i = words.size() - 1;
+		while (i && !words[i]) i--;
+		return static_cast<u32>(i * 32) + 31 - std::countl_zero(words[i]);
+	}
+
+	bool operator==(const vertex_jump_table&) const = default;
+};
+
 struct RSXVertexProgram
 {
 	std::vector<u32> data;
@@ -228,7 +287,11 @@ struct RSXVertexProgram
 	u32 base_address = 0;
 	u32 entry = 0;
 	bit_set<rsx::max_vertex_program_instructions> instruction_mask;
-	std::set<u32> jump_table;
+	vertex_jump_table jump_table;
+
+	// The number of its instructions (rsx_vp_ucode_hash), where it is known already
+	u64 ucode_hash = 0;
+	bool ucode_hashed = false;
 
 	rsx::texture_dimension_extended get_texture_dimension(u8 id) const
 	{

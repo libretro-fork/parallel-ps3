@@ -628,7 +628,7 @@ namespace rsx
 			{
 				if (!index && !vp.jump_table.empty())
 				{
-					for (auto& address : vp.jump_table)
+					for (const u32 address : vp.jump_table)
 					{
 						::at32(data_block.vp_jump_table, index++) = static_cast<u16>(address);
 					}

@@ -268,6 +268,10 @@ struct RSXFragmentProgram
 
 	bool two_sided_lighting = false;
 
+	// The number of its instructions (rsx_fp_ucode_hash), where it is known already
+	bool ucode_hashed = false;
+	u64 ucode_hash = 0;
+
 	// The game patches' shadow filter (libretro/rsx_fp_patch.h): 0, or
 	// every shadow sample taken over 2x2 or 3x3. Part of the program's key
 	// where it has a shadow texture

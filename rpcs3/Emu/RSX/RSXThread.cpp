@@ -2178,6 +2178,8 @@ namespace rsx
 		current_fragment_program.data = (static_cast<u8*>(data_ptr) + current_fp_metadata.program_start_offset);
 		current_fragment_program.offset = program_offset + current_fp_metadata.program_start_offset;
 		current_fragment_program.ucode_length = current_fp_metadata.program_ucode_length;
+		current_fragment_program.ucode_hash = current_fp_metadata.ucode_hash;
+		current_fragment_program.ucode_hashed = true;
 		current_fragment_program.total_length = current_fp_metadata.program_ucode_length + current_fp_metadata.program_start_offset;
 		current_fragment_program.texture_state.import(current_fp_texture_state, current_fp_metadata.referenced_textures_mask);
 		current_fragment_program.shadow_filter = static_cast<u8>(rsx_fp_patch_shadow_filter_now());
