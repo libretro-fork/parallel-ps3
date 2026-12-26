@@ -57,9 +57,10 @@ struct rsx_d3d12_heap
    uint32_t                  heap_epoch;
 };
 
-/* A heap of pages of size bytes (a multiple of 256), the first made now.
- * False when it cannot be made. */
-bool rsx_d3d12_heap_make(struct rsx_d3d12_heap *heap, ID3D12Device *device, uint32_t size);
+/* A heap of pages of size bytes (a multiple of 256), so many made now - as
+ * many as the frames the GPU is behind by fill, for none to be made in the
+ * middle of the game. False when not one can be made. */
+bool rsx_d3d12_heap_make(struct rsx_d3d12_heap *heap, ID3D12Device *device, uint32_t size, uint32_t pages);
 
 /* The queue past every list that read it */
 void rsx_d3d12_heap_free(struct rsx_d3d12_heap *heap);

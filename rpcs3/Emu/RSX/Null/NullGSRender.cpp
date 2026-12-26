@@ -8215,8 +8215,15 @@ namespace
 	}
 
 	// A list is run when this many draws are in it, and when the game
-	// flips: the GPU is not left idle through a frame of many draws
+	// flips: the GPU is not left idle through a frame of many draws. With
+	// nothing left for it to do, after as many as the second already: what
+	// a game reads back of its frame is then there the sooner
 	constexpr u32 d3d12_list_draws = 256;
+	constexpr u32 d3d12_list_draws_idle = 64;
+
+	// The frames the GPU can be behind by. Where it is what holds a game up,
+	// those drawn ahead of it are only shown later
+	constexpr u32 d3d12_frames_behind = 3;
 }
 
 struct D3D12GSRender::draw_state
@@ -8380,6 +8387,8 @@ struct D3D12GSRender::draw_state
 	// No pipeline, or another than the one a draw is to be made with
 	bool fresh_pipeline = true;
 	u32 list_draws = 0;
+	UINT64 frames_run[d3d12_frames_behind]{};   // the lists the last frames ended with
+	u32 frames_run_at = 0;
 	D3D12_GPU_VIRTUAL_ADDRESS set_vs_constants[RSX_D3D12_BIND_VS_CONSTANTS]{};
 	D3D12_GPU_VIRTUAL_ADDRESS set_ps_constants[RSX_D3D12_BIND_PS_CONSTANTS]{};
 	rsx_d3d12_pipeline_key set_key{};
@@ -8400,6 +8409,7 @@ struct D3D12GSRender::draw_state
 	bool set_shifted = false;
 	bool set_targets_valid = false;
 	bool set_tables = false;
+	D3D12_GPU_DESCRIPTOR_HANDLE set_tables_at[4]{};
 
 	// ---- the tables: what the programs read through descriptors ----
 
@@ -8454,7 +8464,6 @@ struct D3D12GSRender::draw_state
 
 		D3D12_CPU_DESCRIPTOR_HANDLE views{};
 		D3D12_GPU_DESCRIPTOR_HANDLE views_table{};
-		D3D12_CPU_DESCRIPTOR_HANDLE samplers{};
 		D3D12_GPU_DESCRIPTOR_HANDLE samplers_table{};
 		bool drawn = !count;
 
@@ -8464,8 +8473,11 @@ struct D3D12GSRender::draw_state
 			// other heaps: both are then made again
 			const u32 epoch = bind.bind_epoch;
 
+			const D3D12_CPU_DESCRIPTOR_HANDLE sampler = rsx_d3d12_sampler(&textures, &sampler_key);
+			const D3D12_CPU_DESCRIPTOR_HANDLE sampler_sources[2] = { sampler, sampler };
+
 			if (!rsx_d3d12_bind_views(&bind, &commands, count, &views, &views_table) ||
-				!rsx_d3d12_bind_samplers(&bind, &commands, count, &samplers, &samplers_table))
+				!rsx_d3d12_bind_sampler_set(&bind, &commands, sampler_sources, count, textures.textures_samplers_epoch, &samplers_table))
 			{
 				break;
 			}
@@ -8475,12 +8487,9 @@ struct D3D12GSRender::draw_state
 
 		if (drawn && count)
 		{
-			const D3D12_CPU_DESCRIPTOR_HANDLE sampler = rsx_d3d12_sampler(&textures, &sampler_key);
-			const D3D12_CPU_DESCRIPTOR_HANDLE sampler_sources[2] = { sampler, sampler };
 			const UINT ones[2] = { 1, 1 };
 			const UINT all = count;
 			device->CopyDescriptors(1, &views, &all, count, from, ones, D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV);
-			device->CopyDescriptors(1, &samplers, &all, count, sampler_sources, ones, D3D12_DESCRIPTOR_HEAP_TYPE_SAMPLER);
 
 			list->SetGraphicsRootDescriptorTable(RSX_D3D12_ROOT_PS_VIEWS, views_table);
 			list->SetGraphicsRootDescriptorTable(RSX_D3D12_ROOT_PS_SAMPLERS, samplers_table);
@@ -9114,6 +9123,16 @@ struct D3D12GSRender::draw_state
 		return value;
 	}
 
+	// The list a frame ends with. The GPU further behind than it can be is
+	// waited for, which one that keeps up never is
+	void run_frame()
+	{
+		const UINT64 oldest = frames_run[frames_run_at];
+		frames_run[frames_run_at] = run();
+		frames_run_at = (frames_run_at + 1) % d3d12_frames_behind;
+		rsx_d3d12_commands_wait(&commands, oldest);
+	}
+
 	// A block of a heap's. With every page still the GPU's to read, the
 	// open list is run and the queue waited for - which no frame comes to
 	// that the GPU keeps up with.
@@ -9579,19 +9598,21 @@ struct D3D12GSRender::draw_state
 		bool vertex_changed = moved ||
 			tables_attributes != attributes_page || tables_parameters != parameters_page || tables_streams != streams ||
 			tables_instance_lookup != lookup_page || tables_instance_constants != constants_page || tables_instances_at != constants_at ||
-			tables_samplers_epoch != textures.textures_samplers_epoch ||
 			std::memcmp(tables_vertex_views, want_vertex_views, sizeof(tables_vertex_views)) ||
-			std::memcmp(tables_vertex_serials, want_vertex_serials, sizeof(tables_vertex_serials)) ||
-			std::memcmp(tables_vertex_samplers, want_vertex_samplers, sizeof(tables_vertex_samplers));
+			std::memcmp(tables_vertex_serials, want_vertex_serials, sizeof(tables_vertex_serials));
 
 		bool fragment_changed = moved ||
 			tables_stipple != stipple_page || tables_stipple_at != stipple_at ||
-			tables_samplers_epoch != textures.textures_samplers_epoch ||
 			std::memcmp(tables_views, want_views, sizeof(tables_views)) ||
-			std::memcmp(tables_serials, want_serials, sizeof(tables_serials)) ||
-			std::memcmp(tables_samplers, want_samplers, sizeof(tables_samplers));
+			std::memcmp(tables_serials, want_serials, sizeof(tables_serials));
 
-		if (!vertex_changed && !fragment_changed)
+		// The samplers are tables of their own: a draw that changes its
+		// textures has mostly those of the draw before
+		const bool samplers_moved = moved || tables_samplers_epoch != textures.textures_samplers_epoch;
+		bool vertex_samplers_changed = samplers_moved || std::memcmp(tables_vertex_samplers, want_vertex_samplers, sizeof(tables_vertex_samplers));
+		bool fragment_samplers_changed = samplers_moved || std::memcmp(tables_samplers, want_samplers, sizeof(tables_samplers));
+
+		if (!vertex_changed && !fragment_changed && !vertex_samplers_changed && !fragment_samplers_changed)
 		{
 			return true;
 		}
@@ -9612,16 +9633,11 @@ struct D3D12GSRender::draw_state
 
 		// A table's descriptors, each copied from where it is kept
 		D3D12_CPU_DESCRIPTOR_HANDLE from[RSX_D3D12_BIND_PS_VIEWS];
-		const auto copy = [&](D3D12_CPU_DESCRIPTOR_HANDLE to, UINT count, D3D12_DESCRIPTOR_HEAP_TYPE type)
-		{
-			device->CopyDescriptors(1, &to, &count, count, from, nullptr, type);
-		};
-
 		for (;;)
 		{
-			// A table that goes on in another page takes the list to other
-			// heaps: the tables written before it are not in them, and all
-			// are written again
+			// Tables that go on in another page can take the list to
+			// another heap, and those in the page before are only there
+			// until the GPU is past this list: all are written again
 			const u32 epoch = bind.bind_epoch;
 			D3D12_CPU_DESCRIPTOR_HANDLE cpu;
 
@@ -9662,17 +9678,19 @@ struct D3D12GSRender::draw_state
 					}
 				}
 
-				if (!rsx_d3d12_bind_samplers(&bind, &commands, RSX_D3D12_BIND_VS_SAMPLERS, &cpu, &vs_samplers))
-				{
-					return false;
-				}
+			}
 
+			if (vertex_samplers_changed)
+			{
 				for (u32 i = 0; i < RSX_D3D12_BIND_VS_SAMPLERS; ++i)
 				{
 					from[i] = want_vertex_samplers[i].ptr ? want_vertex_samplers[i] : textures.textures_no_sampler;
 				}
 
-				copy(cpu, RSX_D3D12_BIND_VS_SAMPLERS, D3D12_DESCRIPTOR_HEAP_TYPE_SAMPLER);
+				if (!rsx_d3d12_bind_sampler_set(&bind, &commands, from, RSX_D3D12_BIND_VS_SAMPLERS, textures.textures_samplers_epoch, &vs_samplers))
+				{
+					return false;
+				}
 			}
 
 			if (fragment_changed)
@@ -9687,7 +9705,8 @@ struct D3D12GSRender::draw_state
 					from[i] = (i < 16 && want_views[i].ptr) ? want_views[i] : textures.textures_no_view;
 				}
 
-				copy(cpu, RSX_D3D12_BIND_PS_VIEWS, D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV);
+				const UINT count = RSX_D3D12_BIND_PS_VIEWS;
+				device->CopyDescriptors(1, &cpu, &count, count, from, nullptr, D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV);
 
 				if (stipple_at < RSX_D3D12_BIND_PS_VIEWS)
 				{
@@ -9695,17 +9714,19 @@ struct D3D12GSRender::draw_state
 					device->CreateShaderResourceView(stipple_page, &words, D3D12_CPU_DESCRIPTOR_HANDLE{cpu.ptr + view_step * stipple_at});
 				}
 
-				if (!rsx_d3d12_bind_samplers(&bind, &commands, RSX_D3D12_BIND_PS_SAMPLERS, &cpu, &ps_samplers))
-				{
-					return false;
-				}
+			}
 
+			if (fragment_samplers_changed)
+			{
 				for (u32 i = 0; i < RSX_D3D12_BIND_PS_SAMPLERS; ++i)
 				{
 					from[i] = (i < 16 && want_samplers[i].ptr) ? want_samplers[i] : textures.textures_no_sampler;
 				}
 
-				copy(cpu, RSX_D3D12_BIND_PS_SAMPLERS, D3D12_DESCRIPTOR_HEAP_TYPE_SAMPLER);
+				if (!rsx_d3d12_bind_sampler_set(&bind, &commands, from, RSX_D3D12_BIND_PS_SAMPLERS, textures.textures_samplers_epoch, &ps_samplers))
+				{
+					return false;
+				}
 			}
 
 			if (epoch == bind.bind_epoch)
@@ -9713,8 +9734,8 @@ struct D3D12GSRender::draw_state
 				break;
 			}
 
-			vertex_changed = true;
-			fragment_changed = true;
+			vertex_changed = vertex_samplers_changed = true;
+			fragment_changed = fragment_samplers_changed = true;
 		}
 
 		tables_attributes = attributes_page;
@@ -9725,6 +9746,8 @@ struct D3D12GSRender::draw_state
 		tables_instance_constants = constants_page;
 		tables_instances_at = constants_at;
 		tables_stipple_at = stipple_at;
+		// (a list in another heap has none of its tables)
+		set_tables = set_tables && tables_epoch == bind.bind_epoch;
 		tables_epoch = bind.bind_epoch;
 		tables_samplers_epoch = textures.textures_samplers_epoch;
 		std::memcpy(tables_views, want_views, sizeof(tables_views));
@@ -9734,7 +9757,6 @@ struct D3D12GSRender::draw_state
 		std::memcpy(tables_vertex_serials, want_vertex_serials, sizeof(tables_vertex_serials));
 		std::memcpy(tables_vertex_samplers, want_vertex_samplers, sizeof(tables_vertex_samplers));
 		tables_valid = true;
-		set_tables = false;
 		return true;
 	}
 
@@ -9911,12 +9933,20 @@ struct D3D12GSRender::draw_state
 			set_targets_valid = true;
 		}
 
-		if (!set_tables)
+		// Those that are not the ones it has
 		{
-			list->SetGraphicsRootDescriptorTable(RSX_D3D12_ROOT_VS_VIEWS, vs_views);
-			list->SetGraphicsRootDescriptorTable(RSX_D3D12_ROOT_PS_VIEWS, ps_views);
-			list->SetGraphicsRootDescriptorTable(RSX_D3D12_ROOT_VS_SAMPLERS, vs_samplers);
-			list->SetGraphicsRootDescriptorTable(RSX_D3D12_ROOT_PS_SAMPLERS, ps_samplers);
+			static_assert(RSX_D3D12_ROOT_PS_SAMPLERS == RSX_D3D12_ROOT_VS_VIEWS + 3);
+			const D3D12_GPU_DESCRIPTOR_HANDLE tables[4] = { vs_views, ps_views, vs_samplers, ps_samplers };
+
+			for (u32 i = 0; i < 4; ++i)
+			{
+				if (!set_tables || set_tables_at[i].ptr != tables[i].ptr)
+				{
+					list->SetGraphicsRootDescriptorTable(RSX_D3D12_ROOT_VS_VIEWS + i, tables[i]);
+					set_tables_at[i] = tables[i];
+				}
+			}
+
 			set_tables = true;
 		}
 
@@ -10022,7 +10052,8 @@ struct D3D12GSRender::draw_state
 			rsx_d3d12_queries_skip(&queries, &commands, false);
 		}
 
-		if (++list_draws >= d3d12_list_draws)
+		if (++list_draws >= d3d12_list_draws ||
+			(!(list_draws % d3d12_list_draws_idle) && rsx_d3d12_commands_done(&commands, commands.commands_value)))
 		{
 			run();
 		}
@@ -10081,13 +10112,13 @@ void D3D12GSRender::on_init_thread()
 		rsx_d3d12_pipelines_make(&draw->pipelines, draw->device, draw->bind.bind_root) &&
 		rsx_d3d12_targets_make(&draw->targets, draw->device) &&
 		rsx_d3d12_textures_make(&draw->textures, draw->device) &&
-		rsx_d3d12_heap_make(&draw->attributes, draw->device, 0x1000000u) &&
-		rsx_d3d12_heap_make(&draw->parameters, draw->device, 168u * 0x2000u) &&
-		rsx_d3d12_heap_make(&draw->indices, draw->device, 0x800000u) &&
-		rsx_d3d12_heap_make(&draw->constants, draw->device, 0x100000u) &&
-		rsx_d3d12_heap_make(&draw->stipple, draw->device, 0x10000u) &&
-		rsx_d3d12_heap_make(&draw->instance_lookup, draw->device, 0x200000u) &&
-		rsx_d3d12_heap_make(&draw->instance_constants, draw->device, 0x800000u);
+		rsx_d3d12_heap_make(&draw->attributes, draw->device, 0x1000000u, 4) &&
+		rsx_d3d12_heap_make(&draw->parameters, draw->device, 168u * 0x2000u, 2) &&
+		rsx_d3d12_heap_make(&draw->indices, draw->device, 0x800000u, 2) &&
+		rsx_d3d12_heap_make(&draw->constants, draw->device, 0x100000u, 8) &&
+		rsx_d3d12_heap_make(&draw->stipple, draw->device, 0x10000u, 1) &&
+		rsx_d3d12_heap_make(&draw->instance_lookup, draw->device, 0x200000u, 1) &&
+		rsx_d3d12_heap_make(&draw->instance_constants, draw->device, 0x800000u, 1);
 
 	if (!draw->ready)
 	{
@@ -10809,7 +10840,7 @@ void D3D12GSRender::flip(const rsx::display_flip_info_t& info)
 
 				draw->upscaler_flip(slot, info.buffer, frame_width, frame_height, !written);
 
-				draw->run();
+				draw->run_frame();
 				if (show)
 				{
 					lr_d3d11_frames_publish();
@@ -10841,7 +10872,7 @@ void D3D12GSRender::flip(const rsx::display_flip_info_t& info)
 				d3d_draw_overlays(*draw, m_overlay_manager, frame_width, frame_height);
 			}
 
-			draw->run();
+			draw->run_frame();
 			if (show)
 			{
 				lr_d3d12_device_readback_publish();

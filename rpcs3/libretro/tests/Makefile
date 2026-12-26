@@ -561,6 +561,14 @@ test_d3d12_heap: test_d3d12_heap.c test_common.h ../../Emu/RSX/D3D12/d3d12_heap.
 		../libretro_d3d12_device.c ../libretro_d3d11_frames.c ../libretro_frame_queue.c ../libretro_sw_frames.c ../libretro_frame_due.c \
 		$(LRC)/dynamic/dylib.c $(LRC)/encodings/encoding_utf.c $(LRC)/compat/compat_strl.c $(LDFLAGS) -ld3d12
 
+# The Direct3D 12 renderer's descriptor tables on a Direct3D 12 driver.
+# Windows only, and not part of `check`:
+#   make test_d3d12_bind && ./test_d3d12_bind.exe
+test_d3d12_bind: test_d3d12_bind.c test_common.h ../../Emu/RSX/D3D12/d3d12_bind.c ../../Emu/RSX/D3D12/d3d12_bind.h ../../Emu/RSX/D3D12/d3d12_commands.c ../libretro_d3d12_device.c $(D3D11_FRAMES_DEPS)
+	$(CC) $(CFLAGS) $(TEST_STD) -Wno-long-long -DHAVE_DYLIB -o $@ test_d3d12_bind.c ../../Emu/RSX/D3D12/d3d12_bind.c ../../Emu/RSX/D3D12/d3d12_commands.c \
+		../libretro_d3d12_device.c ../libretro_d3d11_frames.c ../libretro_frame_queue.c ../libretro_sw_frames.c ../libretro_frame_due.c \
+		$(LRC)/dynamic/dylib.c $(LRC)/encodings/encoding_utf.c $(LRC)/compat/compat_strl.c $(LDFLAGS) -ld3d12
+
 # The Direct3D 12 renderer's draw targets on a Direct3D 12 driver: made,
 # cleared, copied out and given up while lists are still to run. Windows
 # only, and not part of `check`:
@@ -576,7 +584,7 @@ test_d3d12_target: test_d3d12_target.c test_common.h ../../Emu/RSX/D3D12/d3d12_t
 #   make test_d3d12_texture && ./test_d3d12_texture.exe
 D3D12_TEXTURE_SRC := ../../Emu/RSX/D3D12/d3d12_texture.c ../../Emu/RSX/D3D12/d3d12_heap.c ../../Emu/RSX/D3D12/d3d12_commands.c \
 	../../Emu/RSX/D3D11/d3d11_texture.c ../../Emu/RSX/D3D11/d3d11_state.c ../../Emu/RSX/Common/image_copy.c ../../Emu/RSX/Common/texture_table.c \
-	../../Emu/RSX/D3D12/d3d12_texture_memory.c ../../Emu/RSX/Common/block_ranges.c $(LRC)/rthreads/rthreads.c
+	../../Emu/RSX/D3D12/d3d12_texture_memory.c ../../Emu/RSX/Common/block_ranges.c ../../Emu/RSX/Common/drawn_memory.c $(LRC)/rthreads/rthreads.c
 test_d3d12_texture: test_d3d12_texture.c test_common.h $(D3D12_TEXTURE_SRC) ../../Emu/RSX/D3D12/d3d12_texture.h ../libretro_d3d12_device.c $(D3D11_FRAMES_DEPS)
 	$(CC) $(CFLAGS) $(TEST_STD) -Wno-long-long -DHAVE_DYLIB -o $@ test_d3d12_texture.c $(D3D12_TEXTURE_SRC) \
 		../libretro_d3d12_device.c ../libretro_d3d11_frames.c ../libretro_frame_queue.c ../libretro_sw_frames.c ../libretro_frame_due.c \

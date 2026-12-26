@@ -147,9 +147,9 @@ int main(void)
       return 1;
 
    TEST_CHECK(rsx_d3d12_commands_make(&c, lr_d3d12_device(), lr_d3d12_device_queue()));
-   TEST_CHECK(rsx_d3d12_heap_make(&constants, lr_d3d12_device(), 65536));
-   TEST_CHECK(rsx_d3d12_heap_make(&parameters, lr_d3d12_device(), 16384));
-   TEST_CHECK(rsx_d3d12_heap_make(&stream, lr_d3d12_device(), 4096));
+   TEST_CHECK(rsx_d3d12_heap_make(&constants, lr_d3d12_device(), 65536, 1));
+   TEST_CHECK(rsx_d3d12_heap_make(&parameters, lr_d3d12_device(), 16384, 1));
+   TEST_CHECK(rsx_d3d12_heap_make(&stream, lr_d3d12_device(), 4096, 1));
    TEST_CHECK(rsx_d3d12_bind_make(&bind, lr_d3d12_device()));
    TEST_CHECK(rsx_d3d12_pipelines_make(&pipelines, lr_d3d12_device(), bind.bind_root));
    if (test_failures)

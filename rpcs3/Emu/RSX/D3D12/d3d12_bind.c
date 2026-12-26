@@ -23,41 +23,62 @@ typedef HRESULT (WINAPI *rsx_d3d12_serialize_t)(const D3D12_ROOT_SIGNATURE_DESC*
 typedef void (STDMETHODCALLTYPE *rsx_d3d12_cpu_start_t)(ID3D12DescriptorHeap*, D3D12_CPU_DESCRIPTOR_HANDLE*);
 typedef void (STDMETHODCALLTYPE *rsx_d3d12_gpu_start_t)(ID3D12DescriptorHeap*, D3D12_GPU_DESCRIPTOR_HANDLE*);
 
-static bool rsx_d3d12_ring_add(struct rsx_d3d12_bind *bind, struct rsx_d3d12_bind_ring *ring)
+static bool rsx_d3d12_ring_heap(struct rsx_d3d12_bind *bind, struct rsx_d3d12_bind_ring *ring, uint32_t at, uint32_t pages)
 {
    D3D12_DESCRIPTOR_HEAP_DESC desc;
-   uint32_t at = ring->ring_count;
+   uint32_t i;
 
-   if (at >= RSX_D3D12_BIND_PAGES)
-      return false;
    memset(&desc, 0, sizeof(desc));
    desc.Type           = (D3D12_DESCRIPTOR_HEAP_TYPE)ring->ring_kind;
-   desc.NumDescriptors = ring->ring_size;
+   desc.NumDescriptors = ring->ring_size * pages;
    desc.Flags          = D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE;
    if (FAILED(ID3D12Device_CreateDescriptorHeap(bind->bind_device, &desc, &IID_ID3D12DescriptorHeap,
                (void**)&ring->ring_heaps[at])))
+   {
+      ring->ring_heaps[at] = NULL;
       return false;
+   }
    ((rsx_d3d12_cpu_start_t)ring->ring_heaps[at]->lpVtbl->GetCPUDescriptorHandleForHeapStart)(ring->ring_heaps[at], &ring->ring_cpu[at]);
    ((rsx_d3d12_gpu_start_t)ring->ring_heaps[at]->lpVtbl->GetGPUDescriptorHandleForHeapStart)(ring->ring_heaps[at], &ring->ring_gpu[at]);
    ring->ring_read[at] = 0;
-   ring->ring_count++;
+   for (i = 1; i < pages; i++)
+   {
+      ring->ring_heaps[at + i]   = ring->ring_heaps[at];
+      ring->ring_cpu[at + i].ptr = ring->ring_cpu[at].ptr + (SIZE_T)ring->ring_step * ring->ring_size * i;
+      ring->ring_gpu[at + i].ptr = ring->ring_gpu[at].ptr + (UINT64)ring->ring_step * ring->ring_size * i;
+      ring->ring_read[at + i]    = 0;
+   }
+   ring->ring_count += pages;
    return true;
 }
 
+/* A page of a heap of its own each, pages of them now; or, whole, one heap of
+ * as many pages as there can be, or of as many as can be had */
 static bool rsx_d3d12_ring_make(struct rsx_d3d12_bind *bind, struct rsx_d3d12_bind_ring *ring,
-      D3D12_DESCRIPTOR_HEAP_TYPE kind, uint32_t size)
+      D3D12_DESCRIPTOR_HEAP_TYPE kind, uint32_t size, uint32_t pages, bool whole)
 {
    memset(ring, 0, sizeof(*ring));
-   ring->ring_kind = (uint32_t)kind;
-   ring->ring_size = size;
-   ring->ring_step = ID3D12Device_GetDescriptorHandleIncrementSize(bind->bind_device, kind);
-   return rsx_d3d12_ring_add(bind, ring);
+   ring->ring_kind  = (uint32_t)kind;
+   ring->ring_size  = size;
+   ring->ring_step  = ID3D12Device_GetDescriptorHandleIncrementSize(bind->bind_device, kind);
+   ring->ring_whole = whole;
+
+   if (whole)
+   {
+      for (; pages; pages /= 2)
+         if (rsx_d3d12_ring_heap(bind, ring, 0, pages))
+            return true;
+      return false;
+   }
+
+   while (ring->ring_count < pages && rsx_d3d12_ring_heap(bind, ring, ring->ring_count, 1)) { }
+   return ring->ring_count != 0;
 }
 
 static void rsx_d3d12_ring_free(struct rsx_d3d12_bind_ring *ring)
 {
-   uint32_t i;
-   for (i = 0; i < ring->ring_count; i++)
+   uint32_t i, heaps = ring->ring_whole && ring->ring_count ? 1 : ring->ring_count;
+   for (i = 0; i < heaps; i++)
       ID3D12DescriptorHeap_Release(ring->ring_heaps[i]);
    memset(ring, 0, sizeof(*ring));
 }
@@ -128,8 +149,8 @@ bool rsx_d3d12_bind_make(struct rsx_d3d12_bind *bind, ID3D12Device *device)
    ID3D10Blob_Release(blob);
 
    if (     !bind->bind_root
-         || !rsx_d3d12_ring_make(bind, &bind->bind_views, D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV, RSX_D3D12_BIND_PAGE_VIEWS)
-         || !rsx_d3d12_ring_make(bind, &bind->bind_samplers, D3D12_DESCRIPTOR_HEAP_TYPE_SAMPLER, RSX_D3D12_BIND_PAGE_SAMPLERS))
+         || !rsx_d3d12_ring_make(bind, &bind->bind_views, D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV, RSX_D3D12_BIND_PAGE_VIEWS, RSX_D3D12_BIND_PAGES, true)
+         || !rsx_d3d12_ring_make(bind, &bind->bind_samplers, D3D12_DESCRIPTOR_HEAP_TYPE_SAMPLER, RSX_D3D12_BIND_PAGE_SAMPLERS, 2, false))
    {
       rsx_d3d12_bind_free(bind);
       return false;
@@ -163,7 +184,7 @@ void rsx_d3d12_bind_begin(struct rsx_d3d12_bind *bind, ID3D12GraphicsCommandList
 }
 
 static bool rsx_d3d12_ring_take(struct rsx_d3d12_bind *bind, struct rsx_d3d12_bind_ring *ring,
-      const struct rsx_d3d12_commands *commands, uint32_t count,
+      struct rsx_d3d12_commands *commands, uint32_t count,
       D3D12_CPU_DESCRIPTOR_HANDLE *cpu, D3D12_GPU_DESCRIPTOR_HANDLE *gpu)
 {
    if (!ring->ring_count || !count || count > ring->ring_size)
@@ -171,9 +192,11 @@ static bool rsx_d3d12_ring_take(struct rsx_d3d12_bind *bind, struct rsx_d3d12_bi
    if (count > ring->ring_size - ring->ring_at)
    {
       /* Full. The page is the GPU's to read until the list now open has
-       * run; on in a page it is past, or a new one */
-      UINT64 done = ID3D12Fence_GetCompletedValue(commands->commands_fence);
+       * run; on in a page it is past, or a new one, or - with no more to be
+       * had - the one it is past next */
+      UINT64 done     = ID3D12Fence_GetCompletedValue(commands->commands_fence);
       uint32_t i, next = RSX_D3D12_BIND_PAGES;
+      uint32_t oldest = ring->ring_now;
 
       ring->ring_read[ring->ring_now] = commands->commands_value + 1;
       for (i = 1; i < ring->ring_count; i++)
@@ -184,18 +207,34 @@ static bool rsx_d3d12_ring_take(struct rsx_d3d12_bind *bind, struct rsx_d3d12_bi
             next = page;
             break;
          }
+         if (ring->ring_read[page] < ring->ring_read[oldest])
+            oldest = page;
       }
       if (next == RSX_D3D12_BIND_PAGES)
       {
-         if (!rsx_d3d12_ring_add(bind, ring))
-            return false;
-         next = ring->ring_count - 1;
+         if (     !ring->ring_whole && ring->ring_count < RSX_D3D12_BIND_PAGES
+               && rsx_d3d12_ring_heap(bind, ring, ring->ring_count, 1))
+            next = ring->ring_count - 1;
+         else
+         {
+            if (ring->ring_read[oldest] > commands->commands_value)
+               return false;   /* all of the open list's */
+            commands->commands_waits++;
+            rsx_d3d12_commands_wait(commands, ring->ring_read[oldest]);
+            next = oldest;
+         }
       }
       ring->ring_now = next;
       ring->ring_at  = 0;
       bind->bind_epoch++;
-      if (commands->commands_list)
-         rsx_d3d12_bind_heaps(bind, commands->commands_list);
+      if (!ring->ring_whole)
+      {
+         /* the samplers': the sets are in the page before */
+         memset(bind->bind_sets_slots, 0, sizeof(bind->bind_sets_slots));
+         bind->bind_sets_count = 0;
+         if (commands->commands_list)
+            rsx_d3d12_bind_heaps(bind, commands->commands_list);
+      }
    }
    cpu->ptr = ring->ring_cpu[ring->ring_now].ptr + (SIZE_T)ring->ring_step * ring->ring_at;
    gpu->ptr = ring->ring_gpu[ring->ring_now].ptr + (UINT64)ring->ring_step * ring->ring_at;
@@ -203,16 +242,67 @@ static bool rsx_d3d12_ring_take(struct rsx_d3d12_bind *bind, struct rsx_d3d12_bi
    return true;
 }
 
-bool rsx_d3d12_bind_views(struct rsx_d3d12_bind *bind, const struct rsx_d3d12_commands *commands,
+bool rsx_d3d12_bind_views(struct rsx_d3d12_bind *bind, struct rsx_d3d12_commands *commands,
       uint32_t count, D3D12_CPU_DESCRIPTOR_HANDLE *cpu, D3D12_GPU_DESCRIPTOR_HANDLE *gpu)
 {
    return rsx_d3d12_ring_take(bind, &bind->bind_views, commands, count, cpu, gpu);
 }
 
-bool rsx_d3d12_bind_samplers(struct rsx_d3d12_bind *bind, const struct rsx_d3d12_commands *commands,
+bool rsx_d3d12_bind_samplers(struct rsx_d3d12_bind *bind, struct rsx_d3d12_commands *commands,
       uint32_t count, D3D12_CPU_DESCRIPTOR_HANDLE *cpu, D3D12_GPU_DESCRIPTOR_HANDLE *gpu)
 {
    return rsx_d3d12_ring_take(bind, &bind->bind_samplers, commands, count, cpu, gpu);
+}
+
+bool rsx_d3d12_bind_sampler_set(struct rsx_d3d12_bind *bind, struct rsx_d3d12_commands *commands,
+      const D3D12_CPU_DESCRIPTOR_HANDLE *from, uint32_t count, uint32_t epoch, D3D12_GPU_DESCRIPTOR_HANDLE *gpu)
+{
+   struct rsx_d3d12_bind_ring *ring = &bind->bind_samplers;
+   struct rsx_d3d12_bind_set *set;
+   D3D12_CPU_DESCRIPTOR_HANDLE cpu;
+   UINT64 hash = epoch;
+   uint32_t i, slot, moved;
+
+   if (!count || count > RSX_D3D12_BIND_PS_SAMPLERS)
+      return false;
+
+   for (i = 0; i < count; i++)
+      hash = (hash ^ from[i].ptr) * (((UINT64)0x9E3779B9u << 32) | 0x7F4A7C15u);
+   hash ^= hash >> 32;
+
+   for (slot = (uint32_t)hash & (RSX_D3D12_BIND_SETS_SLOTS - 1); bind->bind_sets_slots[slot];
+         slot = (slot + 1) & (RSX_D3D12_BIND_SETS_SLOTS - 1))
+   {
+      set = &bind->bind_sets[bind->bind_sets_slots[slot] - 1];
+      if (set->set_count != count || set->set_epoch != epoch)
+         continue;
+      for (i = 0; i < count && set->set_from[i] == from[i].ptr; i++) { }
+      if (i == count)
+      {
+         gpu->ptr = ring->ring_gpu[ring->ring_now].ptr + (UINT64)ring->ring_step * set->set_at;
+         return true;
+      }
+   }
+
+   moved = bind->bind_epoch;
+   if (!rsx_d3d12_ring_take(bind, ring, commands, count, &cpu, gpu))
+      return false;
+   ID3D12Device_CopyDescriptors(bind->bind_device, 1, &cpu, &count, count, from, NULL,
+         D3D12_DESCRIPTOR_HEAP_TYPE_SAMPLER);
+
+   if (bind->bind_sets_count < RSX_D3D12_BIND_SETS)
+   {
+      if (moved != bind->bind_epoch)
+         slot = (uint32_t)hash & (RSX_D3D12_BIND_SETS_SLOTS - 1);   /* none are left */
+      set = &bind->bind_sets[bind->bind_sets_count++];
+      for (i = 0; i < count; i++)
+         set->set_from[i] = from[i].ptr;
+      set->set_count = count;
+      set->set_epoch = epoch;
+      set->set_at    = ring->ring_at - count;
+      bind->bind_sets_slots[slot] = (uint16_t)bind->bind_sets_count;
+   }
+   return true;
 }
 
 #endif /* _WIN32 */

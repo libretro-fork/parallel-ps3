@@ -4,6 +4,16 @@ What changed in the libretro core of this fork, newest first. Changes that come 
 
 ## Unreleased
 
+- Direct3D 12: a frame no longer takes the GPU from one heap of descriptors to
+  another, which on some has it finish what it was drawing first. The textures'
+  are all in one, made at the start, and a set of samplers that was there
+  before is used again. In Dark Souls it was two or three times a frame.
+- Direct3D 12: the memory what is drawn is sent through is had at the start,
+  where more of it was asked for in the middle of the game.
+- Direct3D 12: a GPU with nothing left to do is given a frame's first draws
+  sooner, so that what a game reads back of the frame is there sooner.
+- Direct3D 12: a GPU that does not keep up is at most three frames behind.
+
 - The console's threads that sleep for a moment and look again no longer spin
   for some microseconds before each sleep where nothing comes to wake them:
   about a tenth of the CPU time the core took in Dark Souls. A wait that does

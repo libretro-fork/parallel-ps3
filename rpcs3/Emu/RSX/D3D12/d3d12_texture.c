@@ -60,7 +60,7 @@ bool rsx_d3d12_textures_make(struct rsx_d3d12_textures *textures, ID3D12Device *
                &textures->textures_views, &textures->textures_views_start, &textures->textures_views_step)
          || !rsx_d3d12_textures_heap(device, D3D12_DESCRIPTOR_HEAP_TYPE_SAMPLER, RSX_D3D12_SAMPLERS_SLOTS + 1,
                &textures->textures_samplers, &textures->textures_samplers_start, &textures->textures_samplers_step)
-         || !rsx_d3d12_heap_make(&textures->textures_upload, device, RSX_D3D12_TEXTURES_UPLOAD))
+         || !rsx_d3d12_heap_make(&textures->textures_upload, device, RSX_D3D12_TEXTURES_UPLOAD, 2))
    {
       rsx_d3d12_textures_free(textures, NULL);
       return false;

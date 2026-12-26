@@ -61,6 +61,8 @@ extern "C" {
 #define RSX_D3D12_BIND_PAGES        16
 #define RSX_D3D12_BIND_PAGE_VIEWS    8192u
 #define RSX_D3D12_BIND_PAGE_SAMPLERS 2048u   /* as many as a sampler heap can hold */
+#define RSX_D3D12_BIND_SETS          256     /* tables of samplers that are found again */
+#define RSX_D3D12_BIND_SETS_SLOTS    512     /* a power of two, twice as many */
 
 struct rsx_d3d12_bind_ring
 {
@@ -69,11 +71,21 @@ struct rsx_d3d12_bind_ring
    D3D12_GPU_DESCRIPTOR_HANDLE ring_gpu[RSX_D3D12_BIND_PAGES];
    UINT64                      ring_read[RSX_D3D12_BIND_PAGES];  /* the fence's value once the last list that reads the page has run */
    uint32_t                    ring_count;
+   bool                        ring_whole;       /* one heap, made at once, that the pages are parts of */
    uint32_t                    ring_now;
    uint32_t                    ring_at;
    uint32_t                    ring_size;        /* descriptors a page */
    uint32_t                    ring_step;        /* from one descriptor to the next */
    uint32_t                    ring_kind;        /* D3D12_DESCRIPTOR_HEAP_TYPE */
+};
+
+/* A table of samplers in the page being written */
+struct rsx_d3d12_bind_set
+{
+   SIZE_T   set_from[RSX_D3D12_BIND_PS_SAMPLERS];  /* what each was copied from */
+   uint32_t set_count;
+   uint32_t set_epoch;                             /* rsx_d3d12_bind_sampler_set's */
+   uint32_t set_at;                                /* in the page */
 };
 
 struct rsx_d3d12_bind
@@ -86,6 +98,9 @@ struct rsx_d3d12_bind
     * again on the open list, and every table a draw needs is to be made
     * and set again */
    uint32_t               bind_epoch;
+   struct rsx_d3d12_bind_set bind_sets[RSX_D3D12_BIND_SETS];
+   uint32_t               bind_sets_count;
+   uint16_t               bind_sets_slots[RSX_D3D12_BIND_SETS_SLOTS];  /* a set's number and one; 0: none */
 };
 
 bool rsx_d3d12_bind_make(struct rsx_d3d12_bind *bind, ID3D12Device *device);
@@ -97,11 +112,25 @@ void rsx_d3d12_bind_begin(struct rsx_d3d12_bind *bind, ID3D12GraphicsCommandList
 
 /* count descriptors in a row, for a table the list commands has open will
  * read: where to make them (*cpu, each ring_step after the last) and what
- * the table is set to (*gpu). False when none can be had. */
-bool rsx_d3d12_bind_views(struct rsx_d3d12_bind *bind, const struct rsx_d3d12_commands *commands,
+ * the table is set to (*gpu). With every page still the GPU's to read, the
+ * oldest is waited for. False when none can be had.
+ *
+ * The views are all in one heap, made with the rest: on some GPUs a list
+ * that goes on in another heap has what it drew finished first. The
+ * samplers cannot be, a heap holds no more than a page of them. */
+bool rsx_d3d12_bind_views(struct rsx_d3d12_bind *bind, struct rsx_d3d12_commands *commands,
       uint32_t count, D3D12_CPU_DESCRIPTOR_HANDLE *cpu, D3D12_GPU_DESCRIPTOR_HANDLE *gpu);
-bool rsx_d3d12_bind_samplers(struct rsx_d3d12_bind *bind, const struct rsx_d3d12_commands *commands,
+bool rsx_d3d12_bind_samplers(struct rsx_d3d12_bind *bind, struct rsx_d3d12_commands *commands,
       uint32_t count, D3D12_CPU_DESCRIPTOR_HANDLE *cpu, D3D12_GPU_DESCRIPTOR_HANDLE *gpu);
+
+/* A table of count samplers (at most RSX_D3D12_BIND_PS_SAMPLERS), each a
+ * copy of from's: the one that was made of the same before, or a new one. A
+ * game has few sets of samplers and many of textures: with a table of its own
+ * for every draw that changes a texture, a page is full after some 128 and
+ * the list goes on in another heap. epoch: another when what from's
+ * descriptors are may have changed. */
+bool rsx_d3d12_bind_sampler_set(struct rsx_d3d12_bind *bind, struct rsx_d3d12_commands *commands,
+      const D3D12_CPU_DESCRIPTOR_HANDLE *from, uint32_t count, uint32_t epoch, D3D12_GPU_DESCRIPTOR_HANDLE *gpu);
 
 #ifdef __cplusplus
 }

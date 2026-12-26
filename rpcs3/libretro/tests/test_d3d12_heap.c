@@ -46,8 +46,8 @@ int main(void)
       return 0;
    }
    TEST_CHECK(rsx_d3d12_commands_make(&c, lr_d3d12_device(), lr_d3d12_device_queue()));
-   TEST_CHECK(!rsx_d3d12_heap_make(&heap, lr_d3d12_device(), 1000));
-   TEST_CHECK(rsx_d3d12_heap_make(&heap, lr_d3d12_device(), PAGE));
+   TEST_CHECK(!rsx_d3d12_heap_make(&heap, lr_d3d12_device(), 1000, 1));
+   TEST_CHECK(rsx_d3d12_heap_make(&heap, lr_d3d12_device(), PAGE, 1));
    TEST_CHECK(heap.heap_count == 1);
    TEST_CHECK(!rsx_d3d12_heap_alloc(&heap, &c, PAGE + 256, 256, &offset));
 

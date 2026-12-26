@@ -53,14 +53,15 @@ static bool rsx_d3d12_heap_add(struct rsx_d3d12_heap *heap)
    return true;
 }
 
-bool rsx_d3d12_heap_make(struct rsx_d3d12_heap *heap, ID3D12Device *device, uint32_t size)
+bool rsx_d3d12_heap_make(struct rsx_d3d12_heap *heap, ID3D12Device *device, uint32_t size, uint32_t pages)
 {
    memset(heap, 0, sizeof(*heap));
    if (!device || !size || (size & 255u))
       return false;
    heap->heap_device = device;
    heap->heap_size   = size;
-   if (!rsx_d3d12_heap_add(heap))
+   while (heap->heap_count < pages && rsx_d3d12_heap_add(heap)) { }
+   if (!heap->heap_count)
    {
       memset(heap, 0, sizeof(*heap));
       return false;
