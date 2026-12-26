@@ -9,6 +9,7 @@
 #include "Emu/system_config.h"
 #include "Thread.h"
 #include "Utilities/JIT.h"
+#include <features/features_cpu.h>
 #include <cfenv>
 
 #ifdef ARCH_ARM64
@@ -3672,6 +3673,15 @@ void thread_ctrl::detect_cpu_layout()
 
 u64 thread_ctrl::get_affinity_mask(thread_class group)
 {
+	if (g_cfg.core.thread_scheduler == thread_scheduler_mode::cache)
+	{
+		// The PPU, SPU and RSX threads behind one last-level cache, where the CPU has several with cores enough: what
+		// one of them writes another reads, and between two dies that takes several times as long
+		static const u64 cache_mask = cpu_features_get_shared_cache_mask(6) & process_affinity_mask;
+
+		return cache_mask && group != thread_class::general ? cache_mask : process_affinity_mask;
+	}
+
 	detect_cpu_layout();
 
 	if (const auto thread_count = utils::get_thread_count())

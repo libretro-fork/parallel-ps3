@@ -309,7 +309,8 @@ enum class thread_scheduler_mode
 {
 	os,
 	old,
-	alt
+	alt,
+	cache
 };
 
 enum class perf_graph_detail_level

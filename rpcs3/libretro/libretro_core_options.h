@@ -404,9 +404,9 @@ struct retro_core_option_v2_definition option_defs_us[] = {
     // ==================== SCHEDULING ====================
     {
         "rpcs3_thread_scheduler", "Thread Scheduler", NULL,
-        "Who places the emulator's threads on the CPU's cores, as in RPCS3. Operating System leaves it to the system; the RPCS3 schedulers pin PPU, SPU and RSX threads to cores of their own, laid out for a few desktop CPUs. Has no effect on Android, where the core cannot pin threads.",
+        "Who places the emulator's threads on the CPU's cores, as in RPCS3. Operating System leaves it to the system. Shared Cache keeps the PPU, SPU and RSX threads, which pass much between them, on cores that share one cache where the CPU has several (Ryzen with two CCDs; the larger cache is taken); it changes nothing on other CPUs. The RPCS3 schedulers pin PPU, SPU and RSX threads to cores of their own, laid out for a few desktop CPUs. Has no effect on Android, where the core cannot pin threads.",
         NULL, "threads",
-        { {"os", "Operating System"}, {"old", "RPCS3 Scheduler"}, {"alt", "RPCS3 Alternative Scheduler"}, {NULL, NULL} },
+        { {"os", "Operating System"}, {"cache", "Shared Cache"}, {"old", "RPCS3 Scheduler"}, {"alt", "RPCS3 Alternative Scheduler"}, {NULL, NULL} },
         "os"
     },
     {

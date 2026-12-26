@@ -788,7 +788,8 @@ static void libretro_apply_core_options()
     {
         const std::string sched = get_option_value("rpcs3_thread_scheduler", "os");
         g_cfg.core.thread_scheduler.set(sched == "old" ? thread_scheduler_mode::old
-            : sched == "alt" ? thread_scheduler_mode::alt : thread_scheduler_mode::os);
+            : sched == "alt" ? thread_scheduler_mode::alt
+            : sched == "cache" ? thread_scheduler_mode::cache : thread_scheduler_mode::os);
     }
     g_cfg.video.disable_FIFO_reordering.set(enabled("rpcs3_disable_fifo_reordering", "disabled"));
     // By what they do: RPCS3's dialog has these two the wrong way round, each

@@ -4,6 +4,11 @@ What changed in the libretro core of this fork, newest first. Changes that come 
 
 ## Unreleased
 
+- Thread Scheduler: "Shared Cache", which keeps the PPU, SPU and RSX threads on
+  cores that share one cache where the CPU has several, such as a Ryzen with
+  two CCDs; the larger cache is taken. The two RPCS3 schedulers did nothing on
+  Ryzen 9000. Off unless chosen; not measured on such a CPU yet.
+
 - An SPU thread that sleeps until a PPU thread writes something is woken where
   it was not before: by a plain store, which gives no notice, it was only found
   when the sleep's timer ran out. The word is known after the first time, and

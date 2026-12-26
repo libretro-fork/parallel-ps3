@@ -721,7 +721,7 @@ struct retro_core_option_v2_definition option_defs_ar[] = {
         "rpcs3_thread_scheduler", RPCS3_THREAD_SCHEDULER_LABEL_AR, NULL,
         RPCS3_THREAD_SCHEDULER_INFO_0_AR,
         NULL, "threads",
-        { {"os", OPTION_VAL_OS_AR}, {"old", OPTION_VAL_OLD_AR}, {"alt", OPTION_VAL_ALT_AR}, {NULL, NULL} },
+        { {"os", OPTION_VAL_OS_AR}, {"cache", "Shared Cache"}, {"old", OPTION_VAL_OLD_AR}, {"alt", OPTION_VAL_ALT_AR}, {NULL, NULL} },
         "os"
     },
     {
@@ -1764,7 +1764,7 @@ struct retro_core_option_v2_definition option_defs_ast[] = {
         "rpcs3_thread_scheduler", RPCS3_THREAD_SCHEDULER_LABEL_AST, NULL,
         RPCS3_THREAD_SCHEDULER_INFO_0_AST,
         NULL, "threads",
-        { {"os", OPTION_VAL_OS_AST}, {"old", OPTION_VAL_OLD_AST}, {"alt", OPTION_VAL_ALT_AST}, {NULL, NULL} },
+        { {"os", OPTION_VAL_OS_AST}, {"cache", "Shared Cache"}, {"old", OPTION_VAL_OLD_AST}, {"alt", OPTION_VAL_ALT_AST}, {NULL, NULL} },
         "os"
     },
     {
@@ -2807,7 +2807,7 @@ struct retro_core_option_v2_definition option_defs_be[] = {
         "rpcs3_thread_scheduler", RPCS3_THREAD_SCHEDULER_LABEL_BE, NULL,
         RPCS3_THREAD_SCHEDULER_INFO_0_BE,
         NULL, "threads",
-        { {"os", OPTION_VAL_OS_BE}, {"old", OPTION_VAL_OLD_BE}, {"alt", OPTION_VAL_ALT_BE}, {NULL, NULL} },
+        { {"os", OPTION_VAL_OS_BE}, {"cache", "Shared Cache"}, {"old", OPTION_VAL_OLD_BE}, {"alt", OPTION_VAL_ALT_BE}, {NULL, NULL} },
         "os"
     },
     {
@@ -3850,7 +3850,7 @@ struct retro_core_option_v2_definition option_defs_bg[] = {
         "rpcs3_thread_scheduler", RPCS3_THREAD_SCHEDULER_LABEL_BG, NULL,
         RPCS3_THREAD_SCHEDULER_INFO_0_BG,
         NULL, "threads",
-        { {"os", OPTION_VAL_OS_BG}, {"old", OPTION_VAL_OLD_BG}, {"alt", OPTION_VAL_ALT_BG}, {NULL, NULL} },
+        { {"os", OPTION_VAL_OS_BG}, {"cache", "Shared Cache"}, {"old", OPTION_VAL_OLD_BG}, {"alt", OPTION_VAL_ALT_BG}, {NULL, NULL} },
         "os"
     },
     {
@@ -4893,7 +4893,7 @@ struct retro_core_option_v2_definition option_defs_ca[] = {
         "rpcs3_thread_scheduler", RPCS3_THREAD_SCHEDULER_LABEL_CA, NULL,
         RPCS3_THREAD_SCHEDULER_INFO_0_CA,
         NULL, "threads",
-        { {"os", OPTION_VAL_OS_CA}, {"old", OPTION_VAL_OLD_CA}, {"alt", OPTION_VAL_ALT_CA}, {NULL, NULL} },
+        { {"os", OPTION_VAL_OS_CA}, {"cache", "Shared Cache"}, {"old", OPTION_VAL_OLD_CA}, {"alt", OPTION_VAL_ALT_CA}, {NULL, NULL} },
         "os"
     },
     {
@@ -5936,7 +5936,7 @@ struct retro_core_option_v2_definition option_defs_chs[] = {
         "rpcs3_thread_scheduler", RPCS3_THREAD_SCHEDULER_LABEL_CHS, NULL,
         RPCS3_THREAD_SCHEDULER_INFO_0_CHS,
         NULL, "threads",
-        { {"os", OPTION_VAL_OS_CHS}, {"old", OPTION_VAL_OLD_CHS}, {"alt", OPTION_VAL_ALT_CHS}, {NULL, NULL} },
+        { {"os", OPTION_VAL_OS_CHS}, {"cache", "Shared Cache"}, {"old", OPTION_VAL_OLD_CHS}, {"alt", OPTION_VAL_ALT_CHS}, {NULL, NULL} },
         "os"
     },
     {
@@ -6979,7 +6979,7 @@ struct retro_core_option_v2_definition option_defs_cht[] = {
         "rpcs3_thread_scheduler", RPCS3_THREAD_SCHEDULER_LABEL_CHT, NULL,
         RPCS3_THREAD_SCHEDULER_INFO_0_CHT,
         NULL, "threads",
-        { {"os", OPTION_VAL_OS_CHT}, {"old", OPTION_VAL_OLD_CHT}, {"alt", OPTION_VAL_ALT_CHT}, {NULL, NULL} },
+        { {"os", OPTION_VAL_OS_CHT}, {"cache", "Shared Cache"}, {"old", OPTION_VAL_OLD_CHT}, {"alt", OPTION_VAL_ALT_CHT}, {NULL, NULL} },
         "os"
     },
     {
@@ -8022,7 +8022,7 @@ struct retro_core_option_v2_definition option_defs_cs[] = {
         "rpcs3_thread_scheduler", RPCS3_THREAD_SCHEDULER_LABEL_CS, NULL,
         RPCS3_THREAD_SCHEDULER_INFO_0_CS,
         NULL, "threads",
-        { {"os", OPTION_VAL_OS_CS}, {"old", OPTION_VAL_OLD_CS}, {"alt", OPTION_VAL_ALT_CS}, {NULL, NULL} },
+        { {"os", OPTION_VAL_OS_CS}, {"cache", "Shared Cache"}, {"old", OPTION_VAL_OLD_CS}, {"alt", OPTION_VAL_ALT_CS}, {NULL, NULL} },
         "os"
     },
     {
@@ -9065,7 +9065,7 @@ struct retro_core_option_v2_definition option_defs_cy[] = {
         "rpcs3_thread_scheduler", RPCS3_THREAD_SCHEDULER_LABEL_CY, NULL,
         RPCS3_THREAD_SCHEDULER_INFO_0_CY,
         NULL, "threads",
-        { {"os", OPTION_VAL_OS_CY}, {"old", OPTION_VAL_OLD_CY}, {"alt", OPTION_VAL_ALT_CY}, {NULL, NULL} },
+        { {"os", OPTION_VAL_OS_CY}, {"cache", "Shared Cache"}, {"old", OPTION_VAL_OLD_CY}, {"alt", OPTION_VAL_ALT_CY}, {NULL, NULL} },
         "os"
     },
     {
@@ -10108,7 +10108,7 @@ struct retro_core_option_v2_definition option_defs_da[] = {
         "rpcs3_thread_scheduler", RPCS3_THREAD_SCHEDULER_LABEL_DA, NULL,
         RPCS3_THREAD_SCHEDULER_INFO_0_DA,
         NULL, "threads",
-        { {"os", OPTION_VAL_OS_DA}, {"old", OPTION_VAL_OLD_DA}, {"alt", OPTION_VAL_ALT_DA}, {NULL, NULL} },
+        { {"os", OPTION_VAL_OS_DA}, {"cache", "Shared Cache"}, {"old", OPTION_VAL_OLD_DA}, {"alt", OPTION_VAL_ALT_DA}, {NULL, NULL} },
         "os"
     },
     {
@@ -11151,7 +11151,7 @@ struct retro_core_option_v2_definition option_defs_de[] = {
         "rpcs3_thread_scheduler", RPCS3_THREAD_SCHEDULER_LABEL_DE, NULL,
         RPCS3_THREAD_SCHEDULER_INFO_0_DE,
         NULL, "threads",
-        { {"os", OPTION_VAL_OS_DE}, {"old", OPTION_VAL_OLD_DE}, {"alt", OPTION_VAL_ALT_DE}, {NULL, NULL} },
+        { {"os", OPTION_VAL_OS_DE}, {"cache", "Shared Cache"}, {"old", OPTION_VAL_OLD_DE}, {"alt", OPTION_VAL_ALT_DE}, {NULL, NULL} },
         "os"
     },
     {
@@ -12194,7 +12194,7 @@ struct retro_core_option_v2_definition option_defs_el[] = {
         "rpcs3_thread_scheduler", RPCS3_THREAD_SCHEDULER_LABEL_EL, NULL,
         RPCS3_THREAD_SCHEDULER_INFO_0_EL,
         NULL, "threads",
-        { {"os", OPTION_VAL_OS_EL}, {"old", OPTION_VAL_OLD_EL}, {"alt", OPTION_VAL_ALT_EL}, {NULL, NULL} },
+        { {"os", OPTION_VAL_OS_EL}, {"cache", "Shared Cache"}, {"old", OPTION_VAL_OLD_EL}, {"alt", OPTION_VAL_ALT_EL}, {NULL, NULL} },
         "os"
     },
     {
@@ -13237,7 +13237,7 @@ struct retro_core_option_v2_definition option_defs_en[] = {
         "rpcs3_thread_scheduler", RPCS3_THREAD_SCHEDULER_LABEL_EN, NULL,
         RPCS3_THREAD_SCHEDULER_INFO_0_EN,
         NULL, "threads",
-        { {"os", OPTION_VAL_OS_EN}, {"old", OPTION_VAL_OLD_EN}, {"alt", OPTION_VAL_ALT_EN}, {NULL, NULL} },
+        { {"os", OPTION_VAL_OS_EN}, {"cache", "Shared Cache"}, {"old", OPTION_VAL_OLD_EN}, {"alt", OPTION_VAL_ALT_EN}, {NULL, NULL} },
         "os"
     },
     {
@@ -14280,7 +14280,7 @@ struct retro_core_option_v2_definition option_defs_eo[] = {
         "rpcs3_thread_scheduler", RPCS3_THREAD_SCHEDULER_LABEL_EO, NULL,
         RPCS3_THREAD_SCHEDULER_INFO_0_EO,
         NULL, "threads",
-        { {"os", OPTION_VAL_OS_EO}, {"old", OPTION_VAL_OLD_EO}, {"alt", OPTION_VAL_ALT_EO}, {NULL, NULL} },
+        { {"os", OPTION_VAL_OS_EO}, {"cache", "Shared Cache"}, {"old", OPTION_VAL_OLD_EO}, {"alt", OPTION_VAL_ALT_EO}, {NULL, NULL} },
         "os"
     },
     {
@@ -15323,7 +15323,7 @@ struct retro_core_option_v2_definition option_defs_es[] = {
         "rpcs3_thread_scheduler", RPCS3_THREAD_SCHEDULER_LABEL_ES, NULL,
         RPCS3_THREAD_SCHEDULER_INFO_0_ES,
         NULL, "threads",
-        { {"os", OPTION_VAL_OS_ES}, {"old", OPTION_VAL_OLD_ES}, {"alt", OPTION_VAL_ALT_ES}, {NULL, NULL} },
+        { {"os", OPTION_VAL_OS_ES}, {"cache", "Shared Cache"}, {"old", OPTION_VAL_OLD_ES}, {"alt", OPTION_VAL_ALT_ES}, {NULL, NULL} },
         "os"
     },
     {
@@ -16366,7 +16366,7 @@ struct retro_core_option_v2_definition option_defs_fa[] = {
         "rpcs3_thread_scheduler", RPCS3_THREAD_SCHEDULER_LABEL_FA, NULL,
         RPCS3_THREAD_SCHEDULER_INFO_0_FA,
         NULL, "threads",
-        { {"os", OPTION_VAL_OS_FA}, {"old", OPTION_VAL_OLD_FA}, {"alt", OPTION_VAL_ALT_FA}, {NULL, NULL} },
+        { {"os", OPTION_VAL_OS_FA}, {"cache", "Shared Cache"}, {"old", OPTION_VAL_OLD_FA}, {"alt", OPTION_VAL_ALT_FA}, {NULL, NULL} },
         "os"
     },
     {
@@ -17409,7 +17409,7 @@ struct retro_core_option_v2_definition option_defs_fi[] = {
         "rpcs3_thread_scheduler", RPCS3_THREAD_SCHEDULER_LABEL_FI, NULL,
         RPCS3_THREAD_SCHEDULER_INFO_0_FI,
         NULL, "threads",
-        { {"os", OPTION_VAL_OS_FI}, {"old", OPTION_VAL_OLD_FI}, {"alt", OPTION_VAL_ALT_FI}, {NULL, NULL} },
+        { {"os", OPTION_VAL_OS_FI}, {"cache", "Shared Cache"}, {"old", OPTION_VAL_OLD_FI}, {"alt", OPTION_VAL_ALT_FI}, {NULL, NULL} },
         "os"
     },
     {
@@ -18452,7 +18452,7 @@ struct retro_core_option_v2_definition option_defs_fr[] = {
         "rpcs3_thread_scheduler", RPCS3_THREAD_SCHEDULER_LABEL_FR, NULL,
         RPCS3_THREAD_SCHEDULER_INFO_0_FR,
         NULL, "threads",
-        { {"os", OPTION_VAL_OS_FR}, {"old", OPTION_VAL_OLD_FR}, {"alt", OPTION_VAL_ALT_FR}, {NULL, NULL} },
+        { {"os", OPTION_VAL_OS_FR}, {"cache", "Shared Cache"}, {"old", OPTION_VAL_OLD_FR}, {"alt", OPTION_VAL_ALT_FR}, {NULL, NULL} },
         "os"
     },
     {
@@ -19495,7 +19495,7 @@ struct retro_core_option_v2_definition option_defs_ga[] = {
         "rpcs3_thread_scheduler", RPCS3_THREAD_SCHEDULER_LABEL_GA, NULL,
         RPCS3_THREAD_SCHEDULER_INFO_0_GA,
         NULL, "threads",
-        { {"os", OPTION_VAL_OS_GA}, {"old", OPTION_VAL_OLD_GA}, {"alt", OPTION_VAL_ALT_GA}, {NULL, NULL} },
+        { {"os", OPTION_VAL_OS_GA}, {"cache", "Shared Cache"}, {"old", OPTION_VAL_OLD_GA}, {"alt", OPTION_VAL_ALT_GA}, {NULL, NULL} },
         "os"
     },
     {
@@ -20538,7 +20538,7 @@ struct retro_core_option_v2_definition option_defs_gl[] = {
         "rpcs3_thread_scheduler", RPCS3_THREAD_SCHEDULER_LABEL_GL, NULL,
         RPCS3_THREAD_SCHEDULER_INFO_0_GL,
         NULL, "threads",
-        { {"os", OPTION_VAL_OS_GL}, {"old", OPTION_VAL_OLD_GL}, {"alt", OPTION_VAL_ALT_GL}, {NULL, NULL} },
+        { {"os", OPTION_VAL_OS_GL}, {"cache", "Shared Cache"}, {"old", OPTION_VAL_OLD_GL}, {"alt", OPTION_VAL_ALT_GL}, {NULL, NULL} },
         "os"
     },
     {
@@ -21581,7 +21581,7 @@ struct retro_core_option_v2_definition option_defs_he[] = {
         "rpcs3_thread_scheduler", RPCS3_THREAD_SCHEDULER_LABEL_HE, NULL,
         RPCS3_THREAD_SCHEDULER_INFO_0_HE,
         NULL, "threads",
-        { {"os", OPTION_VAL_OS_HE}, {"old", OPTION_VAL_OLD_HE}, {"alt", OPTION_VAL_ALT_HE}, {NULL, NULL} },
+        { {"os", OPTION_VAL_OS_HE}, {"cache", "Shared Cache"}, {"old", OPTION_VAL_OLD_HE}, {"alt", OPTION_VAL_ALT_HE}, {NULL, NULL} },
         "os"
     },
     {
@@ -22624,7 +22624,7 @@ struct retro_core_option_v2_definition option_defs_hr[] = {
         "rpcs3_thread_scheduler", RPCS3_THREAD_SCHEDULER_LABEL_HR, NULL,
         RPCS3_THREAD_SCHEDULER_INFO_0_HR,
         NULL, "threads",
-        { {"os", OPTION_VAL_OS_HR}, {"old", OPTION_VAL_OLD_HR}, {"alt", OPTION_VAL_ALT_HR}, {NULL, NULL} },
+        { {"os", OPTION_VAL_OS_HR}, {"cache", "Shared Cache"}, {"old", OPTION_VAL_OLD_HR}, {"alt", OPTION_VAL_ALT_HR}, {NULL, NULL} },
         "os"
     },
     {
@@ -23667,7 +23667,7 @@ struct retro_core_option_v2_definition option_defs_hu[] = {
         "rpcs3_thread_scheduler", RPCS3_THREAD_SCHEDULER_LABEL_HU, NULL,
         RPCS3_THREAD_SCHEDULER_INFO_0_HU,
         NULL, "threads",
-        { {"os", OPTION_VAL_OS_HU}, {"old", OPTION_VAL_OLD_HU}, {"alt", OPTION_VAL_ALT_HU}, {NULL, NULL} },
+        { {"os", OPTION_VAL_OS_HU}, {"cache", "Shared Cache"}, {"old", OPTION_VAL_OLD_HU}, {"alt", OPTION_VAL_ALT_HU}, {NULL, NULL} },
         "os"
     },
     {
@@ -24710,7 +24710,7 @@ struct retro_core_option_v2_definition option_defs_id[] = {
         "rpcs3_thread_scheduler", RPCS3_THREAD_SCHEDULER_LABEL_ID, NULL,
         RPCS3_THREAD_SCHEDULER_INFO_0_ID,
         NULL, "threads",
-        { {"os", OPTION_VAL_OS_ID}, {"old", OPTION_VAL_OLD_ID}, {"alt", OPTION_VAL_ALT_ID}, {NULL, NULL} },
+        { {"os", OPTION_VAL_OS_ID}, {"cache", "Shared Cache"}, {"old", OPTION_VAL_OLD_ID}, {"alt", OPTION_VAL_ALT_ID}, {NULL, NULL} },
         "os"
     },
     {
@@ -25753,7 +25753,7 @@ struct retro_core_option_v2_definition option_defs_it[] = {
         "rpcs3_thread_scheduler", RPCS3_THREAD_SCHEDULER_LABEL_IT, NULL,
         RPCS3_THREAD_SCHEDULER_INFO_0_IT,
         NULL, "threads",
-        { {"os", OPTION_VAL_OS_IT}, {"old", OPTION_VAL_OLD_IT}, {"alt", OPTION_VAL_ALT_IT}, {NULL, NULL} },
+        { {"os", OPTION_VAL_OS_IT}, {"cache", "Shared Cache"}, {"old", OPTION_VAL_OLD_IT}, {"alt", OPTION_VAL_ALT_IT}, {NULL, NULL} },
         "os"
     },
     {
@@ -26796,7 +26796,7 @@ struct retro_core_option_v2_definition option_defs_ja[] = {
         "rpcs3_thread_scheduler", RPCS3_THREAD_SCHEDULER_LABEL_JA, NULL,
         RPCS3_THREAD_SCHEDULER_INFO_0_JA,
         NULL, "threads",
-        { {"os", OPTION_VAL_OS_JA}, {"old", OPTION_VAL_OLD_JA}, {"alt", OPTION_VAL_ALT_JA}, {NULL, NULL} },
+        { {"os", OPTION_VAL_OS_JA}, {"cache", "Shared Cache"}, {"old", OPTION_VAL_OLD_JA}, {"alt", OPTION_VAL_ALT_JA}, {NULL, NULL} },
         "os"
     },
     {
@@ -27839,7 +27839,7 @@ struct retro_core_option_v2_definition option_defs_ko[] = {
         "rpcs3_thread_scheduler", RPCS3_THREAD_SCHEDULER_LABEL_KO, NULL,
         RPCS3_THREAD_SCHEDULER_INFO_0_KO,
         NULL, "threads",
-        { {"os", OPTION_VAL_OS_KO}, {"old", OPTION_VAL_OLD_KO}, {"alt", OPTION_VAL_ALT_KO}, {NULL, NULL} },
+        { {"os", OPTION_VAL_OS_KO}, {"cache", "Shared Cache"}, {"old", OPTION_VAL_OLD_KO}, {"alt", OPTION_VAL_ALT_KO}, {NULL, NULL} },
         "os"
     },
     {
@@ -28882,7 +28882,7 @@ struct retro_core_option_v2_definition option_defs_nl[] = {
         "rpcs3_thread_scheduler", RPCS3_THREAD_SCHEDULER_LABEL_NL, NULL,
         RPCS3_THREAD_SCHEDULER_INFO_0_NL,
         NULL, "threads",
-        { {"os", OPTION_VAL_OS_NL}, {"old", OPTION_VAL_OLD_NL}, {"alt", OPTION_VAL_ALT_NL}, {NULL, NULL} },
+        { {"os", OPTION_VAL_OS_NL}, {"cache", "Shared Cache"}, {"old", OPTION_VAL_OLD_NL}, {"alt", OPTION_VAL_ALT_NL}, {NULL, NULL} },
         "os"
     },
     {
@@ -29925,7 +29925,7 @@ struct retro_core_option_v2_definition option_defs_no[] = {
         "rpcs3_thread_scheduler", RPCS3_THREAD_SCHEDULER_LABEL_NO, NULL,
         RPCS3_THREAD_SCHEDULER_INFO_0_NO,
         NULL, "threads",
-        { {"os", OPTION_VAL_OS_NO}, {"old", OPTION_VAL_OLD_NO}, {"alt", OPTION_VAL_ALT_NO}, {NULL, NULL} },
+        { {"os", OPTION_VAL_OS_NO}, {"cache", "Shared Cache"}, {"old", OPTION_VAL_OLD_NO}, {"alt", OPTION_VAL_ALT_NO}, {NULL, NULL} },
         "os"
     },
     {
@@ -30968,7 +30968,7 @@ struct retro_core_option_v2_definition option_defs_or[] = {
         "rpcs3_thread_scheduler", RPCS3_THREAD_SCHEDULER_LABEL_OR, NULL,
         RPCS3_THREAD_SCHEDULER_INFO_0_OR,
         NULL, "threads",
-        { {"os", OPTION_VAL_OS_OR}, {"old", OPTION_VAL_OLD_OR}, {"alt", OPTION_VAL_ALT_OR}, {NULL, NULL} },
+        { {"os", OPTION_VAL_OS_OR}, {"cache", "Shared Cache"}, {"old", OPTION_VAL_OLD_OR}, {"alt", OPTION_VAL_ALT_OR}, {NULL, NULL} },
         "os"
     },
     {
@@ -32011,7 +32011,7 @@ struct retro_core_option_v2_definition option_defs_pl[] = {
         "rpcs3_thread_scheduler", RPCS3_THREAD_SCHEDULER_LABEL_PL, NULL,
         RPCS3_THREAD_SCHEDULER_INFO_0_PL,
         NULL, "threads",
-        { {"os", OPTION_VAL_OS_PL}, {"old", OPTION_VAL_OLD_PL}, {"alt", OPTION_VAL_ALT_PL}, {NULL, NULL} },
+        { {"os", OPTION_VAL_OS_PL}, {"cache", "Shared Cache"}, {"old", OPTION_VAL_OLD_PL}, {"alt", OPTION_VAL_ALT_PL}, {NULL, NULL} },
         "os"
     },
     {
@@ -33054,7 +33054,7 @@ struct retro_core_option_v2_definition option_defs_pt_br[] = {
         "rpcs3_thread_scheduler", RPCS3_THREAD_SCHEDULER_LABEL_PT_BR, NULL,
         RPCS3_THREAD_SCHEDULER_INFO_0_PT_BR,
         NULL, "threads",
-        { {"os", OPTION_VAL_OS_PT_BR}, {"old", OPTION_VAL_OLD_PT_BR}, {"alt", OPTION_VAL_ALT_PT_BR}, {NULL, NULL} },
+        { {"os", OPTION_VAL_OS_PT_BR}, {"cache", "Shared Cache"}, {"old", OPTION_VAL_OLD_PT_BR}, {"alt", OPTION_VAL_ALT_PT_BR}, {NULL, NULL} },
         "os"
     },
     {
@@ -34097,7 +34097,7 @@ struct retro_core_option_v2_definition option_defs_pt_pt[] = {
         "rpcs3_thread_scheduler", RPCS3_THREAD_SCHEDULER_LABEL_PT_PT, NULL,
         RPCS3_THREAD_SCHEDULER_INFO_0_PT_PT,
         NULL, "threads",
-        { {"os", OPTION_VAL_OS_PT_PT}, {"old", OPTION_VAL_OLD_PT_PT}, {"alt", OPTION_VAL_ALT_PT_PT}, {NULL, NULL} },
+        { {"os", OPTION_VAL_OS_PT_PT}, {"cache", "Shared Cache"}, {"old", OPTION_VAL_OLD_PT_PT}, {"alt", OPTION_VAL_ALT_PT_PT}, {NULL, NULL} },
         "os"
     },
     {
@@ -35140,7 +35140,7 @@ struct retro_core_option_v2_definition option_defs_ru[] = {
         "rpcs3_thread_scheduler", RPCS3_THREAD_SCHEDULER_LABEL_RU, NULL,
         RPCS3_THREAD_SCHEDULER_INFO_0_RU,
         NULL, "threads",
-        { {"os", OPTION_VAL_OS_RU}, {"old", OPTION_VAL_OLD_RU}, {"alt", OPTION_VAL_ALT_RU}, {NULL, NULL} },
+        { {"os", OPTION_VAL_OS_RU}, {"cache", "Shared Cache"}, {"old", OPTION_VAL_OLD_RU}, {"alt", OPTION_VAL_ALT_RU}, {NULL, NULL} },
         "os"
     },
     {
@@ -36183,7 +36183,7 @@ struct retro_core_option_v2_definition option_defs_sk[] = {
         "rpcs3_thread_scheduler", RPCS3_THREAD_SCHEDULER_LABEL_SK, NULL,
         RPCS3_THREAD_SCHEDULER_INFO_0_SK,
         NULL, "threads",
-        { {"os", OPTION_VAL_OS_SK}, {"old", OPTION_VAL_OLD_SK}, {"alt", OPTION_VAL_ALT_SK}, {NULL, NULL} },
+        { {"os", OPTION_VAL_OS_SK}, {"cache", "Shared Cache"}, {"old", OPTION_VAL_OLD_SK}, {"alt", OPTION_VAL_ALT_SK}, {NULL, NULL} },
         "os"
     },
     {
@@ -37226,7 +37226,7 @@ struct retro_core_option_v2_definition option_defs_sr[] = {
         "rpcs3_thread_scheduler", RPCS3_THREAD_SCHEDULER_LABEL_SR, NULL,
         RPCS3_THREAD_SCHEDULER_INFO_0_SR,
         NULL, "threads",
-        { {"os", OPTION_VAL_OS_SR}, {"old", OPTION_VAL_OLD_SR}, {"alt", OPTION_VAL_ALT_SR}, {NULL, NULL} },
+        { {"os", OPTION_VAL_OS_SR}, {"cache", "Shared Cache"}, {"old", OPTION_VAL_OLD_SR}, {"alt", OPTION_VAL_ALT_SR}, {NULL, NULL} },
         "os"
     },
     {
@@ -38269,7 +38269,7 @@ struct retro_core_option_v2_definition option_defs_sv[] = {
         "rpcs3_thread_scheduler", RPCS3_THREAD_SCHEDULER_LABEL_SV, NULL,
         RPCS3_THREAD_SCHEDULER_INFO_0_SV,
         NULL, "threads",
-        { {"os", OPTION_VAL_OS_SV}, {"old", OPTION_VAL_OLD_SV}, {"alt", OPTION_VAL_ALT_SV}, {NULL, NULL} },
+        { {"os", OPTION_VAL_OS_SV}, {"cache", "Shared Cache"}, {"old", OPTION_VAL_OLD_SV}, {"alt", OPTION_VAL_ALT_SV}, {NULL, NULL} },
         "os"
     },
     {
@@ -39312,7 +39312,7 @@ struct retro_core_option_v2_definition option_defs_th[] = {
         "rpcs3_thread_scheduler", RPCS3_THREAD_SCHEDULER_LABEL_TH, NULL,
         RPCS3_THREAD_SCHEDULER_INFO_0_TH,
         NULL, "threads",
-        { {"os", OPTION_VAL_OS_TH}, {"old", OPTION_VAL_OLD_TH}, {"alt", OPTION_VAL_ALT_TH}, {NULL, NULL} },
+        { {"os", OPTION_VAL_OS_TH}, {"cache", "Shared Cache"}, {"old", OPTION_VAL_OLD_TH}, {"alt", OPTION_VAL_ALT_TH}, {NULL, NULL} },
         "os"
     },
     {
@@ -40355,7 +40355,7 @@ struct retro_core_option_v2_definition option_defs_tr[] = {
         "rpcs3_thread_scheduler", RPCS3_THREAD_SCHEDULER_LABEL_TR, NULL,
         RPCS3_THREAD_SCHEDULER_INFO_0_TR,
         NULL, "threads",
-        { {"os", OPTION_VAL_OS_TR}, {"old", OPTION_VAL_OLD_TR}, {"alt", OPTION_VAL_ALT_TR}, {NULL, NULL} },
+        { {"os", OPTION_VAL_OS_TR}, {"cache", "Shared Cache"}, {"old", OPTION_VAL_OLD_TR}, {"alt", OPTION_VAL_ALT_TR}, {NULL, NULL} },
         "os"
     },
     {
@@ -41398,7 +41398,7 @@ struct retro_core_option_v2_definition option_defs_tt[] = {
         "rpcs3_thread_scheduler", RPCS3_THREAD_SCHEDULER_LABEL_TT, NULL,
         RPCS3_THREAD_SCHEDULER_INFO_0_TT,
         NULL, "threads",
-        { {"os", OPTION_VAL_OS_TT}, {"old", OPTION_VAL_OLD_TT}, {"alt", OPTION_VAL_ALT_TT}, {NULL, NULL} },
+        { {"os", OPTION_VAL_OS_TT}, {"cache", "Shared Cache"}, {"old", OPTION_VAL_OLD_TT}, {"alt", OPTION_VAL_ALT_TT}, {NULL, NULL} },
         "os"
     },
     {
@@ -42441,7 +42441,7 @@ struct retro_core_option_v2_definition option_defs_uk[] = {
         "rpcs3_thread_scheduler", RPCS3_THREAD_SCHEDULER_LABEL_UK, NULL,
         RPCS3_THREAD_SCHEDULER_INFO_0_UK,
         NULL, "threads",
-        { {"os", OPTION_VAL_OS_UK}, {"old", OPTION_VAL_OLD_UK}, {"alt", OPTION_VAL_ALT_UK}, {NULL, NULL} },
+        { {"os", OPTION_VAL_OS_UK}, {"cache", "Shared Cache"}, {"old", OPTION_VAL_OLD_UK}, {"alt", OPTION_VAL_ALT_UK}, {NULL, NULL} },
         "os"
     },
     {
@@ -43484,7 +43484,7 @@ struct retro_core_option_v2_definition option_defs_val[] = {
         "rpcs3_thread_scheduler", RPCS3_THREAD_SCHEDULER_LABEL_VAL, NULL,
         RPCS3_THREAD_SCHEDULER_INFO_0_VAL,
         NULL, "threads",
-        { {"os", OPTION_VAL_OS_VAL}, {"old", OPTION_VAL_OLD_VAL}, {"alt", OPTION_VAL_ALT_VAL}, {NULL, NULL} },
+        { {"os", OPTION_VAL_OS_VAL}, {"cache", "Shared Cache"}, {"old", OPTION_VAL_OLD_VAL}, {"alt", OPTION_VAL_ALT_VAL}, {NULL, NULL} },
         "os"
     },
     {
@@ -44527,7 +44527,7 @@ struct retro_core_option_v2_definition option_defs_vn[] = {
         "rpcs3_thread_scheduler", RPCS3_THREAD_SCHEDULER_LABEL_VN, NULL,
         RPCS3_THREAD_SCHEDULER_INFO_0_VN,
         NULL, "threads",
-        { {"os", OPTION_VAL_OS_VN}, {"old", OPTION_VAL_OLD_VN}, {"alt", OPTION_VAL_ALT_VN}, {NULL, NULL} },
+        { {"os", OPTION_VAL_OS_VN}, {"cache", "Shared Cache"}, {"old", OPTION_VAL_OLD_VN}, {"alt", OPTION_VAL_ALT_VN}, {NULL, NULL} },
         "os"
     },
     {
