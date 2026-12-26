@@ -4,6 +4,12 @@ What changed in the libretro core of this fork, newest first. Changes that come 
 
 ## Unreleased
 
+- The console's threads that sleep for a moment and look again no longer spin
+  for some microseconds before each sleep where nothing comes to wake them:
+  about a tenth of the CPU time the core took in Dark Souls. A wait that does
+  get woken is as quick as it was.
+- libretro-common as RetroArch has it.
+
 - Vulkan: the renderer allocates nothing of its own from one frame to the
   next where a scene goes on. For every framebuffer a game sets up, what
   reaches into the next megabytes of memory was put in and taken out of a hash

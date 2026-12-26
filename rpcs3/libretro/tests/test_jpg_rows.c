@@ -371,7 +371,9 @@ static void headers(void)
          old_refused, n_files);
 }
 
-/* The decodes after the first round take nothing; the old way's count */
+/* The decodes take nothing once there was one of each kind: rows put where
+ * they go, and rows that go through a row of the decoder's own, which it makes
+ * when it first needs it. And the old way's count */
 static void memory(void)
 {
    static uint8_t out[250 * 131 * 4 + 64];
@@ -380,15 +382,15 @@ static void memory(void)
    unsigned round, f, w, h;
    char what[120];
 
-   for (round = 0; round < 3; round++)
+   for (round = 0; round < 5; round++)
    {
       before = allocs;
       for (f = 0; f < n_files; f++)
       {
          CHECK(jdr_decode(dec, files[f].p, files[f].n, out, 0, round & 1,
-               round == 2 ? JDR_CS_RGB : JDR_CS_RGBA, &w, &h), "decodes");
+               round >= 2 && round != 3 ? JDR_CS_RGB : JDR_CS_RGBA, &w, &h), "decodes");
       }
-      if (round)
+      if (round > 1)
       {
          sprintf(what, "round %u over %u files takes no memory (took %lu allocations)",
                round + 1, n_files, allocs - before);

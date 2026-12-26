@@ -71,6 +71,7 @@ $(STB)/stb_image.h:
 	git -C $(STB) checkout -q $(STB_COMMIT)
 
 test_images_LRC := \
+	$(LRC)/formats/image/image_cms.c \
 	$(LRC)/formats/png/rpng.c \
 	$(LRC)/formats/jpeg/rjpeg.c \
 	$(LRC)/formats/gif/rgif.c \
@@ -170,6 +171,7 @@ test_images: obj/test_images.o obj/stb_impl.o $(call lrc_objs,$(test_images_LRC)
 
 # cellJpgDec's decode; its allocations counted by wrapping malloc
 test_jpg_rows_LRC := \
+	$(LRC)/formats/image/image_cms.c \
 	$(LRC)/formats/jpeg/rjpeg.c \
 	$(LRC)/features/features_cpu.c \
 	$(LRC)/compat/compat_strl.c
