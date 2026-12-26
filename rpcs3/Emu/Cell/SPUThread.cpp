@@ -4333,6 +4333,78 @@ u32 evaluate_spin_optimization(std::span<u8> stats, u64 evaluate_time, const cfg
 	return busy_waiting_switch;
 }
 
+void spu_thread::getllar_sleep(u32 addr, u64 time)
+{
+	if (getllar_slept_others != mfc_other_cmds)
+	{
+		getllar_slept_others = mfc_other_cmds;
+		getllar_slept_us = 0;
+	}
+
+	const u64 begin = utils::get_tsc();
+	const auto old = +state;
+
+	if (is_stopped(old))
+	{
+		return;
+	}
+
+	retro_waitaddr_t list[2 + std::size(decltype(getllar_polls){})]{thread_ctrl::waitaddr(state, old)};
+	vm::reservation_waiter_t* waiters[std::size(list)]{};
+	u32 count = 1;
+
+	auto add = [&](u32 raddr, u64 rtime) -> bool
+	{
+		const auto [waiter, flag] = vm::reservation_notifier_begin_wait(raddr, rtime);
+
+		if (!waiter)
+		{
+			return false;
+		}
+
+		waiters[count] = waiter;
+		list[count++] = {vm::reservation_waiter_flag(waiter), flag};
+		return true;
+	};
+
+	bool sleeps = add(addr, time);
+	bool paced = !spu_plain_writes_has(&plain_writes, addr);
+
+	// The others that are read in turn with it. Where it is not known yet that they are, it is not slept for
+	// longer: a write to one that is not waited on here is to be seen as soon as it was
+	for (const auto& p : getllar_polls)
+	{
+		if (!sleeps || !p.addr || p.addr == addr || p.others != mfc_other_cmds || begin - p.tsc - (getllar_slept_tsc - p.slept) >= 2'000'000)
+		{
+			continue;
+		}
+
+		if (p.count < 64)
+		{
+			paced = false;
+			continue;
+		}
+
+		paced = paced && !spu_plain_writes_has(&plain_writes, p.addr);
+
+		// Written since it was read: nothing to sleep for
+		sleeps = vm::check_addr(p.addr) && add(p.addr, p.rtime) && compute_rdata_hash32(vm::_ref<spu_rdata_t>(p.addr)) == p.hash;
+	}
+
+	if (sleeps)
+	{
+		const u32 usec = paced ? spu_wait_pace_next(&getllar_slept_us, 100, 1000) : 100;
+		thread_ctrl::wait_list(list, count, usec);
+	}
+
+	while (count > 1)
+	{
+		vm::reservation_notifier_end_wait(*waiters[--count]);
+	}
+
+	getllar_slept_tsc += utils::get_tsc() - begin;
+}
+
 bool spu_thread::process_mfc_cmd()
 {
 	if (ch_mfc_cmd.cmd != MFC_GETLLAR_CMD)
@@ -4390,8 +4462,8 @@ bool spu_thread::process_mfc_cmd()
 		// is for one reservation read again while it is held. A reservation read 64 times running by the same
 		// instruction, each within half a millisecond of the last, with nothing written to it between
 		// and with no other MFC command (a transfer, a write) by this thread in between, is such a wait: from
-		// then on each read first sleeps on the reservation's notifier, until it is written or 100
-		// microseconds pass. A write to it, or any other command, starts the count again, so a program that
+		// then on each read first sleeps, until one of the reservations it reads in turn is written
+		// (getllar_sleep). A write to it, or any other command, starts the count again, so a program that
 		// looks at a reservation between pieces of work is left alone. Not where spinning was asked for
 		if (raddr && raddr != addr && !g_cfg.core.spu_getllar_spin_optimization_disabled && !g_cfg.core.spu_reservation_busy_waiting_enabled)
 		{
@@ -4407,8 +4479,27 @@ bool spu_thread::process_mfc_cmd()
 			}
 
 			const u64 time_now = vm::reservation_time(addr) & -128;
+			bool waits = poll && poll->rtime == time_now && poll->others == mfc_other_cmds && now - poll->tsc - (getllar_slept_tsc - poll->slept) < 2'000'000;
 
-			if (poll && poll->rtime == time_now && poll->others == mfc_other_cmds && now - poll->tsc < 2'000'000)
+			if (waits && poll->count >= 63)
+			{
+				const u32 hash = compute_rdata_hash32(data);
+
+				if (poll->count >= 64 && poll->hash != hash)
+				{
+					// Written; by a plain store of a PPU thread's, if its time is still the same
+					if (vm::reservation_time(addr) == time_now)
+					{
+						spu_plain_writes_add(&plain_writes, addr);
+					}
+
+					waits = false;
+				}
+
+				poll->hash = hash;
+			}
+
+			if (waits)
 			{
 				if (poll->count < 64)
 				{
@@ -4418,13 +4509,7 @@ bool spu_thread::process_mfc_cmd()
 				{
 					state += cpu_flag::wait;
 					stat_count(stat_getllar_sleep);
-
-					if (auto [wait_var, flag_val] = vm::reservation_notifier_begin_wait(addr, time_now); wait_var)
-					{
-						vm::reservation_notifier_wait(wait_var, flag_val, 100);
-						vm::reservation_notifier_end_wait(*wait_var);
-					}
-
+					getllar_sleep(addr, time_now);
 					static_cast<void>(test_stopped());
 					now = utils::get_tsc();
 				}
@@ -4437,9 +4522,11 @@ bool spu_thread::process_mfc_cmd()
 				}
 
 				*poll = {addr, pc, time_now, now, 0, mfc_other_cmds};
+				getllar_slept_us = 0;
 			}
 
 			poll->tsc = now;
+			poll->slept = getllar_slept_tsc;
 		}
 
 		if (addr == last_faddr)
@@ -4635,11 +4722,10 @@ bool spu_thread::process_mfc_cmd()
 
 						usz cache_line_waiter_index = umax;
 
-						if (auto [wait_var, flag_val] = vm::reservation_notifier_begin_wait(addr, rtime); wait_var)
+						if ((vm::reservation_time(addr) & -128) == rtime)
 						{
 							cache_line_waiter_index = register_cache_line_waiter(addr);
-							vm::reservation_notifier_wait(wait_var, flag_val, 100);
-							vm::reservation_notifier_end_wait(*wait_var);
+							getllar_sleep(addr, rtime);
 						}
 
 						deregister_cache_line_waiter(cache_line_waiter_index);
@@ -4677,9 +4763,12 @@ bool spu_thread::process_mfc_cmd()
 
 						static retro_atomic_int_t g_changed{0}, g_unchanged{0};
 
+						getllar_slept_us = 0;
+
 						if (new_time == this_time && vm::reservation_load(res) == this_time)
 						{
 							spu_log.trace("RTIME unchanged on address 0x%x", addr);
+							spu_plain_writes_add(&plain_writes, addr);
 
 							retro_atomic_fetch_add_int(&g_unchanged, 1);
 
@@ -5885,6 +5974,19 @@ s64 spu_thread::get_ch_value(u32 ch)
 			eventstat_busy_waiting_switch = value ? 1 : 0;
 		}
 
+		// How long the next sleep for the reservation is: longer the more was slept, where writes to it wake this
+		u32 lr_slept_us = 0;
+
+		auto lr_sleep_us = [&](u32 least_us) -> u32
+		{
+			if (mask1 != SPU_EVENT_LR || spu_plain_writes_has(&plain_writes, raddr))
+			{
+				return least_us;
+			}
+
+			return spu_wait_pace_next(&lr_slept_us, least_us, 1000);
+		};
+
 		for (bool is_first = true; !events.count; events = get_events(mask1 & ~SPU_EVENT_LR, true, true), is_first = false)
 		{
 			const auto old = +state;
@@ -5921,13 +6023,8 @@ s64 spu_thread::get_ch_value(u32 ch)
 				{
 					if (vm::reservation_time(raddr) == rtime)
 					{
-						// Confirm change in data only, register address for busy waiting
-						if (std::find(raddr_busy_wait_addr.begin(), raddr_busy_wait_addr.end(), raddr) == raddr_busy_wait_addr.end())
-						{
-							std::rotate(raddr_busy_wait_addr.rbegin(), raddr_busy_wait_addr.rbegin() + 1, raddr_busy_wait_addr.rend());
-							raddr_busy_wait_addr[0] = raddr;
-						}
-
+						// Changed with no notice
+						spu_plain_writes_add(&plain_writes, raddr);
 						vm::reservation_update(raddr);
 					}
 
@@ -6070,7 +6167,7 @@ s64 spu_thread::get_ch_value(u32 ch)
 							}
 							else if (check_cache_line_waiter())
 							{
-								vm::reservation_notifier_wait(wait_var, flag_val, 200);
+								vm::reservation_notifier_wait(wait_var, flag_val, lr_sleep_us(200));
 							}
 
 							vm::reservation_notifier_end_wait(*wait_var);
@@ -6080,118 +6177,34 @@ s64 spu_thread::get_ch_value(u32 ch)
 					}
 
 					const u32 _raddr = this->raddr;
-#ifdef __linux__
+#ifdef _WIN32
+					constexpr u32 least_us = 100;
+#else
+					constexpr u32 least_us = 50;
+#endif
+
 					if (auto [wait_var, flag_val] = vm::reservation_notifier_begin_wait(_raddr, rtime); wait_var)
 					{
 						if (!cmp_rdata(rdata, *resrv_mem))
 						{
+							// Changed with no notice, if its time is the same
+							if (vm::reservation_time(_raddr) == rtime)
+							{
+								spu_plain_writes_add(&plain_writes, _raddr);
+							}
+
 							raddr = 0;
 							set_events(SPU_EVENT_LR);
 						}
 						else if (check_cache_line_waiter())
 						{
 							stat_count(stat_lr_sleeps);
-							vm::reservation_notifier_wait(wait_var, flag_val, 50);
+							vm::reservation_notifier_wait(wait_var, flag_val, lr_sleep_us(least_us));
 							stat_count(static_cast<u32>(vm::reservation_waiter_load(wait_var)) == flag_val ? stat_lr_timeouts : stat_lr_notified);
 						}
 
 						vm::reservation_notifier_end_wait(*wait_var);
 					}
-#else
-					static thread_local bool s_tls_try_notify = false;
-					s_tls_try_notify = false;
-
-					const auto wait_cb = mask1 != SPU_EVENT_LR ? nullptr : +[](u64 attempts) -> bool
-					{
-						const auto _this = static_cast<spu_thread*>(cpu_thread::get_current());
-						AUDIT(_this->get_class() == thread_class::spu);
-
-						const auto old = +_this->state;
-
-						if (is_stopped(old))
-						{
-							return false;
-						}
-
-						if (!attempts)
-						{
-							// Skip checks which have been done already
-							return true;
-						}
-
-						// A sleep ran out without a notice
-						stat_count(_this->stat_lr_timeouts);
-
-						bool set_lr = false;
-						const u32 raddr = _this->raddr;
-
-						if (!raddr)
-						{
-							return true;
-						}
-
-						if (!vm::check_addr(raddr))
-						{
-							set_lr = true;
-						}
-						else if (!cmp_rdata(_this->rdata, *_this->resrv_mem))
-						{
-							auto& wait_addrs = _this->raddr_busy_wait_addr;
-
-							if (vm::reservation_time(raddr) == _this->rtime && std::find(wait_addrs.begin(), wait_addrs.end(), raddr) == wait_addrs.end())
-							{
-								std::rotate(wait_addrs.rbegin(), wait_addrs.rbegin() + 1, wait_addrs.rend());
-								wait_addrs[0] = raddr;
-							}
-
-							// Notify threads manually, memory data has likely changed and broke the reservation for others
-							if (vm::reservation_notifier_count(raddr, _this->rtime) >= 2 && vm::reservation_time(raddr) == _this->rtime)
-							{
-								s_tls_try_notify = true;
-							}
-
-							set_lr = true;
-						}
-
-						if (set_lr)
-						{
-							_this->raddr = 0;
-							_this->set_events(SPU_EVENT_LR);
-							return false;
-						}
-
-						// Check other reservations in other threads
-						lv2_obj::notify_all();
-
-						return true;
-					};
-
-					if (auto [wait_var, flag_val] = vm::reservation_notifier_begin_wait(_raddr, rtime); wait_var)
-					{
-						if (!cmp_rdata(rdata, *resrv_mem))
-						{
-							raddr = 0;
-							set_events(SPU_EVENT_LR);
-						}
-						else if (check_cache_line_waiter())
-						{
-							stat_count(stat_lr_sleeps);
-							vm::reservation_notifier_wait(wait_var, flag_val, 100, wait_cb);
-
-							if (static_cast<u32>(vm::reservation_waiter_load(wait_var)) != flag_val)
-							{
-								stat_count(stat_lr_notified);
-							}
-						}
-
-						vm::reservation_notifier_end_wait(*wait_var);
-					}
-
-					if (s_tls_try_notify && vm::reservation_notifier_count(_raddr, rtime) && vm::reservation_time(_raddr) == rtime)
-					{
-						vm::reservation_notifier_notify(_raddr, rtime);
-					}
-#endif
 				}
 
 				continue;

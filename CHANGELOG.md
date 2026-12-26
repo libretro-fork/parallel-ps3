@@ -4,6 +4,16 @@ What changed in the libretro core of this fork, newest first. Changes that come 
 
 ## Unreleased
 
+- The game's threads that sleep do sleep. More than a few at once woke five
+  thousand times a second each, on every system: the list of who waits for the
+  guest's clock had no room for them (libretro-common's retro_waitaddr, as in
+  RetroArch).
+- SPU threads that wait for memory to be written look at it less and less
+  often while nothing comes, from every 50 or 100 us to once a millisecond. A
+  write that wakes them does so at once, as before; where one was ever found
+  that does not, the looks stay as frequent. One that reads two counters in
+  turn sleeps until either is written.
+
 - A shader the game changes to is read once to know what it is, where it was
   read three times, and is told from others by a plain comparison of memory
   when it is a vertex shader. What does it is C89 (Program/program_ucode.c)

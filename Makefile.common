@@ -223,6 +223,7 @@ SOURCES_RPCS3 := \
 	$(CORE_DIR)/rpcs3/Emu/Cell/Modules/cellAtracMulti.cpp \
 	$(CORE_DIR)/rpcs3/Emu/Cell/Modules/cellAtracXdec.cpp \
 	$(CORE_DIR)/rpcs3/Emu/Cell/spu_delay_loop.c \
+	$(CORE_DIR)/rpcs3/Emu/Cell/spu_wait_pace.c \
 	$(CORE_DIR)/rpcs3/Emu/Cell/Modules/cellAtracXdec_pcm.c \
 	$(CORE_DIR)/rpcs3/Emu/Cell/Modules/cellAudio.cpp \
 	$(CORE_DIR)/rpcs3/Emu/Cell/Modules/cellAudioOut.cpp \

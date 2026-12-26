@@ -8,6 +8,7 @@
 #include "Emu/Memory/vm.h"
 #include "Emu/Memory/vm_range_locks.h"
 #include "MFC.h"
+#include "spu_wait_pace.h"
 
 #include "util/v128.hpp"
 #include "util/logs.hpp"
@@ -1144,6 +1145,8 @@ public:
 		u64 tsc = 0;
 		u32 count = 0;
 		u32 others = 0; // mfc_other_cmds then
+		u32 hash = 0; // of what was read, once it is a wait
+		u64 slept = 0; // getllar_slept_tsc then
 	};
 
 	// MFC commands other than GETLLAR so far: a wait by reading reservations gives none
@@ -1151,6 +1154,17 @@ public:
 
 	std::array<getllar_poll_t, 4> getllar_polls{};
 	u32 getllar_poll_next = 0;
+
+	// What the thread slept in such waits so far (time stamp counter): not between two reads, for them
+	u64 getllar_slept_tsc = 0;
+
+	// Microseconds slept by the wait there is, without a write to what it reads; and the MFC commands then
+	u32 getllar_slept_us = 0;
+	u32 getllar_slept_others = 0;
+
+	// Sleeps until @addr, or another reservation a wait is reading in turn with it, is written, or the thread is
+	// to stop; not for longer than spu_wait_pace.h has it
+	void getllar_sleep(u32 addr, u64 time);
 
 	// For the performance overlay, written by this thread alone: conditional writes (PUTLLC), those that failed,
 	// those done under the full lock (every thread's range locks waited for), and reservation reads (GETLLAR)
@@ -1204,7 +1218,7 @@ public:
 	u8 cpu_work_iteration_count = 0;
 
 	std::array<v128, 0x4000> stack_mirror; // Return address information
-	std::array<u32, 8> raddr_busy_wait_addr{}; // Return address information
+	spu_plain_writes plain_writes{}; // Reservations seen written with no notice
 
 	const char* current_func{}; // Current STOP or RDCH blocking function
 	u64 start_time{}; // Starting time of STOP or RDCH bloking function
