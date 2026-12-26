@@ -4,6 +4,7 @@
 #include "TextureUtils.h"
 #include "Emu/RSX/RSXThread.h"
 #include "../Utils/rsx_utils.h"
+#include "rsx_frames_lack.h"
 
 namespace rsx
 {
@@ -75,6 +76,82 @@ namespace rsx
 
 	namespace texture_cache_helpers
 	{
+		// The surface cache's bound pictures, as rsx_frames_lack.h has them
+		template <typename SurfaceStore>
+		u32 bound_pictures(const SurfaceStore& rtts, u32 (&to)[5])
+		{
+			u32 count = 0;
+
+			for (const auto& rtt : rtts.m_bound_render_targets)
+			{
+				if (rtt.second)
+				{
+					to[count++] = rtt.first;
+				}
+			}
+
+			if (rtts.m_bound_depth_stencil.second)
+			{
+				to[count++] = rtts.m_bound_depth_stencil.first;
+			}
+
+			return count;
+		}
+
+		// A draw to them is left out
+		template <typename SurfaceStore>
+		void draw_left_out(rsx_frames_lack& lack, const SurfaceStore& rtts)
+		{
+			u32 to[5];
+			rsx_frames_lack_left_out(&lack, to, bound_pictures(rtts, to));
+		}
+
+		// A draw to them is made: of what it samples, a picture may lack something
+		template <typename Descriptor, typename SurfaceStore, typename States>
+		void draw_lacks(rsx_frames_lack& lack, const SurfaceStore& rtts, const States& states, u32 textures_mask)
+		{
+			if (!rsx_frames_lack_recent(&lack)) [[likely]]
+			{
+				return;
+			}
+
+			u32 since = 0;
+
+			for (u32 i = 0; textures_mask; textures_mask >>= 1, ++i)
+			{
+				const auto* state = (textures_mask & 1) ? static_cast<const Descriptor*>(states[i].get()) : nullptr;
+
+				if (!state)
+				{
+					continue;
+				}
+
+				since = std::max(since, rsx_frames_lack_since(&lack, state->ref_address));
+				since = std::max(since, rsx_frames_lack_since(&lack, state->external_subresource_desc.external_ref_addr));
+
+				// (what it is put together of)
+				for (const auto& section : state->external_subresource_desc.sections_to_copy)
+				{
+					since = std::max(since, rsx_frames_lack_since(&lack, section.base_addr));
+				}
+			}
+
+			if (since)
+			{
+				u32 to[5];
+				rsx_frames_lack_pass(&lack, since, to, bound_pictures(rtts, to));
+			}
+		}
+
+		// One picture copied into another, or a part of it
+		inline void copy_lacks(rsx_frames_lack& lack, u32 from, u32 to)
+		{
+			if (rsx_frames_lack_recent(&lack)) [[unlikely]]
+			{
+				rsx_frames_lack_pass(&lack, rsx_frames_lack_since(&lack, from), &to, 1);
+			}
+		}
+
 		static inline bool force_strict_fbo_sampling(u8 samples)
 		{
 			if (g_cfg.video.strict_rendering_mode)

@@ -166,9 +166,18 @@ void VKGSRender::present(vk::frame_context_t *ctx)
 	// submitted later to the same queue, and waits there for the barrier the
 	// frame ends with (flip). It went once the frame was seen to be finished,
 	// and nothing looked while the game waited for the vertical blank.
+	// One that lacks something does not go: its image is free again, for a
+	// later frame in the same queue, and the frontend stays with the last.
 	if (vk::libretro::hw_present())
 	{
-		vk::frame_ready_after_submits(ctx->present_image, lr_frame_due_of());
+		if (!m_flip_held)
+		{
+			vk::frame_ready_after_submits(ctx->present_image, lr_frame_due_of());
+		}
+		else if (auto* swapchain = dynamic_cast<vk::swapchain_LIBRETRO*>(m_swapchain.get()))
+		{
+			swapchain->release_image(ctx->present_image);
+		}
 	}
 
 	// Partial CS flush
@@ -781,6 +790,8 @@ void VKGSRender::flip(const rsx::display_flip_info_t& info)
 	// Confirm that the driver did not silently fail
 	ensure(m_current_frame->present_image != umax);
 
+	m_flip_held = info.emu_flip && !rsx_frames_lack_shown(&m_frames_lack, info.buffer);
+
 	if (vk::libretro::hw_present())
 	{
 		// What a temporal upscaler in the frontend takes beside the picture
@@ -788,6 +799,9 @@ void VKGSRender::flip(const rsx::display_flip_info_t& info)
 		// size of that image brings nothing
 		const bool whole = image_to_flip && buffer_width == static_cast<u32>(m_swapchain_dims.width) && buffer_height == static_cast<u32>(m_swapchain_dims.height);
 		temporal_flip(m_current_frame->present_image, info.buffer, whole ? buffer_width : 0u, whole ? buffer_height : 0u);
+
+		// (the upscaler does not see a picture that is held back)
+		m_temporal.reset |= m_flip_held;
 	}
 
 	// Calculate output dimensions. Done after swapchain acquisition in case it was recreated.
@@ -815,7 +829,7 @@ void VKGSRender::flip(const rsx::display_flip_info_t& info)
 
 	const bool has_overlay = (m_overlay_manager && m_overlay_manager->has_visible());
 	const bool user_asked_for_screenshot = retro_atomic_exchange_int(&g_user_asked_for_screenshot, 0) != 0;
-	const bool user_is_recording = ((static_cast<recording_mode>(retro_atomic_load_acquire_int(&g_recording_mode)) != recording_mode::stopped || g_libretro_software_present) && m_frame->can_consume_frame());
+	const bool user_is_recording = ((static_cast<recording_mode>(retro_atomic_load_acquire_int(&g_recording_mode)) != recording_mode::stopped || g_libretro_software_present) && !m_flip_held && m_frame->can_consume_frame());
 	const bool need_media_capture = user_asked_for_screenshot || user_is_recording;
 
 	const auto render_overlays = [&](vk::framebuffer_holder* fbo, const areau& area)

@@ -1206,6 +1206,7 @@ namespace vk
 		case rsx::texture_upload_context::blit_engine_src:
 			region.protect(utils::protection::ro);
 			read_only_range = region.get_min_max(read_only_range, rsx::section_bounds::locked_range);
+			read_only_made++;
 			break;
 		case rsx::texture_upload_context::blit_engine_dst:
 			region.set_unpack_swap_bytes(true);

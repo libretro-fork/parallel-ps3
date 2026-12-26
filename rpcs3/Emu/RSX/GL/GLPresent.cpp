@@ -686,7 +686,9 @@ void GLGSRender::flip(const rsx::display_flip_info_t& info)
 	// Without this, RetroArch may present incomplete/partial frames
 	glFlush();
 
-	m_frame->flip(m_context);
+	// One that lacks something is not handed over, and the next is drawn in
+	// its place: the one before it stays
+	m_frame->flip(m_context, info.emu_flip && !rsx_frames_lack_shown(&m_frames_lack, info.buffer));
 	rsx::thread::flip(info);
 
 	// Data sync

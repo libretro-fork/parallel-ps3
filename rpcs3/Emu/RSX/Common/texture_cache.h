@@ -760,6 +760,7 @@ namespace rsx
 		retro_atomic_64_t m_cache_update_tag{0};
 
 		address_range32 read_only_range;
+		u32 read_only_made = 0; // textures made of memory, all told
 		address_range32 no_access_range;
 
 		//Map of messages to only emit once
@@ -1498,6 +1499,26 @@ namespace rsx
 				// Invalidate sections from surface cache occupying same address range
 				invalidate_range_impl_base(cmd, rsx_range, invalidation_cause::superseded_by_fbo);
 			}
+			else if (region.read_only_seen != read_only_made)
+			{
+				// A texture can have been made of this memory while the
+				// surface was locked: the source of a copy, where the draw
+				// to the surface was left out for its program and it had no
+				// picture yet. Left there, it is found in place of the
+				// surface from then on.
+				for (auto It = m_storage.range_begin(rsx_range, section_bounds::full_range, true); It != m_storage.range_end(); It++)
+				{
+					auto& tex = *It;
+
+					if (&tex != &region && !tex.is_dirty() && !tex.is_flushable())
+					{
+						tex.set_dirty(true);
+						read_only_tex_invalidate = true;
+					}
+				}
+			}
+
+			region.read_only_seen = read_only_made;
 
 			if (!region.is_locked() || region.can_be_reused())
 			{

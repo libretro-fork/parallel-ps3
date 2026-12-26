@@ -935,11 +935,14 @@ void GLGSRender::end()
 	{
 		// Program is not ready, skip drawing this (no yield: the renderer
 		// goes on to the next command)
+		rsx::texture_cache_helpers::draw_left_out(m_frames_lack, m_rtts);
 		execute_nop_draw();
 		// m_rtts.on_write(); - breaks games for obvious reasons
 		rsx::thread::end();
 		return;
 	}
+
+	rsx::texture_cache_helpers::draw_lacks<gl::texture_cache::sampled_image_descriptor>(m_frames_lack, m_rtts, fs_sampler_state, current_fp_metadata.referenced_textures_mask);
 
 	// Load program execution environment
 	load_program_env();

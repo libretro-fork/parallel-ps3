@@ -784,8 +784,13 @@ namespace gl
 			if (context != rsx::texture_upload_context::blit_engine_dst)
 			{
 				AUDIT(cached.get_memory_read_flags() != rsx::memory_read_flags::flush_always);
-				read_only_range = cached.get_min_max(read_only_range, rsx::section_bounds::locked_range); // TODO ruipin: This was outside the if, but is inside the if in Vulkan. Ask kd-11
+				// Locked first: until then it has no locked range. The other way
+				// round the range had all but the newest texture, and a surface
+				// drawn over that one left it in the cache, to be found in place
+				// of the surface for as long as it stayed
 				cached.protect(utils::protection::ro);
+				read_only_range = cached.get_min_max(read_only_range, rsx::section_bounds::locked_range);
+				read_only_made++;
 			}
 			else
 			{

@@ -1128,6 +1128,7 @@ namespace rsx
 	public:
 		u64 cache_tag = 0;
 		u64 last_write_tag = 0;
+		u32 read_only_seen = 0; // of a framebuffer: the textures made when it was last cleared of them
 
 		~cached_texture_section()
 		{

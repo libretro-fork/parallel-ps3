@@ -66,6 +66,7 @@ class GLGSRender : public GSRender, public ::rsx::reports::ZCULL_control
 	gl::shader_interpreter m_shader_interpreter;
 
 	gl_render_targets m_rtts;
+	rsx_frames_lack m_frames_lack{}; // for a program that is still being made
 
 	gl::texture_cache m_gl_texture_cache;
 
@@ -189,6 +190,7 @@ public:
 
 
 	// NV3089
+	void on_frame_end(u32 buffer, bool forced) override;
 	bool scaled_image_from_memory(const rsx::blit_src_info& src_info, const rsx::blit_dst_info& dst_info, bool interpolate) override;
 	bool buffer_from_memory(u32 src_address, u32 src_pitch, u32 dst_address, u32 dst_pitch, u32 line_length, u32 line_count) override;
 

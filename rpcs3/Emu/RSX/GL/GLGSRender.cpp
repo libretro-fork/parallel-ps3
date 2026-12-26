@@ -1487,11 +1487,23 @@ bool GLGSRender::scaled_image_from_memory(const rsx::blit_src_info& src, const r
 
 	if (m_rtts.blit_in_parts(cmd, src, dst, blit) || blit(src, dst))
 	{
+		rsx::texture_cache_helpers::copy_lacks(m_frames_lack, src.rsx_address, dst.rsx_address);
 		retro_atomic_store_release_int(&m_samplers_dirty, 1);
 		return true;
 	}
 
 	return false;
+}
+
+// The game's frame has ended, and a buffer is to be shown
+void GLGSRender::on_frame_end(u32 buffer, bool forced)
+{
+	if (is_current_thread())
+	{
+		rsx_frames_lack_ended(&m_frames_lack, buffer);
+	}
+
+	rsx::thread::on_frame_end(buffer, forced);
 }
 
 void GLGSRender::notify_tile_unbound(u32 tile)

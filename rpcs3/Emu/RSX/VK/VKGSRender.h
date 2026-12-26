@@ -72,6 +72,8 @@ private:
 
 	vk::texture_cache m_texture_cache;
 	vk::surface_cache m_rtts;
+	rsx_frames_lack m_frames_lack{}; // for a program that is still being made
+	bool m_flip_held = false;        // this flip's picture is one, and is not shown
 
 	std::unique_ptr<vk::buffer> null_buffer;
 	std::unique_ptr<vk::buffer_view> null_buffer_view;

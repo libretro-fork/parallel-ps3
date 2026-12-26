@@ -3002,6 +3002,7 @@ bool VKGSRender::scaled_image_from_memory(const rsx::blit_src_info& src, const r
 
 	if (m_rtts.blit_in_parts(*m_current_command_buffer, src, dst, blit) || blit(src, dst))
 	{
+		rsx::texture_cache_helpers::copy_lacks(m_frames_lack, src.rsx_address, dst.rsx_address);
 		retro_atomic_store_release_int(&m_samplers_dirty, 1);
 		m_current_command_buffer->set_flag(vk::command_buffer::cb_has_blit_transfer);
 
@@ -3550,6 +3551,11 @@ void VKGSRender::on_frame_end(u32 buffer, bool forced)
 	if (vk::libretro::hw_present() && is_current_thread() && !(forced && lr_upscaler_holds(m_temporal.held, buffer)))
 	{
 		temporal_frame_end(buffer);
+	}
+
+	if (is_current_thread())
+	{
+		rsx_frames_lack_ended(&m_frames_lack, buffer);
 	}
 
 	rsx::thread::on_frame_end(buffer, forced);

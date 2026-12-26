@@ -4,6 +4,19 @@ What changed in the libretro core of this fork, newest first. Changes that come 
 
 ## Unreleased
 
+- Vulkan, OpenGL: A frame that shaders are still being made for is not shown,
+  as in Direct3D: the one before it stays, for six of the game's frames at
+  the most, and what is made from an incomplete picture counts as incomplete
+  too.
+- Vulkan, OpenGL: The picture could stay black, or an old one, for as long as
+  the game ran with Write Color Buffers on. When the first draw to a picture
+  was left out for its shader and the game then copied that picture, the copy
+  was made of what was in memory, and that was found in place of the picture
+  from then on. In Dark Souls the whole scene went black after a start with no
+  shaders kept.
+- OpenGL: The newest texture was not counted among those a new picture can
+  replace.
+
 - Direct3D 11/12: A frame that shaders are still being made for is held back
   in games that show each scene twice too. Something made from an incomplete
   picture counted as complete, and was shown with what was missing: in Dark

@@ -87,7 +87,6 @@ struct rsx_d3d12_target
    uint32_t         target_tiled_size;   /* the user's: the bytes it is spread over in tiled memory, 0: that is not tiled */
    uint32_t         target_tiled_lead;   /* and how many of the same row of tiles are before it */
    uint64_t         target_edges[2];   /* the user's: of what is in memory where it begins and where it ends */
-   uint32_t         target_lacks;      /* the user's: the last frame something was left out of the picture in, 0: none */
    bool                        target_is_depth;
 };
 

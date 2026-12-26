@@ -39,6 +39,7 @@ void NullGSRender::end()
 #include "Emu/RSX/Common/TextureUtils.h"
 #include "Emu/RSX/Common/guest_page_locks.h"
 #include "Emu/RSX/Common/guest_faults.h"
+#include "Emu/RSX/Common/rsx_frames_lack.h"
 #include "Emu/RSX/Common/drawn_memory.h"
 #include "Emu/RSX/Host/MM.h"
 #include "Emu/Memory/vm.h"
@@ -1079,93 +1080,55 @@ namespace
 	};
 
 	// A frame that lacks something for a program that is new to this
-	// computer is not shown: the one before it stays, for a few frames at
-	// the most until the program is there. Then what there is is shown,
-	// until a frame lacks nothing again.
-	// What is drawn or copied from a picture that lacks something lacks it as
-	// well, whatever it is drawn with: a game can make its scene once and two
-	// frames of it, the second with one draw. Not for longer than the frame
-	// after: where each picture goes into the next (what moves is smeared),
-	// something of the one that lacked it is in all that follow.
-	struct d3d_frames_lack
+	// computer (Common/rsx_frames_lack.h), with the renderers' own targets
+	struct d3d_frames_lack : rsx_frames_lack
 	{
-		bool frame = false;  // the one that is drawn, up to now
-		u32 now = 2;         // its number
-		u32 last = 0;        // the last that something was left out of
-		u32 buffers = 0;     // what was drawn last into each of the game's buffers
-		u32 held = 0;        // how many were not shown, one after another
-
-		void ended(u32 buffer)
+		template <typename Targets>
+		static u32 addresses(const Targets& targets, u32 (&to)[5])
 		{
-			buffers = (buffers & ~(1u << buffer)) | (frame ? 1u << buffer : 0u);
-			frame = false;
-			now++;
-		}
+			u32 count = 0;
 
-		// Whether a picture can be one that lacks something
-		bool recent() const
-		{
-			return last + 1 >= now;
+			for (; count < targets.targets_now_colours_count && count < 4; ++count)
+			{
+				to[count] = targets.targets_now_colours[count]->target_address;
+			}
+
+			if (targets.targets_now_depth)
+			{
+				to[count++] = targets.targets_now_depth->target_address;
+			}
+
+			return count;
 		}
 
 		// A draw to these was left out
 		template <typename Targets>
-		void skipped(Targets& targets)
+		void skipped(const Targets& targets)
 		{
-			last = now;
-			lacks(targets, now);
+			u32 to[5];
+			rsx_frames_lack_left_out(this, to, addresses(targets, to));
 		}
 
 		// What is drawn to these is of a picture that lacks something, since then
 		template <typename Targets>
-		void lacks(Targets& targets, u32 since)
+		void lacks(const Targets& targets, u32 since)
 		{
-			frame = true;
-
-			for (u32 i = 0; i < targets.targets_now_colours_count; ++i)
-			{
-				auto& lacks = targets.targets_now_colours[i]->target_lacks;
-				lacks = std::max(lacks, since);
-			}
-
-			if (auto* depth = targets.targets_now_depth)
-			{
-				depth->target_lacks = std::max(depth->target_lacks, since);
-			}
+			u32 to[5];
+			rsx_frames_lack_pass(this, since, to, addresses(targets, to));
 		}
 
 		// One picture copied into another, or a part of it
-		template <typename Target>
-		void copied(const Target& from, Target& to)
+		void copied(u32 from, u32 to)
 		{
-			if (recent() && from.target_lacks + 1 >= now)
+			if (rsx_frames_lack_recent(this))
 			{
-				to.target_lacks = std::max(to.target_lacks, from.target_lacks);
-				frame = true;
+				rsx_frames_lack_pass(this, rsx_frames_lack_since(this, from), &to, 1);
 			}
 		}
 
 		bool shown(const rsx::display_flip_info_t& info)
 		{
-			if (!info.emu_flip || info.buffer >= 32)
-			{
-				return true;
-			}
-
-			constexpr u32 held_most = 6;
-			if (!(buffers & (1u << info.buffer)))
-			{
-				held = 0;
-				return true;
-			}
-
-			if (held >= held_most)
-			{
-				return true;
-			}
-
-			held++;
-			return false;
+			return !info.emu_flip || rsx_frames_lack_shown(this, info.buffer);
 		}
 	};
 
@@ -1702,7 +1665,7 @@ struct D3D11GSRender::draw_state
 	d3d11_program_cache programs;
 	std::unique_ptr<rsx::shaders_cache<d3d11_no_properties, d3d11_program_cache>> kept_programs;
 	rsx_call_workers workers{};
-	d3d_frames_lack frames_lack;
+	d3d_frames_lack frames_lack{};
 	const d3d11_vertex_program* vertex_program = nullptr;
 	const d3d11_fragment_program* fragment_program = nullptr;
 
@@ -5057,7 +5020,7 @@ bool D3DGSRender::d3d_copy_image(Backend& backend, u32 src_address, u32 src_pitc
 
 		// No copy or texture finds it
 		through->target_stale = true;
-		through->target_lacks = from->target_lacks;
+		draw->frames_lack.copied(from->target_address, aside_address);
 		through->target_pitch = 0;
 		through->target_texel = from->target_texel;
 		through->target_surface = from->target_surface;
@@ -5203,7 +5166,7 @@ bool D3DGSRender::d3d_copy_image(Backend& backend, u32 src_address, u32 src_pitc
 
 	if (to != from)
 	{
-		draw->frames_lack.copied(*from, *to);
+		draw->frames_lack.copied(from->target_address, to->target_address);
 	}
 
 	if (to != from && (region.region_width < to->target_width || region.region_height < to->target_height))
@@ -6292,7 +6255,7 @@ void D3DGSRender::d3d_draw_lacks(Backend& backend)
 {
 	auto* draw = &backend;
 
-	if (!draw->frames_lack.recent())
+	if (!rsx_frames_lack_recent(&draw->frames_lack))
 	{
 		return;
 	}
@@ -6304,12 +6267,12 @@ void D3DGSRender::d3d_draw_lacks(Backend& backend)
 		{
 			if (const auto* surface = static_cast<const typename Backend::sampled_type*>(fs_sampler_state[i].get())->surface)
 			{
-				since = std::max(since, surface->target_lacks);
+				since = std::max(since, rsx_frames_lack_since(&draw->frames_lack, surface->target_address));
 			}
 		}
 	}
 
-	if (since + 1 >= draw->frames_lack.now)
+	if (since)
 	{
 		draw->frames_lack.lacks(draw->targets, since);
 	}
@@ -7973,7 +7936,7 @@ void D3D11GSRender::on_frame_end(u32 buffer, bool forced)
 {
 	if (m_d3d11 && is_current_thread() && buffer < 32)
 	{
-		m_d3d11->frames_lack.ended(buffer);
+		rsx_frames_lack_ended(&m_d3d11->frames_lack, buffer);
 	}
 
 	rsx::thread::on_frame_end(buffer, forced);
@@ -8485,7 +8448,7 @@ struct D3D12GSRender::draw_state
 	const RSXVertexProgram* game_vertex_program = nullptr;     // the renderer's current ones
 	const RSXFragmentProgram* game_fragment_program = nullptr;
 
-	d3d_frames_lack frames_lack;
+	d3d_frames_lack frames_lack{};
 
 	bool being_made() const
 	{
@@ -10953,7 +10916,7 @@ void D3D12GSRender::on_frame_end(u32 buffer, bool forced)
 
 	if (draw && is_current_thread() && buffer < 32)
 	{
-		draw->frames_lack.ended(buffer);
+		rsx_frames_lack_ended(&draw->frames_lack, buffer);
 	}
 
 	rsx::thread::on_frame_end(buffer, forced);
