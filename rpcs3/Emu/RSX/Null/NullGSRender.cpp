@@ -1082,9 +1082,16 @@ namespace
 	// computer is not shown: the one before it stays, for a few frames at
 	// the most until the program is there. Then what there is is shown,
 	// until a frame lacks nothing again.
+	// What is drawn or copied from a picture that lacks something lacks it as
+	// well, whatever it is drawn with: a game can make its scene once and two
+	// frames of it, the second with one draw. Not for longer than the frame
+	// after: where each picture goes into the next (what moves is smeared),
+	// something of the one that lacked it is in all that follow.
 	struct d3d_frames_lack
 	{
 		bool frame = false;  // the one that is drawn, up to now
+		u32 now = 2;         // its number
+		u32 last = 0;        // the last that something was left out of
 		u32 buffers = 0;     // what was drawn last into each of the game's buffers
 		u32 held = 0;        // how many were not shown, one after another
 
@@ -1092,6 +1099,50 @@ namespace
 		{
 			buffers = (buffers & ~(1u << buffer)) | (frame ? 1u << buffer : 0u);
 			frame = false;
+			now++;
+		}
+
+		// Whether a picture can be one that lacks something
+		bool recent() const
+		{
+			return last + 1 >= now;
+		}
+
+		// A draw to these was left out
+		template <typename Targets>
+		void skipped(Targets& targets)
+		{
+			last = now;
+			lacks(targets, now);
+		}
+
+		// What is drawn to these is of a picture that lacks something, since then
+		template <typename Targets>
+		void lacks(Targets& targets, u32 since)
+		{
+			frame = true;
+
+			for (u32 i = 0; i < targets.targets_now_colours_count; ++i)
+			{
+				auto& lacks = targets.targets_now_colours[i]->target_lacks;
+				lacks = std::max(lacks, since);
+			}
+
+			if (auto* depth = targets.targets_now_depth)
+			{
+				depth->target_lacks = std::max(depth->target_lacks, since);
+			}
+		}
+
+		// One picture copied into another, or a part of it
+		template <typename Target>
+		void copied(const Target& from, Target& to)
+		{
+			if (recent() && from.target_lacks + 1 >= now)
+			{
+				to.target_lacks = std::max(to.target_lacks, from.target_lacks);
+				frame = true;
+			}
 		}
 
 		bool shown(const rsx::display_flip_info_t& info)
@@ -1206,6 +1257,7 @@ namespace
 		ID3D11ShaderResourceView* view = nullptr;
 		ID3D11ShaderResourceView* stencil = nullptr; // of a depth buffer
 		ID3D11SamplerState* sampler = nullptr;
+		rsx_d3d11_target* surface = nullptr; // what it is of, when the game drew it
 		// The order its channels are read in, as the program is told it
 		u32 swizzle_bits = 0;
 
@@ -1728,12 +1780,14 @@ struct D3D11GSRender::draw_state
 		sampled->view = nullptr;
 		sampled->stencil = nullptr;
 		sampled->sampler = nullptr;
+		sampled->surface = nullptr;
 	}
 
 	void sampled_set(sampled_type* sampled, texture_type* texture, target_type* surface, const rsx_d3d11_sampler_key& sampler)
 	{
 		sampled->view = surface ? surface->target_resource_view : texture->texture_view;
 		sampled->stencil = surface ? surface->target_stencil_view : nullptr;
+		sampled->surface = surface;
 		sampled->sampler = rsx_d3d11_state_sampler(&states, &sampler);
 	}
 
@@ -5003,6 +5057,7 @@ bool D3DGSRender::d3d_copy_image(Backend& backend, u32 src_address, u32 src_pitc
 
 		// No copy or texture finds it
 		through->target_stale = true;
+		through->target_lacks = from->target_lacks;
 		through->target_pitch = 0;
 		through->target_texel = from->target_texel;
 		through->target_surface = from->target_surface;
@@ -5144,6 +5199,11 @@ bool D3DGSRender::d3d_copy_image(Backend& backend, u32 src_address, u32 src_pitc
 			to->target_texel = to_texel;
 			to->target_across = to->target_down = 1;
 		}
+	}
+
+	if (to != from)
+	{
+		draw->frames_lack.copied(*from, *to);
 	}
 
 	if (to != from && (region.region_width < to->target_width || region.region_height < to->target_height))
@@ -6222,6 +6282,36 @@ void D3DGSRender::d3d_load_textures(Backend& backend)
 		{
 			break;
 		}
+	}
+}
+
+// A draw that reads a picture something was left out of: what it draws lacks
+// it too (d3d_frames_lack)
+template <typename Backend>
+void D3DGSRender::d3d_draw_lacks(Backend& backend)
+{
+	auto* draw = &backend;
+
+	if (!draw->frames_lack.recent())
+	{
+		return;
+	}
+
+	u32 since = 0;
+	for (u32 textures_ref = current_fp_metadata.referenced_textures_mask, i = 0; textures_ref; textures_ref >>= 1, ++i)
+	{
+		if (textures_ref & 1)
+		{
+			if (const auto* surface = static_cast<const typename Backend::sampled_type*>(fs_sampler_state[i].get())->surface)
+			{
+				since = std::max(since, surface->target_lacks);
+			}
+		}
+	}
+
+	if (since + 1 >= draw->frames_lack.now)
+	{
+		draw->frames_lack.lacks(draw->targets, since);
 	}
 }
 
@@ -7828,7 +7918,11 @@ void D3D11GSRender::end()
 	d3d_choose_instances(*draw, have_targets);
 
 	const bool programs = d3d_load_programs(*draw);
-	draw->frames_lack.frame |= !programs && rsx_call_workers_busy(&draw->workers);
+
+	if (!programs && have_targets && rsx_call_workers_busy(&draw->workers))
+	{
+		draw->frames_lack.skipped(draw->targets);
+	}
 
 	if (!programs || !have_targets)
 	{
@@ -7841,6 +7935,7 @@ void D3D11GSRender::end()
 	}
 
 	d3d_draw_writes(*draw);
+	d3d_draw_lacks(*draw);
 
 	draw->context->VSSetShader(draw->vertex_program->d3d_handle, nullptr, 0);
 	draw->context->PSSetShader(draw->fragment_program->d3d_handle, nullptr, 0);
@@ -8030,14 +8125,16 @@ namespace
 		const u8* dxil = nullptr;
 		usz dxil_size = 0;
 		// The hash of the text it was compiled from: what names the
-		// program in a pipeline's key, in this run and the next
+		// program in a pipeline's key, in this run and the next. The game
+		// can have several of one text
 		u64 dxil_hash = 0;
 		std::vector<u8> dxil_own;
 
 		// The game's program: the cache's own copy, which stays
 		const void* dxil_game = nullptr;
 
-		// Set last: until it is, all of the program is the worker's
+		// Set last: until it is, all of the program is the worker's. 1 when
+		// there is one, 2 when it could not be made
 		mutable retro_atomic_int_t dxil_ready;
 
 		d3d12_bytecode()
@@ -8047,7 +8144,14 @@ namespace
 
 		bool usable() const
 		{
-			return !!retro_atomic_load_acquire_int(&dxil_ready);
+			return retro_atomic_load_acquire_int(&dxil_ready) == 1;
+		}
+
+		// What names it in a pipeline's key while it is being made: it
+		// stays where it is
+		u64 early_name() const
+		{
+			return reinterpret_cast<uptr>(this);
 		}
 	};
 
@@ -8079,6 +8183,7 @@ namespace
 		if (!d3d_bytecode(Program::dxil_kind, program.shader.get_source(), Program::dxil_domain, ::glsl::glsl_bytecode_dxil, bytes, size, program.dxil_hash, lent) || !size)
 		{
 			rsx_log.error("Direct3D 12: %s program %u could not be made", Program::dxil_kind == 'V' ? "vertex" : "fragment", program.id);
+			retro_atomic_store_release_int(&program.dxil_ready, 2);
 			return;
 		}
 
@@ -8091,6 +8196,34 @@ namespace
 		program.dxil = bytes;
 		program.dxil_size = size;
 		retro_atomic_store_release_int(&program.dxil_ready, 1);
+	}
+
+	// For a pipeline that was asked for before its programs were made
+	// (rsx_d3d12_pipeline_early)
+	int d3d12_pipeline_programs(void* vertex, void* fragment, rsx_d3d12_pipeline_job* job)
+	{
+		const auto* vertex_program = static_cast<const d3d12_vertex_program*>(vertex);
+		const auto* fragment_program = static_cast<const d3d12_fragment_program*>(fragment);
+		const int vertex_ready = retro_atomic_load_acquire_int(&vertex_program->dxil_ready);
+		const int fragment_ready = retro_atomic_load_acquire_int(&fragment_program->dxil_ready);
+
+		if (vertex_ready == 2 || fragment_ready == 2)
+		{
+			return -1;
+		}
+
+		if (!vertex_ready || !fragment_ready)
+		{
+			return 0;
+		}
+
+		job->job_vertex = vertex_program->dxil;
+		job->job_vertex_size = vertex_program->dxil_size;
+		job->job_fragment = fragment_program->dxil;
+		job->job_fragment_size = fragment_program->dxil_size;
+		job->job_names[0] = vertex_program->dxil_hash;
+		job->job_names[1] = fragment_program->dxil_hash;
+		return 1;
 	}
 
 	struct d3d12_traits
@@ -9772,25 +9905,18 @@ struct D3D12GSRender::draw_state
 		return true;
 	}
 
-	// The open list told all a draw is made with that it has not been told
-	// yet. False when Direct3D makes no pipeline of the programs and the
-	// state, or there is nothing to record in: not drawn.
-	bool apply(const d3d_geometry& geometry)
+	// The key of a draw's pipeline: the state it is made in (want_key), and
+	// how its vertices are drawn
+	rsx_d3d12_pipeline_key pipeline_key(rsx::primitive_type primitive, bool wide, bool game_indices, bool index_short,
+		D3D_PRIMITIVE_TOPOLOGY& topology) const
 	{
-		auto* list = commands.commands_list;
-		if (!list)
-		{
-			return false;
-		}
-
-		// The pipeline first: with none, nothing else is of use
 		rsx_d3d12_pipeline_key key = want_key;
-		D3D_PRIMITIVE_TOPOLOGY topology = D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST;
+		topology = D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST;
 		key.pipeline_topology = D3D12_PRIMITIVE_TOPOLOGY_TYPE_TRIANGLE;
 
-		if (!geometry.wide)
+		if (!wide)
 		{
-			topology = d3d12_topology(geometry.primitive);
+			topology = d3d12_topology(primitive);
 
 			switch (topology)
 			{
@@ -9807,14 +9933,42 @@ struct D3D12GSRender::draw_state
 
 			// A strip of the game's own indices starts over at the index
 			// of all ones, which is what the restart index was written as
-			if (geometry.indexed && geometry.game_indices &&
-				(topology == D3D_PRIMITIVE_TOPOLOGY_LINESTRIP || topology == D3D_PRIMITIVE_TOPOLOGY_TRIANGLESTRIP))
+			if (game_indices && (topology == D3D_PRIMITIVE_TOPOLOGY_LINESTRIP || topology == D3D_PRIMITIVE_TOPOLOGY_TRIANGLESTRIP))
 			{
-				key.pipeline_strip_cut = geometry.index_short
+				key.pipeline_strip_cut = index_short
 					? D3D12_INDEX_BUFFER_STRIP_CUT_VALUE_0xFFFF
 					: D3D12_INDEX_BUFFER_STRIP_CUT_VALUE_0xFFFFFFFF;
 			}
 		}
+
+		return key;
+	}
+
+	// One this run did not have, made or being made: the next makes it
+	// before the game draws
+	void pipeline_keep(const rsx_d3d12_pipeline_key& key)
+	{
+		rsx_d3d12_pipeline_key state = key;
+		state.pipeline_vertex = 0;
+		state.pipeline_fragment = 0;
+		kept_programs->store(state, *game_vertex_program, *game_fragment_program);
+	}
+
+	// The open list told all a draw is made with that it has not been told
+	// yet. False when Direct3D makes no pipeline of the programs and the
+	// state, or there is nothing to record in: not drawn.
+	bool apply(const d3d_geometry& geometry)
+	{
+		auto* list = commands.commands_list;
+		if (!list)
+		{
+			return false;
+		}
+
+		// The pipeline first: with none, nothing else is of use
+		D3D_PRIMITIVE_TOPOLOGY topology;
+		const rsx_d3d12_pipeline_key key = pipeline_key(geometry.primitive, geometry.wide != 0,
+			geometry.indexed && geometry.game_indices, geometry.index_short, topology);
 
 		if (!set_pipeline_valid || !set_pipeline || std::memcmp(&key, &set_key, sizeof(key)))
 		{
@@ -9823,8 +9977,17 @@ struct D3D12GSRender::draw_state
 			// until it is - as the Vulkan renderer does with Shader Mode
 			// at one of its asynchronous settings. With the others the
 			// draw waits for it here.
+			// (or it was asked for before its programs were there, and is
+			// being made by the names they had then)
+			const bool early = pipelines.pipelines_early && [&]
+			{
+				rsx_d3d12_pipeline_key named = key;
+				named.pipeline_vertex = vertex_program->early_name();
+				named.pipeline_fragment = fragment_program->early_name();
+				return rsx_d3d12_pipeline_early_pending(&pipelines, &named) && !rsx_d3d12_pipeline_there(&pipelines, &key);
+			}();
 			const u32 made = pipelines.pipelines_used;
-			set_pipeline = pipelines_wait
+			set_pipeline = early ? nullptr : pipelines_wait
 				? rsx_d3d12_pipeline(&pipelines, &key,
 					vertex_program->dxil, vertex_program->dxil_size,
 					fragment_program->dxil, fragment_program->dxil_size)
@@ -9832,14 +9995,9 @@ struct D3D12GSRender::draw_state
 					vertex_program->dxil, vertex_program->dxil_size,
 					fragment_program->dxil, fragment_program->dxil_size);
 
-			if (pipelines.pipelines_used != made)
+			if (!early && pipelines.pipelines_used != made)
 			{
-				// One this run did not have, made or being made: the next
-				// makes it before the game draws
-				rsx_d3d12_pipeline_key state = key;
-				state.pipeline_vertex = 0;
-				state.pipeline_fragment = 0;
-				kept_programs->store(state, *game_vertex_program, *game_fragment_program);
+				pipeline_keep(key);
 			}
 			set_key = key;
 			set_pipeline_valid = true;
@@ -9848,7 +10006,10 @@ struct D3D12GSRender::draw_state
 
 		if (!set_pipeline)
 		{
-			frames_lack.frame |= being_made();
+			if (being_made())
+			{
+				frames_lack.skipped(targets);
+			}
 
 			if (pipelines.pipelines_refused != told_refused)
 			{
@@ -10521,6 +10682,67 @@ void D3D12GSRender::clear_surface(u32 arg)
 	d3d_targets_behind(*draw, clear.any, clear_depth || clear_stencil);
 }
 
+// What the pipeline of a draw is made of, but for its programs and how its
+// vertices are drawn:
+// what Direct3D 11 has as three objects, with the programs and the formats of
+// what is drawn to
+void D3D12GSRender::d3d12_state_key()
+{
+	auto* draw = m_d3d12.get();
+	auto& key = draw->want_key;
+	std::memset(&key, 0, sizeof(key));
+	d3d_state_keys(draw->wide_mode, draw->targets.targets_now_colours_count, key.pipeline_blend, key.pipeline_depth, key.pipeline_raster,
+		draw->want_stencil_ref, draw->want_blend_factor);
+
+	for (u32 i = 0; i < draw->targets.targets_now_colours_count; ++i)
+	{
+		key.pipeline_formats[i] = static_cast<u32>(draw->targets.targets_now_colours[i]->target_format);
+	}
+
+	key.pipeline_depth_format = draw->targets.targets_now_depth ? u32{RSX_D3D12_TARGET_DEPTH_FORMAT} : u32{DXGI_FORMAT_UNKNOWN};
+	key.pipeline_samples = 1;
+
+	if (draw->motion_now)
+	{
+		// The motion buffer after the game's colours: written plainly,
+		// its two channels
+		const u32 at = draw->targets.targets_now_colours_count;
+		key.pipeline_blend.blend_targets = static_cast<u8>(at + 1);
+		key.pipeline_blend.blend_enabled &= static_cast<u8>(~(1u << at));
+		key.pipeline_blend.blend_write[at] = 3;
+		key.pipeline_formats[at] = u32{RSX_D3D12_UPSCALER_MOTION_FORMAT};
+	}
+}
+
+// A draw whose programs are still being made: its pipeline is asked for all
+// the same, and is made as soon as they are. Asked for when they are there, it
+// would be begun a frame of the game later than it can be
+void D3D12GSRender::d3d12_pipeline_early()
+{
+	auto* draw = m_d3d12.get();
+	const auto& draw_call = rsx::method_registers.current_draw_clause;
+
+	if (draw->pipelines_wait || !draw->vertex_program || !draw->fragment_program)
+	{
+		return;
+	}
+
+	d3d12_state_key();
+	draw->want_key.pipeline_vertex = draw->vertex_program->early_name();
+	draw->want_key.pipeline_fragment = draw->fragment_program->early_name();
+
+	const bool indexed = draw_call.command == rsx::draw_command::indexed;
+	D3D_PRIMITIVE_TOPOLOGY topology;
+	const auto key = draw->pipeline_key(draw_call.primitive, draw->wide_mode != 0, indexed,
+		indexed && !draw_call.is_immediate_draw && rsx::method_registers.index_type() == rsx::index_array_type::u16, topology);
+
+	if (rsx_d3d12_pipeline_early(&draw->pipelines, &key, &d3d12_pipeline_programs,
+		const_cast<d3d12_vertex_program*>(draw->vertex_program), const_cast<d3d12_fragment_program*>(draw->fragment_program)))
+	{
+		draw->pipeline_keep(key);
+	}
+}
+
 void D3D12GSRender::d3d12_set_state()
 {
 	auto* draw = m_d3d12.get();
@@ -10533,39 +10755,17 @@ void D3D12GSRender::d3d12_set_state()
 	draw->want_scissor.bottom = std::min<LONG>(draw->want_scissor.top + regs.scissor_height(), draw->targets.targets_now_height);
 	d3d_rect_scaled(draw->want_scissor, draw->targets.targets_now_scale);
 
-	// What Direct3D 11 has as three objects, Direct3D 12 has in the
-	// pipeline, with the programs and the formats of what is drawn to
-	auto& key = draw->want_key;
-	std::memset(&key, 0, sizeof(key));
-	d3d_state_keys(draw->wide_mode, draw->targets.targets_now_colours_count, key.pipeline_blend, key.pipeline_depth, key.pipeline_raster,
-		draw->want_stencil_ref, draw->want_blend_factor);
-
-	key.pipeline_vertex = draw->vertex_program->dxil_hash;
-	key.pipeline_fragment = draw->fragment_program->dxil_hash;
-	for (u32 i = 0; i < draw->targets.targets_now_colours_count; ++i)
-	{
-		key.pipeline_formats[i] = static_cast<u32>(draw->targets.targets_now_colours[i]->target_format);
-	}
-
-	key.pipeline_depth_format = draw->targets.targets_now_depth ? u32{RSX_D3D12_TARGET_DEPTH_FORMAT} : u32{DXGI_FORMAT_UNKNOWN};
-	key.pipeline_samples = 1;
-
+	d3d12_state_key();
+	draw->want_key.pipeline_vertex = draw->vertex_program->dxil_hash;
+	draw->want_key.pipeline_fragment = draw->fragment_program->dxil_hash;
 	draw->targets.targets_extra_view.ptr = 0;
 
 	if (draw->motion_now)
 	{
-		// The motion buffer after the game's colours: written plainly,
-		// its two channels
-		const u32 at = draw->targets.targets_now_colours_count;
 		rsx_d3d12_upscaler_draw(&draw->upscaler, &draw->commands);
 		draw->targets.targets_extra_view = draw->upscaler.upscaler_motion_view;
 		draw->motion_depth = draw->targets.targets_now_depth->target_address;
 		draw->motion_draws++;
-
-		key.pipeline_blend.blend_targets = static_cast<u8>(at + 1);
-		key.pipeline_blend.blend_enabled &= static_cast<u8>(~(1u << at));
-		key.pipeline_blend.blend_write[at] = 3;
-		key.pipeline_formats[at] = u32{RSX_D3D12_UPSCALER_MOTION_FORMAT};
 	}
 }
 
@@ -10674,7 +10874,16 @@ void D3D12GSRender::end()
 	d3d_choose_instances(*draw, have_targets && !draw->motion_wanted);
 
 	const bool programs = d3d_load_programs(*draw);
-	draw->frames_lack.frame |= !programs && draw->being_made();
+
+	if (!programs && have_targets)
+	{
+		if (draw->being_made())
+		{
+			draw->frames_lack.skipped(draw->targets);
+		}
+
+		d3d12_pipeline_early();
+	}
 
 	if (!programs || !have_targets)
 	{
@@ -10692,6 +10901,7 @@ void D3D12GSRender::end()
 	}
 
 	d3d_draw_writes(*draw);
+	d3d_draw_lacks(*draw);
 
 	// The draw's first range from here on: what it is drawn with can go
 	// by how many vertices it has

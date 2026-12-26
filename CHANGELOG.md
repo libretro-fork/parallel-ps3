@@ -4,6 +4,15 @@ What changed in the libretro core of this fork, newest first. Changes that come 
 
 ## Unreleased
 
+- Direct3D 11/12: A frame that shaders are still being made for is held back
+  in games that show each scene twice too. Something made from an incomplete
+  picture counted as complete, and was shown with what was missing: in Dark
+  Souls every second frame is such a copy.
+- Direct3D 12: Something new is on screen a frame of the game sooner: its
+  pipeline is made as soon as its shaders are, instead of being asked for the
+  next time it is drawn, and one that takes long to make no longer keeps the
+  ones after it from being used.
+
 - Thread Scheduler: "Shared Cache", which keeps the PPU, SPU and RSX threads on
   cores that share one cache where the CPU has several, such as a Ryzen with
   two CCDs; the larger cache is taken. The two RPCS3 schedulers did nothing on

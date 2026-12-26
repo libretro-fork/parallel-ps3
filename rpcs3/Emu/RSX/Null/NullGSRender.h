@@ -141,6 +141,7 @@ protected:
 	// The programs' textures: found or made from what the game has in
 	// memory, or (the fragment program's) a buffer the game drew to
 	template <typename Backend> void d3d_load_textures(Backend& draw);
+	template <typename Backend> void d3d_draw_lacks(Backend& draw);
 	// One of them: the fragment program's of a number, or the vertex
 	// program's
 	template <typename Backend, typename Texture, typename Sampled>
@@ -318,6 +319,8 @@ private:
 	bool d3d12_set_targets();
 	bool set_targets() override { return d3d12_set_targets(); }
 	void d3d12_bind_textures();
+	void d3d12_state_key();
+	void d3d12_pipeline_early();
 	void d3d12_set_state();
 
 	std::unique_ptr<draw_state> m_d3d12;

@@ -48,6 +48,15 @@ struct rsx_d3d12_pipeline_key
    uint8_t  pipeline_unused;
 };
 
+/* The two programs of a pipeline that was asked for before they were there:
+ * puts their DXIL into the job, and what names them now that they are
+ * (job_names). 1 when it did, 0 while one of them is still
+ * being made by a call given earlier, -1 when one of them never will be.
+ * Any of the workers' threads. */
+struct rsx_d3d12_pipeline_job;
+typedef int (*rsx_d3d12_pipeline_programs_t)(void *vertex, void *fragment,
+      struct rsx_d3d12_pipeline_job *job);
+
 /* A pipeline for the worker to make: its key and the two programs' DXIL,
  * which stays where it is for as long as the pipelines do */
 struct rsx_d3d12_pipeline_job
@@ -57,12 +66,17 @@ struct rsx_d3d12_pipeline_job
    size_t               job_vertex_size;
    const void          *job_fragment;
    size_t               job_fragment_size;
+   /* Set when the DXIL is not there yet: who has it, asked with these two */
+   rsx_d3d12_pipeline_programs_t job_programs;
+   void                *job_programs_vertex;
+   void                *job_programs_fragment;
+   uint64_t             job_names[2];      /* pipeline_vertex and pipeline_fragment for that one from then on */
    ID3D12PipelineState *job_made;          /* the worker's answer: NULL, Direct3D did not make it */
    /* Not a pipeline when set: something else of the renderer's for the
     * worker to do, in its turn among the pipelines */
    void               (*job_call)(void *job_arg);
    void                *job_arg;
-   retro_atomic_int_t   job_done;          /* by the worker that took it */
+   retro_atomic_int_t   job_done;          /* 1: by the worker that took it; 2: seen by the thread that draws */
 };
 
 #define RSX_D3D12_PIPELINE_JOBS 256        /* a power of two */
@@ -83,8 +97,9 @@ struct rsx_d3d12_pipelines
     * compiles. A ring of jobs with three counts that only go up: given
     * (the drawing thread's), claimed (the workers': each takes the next
     * for itself with one compare-and-swap, and marks the job done when it
-    * is), taken into the table (the drawing thread's, in the order
-    * given). No lock; a worker sleeps on a word until a job is given
+    * is), and those before which all are in the table (the drawing
+    * thread's; each job goes there when it is done, whatever is still
+    * being made before it). No lock; a worker sleeps on a word until a job is given
     * (Common/rsx_wake.h). */
    struct rsx_d3d12_pipeline_job *pipelines_jobs;
    void                *pipelines_threads[RSX_D3D12_PIPELINE_WORKERS];
@@ -94,6 +109,7 @@ struct rsx_d3d12_pipelines
    retro_atomic_int_t   pipelines_jobs_given;
    retro_atomic_int_t   pipelines_jobs_claimed;
    uint32_t             pipelines_jobs_taken;
+   uint32_t             pipelines_early;   /* jobs given before their programs were there, not in the table yet */
    retro_atomic_int_t   pipelines_quit;
 };
 
@@ -122,6 +138,26 @@ bool rsx_d3d12_pipelines_worker_start(struct rsx_d3d12_pipelines *pipelines, uns
 ID3D12PipelineState *rsx_d3d12_pipeline_async(struct rsx_d3d12_pipelines *pipelines,
       const struct rsx_d3d12_pipeline_key *key,
       const void *vertex, size_t vertex_size, const void *fragment, size_t fragment_size);
+
+/* Has the pipeline of key made before its programs are: the same worker goes
+ * from the programs, once the calls given earlier have made them, to the
+ * pipeline, where the thread that draws would ask for it a frame later. The
+ * key names them by something known already, which is what the pipeline is in
+ * the table by until it is made; it is then there by the names the programs
+ * have, too, unless one is already. Nothing when it was asked for before, or
+ * there is no worker or no room. True when it was given. */
+bool rsx_d3d12_pipeline_early(struct rsx_d3d12_pipelines *pipelines,
+      const struct rsx_d3d12_pipeline_key *key,
+      rsx_d3d12_pipeline_programs_t programs, void *vertex, void *fragment);
+
+/* Whether that is being made, by a key given to rsx_d3d12_pipeline_early: it
+ * is not to be asked for by the other names meanwhile. */
+bool rsx_d3d12_pipeline_early_pending(struct rsx_d3d12_pipelines *pipelines,
+      const struct rsx_d3d12_pipeline_key *key);
+
+/* Whether there is a pipeline of key to draw with */
+bool rsx_d3d12_pipeline_there(const struct rsx_d3d12_pipelines *pipelines,
+      const struct rsx_d3d12_pipeline_key *key);
 
 /* Every job given, done and in the table, before it returns. The caller
  * makes what no worker has begun, beside them, and then waits for what they

@@ -116,6 +116,42 @@ static void test_worker_call(void *arg)
    retro_atomic_fetch_add_int(&test_calls_made, 1);
 }
 
+/* Two programs that a call makes when it is let, and a pipeline of them that
+ * is asked for before that */
+struct test_programs
+{
+   HANDLE test_let;
+   const void *test_vs, *test_fs;
+   size_t test_vs_size, test_fs_size;
+   retro_atomic_int_t test_ready; /* as the call leaves them: 1 there, -1 never */
+   int test_becomes;
+};
+
+static void test_programs_call(void *arg)
+{
+   struct test_programs *t = (struct test_programs*)arg;
+   WaitForSingleObject(t->test_let, INFINITE);
+   retro_atomic_store_release_int(&t->test_ready, t->test_becomes);
+}
+
+static int test_programs_get(void *vertex, void *fragment, struct rsx_d3d12_pipeline_job *job)
+{
+   struct test_programs *t = (struct test_programs*)vertex;
+   const int ready = retro_atomic_load_acquire_int(&t->test_ready);
+   if (vertex != fragment)
+      return -1;
+   if (ready == 1)
+   {
+      job->job_vertex        = t->test_vs;
+      job->job_vertex_size   = t->test_vs_size;
+      job->job_fragment      = t->test_fs;
+      job->job_fragment_size = t->test_fs_size;
+      job->job_names[0]      = 7001;
+      job->job_names[1]      = 7002;
+   }
+   return ready;
+}
+
 int main(void)
 {
    struct rsx_d3d12_commands c;
@@ -585,6 +621,67 @@ int main(void)
          }
          TEST_CHECK(missing == 0);
          printf("test_d3d12_draw: 3 times 500 pipelines given and waited for, %u not there: %s\n", missing, test_failures ? "FAIL" : "ok");
+      }
+
+      /* Asked for before its programs are there: made when they are, with
+       * nothing more asked. What is given after is drawn with meanwhile */
+      {
+         static struct test_programs t[2];
+         struct rsx_d3d12_pipeline_key early = key;
+         struct rsx_d3d12_pipeline_key never = key;
+         struct rsx_d3d12_pipeline_key other = key;
+         const uint32_t had = pipelines.pipelines_used;
+         early.pipeline_raster.raster_depth_bias = 100001;
+         never.pipeline_raster.raster_depth_bias = 100002;
+         refused = pipelines.pipelines_refused;
+         for (i = 0; i < 2; i++)
+         {
+            t[i].test_let     = CreateEventA(NULL, TRUE, FALSE, NULL);
+            t[i].test_vs      = vs.spirv;
+            t[i].test_vs_size = vs.spirv_len * 4;
+            t[i].test_fs      = fs.spirv;
+            t[i].test_fs_size = fs.spirv_len * 4;
+            t[i].test_becomes = i ? -1 : 1;
+            retro_atomic_store_release_int(&t[i].test_ready, 0);
+            TEST_CHECK(rsx_d3d12_pipelines_call(&pipelines, test_programs_call, &t[i]));
+         }
+         TEST_CHECK(rsx_d3d12_pipeline_early(&pipelines, &early, test_programs_get, &t[0], &t[0]));
+         TEST_CHECK(!rsx_d3d12_pipeline_early(&pipelines, &early, test_programs_get, &t[0], &t[0]));
+         TEST_CHECK(pipelines.pipelines_used == had + 1);
+         for (there = 0, waited = 0; there < 100 && waited < 60000; waited++)
+         {
+            there = 0;
+            for (i = 0; i < 100; i++)
+            {
+               other.pipeline_raster.raster_depth_bias = 200000 + (int32_t)i;
+               there += rsx_d3d12_pipeline_async(&pipelines, &other, vs.spirv, vs.spirv_len * 4, fs.spirv, fs.spirv_len * 4) != NULL;
+            }
+            if (there < 100)
+               Sleep(1);
+         }
+         TEST_CHECK(there == 100);
+         TEST_CHECK(!retro_atomic_load_acquire_int(&t[0].test_ready));
+         TEST_CHECK(!rsx_d3d12_pipeline_async(&pipelines, &early, NULL, 0, NULL, 0));
+         TEST_CHECK(rsx_d3d12_pipeline_early_pending(&pipelines, &early));
+         TEST_CHECK(!rsx_d3d12_pipeline_early_pending(&pipelines, &never) && !rsx_d3d12_pipeline_there(&pipelines, &early));
+         TEST_CHECK(rsx_d3d12_pipeline_early(&pipelines, &never, test_programs_get, &t[1], &t[1]));
+         SetEvent(t[0].test_let);
+         SetEvent(t[1].test_let);
+         rsx_d3d12_pipelines_finish(&pipelines);
+         TEST_CHECK(rsx_d3d12_pipeline_async(&pipelines, &early, NULL, 0, NULL, 0) != NULL);
+         TEST_CHECK(!rsx_d3d12_pipeline_async(&pipelines, &never, NULL, 0, NULL, 0));
+         TEST_CHECK(pipelines.pipelines_refused == refused + 1);
+         TEST_CHECK(!rsx_d3d12_pipeline_early_pending(&pipelines, &early) && !pipelines.pipelines_early);
+         /* the same one by the names its programs have now, not made again */
+         other = early;
+         other.pipeline_vertex   = 7001;
+         other.pipeline_fragment = 7002;
+         TEST_CHECK(rsx_d3d12_pipeline_there(&pipelines, &other));
+         TEST_CHECK(rsx_d3d12_pipeline_async(&pipelines, &other, NULL, 0, NULL, 0) == rsx_d3d12_pipeline_async(&pipelines, &early, NULL, 0, NULL, 0));
+         TEST_CHECK(pipelines.pipelines_used == had + 103);
+         for (i = 0; i < 2; i++)
+            CloseHandle(t[i].test_let);
+         printf("test_d3d12_draw: a pipeline before its programs, and 100 past a call that took long: %s\n", test_failures ? "FAIL" : "ok");
       }
 
       /* and some it is left with */
