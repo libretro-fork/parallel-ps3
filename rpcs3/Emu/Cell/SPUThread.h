@@ -10,6 +10,7 @@
 #include "MFC.h"
 #include "spu_wait_pace.h"
 #include "spu_lock_poll.h"
+#include "spu_plain_word.h"
 
 #include "util/v128.hpp"
 #include "util/logs.hpp"
@@ -1171,7 +1172,8 @@ public:
 
 	// Sleeps until @addr, or another reservation a wait is reading in turn with it, is written, or the thread is
 	// to stop; not for longer than spu_wait_pace.h has it
-	void getllar_sleep(u32 addr, u64 time);
+	// (@seen: what the program saw there, where it is known)
+	void getllar_sleep(u32 addr, u64 time, const void* seen = nullptr);
 
 	// For the performance overlay, written by this thread alone: conditional writes (PUTLLC), those that failed,
 	// those done under the full lock (every thread's range locks waited for), and reservation reads (GETLLAR)

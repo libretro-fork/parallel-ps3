@@ -32,6 +32,7 @@
 #include "lv2/sys_overlay.h"
 #include "lv2/sys_process.h"
 #include "lv2/sys_spu.h"
+#include "spu_plain_word.h"
 
 #ifdef LLVM_AVAILABLE
 #ifdef _MSC_VER
@@ -3598,6 +3599,8 @@ static void ppu_trace(u64 addr)
 	ppu_log.notice("Trace: 0x%llx", addr);
 }
 
+extern void spu_plain_words_wake();
+
 template <typename T>
 static T ppu_load_acquire_reservation(ppu_thread& ppu, u32 addr)
 {
@@ -3606,6 +3609,12 @@ static T ppu_load_acquire_reservation(ppu_thread& ppu, u32 addr)
 
 	// Do not allow stores accessed from the same cache line to past reservation load
 	retro_atomic_thread_fence_seq_cst();
+
+	// (a store before it may be one that an SPU thread sleeps for)
+	if (spu_plain_word_any()) [[unlikely]]
+	{
+		spu_plain_words_wake();
+	}
 
 	if (addr % sizeof(T))
 	{

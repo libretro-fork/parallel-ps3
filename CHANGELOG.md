@@ -4,6 +4,16 @@ What changed in the libretro core of this fork, newest first. Changes that come 
 
 ## Unreleased
 
+- An SPU thread that sleeps until a PPU thread writes something is woken where
+  it was not before: by a plain store, which gives no notice, it was only found
+  when the sleep's timer ran out. The word is known after the first time, and
+  PPU threads look at it at their next atomic operation or system call. In
+  Dark Souls the end of the list of graphics commands is written so, about
+  once a frame.
+- An SPU program that waits by taking a lock sleeps for longer the longer
+  nothing comes, up to a millisecond, as the other waits do. A write still
+  wakes it at once.
+
 - An SPU program that waits by taking a lock, finding nothing to do and
   giving it back, over and over, as SPURS's job queues do, no longer keeps a
   whole CPU core busy meanwhile: after 64 rounds of it the thread sleeps,

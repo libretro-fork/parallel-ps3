@@ -14,7 +14,8 @@ static int spu_plain_writes_find(const struct spu_plain_writes *writes,
    return -1;
 }
 
-void spu_plain_writes_add(struct spu_plain_writes *writes, uint32_t addr)
+void spu_plain_writes_add(struct spu_plain_writes *writes, uint32_t addr,
+      uint32_t word)
 {
    int at = spu_plain_writes_find(writes, addr);
 
@@ -24,17 +25,25 @@ void spu_plain_writes_add(struct spu_plain_writes *writes, uint32_t addr)
       at = (int)(writes->plain_next++ % SPU_PLAIN_WRITES);
    writes->plain_addr[at] = addr;
    writes->plain_left[at] = SPU_PLAIN_SLEEPS;
+   writes->plain_word[at] = word;
 }
 
 int spu_plain_writes_sleep(struct spu_plain_writes *writes, uint32_t addr)
 {
    const int at = spu_plain_writes_find(writes, addr);
 
-   if (at < 0)
+   if (at < 0 || !writes->plain_left[at])
       return 0;
-   if (!--writes->plain_left[at])
-      writes->plain_addr[at] = 0;
+   writes->plain_left[at]--;
    return 1;
+}
+
+uint32_t spu_plain_writes_word(const struct spu_plain_writes *writes,
+      uint32_t addr)
+{
+   const int at = spu_plain_writes_find(writes, addr);
+
+   return at < 0 ? 128 : writes->plain_word[at];
 }
 
 uint32_t spu_wait_pace_next(uint32_t *slept_us, uint32_t least_us,

@@ -11,27 +11,34 @@ int main(void)
    memset(&w, 0, sizeof(w));
    TEST_CHECK(!spu_plain_writes_sleep(&w, 0));
    TEST_CHECK(!spu_plain_writes_sleep(&w, 0x1000));
-   spu_plain_writes_add(&w, 0);
+   spu_plain_writes_add(&w, 0, 4);
    TEST_CHECK(w.plain_next == 0);
-   spu_plain_writes_add(&w, 0x1000);
-   spu_plain_writes_add(&w, 0x1000);
+   spu_plain_writes_add(&w, 0x1000, 4);
+   spu_plain_writes_add(&w, 0x1000, 4);
    TEST_CHECK(w.plain_next == 1 && spu_plain_writes_sleep(&w, 0x1000));
    for (i = 1; i < SPU_PLAIN_WRITES; i++)
-      spu_plain_writes_add(&w, 0x1000 + i * 128);
+      spu_plain_writes_add(&w, 0x1000 + i * 128, 4);
    TEST_CHECK(spu_plain_writes_sleep(&w, 0x1000));
-   spu_plain_writes_add(&w, 0x9000);
+   spu_plain_writes_add(&w, 0x9000, 4);
    TEST_CHECK(!spu_plain_writes_sleep(&w, 0x1000));
    TEST_CHECK(spu_plain_writes_sleep(&w, 0x1080) && spu_plain_writes_sleep(&w, 0x9000));
 
    /* Forgotten after so many sleeps, and counted anew by a write */
    memset(&w, 0, sizeof(w));
-   spu_plain_writes_add(&w, 0x80);
+   spu_plain_writes_add(&w, 0x80, 4);
    for (i = 0; i < SPU_PLAIN_SLEEPS - 1; i++)
       TEST_CHECK(spu_plain_writes_sleep(&w, 0x80));
-   spu_plain_writes_add(&w, 0x80);
+   spu_plain_writes_add(&w, 0x80, 4);
    for (i = 0; i < SPU_PLAIN_SLEEPS; i++)
       TEST_CHECK(spu_plain_writes_sleep(&w, 0x80));
    TEST_CHECK(!spu_plain_writes_sleep(&w, 0x80));
+
+   /* The word it was is still known then, where it was given */
+   TEST_CHECK(spu_plain_writes_word(&w, 0x80) == 4);
+   TEST_CHECK(spu_plain_writes_word(&w, 0x100) >= 128);
+   TEST_CHECK(spu_plain_writes_word(&w, 0) >= 128);
+   spu_plain_writes_add(&w, 0x80, 128);
+   TEST_CHECK(spu_plain_writes_word(&w, 0x80) >= 128 && spu_plain_writes_sleep(&w, 0x80));
 
    /* Never shorter than the one before, never more than a quarter of what
     * was slept once past the least, never past the most */

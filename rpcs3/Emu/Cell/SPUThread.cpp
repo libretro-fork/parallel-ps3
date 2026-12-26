@@ -4344,7 +4344,7 @@ u32 evaluate_spin_optimization(std::span<u8> stats, u64 evaluate_time, const cfg
 	return busy_waiting_switch;
 }
 
-void spu_thread::getllar_sleep(u32 addr, u64 time)
+void spu_thread::getllar_sleep(u32 addr, u64 time, const void* seen)
 {
 	if (getllar_slept_others != mfc_other_cmds)
 	{
@@ -4404,11 +4404,33 @@ void spu_thread::getllar_sleep(u32 addr, u64 time)
 		sleeps = vm::check_addr(p.addr) && add(p.addr, p.rtime) && compute_rdata_hash32(vm::_ref<spu_rdata_t>(p.addr)) == p.hash;
 	}
 
+	// A word that is written there with no notice, where one was found to be: a PPU thread that comes by looks at it
+	// for this one (spu_plain_word.h)
+	int plain_at = -1;
+	u64 plain_word = 0;
+
+	if (const u32 word = seen && sleeps ? spu_plain_writes_word(&plain_writes, addr) : 128; word < 128)
+	{
+		u32 value;
+		std::memcpy(&value, static_cast<const u8*>(seen) + word, sizeof(value));
+		plain_word = spu_plain_word_make(addr + word, value);
+		plain_at = spu_plain_word_add(addr + word, value);
+		retro_atomic_thread_fence_seq_cst();
+
+		// Written just now: nothing to sleep for
+		sleeps = std::memcmp(vm::_ptr<const u8>(addr + word), &value, sizeof(value)) == 0;
+	}
+
 	if (sleeps)
 	{
 		const u32 usec = paced ? spu_wait_pace_next(&getllar_slept_us, 100, 1000) : 100;
 		thread_ctrl::wait_list(list, count, usec);
 		getllar_slept_unwoken = thread_ctrl::waitaddr_unchanged(list, count);
+	}
+
+	if (plain_at >= 0)
+	{
+		spu_plain_word_take(plain_at, plain_word);
 	}
 
 	while (count > 1)
@@ -4417,6 +4439,30 @@ void spu_thread::getllar_sleep(u32 addr, u64 time)
 	}
 
 	getllar_slept_tsc += utils::get_tsc() - begin;
+}
+
+// For a PPU thread that comes by: wakes the SPU threads that sleep on a word one of them wrote (spu_plain_word.h).
+// Behind a full fence
+void spu_plain_words_wake()
+{
+	for (int i = 0; i < SPU_PLAIN_WORDS; i++)
+	{
+		const u64 word = static_cast<u64>(retro_atomic_load_acquire_64(&spu_plain_words[i]));
+		const u32 addr = static_cast<u32>(word >> 32);
+
+		if (!addr || !vm::check_addr(addr))
+		{
+			continue;
+		}
+
+		u32 value;
+		std::memcpy(&value, vm::_ptr<const u8>(addr), sizeof(value));
+
+		if (value != static_cast<u32>(word) && spu_plain_word_take(i, word))
+		{
+			vm::reservation_notifier_notify(addr & -128, vm::reservation_time(addr & -128) & -128);
+		}
+	}
 }
 
 bool spu_thread::process_mfc_cmd()
@@ -4513,7 +4559,7 @@ bool spu_thread::process_mfc_cmd()
 					// Written; by a plain store of a PPU thread's, if its time is still the same
 					if (getllar_slept_unwoken && vm::reservation_time(addr) == time_now)
 					{
-						spu_plain_writes_add(&plain_writes, addr);
+						spu_plain_writes_add(&plain_writes, addr, 128);
 					}
 
 					waits = false;
@@ -4748,7 +4794,7 @@ bool spu_thread::process_mfc_cmd()
 						if ((vm::reservation_time(addr) & -128) == rtime)
 						{
 							cache_line_waiter_index = register_cache_line_waiter(addr);
-							getllar_sleep(addr, rtime);
+							getllar_sleep(addr, rtime, rdata);
 						}
 
 						deregister_cache_line_waiter(cache_line_waiter_index);
@@ -4794,7 +4840,7 @@ bool spu_thread::process_mfc_cmd()
 
 							if (getllar_slept_unwoken)
 							{
-								spu_plain_writes_add(&plain_writes, addr);
+								spu_plain_writes_add(&plain_writes, addr, spu_plain_word_find(rdata, data));
 							}
 
 							retro_atomic_fetch_add_int(&g_unchanged, 1);
@@ -5051,7 +5097,27 @@ bool spu_thread::process_mfc_cmd()
 				// (rtime is the time it was read at: its own write is the one after)
 				state += cpu_flag::wait;
 				stat_count(stat_getllar_sleep);
-				getllar_sleep(addr, rtime + 128);
+
+				// The two writes of a round are a part of the wait: with one round since the last sleep, and nothing
+				// written in it, it sleeps for longer and longer, as the waits that only read do
+				if (mfc_other_cmds == getllar_slept_others + 2)
+				{
+					getllar_slept_others = mfc_other_cmds;
+				}
+
+				getllar_sleep(addr, rtime + 128, lock_poll.poll_line);
+
+				if (!getllar_slept_unwoken)
+				{
+					getllar_slept_us = 0;
+				}
+				else if (std::memcmp(lock_poll.poll_line, vm::_ptr<u8>(addr), 128))
+				{
+					// By a plain store of a PPU thread's, which wakes nobody
+					spu_plain_writes_add(&plain_writes, addr, spu_plain_word_find(lock_poll.poll_line, vm::_ptr<u8>(addr)));
+					getllar_slept_us = 0;
+				}
+
 				spu_lock_poll_slept(&lock_poll, utils::get_tsc());
 			}
 
@@ -6072,7 +6138,7 @@ s64 spu_thread::get_ch_value(u32 ch)
 						// Changed with no notice
 						if (lr_slept_unwoken)
 						{
-							spu_plain_writes_add(&plain_writes, raddr);
+							spu_plain_writes_add(&plain_writes, raddr, spu_plain_writes_word(&plain_writes, raddr));
 						}
 						vm::reservation_update(raddr);
 					}

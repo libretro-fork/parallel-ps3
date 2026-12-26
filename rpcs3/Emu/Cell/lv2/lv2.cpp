@@ -1243,8 +1243,17 @@ stx::reset_lock acquire_reset_lock(stx::init_mutex& mtx, ppu_thread* ppu)
 // No count of the syscalls made: it was an add to a counter all PPU threads
 // share on every syscall, and a thread that woke every second to write the
 // counts into the log
+extern void spu_plain_words_wake();
+
 extern void ppu_execute_syscall(ppu_thread& ppu, u64 code)
 {
+	// The thread may sleep now, and have written before what an SPU thread sleeps for
+	if (spu_plain_word_any()) [[unlikely]]
+	{
+		retro_atomic_thread_fence_seq_cst();
+		spu_plain_words_wake();
+	}
+
 	if (g_cfg.core.ppu_decoder == ppu_decoder_type::llvm)
 	{
 		code = ppu.gpr[11];
