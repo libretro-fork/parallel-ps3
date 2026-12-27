@@ -583,6 +583,38 @@ int main(void)
          printf("test_d3d12_draw: 4 workers made %u calls between pipelines: %s\n", asked, test_failures ? "FAIL" : "ok");
       }
 
+      /* Some that go first, more than there is room for there, after others:
+       * calls and pipelines, each once. None is given ahead of its programs
+       * then. */
+      {
+         struct rsx_d3d12_pipeline_key first = key;
+         for (i = 0; i < 100; i++)
+         {
+            test_call_args[i] = (int)i;
+            pipelines.pipelines_first = i >= 20;
+            first.pipeline_raster.raster_depth_bias = 3000000 + (int32_t)i;
+            TEST_CHECK(rsx_d3d12_pipelines_call(&pipelines, test_worker_call, &test_call_args[i]));
+            rsx_d3d12_pipeline_async(&pipelines, &first, vs.spirv, vs.spirv_len * 4, fs.spirv, fs.spirv_len * 4);
+         }
+         first.pipeline_raster.raster_depth_bias = 4000000;
+         TEST_CHECK(!rsx_d3d12_pipeline_early(&pipelines, &first, test_programs_get, NULL, NULL));
+         pipelines.pipelines_first = false;
+         /* (by the workers alone: the calls are not for this thread) */
+         for (waited = 0; waited < 20000 && rsx_d3d12_pipelines_busy(&pipelines); waited++)
+         {
+            Sleep(1);
+            rsx_d3d12_pipeline_early_pending(&pipelines, &first);
+         }
+         TEST_CHECK(!rsx_d3d12_pipelines_busy(&pipelines));
+         TEST_CHECK(retro_atomic_load_acquire_int(&test_calls_out_of_order) == 0);
+         for (i = 0; i < 100; i++)
+         {
+            first.pipeline_raster.raster_depth_bias = 3000000 + (int32_t)i;
+            TEST_CHECK(test_call_args[i] == -1 - (int)i && rsx_d3d12_pipeline_there(&pipelines, &first));
+         }
+         printf("test_d3d12_draw: calls and pipelines that go first: %s\n", test_failures ? "FAIL" : "ok");
+      }
+
       /* What a run of a game starts with: many given, and all there when it
        * goes on - more than are held at once, one that Direct3D does not
        * make, with one worker and with four, three times over with the

@@ -53,6 +53,11 @@ namespace vk
 				compiler_flags |= vk::pipe_compiler::USE_LAST_PROVOKING_VERTEX;
 			}
 
+			if (compile_async && rsx::current_draw_goes_first())
+			{
+				compiler_flags |= vk::pipe_compiler::COMPILE_FIRST;
+			}
+
 			auto compiler = vk::get_pipe_compiler();
 			auto result = compiler->compile(
 				pipelineProperties,

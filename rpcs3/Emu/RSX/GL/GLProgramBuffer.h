@@ -41,7 +41,8 @@ struct GLTraits
 		std::function<pipeline_type*(pipeline_storage_type&)> callback)
 	{
 		auto compiler = gl::get_pipe_compiler();
-		auto flags = (compile_async) ? gl::pipe_compiler::COMPILE_DEFERRED : gl::pipe_compiler::COMPILE_INLINE;
+		auto flags = !compile_async ? gl::pipe_compiler::COMPILE_INLINE :
+			rsx::current_draw_goes_first() ? gl::pipe_compiler::COMPILE_FIRST : gl::pipe_compiler::COMPILE_DEFERRED;
 
 		auto post_create_func = [vp = &vertexProgramData.shader, fp = &fragmentProgramData.shader]
 		(gl::glsl::program* program)

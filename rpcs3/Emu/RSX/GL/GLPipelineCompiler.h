@@ -14,7 +14,8 @@ namespace gl
 		{
 			COMPILE_DEFAULT = 0,
 			COMPILE_INLINE = 1,
-			COMPILE_DEFERRED = 2
+			COMPILE_DEFERRED = 2,
+			COMPILE_FIRST = 3 // deferred, before what is waiting
 		};
 
 		// Owned by a deferred job until a worker runs it, with what it captured: kept as std::function
@@ -37,13 +38,19 @@ namespace gl
 
 		void operator()();
 
+		// What was to go first and was not begun, once there are no compilers
+		static void drop_first();
+
 	private:
 
 		struct pipe_compiler_job
 		{
 			build_callback_t post_create_func;
-			link_callback_t post_link_func;
+			link_callback_t post_link_func = nullptr;
 			storage_callback_t completion_callback;
+
+			// None of its own: there are some that go first
+			pipe_compiler_job() = default;
 
 			pipe_compiler_job(build_callback_t post_create, link_callback_t post_link, storage_callback_t completion)
 				: post_create_func(std::move(post_create)), post_link_func(post_link), completion_callback(std::move(completion))
@@ -51,6 +58,11 @@ namespace gl
 		};
 
 		lf_queue<pipe_compiler_job> m_work_queue;
+
+		// Every compiler's: looked at before each job of its own
+		static lf_queue<pipe_compiler_job> s_first_queue;
+
+		void do_job(pipe_compiler_job& job);
 
 		draw_context_t m_context = 0;
 		retro_atomic_int_t m_context_ready{0}; // 0 or 1

@@ -28,23 +28,46 @@ namespace gl
 		m_context = frame ? frame->make_context() : nullptr;
 	}
 
+	lf_queue<pipe_compiler::pipe_compiler_job> pipe_compiler::s_first_queue;
+
+	void pipe_compiler::do_job(pipe_compiler_job& job)
+	{
+		if (!retro_atomic_exchange_int(&m_context_ready, 1) && m_frame)
+		{
+			// Bind context on first use
+			m_frame->set_current(m_context);
+		}
+
+		auto result = int_compile_graphics_pipe(
+			job.post_create_func,
+			job.post_link_func);
+
+		job.completion_callback(result);
+	}
+
+	void pipe_compiler::drop_first()
+	{
+		s_first_queue.pop_all();
+	}
+
 	void pipe_compiler::operator()()
 	{
 		while (thread_ctrl::state() != thread_state::aborting)
 		{
 			for (auto&& job : m_work_queue.pop_all())
 			{
-				if (!retro_atomic_exchange_int(&m_context_ready, 1) && m_frame)
+				while (s_first_queue)
 				{
-					// Bind context on first use
-					m_frame->set_current(m_context);
+					for (auto&& first : s_first_queue.pop_all())
+					{
+						do_job(first);
+					}
 				}
 
-				auto result = int_compile_graphics_pipe(
-					job.post_create_func,
-					job.post_link_func);
-
-				job.completion_callback(result);
+				if (job.completion_callback)
+				{
+					do_job(job);
+				}
 			}
 
 			thread_ctrl::wait_on(m_work_queue);
@@ -60,6 +83,15 @@ namespace gl
 		if (flags == COMPILE_INLINE)
 		{
 			return int_compile_graphics_pipe(post_create_func, post_link_func);
+		}
+
+		if (flags == COMPILE_FIRST)
+		{
+			// For whichever compiler is done with a job first, this one at
+			// the latest
+			s_first_queue.push(std::move(post_create_func), post_link_func, std::move(completion_callback_func));
+			m_work_queue.push();
+			return {};
 		}
 
 		// Moved into the job: a copy made the captures again
@@ -123,6 +155,7 @@ namespace gl
 	void destroy_pipe_compiler()
 	{
 		g_pipe_compilers.reset();
+		pipe_compiler::drop_first();
 	}
 
 	pipe_compiler* get_pipe_compiler()

@@ -1012,6 +1012,22 @@ namespace rsx
 		zcull_ctrl->on_draw();
 	}
 
+	bool thread::draw_goes_first() const
+	{
+		const auto& regs = *m_ctx->register_state;
+		const auto& draw = regs.current_draw_clause;
+		const u32 count = draw.first_range_count();
+
+		return !regs.depth_test_enabled() &&
+			(count ? count <= 6 : draw.command == rsx::draw_command::inlined_array);
+	}
+
+	bool current_draw_goes_first()
+	{
+		const auto render = get_current_renderer();
+		return render && render->draw_goes_first();
+	}
+
 	void thread::execute_nop_draw()
 	{
 		method_registers.current_draw_clause.begin();

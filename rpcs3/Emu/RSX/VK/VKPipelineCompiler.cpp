@@ -35,28 +35,56 @@ namespace vk
 		m_pipeline_cache = pipeline_cache;
 	}
 
+	lf_queue<pipe_compiler::pipe_compiler_job> pipe_compiler::s_first_queue;
+
+	void pipe_compiler::do_first()
+	{
+		while (s_first_queue)
+		{
+			for (auto&& job : s_first_queue.pop_all())
+			{
+				do_job(job);
+			}
+		}
+	}
+
+	void pipe_compiler::do_job(pipe_compiler_job& job)
+	{
+		std::unique_ptr<glsl::program> compiled;
+
+		if (!job.is_graphics_job)
+		{
+			compiled = int_compile_compute_pipe(job.compute_data, job.inputs, job.flags);
+		}
+		else if (job.create_info_func)
+		{
+			compiled = int_compile_graphics_pipe(job.create_info_func, job.inputs, {}, job.flags);
+		}
+		else
+		{
+			compiled = int_compile_graphics_pipe(job.graphics_data, job.graphics_modules, job.inputs, {}, job.flags);
+		}
+
+		job.callback_func(compiled);
+	}
+
+	void pipe_compiler::drop_first()
+	{
+		s_first_queue.pop_all();
+	}
+
 	void pipe_compiler::operator()()
 	{
 		while (thread_ctrl::state() != thread_state::aborting)
 		{
 			for (auto&& job : m_work_queue.pop_all())
 			{
-				if (!job.is_graphics_job)
-				{
-					auto compiled = int_compile_compute_pipe(job.compute_data, job.inputs, job.flags);
-					job.callback_func(compiled);
-					continue;
-				}
+				do_first();
 
-				if (job.create_info_func)
+				if (job.callback_func)
 				{
-					auto compiled = int_compile_graphics_pipe(job.create_info_func, job.inputs, {}, job.flags);
-					job.callback_func(compiled);
-					continue;
+					do_job(job);
 				}
-
-				auto compiled = int_compile_graphics_pipe(job.graphics_data, job.graphics_modules, job.inputs, {}, job.flags);
-				job.callback_func(compiled);
 			}
 
 			thread_ctrl::wait_on(m_work_queue);
@@ -247,6 +275,15 @@ namespace vk
 			return int_compile_graphics_pipe(create_info, modules, vs_inputs, fs_inputs, flags);
 		}
 
+		if (flags & COMPILE_FIRST)
+		{
+			// For whichever compiler is done with a job first, this one at
+			// the latest
+			s_first_queue.push(create_info, modules, vs_inputs, fs_inputs, flags, std::move(callback));
+			m_work_queue.push();
+			return {};
+		}
+
 		m_work_queue.push(create_info, modules, vs_inputs, fs_inputs, flags, std::move(callback));
 		return {};
 	}
@@ -411,6 +448,7 @@ namespace vk
 	void destroy_pipe_compiler()
 	{
 		g_pipe_compilers.reset();
+		pipe_compiler::drop_first();
 
 		if (g_pipeline_cache && !g_pipeline_cache_file.empty())
 		{

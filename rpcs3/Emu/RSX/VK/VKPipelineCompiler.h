@@ -59,7 +59,8 @@ namespace vk
 			COMPILE_INLINE = 1,
 			COMPILE_DEFERRED = 2,
 			SEPARATE_SHADER_OBJECTS = 4,
-			USE_LAST_PROVOKING_VERTEX = 8
+			USE_LAST_PROVOKING_VERTEX = 8,
+			COMPILE_FIRST = 16 // with COMPILE_DEFERRED: before what is waiting
 		};
 
 		using op_flags = rsx::flags32_t;
@@ -99,6 +100,9 @@ namespace vk
 
 		void operator()();
 
+		// What was to go first and was not begun, once there are no compilers
+		static void drop_first();
+
 	private:
 		class compute_pipeline_props : public VkComputePipelineCreateInfo
 		{
@@ -117,16 +121,19 @@ namespace vk
 
 		struct pipe_compiler_job
 		{
-			bool is_graphics_job;
+			bool is_graphics_job = false;
 			callback_t callback_func;
 			graphics_pipe_create_callback_t create_info_func;
 
 			vk::pipeline_props graphics_data;
 			compute_pipeline_props compute_data;
-			VkShaderModule graphics_modules[2];
+			VkShaderModule graphics_modules[2]{};
 			std::vector<glsl::program_input> inputs;
 
-			op_flags flags;
+			op_flags flags = 0;
+
+			// None of its own: there are some that go first
+			pipe_compiler_job() = default;
 
 			pipe_compiler_job(
 				const vk::pipeline_props& props,
@@ -188,6 +195,12 @@ namespace vk
 
 		const vk::render_device* m_device = nullptr;
 		lf_queue<pipe_compiler_job> m_work_queue;
+
+		// Every compiler's: looked at before each job of its own
+		static lf_queue<pipe_compiler_job> s_first_queue;
+
+		void do_job(pipe_compiler_job& job);
+		void do_first();
 		VkPipelineCache m_pipeline_cache = VK_NULL_HANDLE;
 
 		std::unique_ptr<glsl::program> int_compile_compute_pipe(

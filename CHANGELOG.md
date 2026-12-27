@@ -4,6 +4,12 @@ What changed in the libretro core of this fork, newest first. Changes that come 
 
 ## Unreleased
 
+- All renderers: In a new area with shaders that are still being compiled, the
+  picture is whole much earlier. What a picture is stretched, blurred or
+  toned with is compiled before the shaders of single objects now. It waited
+  behind all of them, and until then a game that draws at a lower width could
+  show a black strip at the right.
+
 - The first start of a game is shorter on every x86-64 processor with SSE4.1,
   not only on those with AVX2: the core's own code generator has a way without
   AVX2, and without AVX, for floating point and vectors. AVX2, AVX and FMA are

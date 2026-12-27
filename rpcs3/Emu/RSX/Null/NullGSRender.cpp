@@ -1153,7 +1153,13 @@ namespace
 			program.d3d_game = &game;
 			program.make = &d3d11_program_make<Program>;
 
-			if (!s_d3d11_workers || !rsx_call_workers_give(s_d3d11_workers, static_cast<d3d11_new_program*>(&program)))
+			const auto give = [&]
+			{
+				const auto thing = static_cast<d3d11_new_program*>(&program);
+				return rsx::current_draw_goes_first() ? rsx_call_workers_give_first(s_d3d11_workers, thing) : rsx_call_workers_give(s_d3d11_workers, thing);
+			};
+
+			if (!s_d3d11_workers || !give())
 			{
 				// No workers, or they have all they can hold
 				program.make(&program);
@@ -8703,7 +8709,7 @@ struct D3D12GSRender::draw_state
 
 	bool being_made() const
 	{
-		return !pipelines_wait && static_cast<u32>(retro_atomic_load_acquire_int(&pipelines.pipelines_jobs_given)) != pipelines.pipelines_jobs_taken;
+		return !pipelines_wait && rsx_d3d12_pipelines_busy(&pipelines);
 	}
 	const d3d12_vertex_program* vertex_program = nullptr;
 	const d3d12_fragment_program* fragment_program = nullptr;
@@ -11116,6 +11122,8 @@ void D3D12GSRender::end()
 	// Where an instance was the frame before is not known: what an upscaler
 	// is told of is drawn range by range
 	d3d_choose_instances(*draw, have_targets && !draw->motion_wanted);
+
+	draw->pipelines.pipelines_first = draw_goes_first();
 
 	const bool programs = d3d_load_programs(*draw);
 

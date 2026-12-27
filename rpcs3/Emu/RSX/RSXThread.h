@@ -405,6 +405,12 @@ namespace rsx
 		virtual void end();
 		virtual void execute_nop_draw();
 
+		// Whether what the current draw needs is to be compiled before what
+		// waits for that already: one of a whole picture (a copy at another
+		// size, a blur, the tone of it), without which there is no picture,
+		// where without another draw it lacks one thing
+		bool draw_goes_first() const;
+
 		virtual void on_init_thread() = 0;
 		virtual void on_frame_end(u32 buffer, bool forced = false);
 		virtual void flip(const display_flip_info_t& info) = 0;

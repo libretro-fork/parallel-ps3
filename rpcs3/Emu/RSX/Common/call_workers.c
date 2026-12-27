@@ -6,24 +6,34 @@
 
 #include "call_workers.h"
 
-static bool workers_next(struct rsx_call_workers *workers)
+/* The next thing of a ring no thread has, done. False when there is none */
+static bool workers_next_of(struct rsx_call_workers *workers, unsigned which)
 {
+   struct rsx_call_workers_ring *ring = &workers->workers_rings[which];
+   retro_atomic_ptr_t *things = which ? workers->workers_things : workers->workers_first;
+   const uint32_t mask        = (which ? RSX_CALL_WORKERS_THINGS : RSX_CALL_WORKERS_FIRST) - 1;
+
    for (;;)
    {
       void *thing;
-      const int claimed = retro_atomic_load_acquire_int(&workers->workers_claimed);
+      const int claimed = retro_atomic_load_acquire_int(&ring->ring_claimed);
 
-      if (claimed == retro_atomic_load_acquire_int(&workers->workers_given))
+      if (claimed == retro_atomic_load_acquire_int(&ring->ring_given))
          return false;
       /* Read before it is claimed: its place is the giver's again after */
-      thing = retro_atomic_load_acquire_ptr(&workers->workers_things[(uint32_t)claimed & (RSX_CALL_WORKERS_THINGS - 1)]);
-      if (!retro_atomic_cas_int(&workers->workers_claimed, claimed, (int)((uint32_t)claimed + 1)))
+      thing = retro_atomic_load_acquire_ptr(&things[(uint32_t)claimed & mask]);
+      if (!retro_atomic_cas_int(&ring->ring_claimed, claimed, (int)((uint32_t)claimed + 1)))
          /* another was first: the one after it */
          continue;
       workers->workers_call(thing);
       retro_atomic_fetch_add_int(&workers->workers_finished, 1);
       return true;
    }
+}
+
+static bool workers_next(struct rsx_call_workers *workers)
+{
+   return workers_next_of(workers, 0) || workers_next_of(workers, 1);
 }
 
 static void workers_thread(void *user)
@@ -51,8 +61,13 @@ bool rsx_call_workers_start(struct rsx_call_workers *workers, unsigned count, vo
    workers->workers_count = 0;
    for (i = 0; i < RSX_CALL_WORKERS_THINGS; i++)
       retro_atomic_ptr_init(&workers->workers_things[i], NULL);
-   retro_atomic_int_init(&workers->workers_given, 0);
-   retro_atomic_int_init(&workers->workers_claimed, 0);
+   for (i = 0; i < RSX_CALL_WORKERS_FIRST; i++)
+      retro_atomic_ptr_init(&workers->workers_first[i], NULL);
+   for (i = 0; i < 2; i++)
+   {
+      retro_atomic_int_init(&workers->workers_rings[i].ring_given, 0);
+      retro_atomic_int_init(&workers->workers_rings[i].ring_claimed, 0);
+   }
    retro_atomic_int_init(&workers->workers_finished, 0);
    retro_atomic_int_init(&workers->workers_quit, 0);
    rsx_wake_init(&workers->workers_wake);
@@ -71,25 +86,40 @@ bool rsx_call_workers_start(struct rsx_call_workers *workers, unsigned count, vo
    return workers->workers_count != 0;
 }
 
-bool rsx_call_workers_give(struct rsx_call_workers *workers, void *thing)
+static bool workers_give(struct rsx_call_workers *workers, unsigned which, void *thing)
 {
+   struct rsx_call_workers_ring *ring = &workers->workers_rings[which];
+   retro_atomic_ptr_t *things = which ? workers->workers_things : workers->workers_first;
+   const uint32_t size        = which ? RSX_CALL_WORKERS_THINGS : RSX_CALL_WORKERS_FIRST;
    uint32_t given;
 
    if (!workers->workers_count)
       return false;
-   given = (uint32_t)retro_atomic_load_acquire_int(&workers->workers_given);
-   if (given - (uint32_t)retro_atomic_load_acquire_int(&workers->workers_claimed) >= RSX_CALL_WORKERS_THINGS)
+   given = (uint32_t)retro_atomic_load_acquire_int(&ring->ring_given);
+   if (given - (uint32_t)retro_atomic_load_acquire_int(&ring->ring_claimed) >= size)
       return false;
-   retro_atomic_store_release_ptr(&workers->workers_things[given & (RSX_CALL_WORKERS_THINGS - 1)], thing);
-   retro_atomic_store_release_int(&workers->workers_given, (int)(given + 1));
+   retro_atomic_store_release_ptr(&things[given & (size - 1)], thing);
+   retro_atomic_store_release_int(&ring->ring_given, (int)(given + 1));
    rsx_wake_signal(&workers->workers_wake);
    return true;
+}
+
+bool rsx_call_workers_give(struct rsx_call_workers *workers, void *thing)
+{
+   return workers_give(workers, 1, thing);
+}
+
+bool rsx_call_workers_give_first(struct rsx_call_workers *workers, void *thing)
+{
+   return workers_give(workers, 0, thing) || workers_give(workers, 1, thing);
 }
 
 bool rsx_call_workers_busy(struct rsx_call_workers *workers)
 {
    return workers->workers_count
-      && retro_atomic_load_acquire_int(&workers->workers_given) != retro_atomic_load_acquire_int(&workers->workers_finished);
+      && (uint32_t)retro_atomic_load_acquire_int(&workers->workers_rings[0].ring_given)
+       + (uint32_t)retro_atomic_load_acquire_int(&workers->workers_rings[1].ring_given)
+      != (uint32_t)retro_atomic_load_acquire_int(&workers->workers_finished);
 }
 
 void rsx_call_workers_stop(struct rsx_call_workers *workers)

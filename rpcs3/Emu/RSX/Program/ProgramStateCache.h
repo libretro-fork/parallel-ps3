@@ -15,6 +15,12 @@
 
 #include <retro_atomic.h>
 
+namespace rsx
+{
+	// rsx::thread::draw_goes_first of the renderer, on its own thread
+	bool current_draw_goes_first();
+}
+
 enum class SHADER_TYPE
 {
 	SHADER_TYPE_VERTEX,
@@ -476,6 +482,11 @@ public:
 	// rsx::new_program_of
 	rsx_call_workers m_workers{};
 
+	static bool give(rsx_call_workers* workers, void* thing)
+	{
+		return rsx::current_draw_goes_first() ? rsx_call_workers_give_first(workers, thing) : rsx_call_workers_give(workers, thing);
+	}
+
 	template <typename Program>
 	static void make_apart(rsx::new_program* self)
 	{
@@ -495,7 +506,7 @@ public:
 			program.new_from = &game;
 			program.new_make = &make_apart<Program>;
 
-			if (async && rsx_call_workers_give(&m_workers, static_cast<rsx::new_program*>(&program)))
+			if (async && give(&m_workers, static_cast<rsx::new_program*>(&program)))
 			{
 				return;
 			}
