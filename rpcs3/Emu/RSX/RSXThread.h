@@ -489,6 +489,19 @@ namespace rsx
 		bool m_serving_guest_fault = false;
 		rsx_guest_later_t m_guest_fault_later{}; // what the thread it is of is to wait for
 
+		// For a renderer whose GPU no other thread can wait for: a fault can
+		// be left for later (m_guest_fault_hold, where m_guest_fault_may_hold)
+		// and its thread waits, while the renderer draws on. The renderer looks
+		// now and then, and at the latest when it has nothing to draw, and has
+		// the threads try again (release_held_faults)
+		bool m_guest_fault_may_hold = false;
+		bool m_guest_fault_hold = false;
+		struct rsx_guest_fault* m_held_faults = nullptr;
+		void release_held_faults();
+		// All that they wait for is waited for here, and they go. Before the
+		// renderer waits for anything itself
+		virtual void settle_held_faults() {}
+
 		// What the renderer waits on when it can do nothing but wait (the
 		// offloader to catch up): bumped by everything it has to answer
 		// then - the offloader done or faulting, faults posted, a flip asked

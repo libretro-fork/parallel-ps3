@@ -1297,7 +1297,8 @@ namespace rsx
 			// Update sub-units every 64 cycles. The local handler is invoked for other functions externally on-demand anyway.
 			// This avoids expensive calls to check timestamps which involves reading some values from TLS storage on windows.
 			// If something is going on in the backend that requires an update, set the interrupt bit explicitly.
-			if ((m_cycles_counter++ & 63) == 0 || m_eng_interrupt_mask)
+			// (nothing to draw, and threads that wait: not without a look at them)
+			if ((m_cycles_counter++ & 63) == 0 || m_eng_interrupt_mask || (m_held_faults && performance_counters.state != FIFO::state::running))
 			{
 				// Execute backend-local tasks first
 				do_local_task(performance_counters.state);
@@ -1326,6 +1327,8 @@ namespace rsx
 		{
 			zcull_ctrl->sync(this);
 		}
+
+		settle_held_faults();
 
 		// Deregister violation handler
 		retro_atomic_store_release_ptr(&s_access_violation_target, nullptr);
@@ -3209,9 +3212,28 @@ namespace rsx
 				handled = on_access_violation(fault->address, !!fault->writing);
 				m_serving_guest_fault = false;
 				fault->later = std::exchange(m_guest_fault_later, {});
+
+				if (std::exchange(m_guest_fault_hold, false))
+				{
+					fault->next = m_held_faults;
+					m_held_faults = fault;
+					fault = next;
+					continue;
+				}
 			}
 
 			rsx_guest_fault_finish(fault, handled);
+			fault = next;
+		}
+	}
+
+	void thread::release_held_faults()
+	{
+		for (rsx_guest_fault_t* fault = std::exchange(m_held_faults, nullptr); fault;)
+		{
+			// (its thread's again once it is finished)
+			rsx_guest_fault_t* next = fault->next;
+			rsx_guest_fault_finish(fault, 1);
 			fault = next;
 		}
 	}
@@ -3381,6 +3403,8 @@ namespace rsx
 
 	void thread::wait_pause()
 	{
+		settle_held_faults();
+
 		do
 		{
 			if (g_cfg.video.multithreaded_rsx)

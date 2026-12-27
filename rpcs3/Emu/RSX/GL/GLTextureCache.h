@@ -312,7 +312,14 @@ namespace gl
 
 			glBindBuffer(GL_PIXEL_PACK_BUFFER, GL_NONE);
 
-			m_fence.reset();
+			// A new one: used again it would be signalled as the last was
+			if (!m_fence.is_empty())
+			{
+				m_fence.destroy();
+			}
+
+			m_fence = {};
+			m_fence.create();
 			synchronized = true;
 			sync_timestamp = rsx::get_shared_tag();
 		}
@@ -415,6 +422,13 @@ namespace gl
 		/**
 		 * Flush
 		 */
+		// Whether the GPU has made the last copy. (The first look has the
+		// driver give it to the GPU)
+		bool is_transferred() const
+		{
+			return m_fence.is_empty() || m_fence.check_signaled();
+		}
+
 		void* map_synchronized(u32 offset, u32 size)
 		{
 			AUDIT(synchronized && !m_fence.is_empty());

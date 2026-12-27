@@ -4,6 +4,9 @@ What changed in the libretro core of this fork, newest first. Changes that come 
 
 ## Unreleased
 
+- OpenGL: As in Direct3D and Vulkan, drawing goes on while a thread of the
+  game waits for a picture the GPU has not finished.
+
 - Vulkan, OpenGL: Smoother with Write Color Buffers on. The renderer stopped
   until the GPU had caught up each time it read something of the game's, such
   as a shader, that is in the same 4 KB of memory as a picture that was drawn:

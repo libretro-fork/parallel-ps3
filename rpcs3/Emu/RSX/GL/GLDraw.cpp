@@ -927,6 +927,20 @@ void GLGSRender::end()
 
 	m_frame_stats.setup_time += m_profiler.duration();
 
+	if (m_held_faults) [[unlikely]]
+	{
+		gl::command_context cmd{ gl_state };
+
+		if (m_gl_texture_cache.asked_arrived())
+		{
+			settle_held_faults();
+		}
+		else
+		{
+			m_gl_texture_cache.settle_asked_bound(cmd, m_rtts);
+		}
+	}
+
 	// Active texture environment is used to decode shaders
 	load_texture_env();
 	m_frame_stats.textures_upload_time += m_profiler.duration();

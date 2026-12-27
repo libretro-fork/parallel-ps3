@@ -2567,6 +2567,12 @@ namespace rsx
 			m_asked.erase_if(FN(!x->asked));
 		}
 
+		// Whether the GPU has made every copy a thread waits for. Only looked at
+		bool asked_arrived() const
+		{
+			return !m_asked.any(FN(x->asked && x->is_synchronized() && !x->is_transferred()));
+		}
+
 		// The same before a draw to the surfaces that are bound
 		template <typename SurfaceStoreType>
 		void settle_asked_bound(commandbuffer_type& cmd, const SurfaceStoreType& m_rtts)

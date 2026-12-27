@@ -728,6 +728,9 @@ namespace rsx
 				}
 				else
 				{
+					// Nothing to draw: here the GPU can be waited for as well as anywhere
+					settle_held_faults();
+
 					// Until the guest writes put again (a store the processor's line watch sees), not a host yield
 					fifo_ctrl->wait_for_put();
 				}

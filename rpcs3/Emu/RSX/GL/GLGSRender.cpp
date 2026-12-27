@@ -722,6 +722,8 @@ void GLGSRender::clear_surface(u32 arg)
 	gl::clear_cmd_info clear_cmd{};
 
 	gl::command_context cmd{ gl_state };
+	m_gl_texture_cache.settle_asked_bound(cmd, m_rtts);
+
 	const bool full_frame =
 		rsx::method_registers.scissor_origin_x() == 0 &&
 		rsx::method_registers.scissor_origin_y() == 0 &&
@@ -1389,7 +1391,11 @@ bool GLGSRender::on_access_violation(u32 address, bool is_writing)
 		return true;
 	}
 
-	const rsx::invalidation_cause cause = is_writing ? rsx::invalidation_cause::write : rsx::invalidation_cause::read;
+	// For a thread of the game that can be left waiting for the GPU
+	const bool may_hold = m_serving_guest_fault && m_guest_fault_may_hold;
+	const rsx::invalidation_cause cause = may_hold
+		? (is_writing ? rsx::invalidation_cause::deferred_write : rsx::invalidation_cause::deferred_read)
+		: (is_writing ? rsx::invalidation_cause::write : rsx::invalidation_cause::read);
 
 	gl::command_context cmd{ gl_state };
 	auto result = m_gl_texture_cache.invalidate_address(cmd, address, cause);
@@ -1404,7 +1410,19 @@ bool GLGSRender::on_access_violation(u32 address, bool is_writing)
 		return zcull_ctrl->on_access_violation(address);
 	}
 
-	// What had to be written back was, in invalidate_address: only the
+	if (result.num_flushable > 0)
+	{
+		if (m_gl_texture_cache.ask_for_flush(cmd, result))
+		{
+			// (settle_held_faults)
+			m_guest_fault_hold = true;
+			return true;
+		}
+
+		m_gl_texture_cache.flush_all(cmd, result);
+	}
+
+	// Else what had to be written back was, in invalidate_address: only the
 	// renderer comes here, and it flushes as it invalidates
 	return true;
 }
@@ -1422,9 +1440,21 @@ void GLGSRender::on_invalidate_memory_range(const utils::address_range32 &range,
 	}
 }
 
+// What threads of the game wait for goes to memory, and they try again. The
+// GPU is waited for when it is not past it
+void GLGSRender::settle_held_faults()
+{
+	if (m_held_faults)
+	{
+		gl::command_context cmd{ gl_state };
+		m_gl_texture_cache.settle_asked(cmd, utils::address_range32::start_end(0, 0xffffffff));
+		release_held_faults();
+	}
+}
+
 void GLGSRender::on_semaphore_acquire_wait()
 {
-	if (rsx_guest_faults_pending() ||
+	if (rsx_guest_faults_pending() || m_held_faults ||
 		(async_flip_requested & flip_request::emu_requested))
 	{
 		do_local_task(rsx::FIFO::state::lock_wait);
@@ -1435,8 +1465,18 @@ void GLGSRender::do_local_task(rsx::FIFO::state state)
 {
 	m_gl_texture_cache.pages_shut();
 
+	// (with nothing more to draw run_FIFO settles them, before it waits)
+	const bool waits = state == rsx::FIFO::state::lock_wait || state == rsx::FIFO::state::paused;
+
+	if (m_held_faults && (waits || m_gl_texture_cache.asked_arrived()))
+	{
+		settle_held_faults();
+	}
+
 	// Faults other threads are waiting on
+	m_guest_fault_may_hold = !waits;
 	serve_guest_faults();
+	m_guest_fault_may_hold = false;
 
 	if (!in_begin_end && state != rsx::FIFO::state::lock_wait)
 	{
