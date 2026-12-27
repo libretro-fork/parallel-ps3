@@ -4,6 +4,14 @@ What changed in the libretro core of this fork, newest first. Changes that come 
 
 ## Unreleased
 
+- Vulkan, OpenGL: Smoother with Write Color Buffers on. The renderer stopped
+  until the GPU had caught up each time it read something of the game's, such
+  as a shader, that is in the same 4 KB of memory as a picture that was drawn:
+  a few times a frame in some games. It reads that without a stop now, as
+  Direct3D does.
+- Vulkan: As in Direct3D, a thread of the game that asks for a picture the GPU
+  has not finished waits for it itself, and drawing goes on meanwhile.
+
 - Direct3D 11/12: Smoother in games that read back what was drawn, with Write
   Color Buffers on. The renderer stopped until the GPU had caught up each
   time the game asked for such a picture, which can be every frame. The game's

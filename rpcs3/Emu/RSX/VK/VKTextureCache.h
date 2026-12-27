@@ -307,6 +307,12 @@ namespace vk
 			dma_transfer(cmd, target, src_area, valid_range, rsx_pitch);
 		}
 
+		// Whether the GPU has made the last copy
+		bool is_transferred() const
+		{
+			return !dma_fence || dma_fence_free || dma_fence->status() == VK_EVENT_SET;
+		}
+
 		/**
 		 * Flush
 		 */

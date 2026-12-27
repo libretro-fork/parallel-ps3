@@ -160,7 +160,8 @@ extern "C" {
    X(vkSetEvent) \
    X(vkUnmapMemory) \
    X(vkUpdateDescriptorSets) \
-   X(vkWaitForFences)
+   X(vkWaitForFences) \
+   X(vkWaitSemaphores)
 
 #define VK_LOADER_DECLARE(name) extern PFN_##name name;
 extern PFN_vkGetInstanceProcAddr vkGetInstanceProcAddr;

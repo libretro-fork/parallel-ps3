@@ -1,6 +1,7 @@
 #pragma once
 
 #include "vk_interpreter_uploads.h"
+#include "vk_readback_wait.h"
 #include "upscalers/upscaling.h"
 
 #include "vkutils/descriptors.h"
@@ -71,6 +72,7 @@ private:
 	const fs_binding_table_t* m_fs_binding_table = nullptr;
 
 	vk::texture_cache m_texture_cache;
+	vk_readback_wait_t m_readback_wait{}; // where threads of the game wait for what it copies for them
 	vk::surface_cache m_rtts;
 	rsx_frames_lack m_frames_lack{}; // for a program that is still being made
 	bool m_flip_held = false;        // this flip's picture is one, and is not shown

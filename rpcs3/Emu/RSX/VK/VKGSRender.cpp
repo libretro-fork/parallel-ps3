@@ -662,6 +662,8 @@ VKGSRender::VKGSRender(utils::serial* ar) noexcept : GSRender(ar)
 	m_texture_cache.initialize((*m_device), m_device->get_graphics_queue(),
 			m_texture_upload_buffer_ring_info);
 
+	vk_readback_wait_make(&m_readback_wait, *m_device, m_device->get_timeline_semaphore_support());
+
 	vk::get_overlay_pass<vk::ui_overlay_renderer>()->init(*m_current_command_buffer, m_texture_upload_buffer_ring_info);
 
 	vk_interp_uploads_init(&m_interp_uploads);
@@ -899,6 +901,8 @@ VKGSRender::~VKGSRender()
 	m_current_frame = nullptr;
 	m_frame_context_storage.clear();
 
+	vk_readback_wait_free(&m_readback_wait);
+
 	// Textures
 	m_rtts.destroy();
 	m_texture_cache.destroy();
@@ -1013,6 +1017,11 @@ bool VKGSRender::on_access_violation(u32 address, bool is_writing)
 		return true;
 	}
 
+	if (!m_serving_guest_fault && m_texture_cache.page_ajar(address, is_writing))
+	{
+		return true;
+	}
+
 	vk::texture_cache::thrashed_set result;
 	{
 		const rsx::invalidation_cause cause = is_writing ? rsx::invalidation_cause::deferred_write : rsx::invalidation_cause::deferred_read;
@@ -1036,8 +1045,27 @@ bool VKGSRender::on_access_violation(u32 address, bool is_writing)
 			rsx_log.error("Fault in uninterruptible code!");
 		}
 
-		// Flush primary cb queue to sync pending changes (e.g image transitions!)
-		flush_command_queue();
+		// A copy that was asked for before is with the GPU already
+		const bool asked = m_texture_cache.is_asked(result);
+
+		if (!asked)
+		{
+			// Flush primary cb queue to sync pending changes (e.g image transitions!)
+			flush_command_queue();
+		}
+
+		// A thread of the game waits for the GPU itself, and the renderer goes
+		// on drawing. It comes again when the copies are made
+		if (m_serving_guest_fault && m_readback_wait.wait_semaphore && !g_cfg.video.multithreaded_rsx &&
+			m_texture_cache.ask_for_flush(*m_secondary_cb_list.next(), result))
+		{
+			const u64 value = asked ? m_readback_wait.wait_value
+				: vk::readback_wait_after_submits(&m_readback_wait, m_device->get_graphics_queue());
+
+			vk_readback_wait_coming(&m_readback_wait);
+			m_guest_fault_later = { &vk_readback_wait_for, &m_readback_wait, value };
+			return true;
+		}
 
 		m_texture_cache.flush_all(*m_secondary_cb_list.next(), result);
 	}
@@ -1394,6 +1422,8 @@ void VKGSRender::clear_surface(u32 mask)
 	{
 		return;
 	}
+
+	m_texture_cache.settle_asked_bound(*m_current_command_buffer, m_rtts);
 
 	//float depth_clear = 1.f;
 	u32   stencil_clear = 0;
@@ -1841,6 +1871,8 @@ void VKGSRender::do_local_task(rsx::FIFO::state state)
 		// When flushing flag is already set, only deadlock events may be processed.
 		return;
 	}
+
+	m_texture_cache.pages_shut();
 
 	// Faults other threads are waiting on
 	serve_guest_faults();

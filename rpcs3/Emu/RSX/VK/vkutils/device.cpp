@@ -31,6 +31,7 @@ namespace vk
 
 		VkPhysicalDeviceFloat16Int8FeaturesKHR shader_support_info{};
 		VkPhysicalDeviceDescriptorIndexingFeatures descriptor_indexing_info{};
+		VkPhysicalDeviceTimelineSemaphoreFeatures timeline_semaphore_info{};
 		VkPhysicalDeviceAttachmentFeedbackLoopLayoutFeaturesEXT fbo_loops_info{};
 		VkPhysicalDeviceFragmentShaderBarycentricFeaturesKHR shader_barycentric_info{};
 		VkPhysicalDeviceCustomBorderColorFeaturesEXT custom_border_color_info{};
@@ -50,6 +51,13 @@ namespace vk
 		descriptor_indexing_info.pNext = features2.pNext;
 		features2.pNext                = &descriptor_indexing_info;
 		descriptor_indexing_support    = true;
+
+		if (props.apiVersion >= VK_API_VERSION_1_2)
+		{
+			timeline_semaphore_info.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_TIMELINE_SEMAPHORE_FEATURES;
+			timeline_semaphore_info.pNext = features2.pNext;
+			features2.pNext               = &timeline_semaphore_info;
+		}
 
 		// Optional features
 		if (device_extensions.is_supported(VK_EXT_ATTACHMENT_FEEDBACK_LOOP_LAYOUT_EXTENSION_NAME))
@@ -145,6 +153,7 @@ namespace vk
 		multidraw_support.supported = !!multidraw_info.multiDraw;
 		multidraw_support.max_batch_size = 65536;
 
+		optional_features_support.timeline_semaphore  = !!timeline_semaphore_info.timelineSemaphore;
 		optional_features_support.barycentric_coords  = !!shader_barycentric_info.fragmentShaderBarycentric;
 		optional_features_support.framebuffer_loops   = !!fbo_loops_info.attachmentFeedbackLoopLayout;
 		optional_features_support.extended_device_fault = !!device_fault_info.deviceFault;
@@ -831,6 +840,7 @@ namespace vk
 		VkPhysicalDeviceVulkan12Features vulkan12_features{ .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_FEATURES };
 		vulkan12_features.runtimeDescriptorArray = VK_TRUE;
 		vulkan12_features.uniformBufferStandardLayout = VK_TRUE;
+		vulkan12_features.timelineSemaphore = pgpu->optional_features_support.timeline_semaphore ? VK_TRUE : VK_FALSE;
 		vulkan12_features.pNext = const_cast<void*>(device.pNext);
 		device.pNext = &vulkan12_features;
 

@@ -1279,6 +1279,8 @@ void VKGSRender::begin()
 
 void VKGSRender::end()
 {
+	m_texture_cache.pages_shut();
+
 	if (skip_current_frame || !m_graphics_state.test(rsx::rtt_config_valid) || swapchain_unavailable || cond_render_ctrl.disable_rendering())
 	{
 		execute_nop_draw();
@@ -1309,6 +1311,8 @@ void VKGSRender::end()
 
 	m_frame_stats.setup_time += m_profiler.duration();
 
+	m_texture_cache.settle_asked_bound(*m_current_command_buffer, m_rtts);
+
 	load_texture_env();
 	m_frame_stats.textures_upload_time += m_profiler.duration();
 
@@ -1325,6 +1329,7 @@ void VKGSRender::end()
 		rsx::texture_cache_helpers::draw_left_out(m_frames_lack, m_rtts);
 		execute_nop_draw();
 		// m_rtts.on_write(); - breaks games for obvious reasons
+		m_texture_cache.pages_shut();
 		rsx::thread::end();
 		return;
 	}
@@ -1432,6 +1437,9 @@ void VKGSRender::end()
 	m_rtts.on_write(m_framebuffer_layout.color_write_enabled, m_framebuffer_layout.zeta_write_enabled);
 
 	temporal_draw_end();
+
+	// What was read beside a picture was, and the game is to find it shut
+	m_texture_cache.pages_shut();
 
 	rsx::thread::end();
 }

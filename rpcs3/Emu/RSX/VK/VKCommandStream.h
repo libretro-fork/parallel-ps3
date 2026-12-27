@@ -4,6 +4,7 @@
 #include "Utilities/Thread.h"
 #include <retro_atomic.h>
 #include <rthreads/retro_waitaddr.h>
+#include "vk_readback_wait.h"
 
 namespace vk
 {
@@ -20,6 +21,11 @@ namespace vk
 	// is the frontend's too, so the GPU has the frame drawn by the time it
 	// reads it. The renderer's thread's
 	void frame_ready_after_submits(u32 image_index, int due);
+
+	// The queue signals the next of wait's values after every submit made so
+	// far, by whichever thread makes them. That value; 0 with the offloader,
+	// whose submits cannot be followed. The renderer's thread's
+	u64 readback_wait_after_submits(vk_readback_wait_t* wait, VkQueue queue);
 
 	struct submit_packet
 	{

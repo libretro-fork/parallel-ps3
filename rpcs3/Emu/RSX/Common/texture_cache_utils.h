@@ -1128,6 +1128,7 @@ namespace rsx
 	public:
 		u64 cache_tag = 0;
 		u64 last_write_tag = 0;
+		bool asked = false;     // a thread of the game waits for the GPU to have copied it (texture_cache::ask_for_flush)
 		u32 read_only_seen = 0; // of a framebuffer: the textures made when it was last cleared of them
 
 		~cached_texture_section()
@@ -1183,6 +1184,7 @@ namespace rsx
 			synchronized = false;
 			flushed = false;
 			speculatively_flushed = false;
+			asked = false;
 
 			cache_tag = 0ull;
 			last_write_tag = 0ull;
@@ -1449,6 +1451,7 @@ namespace rsx
 		inline void discard(bool set_dirty = true)
 		{
 			utils::protection old_prot = get_protection();
+			asked = false;
 			rsx::buffered_section::discard();
 			post_protect(old_prot, utils::protection::rw);
 
@@ -1680,6 +1683,7 @@ namespace rsx
 			auto cleanup_flush = [&]()
 			{
 				flushed = true;
+				asked = false;
 				flush_exclusions.clear();
 				on_flush();
 			};

@@ -712,6 +712,7 @@ if(TARGET 3rdparty_vulkan)
         RSX/VK/VulkanAPI.cpp
         RSX/VK/vk_loader.c
         RSX/VK/vk_defer.c
+        RSX/VK/vk_readback_wait.c
     )
     if(APPLE)
         target_sources(rpcs3_emu PRIVATE

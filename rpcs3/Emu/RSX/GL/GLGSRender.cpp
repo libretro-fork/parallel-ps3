@@ -1384,6 +1384,11 @@ bool GLGSRender::on_access_violation(u32 address, bool is_writing)
 		return true;
 	}
 
+	if (!m_serving_guest_fault && m_gl_texture_cache.page_ajar(address, is_writing))
+	{
+		return true;
+	}
+
 	const rsx::invalidation_cause cause = is_writing ? rsx::invalidation_cause::write : rsx::invalidation_cause::read;
 
 	gl::command_context cmd{ gl_state };
@@ -1428,6 +1433,8 @@ void GLGSRender::on_semaphore_acquire_wait()
 
 void GLGSRender::do_local_task(rsx::FIFO::state state)
 {
+	m_gl_texture_cache.pages_shut();
+
 	// Faults other threads are waiting on
 	serve_guest_faults();
 

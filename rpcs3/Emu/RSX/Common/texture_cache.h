@@ -761,6 +761,9 @@ namespace rsx
 
 		address_range32 read_only_range;
 		u32 read_only_made = 0; // textures made of memory, all told
+		rsx::simple_array<section_storage_type*> m_asked; // (some of them were answered)
+		u32 m_ajar[4]{};      // pages open for the renderer itself (page_ajar)
+		u32 m_ajar_count = 0;
 		address_range32 no_access_range;
 
 		//Map of messages to only emit once
@@ -906,10 +909,8 @@ namespace rsx
 		 */
 	private:
 		template <typename ...Args>
-		void flush_set(commandbuffer_type& cmd, thrashed_set& data, Args&&... extras)
+		void copy_for_flush(commandbuffer_type& cmd, thrashed_set& data, Args&&... extras)
 		{
-			AUDIT(!data.flushed);
-
 			if (data.sections_to_flush.size() > 1)
 			{
 				// Sort with oldest data first
@@ -924,7 +925,7 @@ namespace rsx
 				{
 					sections_to_transfer.push_back(surface);
 				}
-				else if (surface->get_memory_read_flags() == rsx::memory_read_flags::flush_always)
+				else if (surface->get_memory_read_flags() == rsx::memory_read_flags::flush_always && !surface->asked)
 				{
 					// This region is set to always read from itself (unavoidable hard sync)
 					const auto ROP_timestamp = rsx::get_current_renderer()->ROP_sync_timestamp;
@@ -947,6 +948,14 @@ namespace rsx
 
 				cleanup_after_dma_transfers(cmd);
 			}
+		}
+
+		template <typename ...Args>
+		void flush_set(commandbuffer_type& cmd, thrashed_set& data, Args&&... extras)
+		{
+			AUDIT(!data.flushed);
+
+			copy_for_flush(cmd, data, std::forward<Args>(extras)...);
 
 			for (auto &surface : data.sections_to_flush)
 			{
@@ -1482,6 +1491,8 @@ namespace rsx
 		template <typename ...FlushArgs, typename ...Args>
 		section_storage_type* lock_memory_region_impl(commandbuffer_type& cmd, image_storage_type* image, const address_range32& rsx_range, bool is_active_surface, u16 width, u16 height, u32 pitch, Args&&... extras)
 		{
+			settle_asked(cmd, rsx_range);
+
 			// Find a cached section to use
 			image_section_attributes_t search_desc = { .gcm_format = RSX_GCM_FORMAT_IGNORED, .width = width, .height = height };
 			section_storage_type& region = *find_cached_texture(rsx_range, search_desc, true, true, false);
@@ -2007,6 +2018,9 @@ namespace rsx
 			// Release objects used for frame data
 			on_frame_end();
 
+			m_asked.clear();
+			m_ajar_count = 0;
+
 			// Nuke the permanent storage pool
 			m_storage.clear();
 			m_predictor.clear();
@@ -2200,6 +2214,7 @@ namespace rsx
 			AUDIT(!g_cfg.video.write_color_buffers || !g_cfg.video.write_depth_buffer);
 
 			sync_guest_writes(cmd, extras...);
+			settle_asked(cmd, rsx_range);
 
 			if (!region_intersects_cache(rsx_range, true))
 				return;
@@ -2297,6 +2312,73 @@ namespace rsx
 		// Whether a section of the cache has the host page of @address locked,
 		// from the table of locked pages: no lock, for any thread. A fault on
 		// a page that is not is not the cache's.
+		// For the renderer itself, that reads or writes beside a picture that
+		// is not in memory - a program of the game's in the same page. Nothing
+		// is copied and the GPU not waited for: that page alone is open, until
+		// pages_shut. False: it is the picture itself that is wanted, or
+		// something else holds the page
+		bool page_ajar(u32 address, bool is_writing)
+		{
+			const auto page = address_range32::start_length(address & ~4095u, 4096);
+			u32 read_only = 0;
+			u32 no_access = 0;
+			rsx_page_locks_get(address, &read_only, &no_access);
+
+			if (!no_access || (is_writing && read_only) || rsx_page_locks_held(address) || utils::get_page_size() != 4096)
+			{
+				return false;
+			}
+
+			for (auto It = m_storage.range_begin(page, locked_range, true); It != m_storage.range_end(); ++It)
+			{
+				const auto& tex = *It;
+
+				if (!tex.is_flushable())
+				{
+					continue;
+				}
+
+				// (one that is all in this page would be open to the game too)
+				const auto& range = tex.get_section_range();
+				const u32 last = is_writing ? page.end : std::min(address | 63u, page.end);
+
+				if (tex.get_context() != texture_upload_context::framebuffer_storage || tex.get_locked_range().inside(page) ||
+					(range.start <= last && range.end >= address))
+				{
+					return false;
+				}
+			}
+
+			const u32 at = static_cast<u32>(std::find(m_ajar, m_ajar + m_ajar_count, page.start) - m_ajar);
+			if (at == std::size(m_ajar))
+			{
+				return false;
+			}
+
+			m_ajar[at] = page.start;
+			m_ajar_count = std::max(m_ajar_count, at + 1);
+			rsx::memory_protect(page, is_writing ? utils::protection::rw : utils::protection::ro);
+			return true;
+		}
+
+		// As they are to be again
+		void pages_shut()
+		{
+			while (m_ajar_count) [[unlikely]]
+			{
+				const u32 page = m_ajar[--m_ajar_count];
+				u32 read_only = 0;
+				u32 no_access = 0;
+				rsx_page_locks_get(page, &read_only, &no_access);
+
+				if (!rsx_page_locks_held(page))
+				{
+					rsx::memory_protect(address_range32::start_length(page, 4096),
+						no_access ? utils::protection::no : read_only ? utils::protection::ro : utils::protection::rw);
+				}
+			}
+		}
+
 		bool page_is_locked(u32 address) const
 		{
 			const u32 size = std::max<u32>(4096, static_cast<u32>(utils::get_page_size()));
@@ -2415,6 +2497,97 @@ namespace rsx
 
 			cache_scope in_cache(m_cache_depth);
 			return invalidate_range_impl_base(cmd, range, cause, std::forward<Args>(extras)...);
+		}
+
+		// Whether all that a fault is to flush was asked for already, and the
+		// copies are as they were then: the GPU has them all
+		bool is_asked(const thrashed_set& data) const
+		{
+			return data.sections_to_flush.size() && !data.sections_to_flush.any(FN(!x->asked || !x->is_synchronized()));
+		}
+
+		// For a thread that can wait for the GPU itself (Common/guest_faults.h):
+		// what it is to have is copied, and nothing waited for. It faults
+		// again when the GPU is done, and flush_all has it there then. False:
+		// it is there now, or what was asked for before is lost
+		template <typename ...Args>
+		bool ask_for_flush(commandbuffer_type& cmd, thrashed_set& data, Args&&... extras)
+		{
+			cache_scope in_cache(m_cache_depth);
+
+			AUDIT(data.cause.deferred_flush());
+			AUDIT(!data.flushed);
+
+			if (static_cast<u64>(retro_atomic_load_acquire_64(&m_cache_update_tag)) != data.cache_tag ||
+				data.sections_to_flush.any(FN(x->asked && !x->is_synchronized())))
+			{
+				return false;
+			}
+
+			copy_for_flush(cmd, data, std::forward<Args>(extras)...);
+
+			if (!data.sections_to_flush.any(FN(!x->is_transferred())))
+			{
+				return false;
+			}
+
+			for (auto& surface : data.sections_to_flush)
+			{
+				if (!surface->asked)
+				{
+					surface->asked = true;
+					m_asked.push_back(surface);
+				}
+			}
+
+			return true;
+		}
+
+		// Before anything is drawn or copied there: a picture that a thread
+		// waits for goes to memory as it was when it was asked for. The GPU is
+		// waited for here
+		template <typename ...Args>
+		void settle_asked(commandbuffer_type& cmd, const address_range32& range, Args&&... extras)
+		{
+			if (m_asked.empty()) [[likely]]
+			{
+				return;
+			}
+
+			cache_scope in_cache(m_cache_depth);
+
+			for (u32 i = 0; i < m_asked.size(); ++i)
+			{
+				if (auto* section = m_asked[i]; section->asked && section->is_locked() && section->get_section_range().overlaps(range))
+				{
+					invalidate_range_impl_base(cmd, section->get_section_range(), invalidation_cause::read, std::forward<Args>(extras)...);
+				}
+			}
+
+			m_asked.erase_if(FN(!x->asked));
+		}
+
+		// The same before a draw to the surfaces that are bound
+		template <typename SurfaceStoreType>
+		void settle_asked_bound(commandbuffer_type& cmd, const SurfaceStoreType& m_rtts)
+		{
+			if (m_asked.empty()) [[likely]]
+			{
+				return;
+			}
+
+			for (const auto& rtt : m_rtts.m_bound_render_targets)
+			{
+				if (rtt.second)
+				{
+					settle_asked(cmd, rtt.second->get_memory_range());
+				}
+			}
+
+			if (const auto& ds = m_rtts.m_bound_depth_stencil; ds.second)
+			{
+				settle_asked(cmd, ds.second->get_memory_range());
+			}
 		}
 
 		template <typename ...Args>
@@ -3640,6 +3813,8 @@ namespace rsx
 
 			const u32 dst_address = vm::get_addr(dst.pixels);
 			u32 src_address = vm::get_addr(src.pixels);
+
+			settle_asked(cmd, address_range32::start_length(dst_address, dst.pitch * std::max<u32>(dst.clip_height, 1)));
 
 			// Some of a swizzled surface, which is then made whole: not from
 			// its start; or from there, and the whole of it is there already

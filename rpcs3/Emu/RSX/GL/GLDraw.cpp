@@ -912,6 +912,8 @@ void GLGSRender::begin()
 
 void GLGSRender::end()
 {
+	m_gl_texture_cache.pages_shut();
+
 	m_profiler.start();
 
 	if (skip_current_frame || !m_graphics_state.test(rsx::rtt_config_valid) || cond_render_ctrl.disable_rendering())
@@ -938,6 +940,7 @@ void GLGSRender::end()
 		rsx::texture_cache_helpers::draw_left_out(m_frames_lack, m_rtts);
 		execute_nop_draw();
 		// m_rtts.on_write(); - breaks games for obvious reasons
+		m_gl_texture_cache.pages_shut();
 		rsx::thread::end();
 		return;
 	}
@@ -1003,6 +1006,9 @@ void GLGSRender::end()
 	m_instancing_ring_buffer->notify();
 
 	m_frame_stats.setup_time += m_profiler.duration();
+
+	// What was read beside a picture was, and the game is to find it shut
+	m_gl_texture_cache.pages_shut();
 
 	rsx::thread::end();
 }

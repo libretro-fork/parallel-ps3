@@ -130,6 +130,39 @@ namespace vk
 		}
 	}
 
+	u64 readback_wait_after_submits(vk_readback_wait_t* wait, VkQueue queue)
+	{
+		if (g_cfg.video.multithreaded_rsx)
+		{
+			return 0;
+		}
+
+		struct signal
+		{
+			vk_readback_wait_t* wait;
+			VkQueue queue;
+			u64 value;
+		};
+
+		const signal next{wait, queue, ++wait->wait_value};
+
+		const auto give = [](void* data)
+		{
+			const auto& next = *static_cast<const signal*>(data);
+			acquire_global_submit_lock();
+			vk_readback_wait_signal(next.wait, next.queue, next.value);
+			release_global_submit_lock();
+		};
+
+		if (!vk_defer_call(give, &next, sizeof(next)))
+		{
+			signal now = next;
+			give(&now);
+		}
+
+		return next.value;
+	}
+
 	void queue_submit(const queue_submit_t* packet)
 	{
 		// Flush-only version used by asynchronous submit processing (MTRSX)
