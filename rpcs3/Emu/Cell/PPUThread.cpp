@@ -6430,10 +6430,10 @@ static void ppu_initialize2(jit_compiler& jit, const ppu_module<lv2_obj>& module
 		ppu_log.notice("LLVM: %zu functions generated (code_size=0x%x, num_func=%d, max_addr(-)min_addr=0x%x)", _module->getFunctionList().size(), guest_code_size, num_func, max_addr - min_addr);
 	}
 
-	// Most of it needs no optimizer: that part first, and LLVM does the rest
-	jit.compile_plain(*_module, cache_path);
-
-	// Load or compile module
-	jit.add(std::move(_module), cache_path);
+	// It needs no optimizer: LLVM only does what is left, mostly nothing
+	if (!jit.compile_plain(*_module, cache_path))
+	{
+		jit.add(std::move(_module), cache_path);
+	}
 #endif // LLVM_AVAILABLE
 }

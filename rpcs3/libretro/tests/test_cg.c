@@ -281,6 +281,7 @@ static void work_v2(int op, const union vec *a, const union vec *b, union vec *r
       case CG_MAX_U16: EACH(8,  r->u16[i] = a->u16[i] > b->u16[i] ? a->u16[i] : b->u16[i]);
       case CG_MAX_U32: EACH(4,  r->u32[i] = a->u32[i] > b->u32[i] ? a->u32[i] : b->u32[i]);
       case CG_BYTES:   EACH(16, r->u8[i]  = (uint8_t)(b->u8[i] & 0x80 ? 0 : a->u8[b->u8[i] & 15]));
+      case CG_WORDS:   EACH(4,  r->u32[i] = a->u32[b->u32[i] & 3]);
       case CG_SHL_32:  EACH(4,  r->u32[i] = b->u32[i] > 31 ? 0 : a->u32[i] << b->u32[i]);
       case CG_LSHR_32: EACH(4,  r->u32[i] = b->u32[i] > 31 ? 0 : a->u32[i] >> b->u32[i]);
       case CG_ASHR_32: EACH(4,  r->s32[i] = a->s32[i] >> (b->u32[i] > 31 ? 31 : b->u32[i]));
@@ -611,7 +612,7 @@ static uint32_t xpick(struct cg_function *f, int type)
    return cg_vconst(f, type, words);
 }
 
-static int with_fma, with_256;
+static int with_fma, with_256, with_avx;
 
 /* Something with vectors or floating point. CG_NO: a store */
 static uint32_t some_vector(struct cg_function *f, uint32_t base)
@@ -625,7 +626,8 @@ static uint32_t some_vector(struct cg_function *f, uint32_t base)
       case 0: case 1: case 2: case 3:
          do
             op = (int)rnd(CG_V2_COUNT);
-         while (!with_256 && ((op >= CG_FADD_4F64 && op <= CG_FDIV_4F64) || (op >= CG_SHL_32 && op <= CG_ASHR_32) || op == CG_GT_S64));
+         while ((!with_256 && ((op >= CG_FADD_4F64 && op <= CG_FDIV_4F64) || (op >= CG_SHL_32 && op <= CG_ASHR_32) || op == CG_GT_S64))
+               || (!with_avx && op == CG_WORDS));
          {
             const int type = op >= CG_FADD_4F64 && op <= CG_FDIV_4F64 ? CG_V256
                : op >= CG_FADD_F32 && op <= CG_FDIV_F32 ? CG_F32 : op >= CG_FADD_F64 && op <= CG_FDIV_F64 ? CG_F64 : CG_V128;
@@ -1148,6 +1150,7 @@ int main(int argc, char **argv)
          with &= ~(CG_HAS_AVX2 | CG_HAS_FMA);
       with_fma     = (with & CG_HAS_FMA) != 0;
       with_256     = (with & CG_HAS_AVX2) != 0;
+      with_avx     = (with & CG_HAS_AVX) != 0;
       with_vectors = !(with & CG_HAS_SSE41) || n % 3 == 0 ? 0 : 1 + (int)rnd(4);
       make(&f, convention, n % 50 == 0 ? 400 : 4 + (int)rnd(40));
 

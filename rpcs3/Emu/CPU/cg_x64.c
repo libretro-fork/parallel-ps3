@@ -72,6 +72,7 @@ struct cgx_number_at
    uint32_t num_at;
    uint32_t num_list;        /* its words, */
    uint32_t num_words;       /* and how many */
+   uint32_t num_symbols;     /* they are the addresses of symbols */
    uint32_t num_tail;        /* what of the instruction comes after */
 };
 
@@ -1333,6 +1334,7 @@ static void cgx_call(struct cgx *x, uint32_t v)
    else
    {
       x64_byte(&x->buf, tail ? 0xE9 : 0xE8);
+      f->relocs[f->relocs_size].reloc_whole    = 0;
       f->relocs[f->relocs_size].reloc_at       = (uint32_t)x->buf.x64_size;
       f->relocs[f->relocs_size++].reloc_symbol = ins->ins_a;
       x64_u32(&x->buf, 0);
@@ -1589,7 +1591,8 @@ static void cgx_value(struct cgx *x, uint32_t v, int to)
       {
          const struct x64_mem mem = cgx_x_number(x, ins->ins_c, 0);
          x64_rm(&x->buf, 0x8D, X64_W, to, &mem);
-         x->numbers[x->numbers_size].num_words = ins->ins_count;
+         x->numbers[x->numbers_size].num_words   = ins->ins_count;
+         x->numbers[x->numbers_size].num_symbols = ins->ins_aux;
          x->numbers[x->numbers_size++].num_at  = (uint32_t)x->buf.x64_size - 4;
          break;
       }
@@ -1830,6 +1833,7 @@ static const struct cgx_v2_row cgx_v2_rows[CG_V2_COUNT] =
    { X64_P66 | X64_0F38 | 0x3D, 0, 0xFF, 1 }, { X64_P66 | X64_0F | 0xDE, 0, 0xFF, 1 },
    { X64_P66 | X64_0F38 | 0x3E, 0, 0xFF, 1 }, { X64_P66 | X64_0F38 | 0x3F, 0, 0xFF, 1 },
    { X64_P66 | X64_0F38 | 0x00, 0, 0xFF, 0 },                                                 /* CG_BYTES */
+   { X64_P66 | X64_0F38 | 0x0C, 0, 0xFF, 0 },                                                 /* CG_WORDS */
    { X64_P66 | X64_0F38 | 0x47, 0, 0xFF, 0 }, { X64_P66 | X64_0F38 | 0x45, 0, 0xFF, 0 },      /* CG_SHL_32 */
    { X64_P66 | X64_0F38 | 0x46, 0, 0xFF, 0 },
    /* (of two that are not numbers the first stays: they keep their places) */
@@ -1862,6 +1866,7 @@ static struct x64_mem cgx_x_number(struct cgx *x, uint32_t list, uint32_t tail)
    struct x64_mem mem;
    num->num_list  = list;
    num->num_words = 4;
+   num->num_symbols = 0;
    num->num_tail  = tail;
    mem.x64_base   = X64_RIP;
    mem.x64_index  = X64_NONE;
@@ -2094,7 +2099,7 @@ static void cgx_v2(struct cgx *x, const struct cg_ins *ins, int to)
          cgx_sse_compare(x, ins, to);
          return;
       }
-      if ((ins->ins_aux >= CG_SHL_32 && ins->ins_aux <= CG_ASHR_32) || ins->ins_aux == CG_GT_S64)
+      if ((ins->ins_aux >= CG_SHL_32 && ins->ins_aux <= CG_ASHR_32) || ins->ins_aux == CG_GT_S64 || ins->ins_aux == CG_WORDS)
       {
          x->failed = 1;
          return;
@@ -2559,14 +2564,25 @@ static void cgx_numbers(struct cgx *x)
       const uint32_t *words = x->f->lists + num->num_list;
       const uint32_t end = num->num_at + 4 + num->num_tail;
       for (k = 0; k < i; k++)
-         if (x->numbers[k].num_words == num->num_words
+         if (x->numbers[k].num_words == num->num_words && x->numbers[k].num_symbols == num->num_symbols
                && !memcmp(x->f->lists + x->numbers[k].num_list, words, num->num_words * sizeof(*words)))
             break;
       if (k == i)
       {
          num->num_tail = (uint32_t)x->buf.x64_size;   /* where it is, from now on */
-         for (w = 0; w < num->num_words; w++)
-            x64_u32(&x->buf, words[w]);
+         if (num->num_symbols)
+            for (w = 0; w < num->num_words; w += 2)
+            {
+               struct cg_reloc *reloc = &x->f->relocs[x->f->relocs_size++];
+               reloc->reloc_at     = (uint32_t)x->buf.x64_size;
+               reloc->reloc_symbol = words[w];
+               reloc->reloc_whole  = 1;
+               x64_u32(&x->buf, 0);
+               x64_u32(&x->buf, 0);
+            }
+         else
+            for (w = 0; w < num->num_words; w++)
+               x64_u32(&x->buf, words[w]);
       }
       else
          num->num_tail = x->numbers[k].num_tail;
@@ -2584,7 +2600,7 @@ static void *cgx_room(uint8_t **at, size_t size)
 size_t cg_x64_compile(struct cg_function *f, unsigned int has, uint8_t *code, size_t room)
 {
    const size_t n = f->ins_size, blocks = f->blocks_size;
-   size_t need, most = 0, i;
+   size_t need, most = 0, symbols = 0, i;
    uint32_t kept;
    struct cgx x;
    uint8_t *at;
@@ -2592,8 +2608,12 @@ size_t cg_x64_compile(struct cg_function *f, unsigned int has, uint8_t *code, si
    if (f->failed || !n || n > 0x1000000 || !blocks || blocks > n)
       return 0;
    for (i = 0; i < n; i++)
-      if (f->ins[i].ins_count > most)
+   {
+      if (f->ins[i].ins_op == CG_DATA)
+         symbols += f->ins[i].ins_aux ? f->ins[i].ins_count / 2 : 0;
+      else if (f->ins[i].ins_count > most)
          most = f->ins[i].ins_count;
+   }
    if (most < n)
       most = n;
 
@@ -2608,13 +2628,13 @@ size_t cg_x64_compile(struct cg_function *f, unsigned int has, uint8_t *code, si
       f->work      = more;
       f->work_room = need * 2;
    }
-   if (f->relocs_room < n)
+   if (f->relocs_room < n + symbols)
    {
-      void *more = realloc(f->relocs, n * 2 * sizeof(*f->relocs));
+      void *more = realloc(f->relocs, (n + symbols) * 2 * sizeof(*f->relocs));
       if (!more)
          return 0;
       f->relocs      = (struct cg_reloc*)more;
-      f->relocs_room = (uint32_t)n * 2;
+      f->relocs_room = (uint32_t)(n + symbols) * 2;
    }
    f->relocs_size = 0;
 

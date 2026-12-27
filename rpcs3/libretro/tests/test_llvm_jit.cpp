@@ -43,6 +43,7 @@
 #pragma GCC diagnostic ignored "-Wsuggest-override"
 #pragma GCC diagnostic ignored "-Wcast-qual"
 #endif
+#include <llvm/IR/GlobalVariable.h>
 #include <llvm/IR/IRBuilder.h>
 #include <llvm/IR/Module.h>
 #include <llvm/IR/Verifier.h>
@@ -637,6 +638,121 @@ static void llvm_hashes()
 // (jit_compiler::compile_plain) and what LLVM makes of the rest of it, two
 // objects in the cache, loaded into one engine: they call each other, and
 // each function gives what it gives with LLVM alone
+// Functions with nothing in them that the core's own code generator leaves to
+// LLVM: what it needs more than one instruction for, and tables
+static std::unique_ptr<llvm::Module> plain_module(jit_compiler& jit, const char* name)
+{
+	using namespace llvm;
+
+	LLVMContext& ctx = jit.get_context();
+	auto mod = std::make_unique<Module>(name, ctx);
+	mod->setTargetTriple(Triple(jit_compiler::triple1()));
+	mod->setDataLayout(jit.get_engine().getTargetMachine()->createDataLayout());
+	IRBuilder<> b(ctx);
+	Type* const i32 = b.getInt32Ty();
+	Type* const i64 = b.getInt64Ty();
+	Type* const v2 = FixedVectorType::get(i64, 2);
+	Type* const v4 = FixedVectorType::get(i32, 4);
+	Type* const v8 = FixedVectorType::get(b.getInt16Ty(), 8);
+	Type* const v16 = FixedVectorType::get(b.getInt8Ty(), 16);
+	Type* const v4f = FixedVectorType::get(b.getFloatTy(), 4);
+	const auto type = FunctionType::get(i64, {i64, i64}, false);
+	std::vector<Constant*> functions;
+
+	for (u32 n = 0; n < 12; n++)
+	{
+		const auto func = Function::Create(type, Function::ExternalLinkage, "whole_function_" + std::to_string(n), *mod);
+		b.SetInsertPoint(BasicBlock::Create(ctx, "", func));
+		Value* const x = func->getArg(0);
+		Value* const y = func->getArg(1);
+		Value* const none = PoisonValue::get(v2);
+		Value* const v = b.CreateShuffleVector(b.CreateInsertElement(none, x, b.getInt64(0)), b.CreateInsertElement(none, y, b.getInt64(0)), ArrayRef<int>{0, 2});
+		Value* const w = b.CreateShuffleVector(v, v, ArrayRef<int>{1, 0});
+		Value* r = v;
+
+		switch (n)
+		{
+		case 0: r = b.CreateIntrinsic(Intrinsic::sadd_sat, {v4}, {b.CreateBitCast(v, v4), b.CreateBitCast(w, v4)}); break;
+		case 1: r = b.CreateIntrinsic(Intrinsic::ssub_sat, {v4}, {b.CreateBitCast(v, v4), b.CreateBitCast(w, v4)}); break;
+		case 2: r = b.CreateIntrinsic(Intrinsic::fshl, {v4}, {b.CreateBitCast(v, v4), b.CreateBitCast(v, v4), b.CreateBitCast(w, v4)}); break;
+		case 3: r = b.CreateIntrinsic(Intrinsic::fshl, {v8}, {b.CreateBitCast(v, v8), b.CreateBitCast(w, v8), b.CreateBitCast(w, v8)}); break;
+		case 4: r = b.CreateIntrinsic(Intrinsic::fshr, {v16}, {b.CreateBitCast(v, v16), b.CreateBitCast(w, v16), b.CreateBitCast(v, v16)}); break;
+		case 5: r = b.CreateUIToFP(b.CreateBitCast(v, v4), v4f); break;
+		case 6: r = b.CreateFPToUI(b.CreateUIToFP(b.CreateLShr(b.CreateBitCast(v, v4), 1), v4f), v4); r = b.CreateXor(r, b.CreateFPToUI(b.CreateFMul(b.CreateUIToFP(b.CreateBitCast(v, v4), v4f), ConstantFP::get(v4f, 0.75)), v4)); break;
+		case 7:
+		{
+			Value* const each = b.CreateAnd(b.CreateBitCast(w, v16), ConstantInt::get(v16, 7));
+			r = b.CreateXor(b.CreateAShr(b.CreateBitCast(v, v16), each), b.CreateXor(b.CreateShl(b.CreateBitCast(v, v16), each), b.CreateLShr(b.CreateBitCast(w, v16), each)));
+			break;
+		}
+		case 8:
+		{
+			// One of the parts, by a number that is not known yet
+			Value* one = b.CreateExtractElement(b.CreateBitCast(v, v4), b.CreateAnd(x, 3));
+			// (and 128 bits by another)
+			Type* const i128 = b.getInt128Ty();
+			Value* const both = b.CreateAShr(b.CreateOr(b.CreateShl(b.CreateZExt(x, i128), 64), b.CreateZExt(y, i128)), b.CreateZExt(b.CreateAnd(b.CreateLShr(y, 20), 127), i128));
+			Value* const two = b.CreateExtractElement(b.CreateBitCast(v, v8), b.CreateAnd(b.CreateTrunc(y, i32), 7));
+			Value* const three = b.CreateExtractElement(b.CreateBitCast(v, v16), b.CreateAnd(x, 15));
+			one = b.CreateXor(b.CreateZExt(one, i64), b.CreateShl(b.CreateZExt(two, i64), 32));
+			b.CreateRet(b.CreateAdd(b.CreateXor(one, b.CreateShl(b.CreateZExt(three, i64), 48)), b.CreateXor(b.CreateExtractElement(v, b.CreateAnd(y, 1)), b.CreateXor(b.CreateTrunc(both, i64), b.CreateMul(b.CreateTrunc(b.CreateLShr(both, 64), i64), b.getInt64(7))))));
+			r = nullptr;
+			break;
+		}
+		case 9:
+		{
+			// Memory: as much as is worth its own instructions, and more
+			static u8 s_memory[1024];
+			Value* const at = b.CreateAdd(b.CreateAnd(x, 63), b.getInt64(reinterpret_cast<u64>(&s_memory[0])));
+			const auto past = [&](Value* n) { return b.CreateIntToPtr(b.CreateAdd(at, n), b.getPtrTy()); };
+			b.CreateMemSet(past(b.getInt64(0)), b.CreateTrunc(y, b.getInt8Ty()), 200, MaybeAlign(1));
+			b.CreateMemSet(past(b.getInt64(5)), b.getInt8(0x5a), 23, MaybeAlign(1));
+			b.CreateMemSet(past(b.getInt64(40)), b.getInt8(0), b.CreateAnd(b.CreateLShr(x, 7), 127), MaybeAlign(1));
+			b.CreateMemCpy(past(b.getInt64(256)), MaybeAlign(1), past(b.getInt64(1)), MaybeAlign(1), 79);
+			b.CreateMemCpy(past(b.getInt64(356)), MaybeAlign(1), past(b.getInt64(0)), MaybeAlign(1), 200);
+			Value* const one = b.CreateAlignedLoad(i64, past(b.CreateAdd(b.CreateAnd(y, 63), b.getInt64(256))), MaybeAlign(1));
+			Value* const two = b.CreateAlignedLoad(i64, past(b.CreateAdd(b.CreateAnd(y, 127), b.getInt64(356))), MaybeAlign(1));
+			b.CreateRet(b.CreateXor(one, b.CreateMul(two, b.getInt64(5))));
+			r = nullptr;
+			break;
+		}
+		case 10:
+		{
+			// A table of numbers
+			std::vector<u32> numbers(4096);
+			for (u32 i = 0; i < numbers.size(); i++)
+				numbers[i] = i * 2654435761u;
+			const auto table = ConstantDataArray::get(ctx, numbers);
+			const auto global = new GlobalVariable(*mod, table->getType(), true, GlobalValue::PrivateLinkage, table);
+			Value* const at = b.CreateGEP(table->getType(), global, {b.getInt64(0), b.CreateAnd(x, 4095)});
+			b.CreateRet(b.CreateXor(b.CreateZExt(b.CreateLoad(i32, at), i64), y));
+			r = nullptr;
+			break;
+		}
+		default:
+		{
+			// One of the others, by its number
+			const auto array = ArrayType::get(b.getPtrTy(), functions.size());
+			const auto global = new GlobalVariable(*mod, array, true, GlobalValue::PrivateLinkage, ConstantArray::get(array, functions));
+			Value* const at = b.CreateGEP(array, global, {b.getInt64(0), b.CreateURem(b.CreateAnd(x, 255), b.getInt64(functions.size()))});
+			b.CreateRet(b.CreateXor(b.CreateCall(type, b.CreateLoad(b.getPtrTy(), at), {y, x}), x));
+			r = nullptr;
+			break;
+		}
+		}
+
+		if (r)
+		{
+			r = b.CreateBitCast(r, v2);
+			b.CreateRet(b.CreateAdd(b.CreateExtractElement(r, b.getInt64(1)), b.CreateMul(b.CreateExtractElement(r, b.getInt64(0)), b.getInt64(3))));
+		}
+		functions.push_back(func);
+	}
+
+	CHECK(!verifyModule(*mod, &errs()));
+	return mod;
+}
+
 // (cpu: as for a processor that has less than this one, or "" for this one)
 static void plain_functions(const std::string& cpu)
 {
@@ -704,7 +820,7 @@ static void plain_functions(const std::string& cpu)
 		jit_compiler writer({}, jit_compiler::cpu(cpu), 0x1);
 		auto mod = make(writer, "mixed.obj");
 #ifdef ARCH_X64
-		CHECK(writer.compile_plain(*mod, dir));
+		CHECK(!writer.compile_plain(*mod, dir));
 		// (without SSE4.1 floating point is LLVM's too)
 		CHECK(bodies(*mod) == (utils::has_sse41() ? 8 : 24));
 #else
@@ -713,6 +829,58 @@ static void plain_functions(const std::string& cpu)
 #endif
 		writer.add(std::move(mod), dir);
 		writer.add(make(writer, "llvm.obj"), dir);
+
+		// One with nothing for LLVM is an object of its own
+		auto whole = plain_module(writer, "whole.obj");
+#ifdef ARCH_X64
+		if (utils::has_sse41())
+		{
+			CHECK(writer.compile_plain(*whole, dir) && !bodies(*whole));
+			CHECK(jit_compiler::check(dir + "whole.obj") && !jit_compiler::check(dir + "whole.obj+"));
+			// (but not beside what another run left)
+			auto again = plain_module(writer, "mixed.obj");
+			CHECK(!writer.compile_plain(*again, dir) && !bodies(*again));
+		}
+		else
+#endif
+			writer.add(std::move(whole), dir);
+		writer.add(plain_module(writer, "whole_llvm.obj"), dir);
+	}
+
+	{
+		jit_compiler plain({}, jit_compiler::cpu(cpu), 0x1), llvms({}, jit_compiler::cpu(cpu), 0x1);
+		CHECK(plain.add(dir + "whole.obj", true));
+		CHECK(llvms.add(dir + "whole_llvm.obj", true));
+		plain.fin();
+		llvms.fin();
+
+		for (u32 n = 0; n < 12; n++)
+		{
+			const std::string name = "whole_function_" + std::to_string(n);
+			const auto a = reinterpret_cast<u64 (*)(u64, u64)>(plain.get(name));
+			const auto b = reinterpret_cast<u64 (*)(u64, u64)>(llvms.get(name));
+			CHECK(a && b && a != b);
+
+			u64 x = n + 1;
+			for (u32 i = 0; a && b && i < 500; i++)
+			{
+				x = x * 0x9E3779B97F4A7C15ull + i;
+				if (a(x, x << 17 ^ x >> (i % 64)) != b(x, x << 17 ^ x >> (i % 64)))
+				{
+					std::fprintf(stderr, "whole_function_%u for \"%s\"\n", n, cpu.c_str());
+					CHECK(false);
+					break;
+				}
+			}
+		}
+	}
+
+	// (what was put beside it above is not what is to be looked at below)
+	{
+		jit_compiler writer({}, jit_compiler::cpu(cpu), 0x1);
+		auto mod = make(writer, "mixed.obj");
+		writer.compile_plain(*mod, dir);
+		writer.add(std::move(mod), dir);
 	}
 
 	jit_compiler mixed({}, jit_compiler::cpu(cpu), 0x1), llvm_only({}, jit_compiler::cpu(cpu), 0x1);

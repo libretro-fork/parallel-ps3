@@ -140,8 +140,8 @@ int cg_object_function(struct cg_object *obj, uint32_t symbol, const struct cg_f
    obj->obj_relocs = (struct cg_reloc*)data;
    for (i = 0; i < f->relocs_size; i++)
    {
-      obj->obj_relocs[obj->relocs_size].reloc_at       = at + f->relocs[i].reloc_at;
-      obj->obj_relocs[obj->relocs_size++].reloc_symbol = f->relocs[i].reloc_symbol;
+      obj->obj_relocs[obj->relocs_size]             = f->relocs[i];
+      obj->obj_relocs[obj->relocs_size++].reloc_at += at;
    }
    obj->obj_symbols[symbol].sym_at   = at;
    obj->obj_symbols[symbol].sym_size = (uint32_t)size;
@@ -221,9 +221,9 @@ static uint32_t cgo_elf(struct cg_object *obj)
    for (i = 0; i < obj->relocs_size; i++)
    {
       to = cgo_put(to, obj->obj_relocs[i].reloc_at, 8);
-      to = cgo_put(to, 4, 4);          /* R_X86_64_PLT32 */
+      to = cgo_put(to, obj->obj_relocs[i].reloc_whole ? 1 : 4, 4);  /* R_X86_64_64, R_X86_64_PLT32 */
       to = cgo_put(to, obj->obj_relocs[i].reloc_symbol + 1, 4);
-      to = cgo_put(to, (uint64_t)0 - 4, 8);
+      to = cgo_put(to, obj->obj_relocs[i].reloc_whole ? 0 : (uint64_t)0 - 4, 8);
    }
    memset(to, 0, 24);
    to += 24;
@@ -293,7 +293,7 @@ static uint32_t cgo_coff(struct cg_object *obj)
    {
       to = cgo_put(to, obj->obj_relocs[i].reloc_at, 4);
       to = cgo_put(to, obj->obj_relocs[i].reloc_symbol, 4);
-      to = cgo_put(to, 4, 2);          /* IMAGE_REL_AMD64_REL32 */
+      to = cgo_put(to, obj->obj_relocs[i].reloc_whole ? 1 : 4, 2);  /* IMAGE_REL_AMD64_ADDR64, IMAGE_REL_AMD64_REL32 */
    }
    for (i = 0; i < obj->symbols_size; i++)
    {

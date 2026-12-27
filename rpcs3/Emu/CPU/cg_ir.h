@@ -59,7 +59,8 @@ enum cg_op
    CG_VBLEND,     /* a ? b : c for each byte, all of whose bits in a are the same */
    CG_VSHUF,      /* each byte one of a's or b's, or 0: cg_vshuf */
    CG_VTEST,      /* whether all bits of a are 0; aux 1: whether all are 1 */
-   CG_DATA        /* the address of words that do not change: c, count: them */
+   CG_DATA        /* the address of words that do not change: c, count: them. aux 1: they are
+                   * pairs of a symbol, whose address is there, and 0 */
 };
 
 /* As the processor numbers them */
@@ -101,6 +102,7 @@ enum cg_v2
    CG_MIN_S8, CG_MIN_S16, CG_MIN_S32, CG_MIN_U8, CG_MIN_U16, CG_MIN_U32,
    CG_MAX_S8, CG_MAX_S16, CG_MAX_S32, CG_MAX_U8, CG_MAX_U16, CG_MAX_U32,
    CG_BYTES,                               /* the bytes of a that b says; 0 where its highest bit is set */
+   CG_WORDS,                               /* the ones of 32 bits of a that the lowest 2 of b say */
    CG_SHL_32, CG_LSHR_32, CG_ASHR_32,      /* each by its own; 0 or its sign from 32 on */
    CG_FADD_4F32, CG_FSUB_4F32, CG_FMUL_4F32, CG_FDIV_4F32,
    CG_FADD_4F64, CG_FSUB_4F64, CG_FMUL_4F64, CG_FDIV_4F64,
@@ -155,11 +157,12 @@ struct cg_block
 };
 
 /* A place in the code where the address of a symbol goes: 4 bytes, counted
- * from reloc_at, with -4 added */
+ * from reloc_at, with -4 added; or with reloc_whole all 8 of it */
 struct cg_reloc
 {
    uint32_t reloc_at;
    uint32_t reloc_symbol;
+   uint32_t reloc_whole;
 };
 
 struct cg_function
@@ -185,7 +188,7 @@ struct cg_function
 #define CG_WINDOWS   8u
 /* Each of these with the ones before it. Without the first there are no
  * vectors, nor floating point; CG_V256, CG_SHL_32, CG_LSHR_32 and CG_ASHR_32
- * are for the last, CG_GT_S64 from the second on */
+ * are for the last, CG_GT_S64 and CG_WORDS from the second on */
 #define CG_HAS_SSE41 16u
 #define CG_HAS_AVX   32u
 #define CG_HAS_AVX2  64u
@@ -208,6 +211,10 @@ uint32_t cg_add(struct cg_function *f, int op, int type, uint32_t a, uint32_t b,
 uint32_t cg_const(struct cg_function *f, int type, uint64_t number);
 /* size bytes to be read, and nothing else: their address */
 uint32_t cg_data(struct cg_function *f, const void *bytes, size_t size);
+/* The same of the addresses of count symbols, 8 bytes each: cg_data_symbol
+ * says which */
+uint32_t cg_data_symbols(struct cg_function *f, uint32_t count);
+void     cg_data_symbol(struct cg_function *f, uint32_t data, uint32_t at, uint32_t symbol);
 /* A number of a vector register's: words is four, or as many as its type has.
  * Of 256 bits there is only 0 */
 uint32_t cg_vconst(struct cg_function *f, int type, const uint32_t *words);

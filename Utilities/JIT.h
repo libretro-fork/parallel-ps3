@@ -400,8 +400,9 @@ public:
 	bool try_add(std::unique_ptr<llvm::Module> _module, std::string& error);
 
 	// Compiles what the core's own code generator can (Emu/CPU/cg_ir.h) of a
-	// module that add is to be given next, into an object beside the one that
-	// makes. Those functions are gone from the module then
+	// module. True: that was all of it, and its object is the module's. Else
+	// add is to be given the module next, for what is left in it, and there
+	// can be an object with the rest beside the one that makes
 	bool compile_plain(llvm::Module& _module, const std::string& path);
 
 	// Add object (path to obj file), and the one compile_plain made beside it

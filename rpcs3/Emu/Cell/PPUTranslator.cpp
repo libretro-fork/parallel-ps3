@@ -383,12 +383,12 @@ Function* PPUTranslator::GetSymbolResolver(const ppu_module<lv2_obj>& info)
 	}
 
 	const auto addr_array_type = ArrayType::get(get_type<u32>(), vec_addrs.size());
-	const auto addr_array = new GlobalVariable(*m_module, addr_array_type, false, GlobalValue::PrivateLinkage, ConstantDataArray::get(m_context, vec_addrs));
+	const auto addr_array = new GlobalVariable(*m_module, addr_array_type, true, GlobalValue::PrivateLinkage, ConstantDataArray::get(m_context, vec_addrs));
 
 	// Create an array of function pointers
 	const auto func_table_type = ArrayType::get(get_type<u8*>(), functions.size());
 	const auto init_func_table = ConstantArray::get(func_table_type, functions);
-	const auto func_table = new GlobalVariable(*m_module, func_table_type, false, GlobalVariable::PrivateLinkage, init_func_table);
+	const auto func_table = new GlobalVariable(*m_module, func_table_type, true, GlobalVariable::PrivateLinkage, init_func_table);
 
 	const auto loop_block = BasicBlock::Create(m_context, "__loop", m_function);
 	const auto after_loop = BasicBlock::Create(m_context, "__after_loop", m_function);

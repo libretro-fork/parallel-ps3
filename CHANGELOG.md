@@ -4,6 +4,12 @@ What changed in the libretro core of this fork, newest first. Changes that come 
 
 ## Unreleased
 
+- The first start of a game is shorter again: on x86-64 processors with
+  SSE4.1, LLVM has no part in compiling a game's PPU code any more. What it
+  still did (128-bit shifts, rotates and saturation of vectors, conversions,
+  tables) is done by the core's own code generator, whose vector code is
+  shorter too. Code that is compiled already is kept.
+
 - All renderers: In a new area with shaders that are still being compiled, the
   picture is whole much earlier. What a picture is stretched, blurred or
   toned with is compiled before the shaders of single objects now. It waited

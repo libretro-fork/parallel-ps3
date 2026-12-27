@@ -135,7 +135,7 @@ uint32_t cg_vconst(struct cg_function *f, int type, const uint32_t *words)
 uint32_t cg_data(struct cg_function *f, const void *bytes, size_t size)
 {
    const uint32_t count = (uint32_t)((size + 15) / 16) * 4;
-   const uint32_t list  = !size || size > 0x10000 ? CG_NO : cg_list(f, count);
+   const uint32_t list  = !size || size > 0x1000000 ? CG_NO : cg_list(f, count);
    uint32_t v;
    if (list == CG_NO)
       return 0;
@@ -145,6 +145,25 @@ uint32_t cg_data(struct cg_function *f, const void *bytes, size_t size)
    if (!f->failed)
       f->ins[v].ins_count = count;
    return v;
+}
+
+uint32_t cg_data_symbols(struct cg_function *f, uint32_t count)
+{
+   const uint32_t list = !count || count > 0x200000 ? CG_NO : cg_list(f, count * 2);
+   uint32_t v;
+   if (list == CG_NO)
+      return 0;
+   memset(f->lists + list, 0, count * 2 * sizeof(*f->lists));
+   v = cg_add_aux(f, CG_DATA, 1, CG_I64, 0, 0, list);
+   if (!f->failed)
+      f->ins[v].ins_count = count * 2;
+   return v;
+}
+
+void cg_data_symbol(struct cg_function *f, uint32_t data, uint32_t at, uint32_t symbol)
+{
+   if (!f->failed)
+      f->lists[f->ins[data].ins_c + at * 2] = symbol;
 }
 
 uint32_t cg_vshuf(struct cg_function *f, uint32_t a, uint32_t b, const uint8_t *bytes)

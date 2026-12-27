@@ -145,8 +145,54 @@ static void check(int format, uint32_t count)
    cg_free(&f);
 }
 
+/* A table of addresses: all 8 bytes of each, one after the other */
+static void check_table(int format)
+{
+   static const char *const names[] = { "one", "another-with-a-long-name", "own" };
+   const int elf = format == CG_OBJECT_ELF;
+   struct cg_object obj;
+   struct cg_function f;
+   const uint8_t *relocs;
+   uint32_t data, i, own, first = 0;
+   size_t room = 0, size;
+   uint8_t *code;
+
+   cg_object_init(&obj);
+   cg_init(&f);
+   cg_reset(&f, CG_CALL_C);
+   cg_block_new(&f);
+   cg_block_begin(&f, 0);
+   data = cg_data_symbols(&f, 600);
+   for (i = 0; i < 600; i++)
+      cg_data_symbol(&f, data, i, cg_object_name(&obj, names[i % 3], strlen(names[i % 3])));
+   cg_add(&f, CG_RET, CG_VOID, data, 0, 0);
+   cg_block_finish(&f, 0);
+   own  = cg_object_name(&obj, "own", 3);
+   code = cg_object_space(&obj, 8192, &room);
+   size = code ? cg_x64_compile(&f, 0, code, room) : 0;
+   TEST_CHECK(size >= 600 * 8 && size <= room && f.relocs_size == 600);
+   TEST_CHECK(size && cg_object_function(&obj, own, &f, size));
+   TEST_CHECK(cg_object_finish(&obj, format));
+   relocs = obj.obj_file + (elf ? get(obj.obj_file + get(obj.obj_file + 40, 4) + 128 + 24, 4) : get(obj.obj_file + 20 + 24, 4));
+   for (i = 0; i < 600; i++)
+   {
+      const uint8_t *reloc = relocs + i * (elf ? 24 : 10);
+      const uint32_t at    = get(reloc, 4);
+      if (!i)
+         first = at;
+      TEST_CHECK(at == first + i * 8 && !(first & 15));
+      TEST_CHECK(get(reloc + 8, elf ? 4 : 2) == 1);     /* ..._64, ..._ADDR64 */
+      TEST_CHECK(get(reloc + (elf ? 12 : 4), 4) == i % 3 + (uint32_t)elf);
+      TEST_CHECK(!elf || (!get(reloc + 16, 4) && !get(reloc + 20, 4)));
+   }
+   cg_object_free(&obj);
+   cg_free(&f);
+}
+
 int main(void)
 {
+   check_table(CG_OBJECT_ELF);
+   check_table(CG_OBJECT_COFF);
    check(CG_OBJECT_ELF, 1);
    check(CG_OBJECT_COFF, 1);
    check(CG_OBJECT_ELF, FUNCTIONS);
