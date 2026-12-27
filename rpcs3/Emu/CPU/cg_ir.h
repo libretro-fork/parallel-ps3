@@ -1,7 +1,7 @@
 /* A small code generator for what the recompilers make: functions in single
  * assignment form, to machine code. No optimizer; it folds what an
- * instruction of the processor can do at once. So far whole numbers and
- * addresses only.
+ * instruction of the processor can do at once. Whole numbers, addresses,
+ * floating point and vectors.
  *
  * What it cannot do it says, and the function is left to LLVM.
  *
@@ -17,7 +17,15 @@
 extern "C" {
 #endif
 
-enum cg_type { CG_VOID, CG_I1, CG_I8, CG_I16, CG_I32, CG_I64 };
+enum cg_type
+{
+   CG_VOID, CG_I1, CG_I8, CG_I16, CG_I32, CG_I64,
+   /* The first of a vector register, the rest of it anything */
+   CG_F32, CG_F64,
+   /* 128 and 256 bits: what is in them is the instruction's to know. What
+    * is true or false of each part is all of its bits, set or not */
+   CG_V128, CG_V256
+};
 
 enum cg_op
 {
@@ -26,9 +34,11 @@ enum cg_op
    CG_ADD, CG_SUB, CG_MUL, CG_AND, CG_OR, CG_XOR,
    CG_SHL, CG_LSHR, CG_ASHR,
    CG_UDIV, CG_SDIV,
+   CG_UMULH,      /* the upper half of a * b. 64 bits only */
    CG_ZEXT, CG_SEXT, CG_TRUNC,
    CG_BSWAP, CG_CTLZ,
    CG_ICMP,       /* a, b; aux: enum cg_cond */
+   CG_FCMP,       /* a, b, two CG_F32 or CG_F64; aux: enum cg_fcond */
    CG_SELECT,     /* a ? b : c */
    CG_LOAD,       /* at a */
    CG_STORE,      /* b to a; type: b's */
@@ -38,7 +48,17 @@ enum cg_op
    CG_PHI,        /* c, count: pairs of block and value */
    CG_BR,         /* to block a */
    CG_CONDBR,     /* a ? block b : block c */
-   CG_RET         /* a, or CG_NO */
+   CG_RET,        /* a, or CG_NO */
+
+   CG_VCONST,     /* c: four words, the lowest first */
+   CG_V1,         /* of a; aux: enum cg_v1 */
+   CG_V2,         /* of a and b; aux: enum cg_v2 */
+   CG_VSHIFT,     /* a by the number b; aux: enum cg_vshift */
+   CG_FMA,        /* a * b + c, rounded once; aux: 0 of 64, 1 of 32 bits */
+   CG_VBLEND,     /* a ? b : c for each byte, all of whose bits in a are the same */
+   CG_VSHUF,      /* each byte one of a's or b's, or 0: cg_vshuf */
+   CG_VTEST,      /* whether all bits of a are 0; aux 1: whether all are 1 */
+   CG_DATA        /* the address of words that do not change: c, count: them */
 };
 
 /* As the processor numbers them */
@@ -47,6 +67,59 @@ enum cg_cond
    CG_ULT = 2, CG_UGE, CG_EQ, CG_NE, CG_ULE, CG_UGT,
    CG_SLT = 12, CG_SGE, CG_SLE, CG_SGT
 };
+
+/* O: and both are numbers. U: or one is not */
+enum cg_fcond
+{
+   CG_F_OGT, CG_F_OGE, CG_F_ULT, CG_F_ULE, CG_F_UNO, CG_F_ORD, CG_F_ONE, CG_F_UEQ, CG_F_OEQ, CG_F_UNE
+};
+
+enum cg_v1
+{
+   CG_F32_F64, CG_F64_F32, CG_4F32_4F64, CG_4F64_4F32,
+   CG_4I32_4F32, CG_4F32_4I32,             /* towards 0; 0x80000000 for what does not fit */
+   CG_SQRT_F32, CG_SQRT_F64, CG_SQRT_4F32,
+   CG_NEAR_4F32, CG_FLOOR_4F32, CG_CEIL_4F32, CG_TRUNC_4F32,
+   CG_NEAR_F64, CG_FLOOR_F64, CG_CEIL_F64, CG_TRUNC_F64, CG_NEG_4F64,
+   CG_I8_I16, CG_I16_I32, CG_I32_I64,      /* of the lower half, with their sign */
+   /* From and to other registers */
+   CG_BITS_I32_F32, CG_BITS_I64_F64, CG_BITS_F32_I32, CG_BITS_F64_I64,
+   CG_I64_F64, CG_F64_I32, CG_F64_I64,
+   CG_SIGNS_16I8,                          /* the highest bit of each byte */
+   CG_V1_COUNT
+};
+
+/* Whole numbers by how wide each is; X is all of it */
+enum cg_v2
+{
+   CG_ADD_8, CG_ADD_16, CG_ADD_32, CG_ADD_64, CG_SUB_8, CG_SUB_16, CG_SUB_32, CG_SUB_64,
+   CG_MUL_16, CG_MUL_32, CG_AND_X, CG_ANDNOT_X /* not a, and b */, CG_OR_X, CG_XOR_X,
+   CG_ADDS_S8, CG_ADDS_S16, CG_ADDS_U8, CG_ADDS_U16, CG_SUBS_S8, CG_SUBS_S16, CG_SUBS_U8, CG_SUBS_U16,
+   CG_EQ_8, CG_EQ_16, CG_EQ_32, CG_EQ_64, CG_GT_S8, CG_GT_S16, CG_GT_S32, CG_GT_S64,
+   CG_MIN_S8, CG_MIN_S16, CG_MIN_S32, CG_MIN_U8, CG_MIN_U16, CG_MIN_U32,
+   CG_MAX_S8, CG_MAX_S16, CG_MAX_S32, CG_MAX_U8, CG_MAX_U16, CG_MAX_U32,
+   CG_BYTES,                               /* the bytes of a that b says; 0 where its highest bit is set */
+   CG_SHL_32, CG_LSHR_32, CG_ASHR_32,      /* each by its own; 0 or its sign from 32 on */
+   CG_FADD_4F32, CG_FSUB_4F32, CG_FMUL_4F32, CG_FDIV_4F32,
+   CG_FADD_4F64, CG_FSUB_4F64, CG_FMUL_4F64, CG_FDIV_4F64,
+   CG_FADD_F32, CG_FSUB_F32, CG_FMUL_F32, CG_FDIV_F32,
+   CG_FADD_F64, CG_FSUB_F64, CG_FMUL_F64, CG_FDIV_F64,
+   /* CG_FCMP's conditions, and the four that are those turned around */
+   CG_OGT_4F32, CG_OGE_4F32, CG_ULT_4F32, CG_ULE_4F32, CG_UNO_4F32, CG_ORD_4F32,
+   CG_ONE_4F32, CG_UEQ_4F32, CG_OEQ_4F32, CG_UNE_4F32,
+   CG_OLT_4F32, CG_OLE_4F32, CG_UGT_4F32, CG_UGE_4F32,
+   CG_V2_COUNT
+};
+
+/* All by the same number, less than how wide they are */
+enum cg_vshift
+{
+   CG_LSHR_16_ALL, CG_ASHR_16_ALL, CG_SHL_16_ALL, CG_LSHR_32_ALL, CG_ASHR_32_ALL, CG_SHL_32_ALL,
+   CG_LSHR_64_ALL, CG_SHL_64_ALL
+};
+
+#define CG_ZERO 0x80
+#define CG_ANY  0xFF
 
 /* Who calls, or is called */
 enum cg_convention
@@ -107,6 +180,8 @@ struct cg_function
 #define CG_HAS_BMI2  2u
 #define CG_HAS_LZCNT 4u
 #define CG_WINDOWS   8u
+#define CG_HAS_AVX2  16u     /* and AVX. Without it there are no vectors, nor floating point */
+#define CG_HAS_FMA   32u
 
 void cg_init(struct cg_function *f);
 void cg_free(struct cg_function *f);
@@ -123,6 +198,16 @@ void     cg_block_finish(struct cg_function *f, uint32_t block);
 /* An instruction, which is also the value it gives */
 uint32_t cg_add(struct cg_function *f, int op, int type, uint32_t a, uint32_t b, uint32_t c);
 uint32_t cg_const(struct cg_function *f, int type, uint64_t number);
+/* size bytes to be read, and nothing else: their address */
+uint32_t cg_data(struct cg_function *f, const void *bytes, size_t size);
+/* A number of a vector register's: words is four, or as many as its type has.
+ * Of 256 bits there is only 0 */
+uint32_t cg_vconst(struct cg_function *f, int type, const uint32_t *words);
+/* bytes: for each its number in a (0-15) or b (16-31), CG_ZERO or CG_ANY. b
+ * can be CG_NO */
+uint32_t cg_vshuf(struct cg_function *f, uint32_t a, uint32_t b, const uint8_t *bytes);
+/* The operations with an aux */
+uint32_t cg_add_aux(struct cg_function *f, int op, int aux, int type, uint32_t a, uint32_t b, uint32_t c);
 uint32_t cg_call(struct cg_function *f, int type, int convention, unsigned int flags,
       uint32_t symbol, uint32_t address, const uint32_t *args, uint32_t count);
 

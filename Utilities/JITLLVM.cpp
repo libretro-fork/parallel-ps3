@@ -73,6 +73,7 @@ LOG_CHANNEL(jit_log, "JIT");
 #include "llvm/IR/Dominators.h"
 #include "llvm/IR/Instructions.h"
 #include "llvm/IR/Intrinsics.h"
+#include "llvm/IR/IntrinsicsX86.h"
 #include "llvm/IR/Operator.h"
 #include "llvm/IR/PassManager.h"
 #include "llvm/IR/PassInstrumentation.h"
@@ -1230,6 +1231,13 @@ static bool cg_from_llvm(cg_function& f, llvm::Function& func, cg_object& object
 			return cg_const(&f, type, c->getZExtValue());
 		if (isa<ConstantPointerNull>(v) || isa<UndefValue>(v))
 			return cg_const(&f, type, 0);
+		if (const auto global = dyn_cast<GlobalVariable>(v); global && global->isConstant() && global->hasLocalLinkage() && global->hasInitializer())
+		{
+			// A table that is only read: a copy of it goes with the code
+			if (const auto table = dyn_cast<ConstantDataArray>(global->getInitializer()))
+				if (const StringRef bytes = table->getRawDataValues(); bytes.size() <= 256)
+					return cg_data(&f, bytes.data(), bytes.size());
+		}
 		return CG_NO;
 	};
 
@@ -1254,6 +1262,595 @@ static bool cg_from_llvm(cg_function& f, llvm::Function& func, cg_object& object
 			return 0;
 		}
 		return found->second;
+	};
+
+	// Vectors, floating point and 128-bit numbers. A 128-bit number is two of 64 here, or a vector that is
+	// compared as a whole. What an <n x i1> is true for has all bits set
+	DenseMap<const Value*, std::pair<u32, u32>> wide;
+	DenseMap<const Value*, u32> whole;
+
+	struct vector_type
+	{
+		int type;   // enum cg_type, or -1
+		u32 count;  // of its parts, 1 for a number that is not a vector
+		u32 bits;   // of each
+		bool fp;
+	};
+
+	const auto xtype = [](Type* t) -> vector_type
+	{
+		if (t->isFloatTy())
+			return {CG_F32, 1, 32, true};
+		if (t->isDoubleTy())
+			return {CG_F64, 1, 64, true};
+		const auto vec = dyn_cast<FixedVectorType>(t);
+		if (!vec)
+			return {-1, 0, 0, false};
+		Type* const part = vec->getElementType();
+		const u32 count = vec->getNumElements();
+		const bool fp = part->isFloatTy() || part->isDoubleTy();
+		if (!fp && !part->isIntegerTy())
+			return {-1, 0, 0, false};
+		const u32 bits = part->getPrimitiveSizeInBits();
+		if (bits == 1)
+			return {count == 2 || count == 4 || count == 8 || count == 16 ? +CG_V128 : -1, count, 1, false};
+		if (bits != 8 && bits != 16 && bits != 32 && bits != 64)
+			return {-1, 0, 0, false};
+		if (fp && count == 4 && bits == 64)
+			return {CG_V256, count, bits, true};
+		return {count * bits <= 128 ? +CG_V128 : -1, count, bits, fp};
+	};
+
+	const auto xsplat = [&](u32 bits, u64 value) -> u32
+	{
+		u32 words[4];
+		for (u32 bit = bits; bit < 64; bit *= 2)
+			value = (value & ((u64{1} << bit) - 1)) | value << bit;
+		words[0] = words[2] = static_cast<u32>(value);
+		words[1] = words[3] = static_cast<u32>(value >> 32);
+		return cg_vconst(&f, CG_V128, words);
+	};
+
+	const auto xget = [&](Value* v) -> u32
+	{
+		const auto c = dyn_cast<Constant>(v);
+		if (!c)
+		{
+			const auto found = values.find(v);
+			if (found == values.end())
+			{
+				good = false;
+				return 0;
+			}
+			return found->second;
+		}
+
+		const vector_type t = xtype(v->getType());
+		u8 bytes[16]{};
+		u32 words[4]{};
+		if (t.type < 0 || (t.type == CG_V256 && !c->isNullValue()))
+		{
+			good = false;
+			return 0;
+		}
+		if (t.type != CG_V256 && !isa<UndefValue>(c))
+		{
+			const u32 each = t.bits == 1 ? 16 / t.count : t.bits / 8;
+			for (u32 i = 0; i < t.count; i++)
+			{
+				const Constant* const part = t.count == 1 ? c : c->getAggregateElement(i);
+				u64 n = 0;
+				if (const auto number = dyn_cast_or_null<ConstantInt>(part))
+					n = t.bits == 1 ? 0 - number->getZExtValue() : number->getZExtValue();
+				else if (const auto real = dyn_cast_or_null<ConstantFP>(part))
+					n = real->getValueAPF().bitcastToAPInt().getZExtValue();
+				else if (!part || !isa<UndefValue>(part))
+				{
+					good = false;
+					return 0;
+				}
+				std::memcpy(bytes + i * each, &n, each);
+			}
+		}
+		std::memcpy(words, bytes, 16);
+		return cg_vconst(&f, t.type, words);
+	};
+
+	const auto xnot = [&](u32 v)
+	{
+		return cg_add_aux(&f, CG_V2, CG_XOR_X, CG_V128, v, xsplat(32, 0xffffffff), 0);
+	};
+
+	// The two halves of a 128-bit number
+	const auto halves = [&](Value* v) -> std::pair<u32, u32>
+	{
+		if (const auto c = dyn_cast<ConstantInt>(v))
+			return {cg_const(&f, CG_I64, c->getValue().extractBitsAsZExtValue(64, 0)), cg_const(&f, CG_I64, c->getValue().extractBitsAsZExtValue(64, 64))};
+		const auto found = wide.find(v);
+		if (found == wide.end())
+		{
+			good = false;
+			return {0, 0};
+		}
+		return found->second;
+	};
+
+	// False when it is not something this does
+	const auto vector = [&](Instruction& ins) -> bool
+	{
+		const vector_type t = xtype(ins.getType());
+		const vector_type from = ins.getNumOperands() ? xtype(ins.getOperand(0)->getType()) : vector_type{-1, 0, 0, false};
+		const bool to_wide = ins.getType()->isIntegerTy(128);
+		const bool from_wide = ins.getNumOperands() && ins.getOperand(0)->getType()->isIntegerTy(128);
+
+		// The operations there are for whole numbers of 8, 16, 32 and 64 bits after each other
+		const auto by_bits = [](int first, u32 bits) { return first + std::countr_zero(bits / 8); };
+		const auto v2 = [&](int op, u32 a, u32 b) { return cg_add_aux(&f, CG_V2, op, CG_V128, a, b, 0); };
+		const auto v1 = [&](int op, int type, u32 a) { return cg_add_aux(&f, CG_V1, op, type, a, 0, 0); };
+		const auto put = [&](u32 v) { values[&ins] = v; return good; };
+		const auto put_wide = [&](u32 low, u32 high) { wide[&ins] = {low, high}; return good; };
+		const auto two = [&](int op, u32 a, u32 b) { return cg_add(&f, op, CG_I64, a, b, 0); };
+		const auto number = [&](u64 n) { return cg_const(&f, CG_I64, n); };
+
+		// For one of the four that floating point has
+		const auto real = [&](int op)
+		{
+			const int first = t.type == CG_F32 ? CG_FADD_F32 : t.type == CG_F64 ? CG_FADD_F64 : t.type == CG_V256 ? CG_FADD_4F64 : t.count == 4 && t.bits == 32 ? CG_FADD_4F32 : -1;
+			if (first < 0)
+				return false;
+			const u32 a = xget(ins.getOperand(0)), b = xget(ins.getOperand(1));
+			return put(cg_add_aux(&f, CG_V2, first + op, t.type, a, b, 0));
+		};
+
+		switch (ins.getOpcode())
+		{
+		case Instruction::Load:
+		{
+			if (t.type < 0 || t.bits == 1 || (t.type == CG_V128 && t.count * t.bits != 128))
+				return false;
+			const u32 at = get(ins.getOperand(0));
+			return put(cg_add(&f, CG_LOAD, t.type, at, 0, 0));
+		}
+		case Instruction::Store:
+		{
+			if (from.type < 0 || from.bits == 1 || (from.type == CG_V128 && from.count * from.bits != 128))
+				return false;
+			const u32 v = xget(ins.getOperand(0)), at = get(ins.getOperand(1));
+			cg_add(&f, CG_STORE, from.type, at, v, 0);
+			return good;
+		}
+		case Instruction::FAdd: return real(0);
+		case Instruction::FSub: return real(1);
+		case Instruction::FMul: return real(2);
+		case Instruction::FDiv: return real(3);
+		case Instruction::FNeg:
+		{
+			const u32 a = xget(ins.getOperand(0));
+			if (t.type == CG_V256)
+				return put(v1(CG_NEG_4F64, t.type, a));
+			if (t.type < 0)
+				return false;
+			return put(cg_add_aux(&f, CG_V2, CG_XOR_X, t.type, a, xsplat(t.bits, u64{1} << (t.bits - 1)), 0));
+		}
+		case Instruction::FPExt:
+		case Instruction::FPTrunc:
+		{
+			const bool longer = ins.getOpcode() == Instruction::FPExt;
+			const vector_type& s = longer ? from : t;
+			const vector_type& d = longer ? t : from;
+			const u32 a = xget(ins.getOperand(0));
+			if (s.type == CG_F32 && d.type == CG_F64)
+				return put(v1(longer ? CG_F32_F64 : CG_F64_F32, t.type, a));
+			if (s.type == CG_V128 && s.count == 4 && d.type == CG_V256)
+				return put(v1(longer ? CG_4F32_4F64 : CG_4F64_4F32, t.type, a));
+			return false;
+		}
+		case Instruction::SIToFP:
+			if (t.type == CG_F64)
+			{
+				const int type = type_of(ins.getOperand(0)->getType());
+				if (type != CG_I64 && type != CG_I32)
+					return false;
+				u32 a = get(ins.getOperand(0));
+				if (type == CG_I32)
+					a = cg_add(&f, CG_SEXT, CG_I64, a, 0, 0);
+				return put(v1(CG_I64_F64, t.type, a));
+			}
+			if (t.type != CG_V128 || t.count != 4 || from.bits != 32)
+				return false;
+			return put(v1(CG_4I32_4F32, t.type, xget(ins.getOperand(0))));
+		case Instruction::FPToSI:
+			if (from.type == CG_F64)
+			{
+				const int type = type_of(ins.getType());
+				if (type != CG_I64 && type != CG_I32)
+					return false;
+				return put(v1(type == CG_I64 ? CG_F64_I64 : CG_F64_I32, type, xget(ins.getOperand(0))));
+			}
+			if (from.type != CG_V128 || from.count != 4 || from.bits != 32 || t.bits != 32)
+				return false;
+			return put(v1(CG_4F32_4I32, t.type, xget(ins.getOperand(0))));
+		case Instruction::Freeze:
+		case Instruction::BitCast:
+		{
+			const int s = type_of(ins.getOperand(0)->getType()), d = type_of(ins.getType());
+			if (to_wide)
+			{
+				if (from.type != CG_V128 || from.bits == 1)
+					return false;
+				whole[&ins] = xget(ins.getOperand(0));
+				return good;
+			}
+			if (s == CG_I32 && t.type == CG_F32)
+				return put(v1(CG_BITS_I32_F32, CG_F32, get(ins.getOperand(0))));
+			if (s == CG_I64 && t.type == CG_F64)
+				return put(v1(CG_BITS_I64_F64, CG_F64, get(ins.getOperand(0))));
+			if (from.type == CG_F32 && d == CG_I32)
+				return put(v1(CG_BITS_F32_I32, CG_I32, xget(ins.getOperand(0))));
+			if (from.type == CG_F64 && d == CG_I64)
+				return put(v1(CG_BITS_F64_I64, CG_I64, xget(ins.getOperand(0))));
+			if (from.bits == 1 && from.count == 16 && d == CG_I16)
+				return put(cg_add(&f, CG_TRUNC, CG_I16, v1(CG_SIGNS_16I8, CG_I32, xget(ins.getOperand(0))), 0, 0));
+			if (from.type < CG_V128 || from.type != t.type || (from.bits == 1) != (t.bits == 1))
+				return false;
+			return put(xget(ins.getOperand(0)));
+		}
+		case Instruction::FCmp:
+		{
+			auto p = cast<FCmpInst>(ins).getPredicate();
+			const u32 a = xget(ins.getOperand(0)), b = xget(ins.getOperand(1));
+			if (from.type == CG_V128 && from.count == 4)
+			{
+				const int op = p == CmpInst::FCMP_OGT ? CG_OGT_4F32 : p == CmpInst::FCMP_OGE ? CG_OGE_4F32 : p == CmpInst::FCMP_ULT ? CG_ULT_4F32 :
+					p == CmpInst::FCMP_ULE ? CG_ULE_4F32 : p == CmpInst::FCMP_UNO ? CG_UNO_4F32 : p == CmpInst::FCMP_ORD ? CG_ORD_4F32 :
+					p == CmpInst::FCMP_ONE ? CG_ONE_4F32 : p == CmpInst::FCMP_UEQ ? CG_UEQ_4F32 : p == CmpInst::FCMP_OEQ ? CG_OEQ_4F32 :
+					p == CmpInst::FCMP_UNE ? CG_UNE_4F32 : p == CmpInst::FCMP_OLT ? CG_OLT_4F32 : p == CmpInst::FCMP_OLE ? CG_OLE_4F32 :
+					p == CmpInst::FCMP_UGT ? CG_UGT_4F32 : p == CmpInst::FCMP_UGE ? CG_UGE_4F32 : -1;
+				return op >= 0 && put(v2(op, a, b));
+			}
+			if (from.type != CG_F32 && from.type != CG_F64)
+				return false;
+			const bool turned = p == CmpInst::FCMP_OLT || p == CmpInst::FCMP_OLE || p == CmpInst::FCMP_UGT || p == CmpInst::FCMP_UGE;
+			if (turned)
+				p = CmpInst::getSwappedPredicate(p);
+			const int cond = p == CmpInst::FCMP_OGT ? CG_F_OGT : p == CmpInst::FCMP_OGE ? CG_F_OGE : p == CmpInst::FCMP_ULT ? CG_F_ULT :
+				p == CmpInst::FCMP_ULE ? CG_F_ULE : p == CmpInst::FCMP_UNO ? CG_F_UNO : p == CmpInst::FCMP_ORD ? CG_F_ORD :
+				p == CmpInst::FCMP_ONE ? CG_F_ONE : p == CmpInst::FCMP_UEQ ? CG_F_UEQ : p == CmpInst::FCMP_OEQ ? CG_F_OEQ :
+				p == CmpInst::FCMP_UNE ? CG_F_UNE : -1;
+			return cond >= 0 && put(cg_add_aux(&f, CG_FCMP, cond, CG_I1, turned ? b : a, turned ? a : b, 0));
+		}
+		case Instruction::ICmp:
+		{
+			const auto p = cast<ICmpInst>(ins).getPredicate();
+			Value* const right = ins.getOperand(1);
+			if (from_wide)
+			{
+				if (p != CmpInst::ICMP_EQ && p != CmpInst::ICMP_NE)
+					return false;
+				const auto found = whole.find(ins.getOperand(0));
+				u32 same;
+				if (found != whole.end())
+				{
+					const auto c = dyn_cast<ConstantInt>(right);
+					if (!c || !(c->isZero() || c->isMinusOne()))
+						return false;
+					same = cg_add_aux(&f, CG_VTEST, c->isMinusOne(), CG_I1, found->second, 0, 0);
+				}
+				else
+				{
+					const auto [al, ah] = halves(ins.getOperand(0));
+					const auto [bl, bh] = halves(right);
+					if (!good)
+						return false;
+					same = cg_add_aux(&f, CG_ICMP, CG_EQ, CG_I1, two(CG_OR, two(CG_XOR, al, bl), two(CG_XOR, ah, bh)), number(0), 0);
+				}
+				return put(p == CmpInst::ICMP_EQ ? same : cg_add(&f, CG_XOR, CG_I1, same, cg_const(&f, CG_I1, 1), 0));
+			}
+			if (from.type != CG_V128 || from.bits == 1 || from.count * from.bits != 128)
+				return false;
+			const u32 a = xget(ins.getOperand(0)), b = xget(right);
+			const int eq = by_bits(CG_EQ_8, from.bits), gt = by_bits(CG_GT_S8, from.bits);
+			switch (p)
+			{
+			case CmpInst::ICMP_EQ: return put(v2(eq, a, b));
+			case CmpInst::ICMP_NE: return put(xnot(v2(eq, a, b)));
+			case CmpInst::ICMP_SGT: return put(v2(gt, a, b));
+			case CmpInst::ICMP_SLT: return put(v2(gt, b, a));
+			case CmpInst::ICMP_SLE: return put(xnot(v2(gt, a, b)));
+			case CmpInst::ICMP_SGE:
+				if (const auto c = dyn_cast<Constant>(right); c && c->isNullValue())
+					return put(v2(gt, a, xsplat(32, 0xffffffff)));
+				return put(xnot(v2(gt, b, a)));
+			default: break;
+			}
+			if (from.bits == 64)
+				return false;
+			const bool least = p == CmpInst::ICMP_ULE || p == CmpInst::ICMP_UGT;
+			const u32 same = v2(eq, v2(by_bits(least ? CG_MIN_U8 : CG_MAX_U8, from.bits), a, b), a);
+			return put(p == CmpInst::ICMP_ULE || p == CmpInst::ICMP_UGE ? same : xnot(same));
+		}
+		case Instruction::Add:
+		case Instruction::Sub:
+		{
+			if (t.type != CG_V128 || t.bits == 1)
+				return false;
+			const u32 a = xget(ins.getOperand(0)), b = xget(ins.getOperand(1));
+			return put(v2(by_bits(ins.getOpcode() == Instruction::Add ? CG_ADD_8 : CG_SUB_8, t.bits), a, b));
+		}
+		case Instruction::Mul:
+		{
+			if (to_wide)
+			{
+				const auto [al, ah] = halves(ins.getOperand(0));
+				const auto [bl, bh] = halves(ins.getOperand(1));
+				if (!good)
+					return false;
+				return put_wide(two(CG_MUL, al, bl), two(CG_ADD, two(CG_UMULH, al, bl), two(CG_ADD, two(CG_MUL, al, bh), two(CG_MUL, ah, bl))));
+			}
+			if (t.type != CG_V128 || (t.bits != 16 && t.bits != 32))
+				return false;
+			const u32 a = xget(ins.getOperand(0)), b = xget(ins.getOperand(1));
+			return put(v2(t.bits == 16 ? CG_MUL_16 : CG_MUL_32, a, b));
+		}
+		case Instruction::And:
+		case Instruction::Or:
+		case Instruction::Xor:
+		{
+			const bool is_and = ins.getOpcode() == Instruction::And, is_or = ins.getOpcode() == Instruction::Or;
+			if (to_wide)
+			{
+				const auto [al, ah] = halves(ins.getOperand(0));
+				const auto [bl, bh] = halves(ins.getOperand(1));
+				const int op = is_and ? CG_AND : is_or ? CG_OR : CG_XOR;
+				return good && put_wide(two(op, al, bl), two(op, ah, bh));
+			}
+			if (t.type != CG_V128)
+				return false;
+			const u32 a = xget(ins.getOperand(0)), b = xget(ins.getOperand(1));
+			return put(v2(is_and ? CG_AND_X : is_or ? CG_OR_X : CG_XOR_X, a, b));
+		}
+		case Instruction::Shl:
+		case Instruction::LShr:
+		case Instruction::AShr:
+		{
+			const bool left = ins.getOpcode() == Instruction::Shl, sign = ins.getOpcode() == Instruction::AShr;
+			Value* const by = ins.getOperand(1);
+			if (to_wide)
+			{
+				if (sign)
+					return false;
+				const auto [low, high] = halves(ins.getOperand(0));
+				const u32 n = halves(by).first;
+				if (!good)
+					return false;
+				// Less than 64: what leaves one half comes into the other. From 64 on it is all in the other
+				const u32 part = two(CG_AND, n, number(63)), rest = two(CG_XOR, part, number(63));
+				const u32 large = cg_add_aux(&f, CG_ICMP, CG_NE, CG_I1, two(CG_AND, n, number(64)), number(0), 0);
+				const u32 leaving = left ? low : high, joined = left ? high : low;
+				const int out = left ? CG_SHL : CG_LSHR, in = left ? CG_LSHR : CG_SHL;
+				const u32 moved = two(out, leaving, part);
+				const u32 both = two(CG_OR, two(out, joined, part), two(in, two(in, leaving, number(1)), rest));
+				const u32 a = cg_add(&f, CG_SELECT, CG_I64, large, number(0), moved);
+				const u32 b = cg_add(&f, CG_SELECT, CG_I64, large, moved, both);
+				return left ? put_wide(a, b) : put_wide(b, a);
+			}
+			if (t.type != CG_V128 || t.count * t.bits != 128)
+				return false;
+			const u32 a = xget(ins.getOperand(0));
+			const auto c = dyn_cast<Constant>(by);
+			const auto same = c ? dyn_cast_or_null<ConstantInt>(c->getSplatValue()) : nullptr;
+			if (same && same->getZExtValue() < t.bits)
+			{
+				const u32 n = static_cast<u32>(same->getZExtValue());
+				const auto shift = [&](int op) { return cg_add_aux(&f, CG_VSHIFT, op, CG_V128, a, n, 0); };
+				if (t.bits == 16)
+					return put(shift(left ? CG_SHL_16_ALL : sign ? CG_ASHR_16_ALL : CG_LSHR_16_ALL));
+				if (t.bits == 32)
+					return put(shift(left ? CG_SHL_32_ALL : sign ? CG_ASHR_32_ALL : CG_LSHR_32_ALL));
+				if (sign)
+					return false;
+				if (t.bits == 64)
+					return put(shift(left ? CG_SHL_64_ALL : CG_LSHR_64_ALL));
+				return put(v2(CG_AND_X, shift(left ? CG_SHL_16_ALL : CG_LSHR_16_ALL), xsplat(8, left ? 0xff << n & 0xff : 0xff >> n)));
+			}
+			if (t.bits != 32)
+				return false;
+			return put(v2(left ? CG_SHL_32 : sign ? CG_ASHR_32 : CG_LSHR_32, a, xget(by)));
+		}
+		case Instruction::ZExt:
+		{
+			if (to_wide)
+			{
+				const int type = type_of(ins.getOperand(0)->getType());
+				if (type <= CG_VOID)
+					return false;
+				const u32 a = get(ins.getOperand(0));
+				return put_wide(type == CG_I64 ? a : cg_add(&f, CG_ZEXT, CG_I64, a, 0, 0), number(0));
+			}
+			if (t.type != CG_V128 || from.type != CG_V128 || from.bits != 1 || t.count * t.bits != 128)
+				return false;
+			return put(v2(CG_AND_X, xget(ins.getOperand(0)), xsplat(t.bits, 1)));
+		}
+		case Instruction::SExt:
+		{
+			if (to_wide)
+			{
+				const int type = type_of(ins.getOperand(0)->getType());
+				if (type <= CG_VOID)
+					return false;
+				u32 a = get(ins.getOperand(0));
+				if (type != CG_I64)
+					a = cg_add(&f, CG_SEXT, CG_I64, a, 0, 0);
+				return put_wide(a, two(CG_ASHR, a, number(63)));
+			}
+			if (t.type != CG_V128 || from.type != CG_V128 || t.count * t.bits != 128)
+				return false;
+			const u32 a = xget(ins.getOperand(0));
+			if (from.bits == 1)
+				return put(a);
+			if (from.bits * 2 != t.bits)
+				return false;
+			return put(v1(from.bits == 8 ? CG_I8_I16 : from.bits == 16 ? CG_I16_I32 : CG_I32_I64, t.type, a));
+		}
+		case Instruction::Trunc:
+		{
+			if (from_wide)
+			{
+				const int type = type_of(ins.getType());
+				const u32 low = halves(ins.getOperand(0)).first;
+				if (!good || type <= CG_VOID)
+					return false;
+				return put(type == CG_I64 ? low : cg_add(&f, CG_TRUNC, type, low, 0, 0));
+			}
+			if (from.type != CG_V128 || from.bits != 8 || from.count != 16 || t.bits != 1)
+				return false;
+			// The lowest bit of each byte: made the highest, which is all a CG_SIGNS_16I8 looks at
+			const u32 top = cg_add_aux(&f, CG_VSHIFT, CG_SHL_16_ALL, CG_V128, xget(ins.getOperand(0)), 7, 0);
+			if (ins.hasOneUse() && isa<BitCastInst>(ins.user_back()))
+				return put(top);
+			return put(v2(CG_GT_S8, xsplat(8, 0), top));
+		}
+		case Instruction::Select:
+		{
+			if (t.type < 0)
+				return false;
+			const u32 a = xget(ins.getOperand(1)), b = xget(ins.getOperand(2));
+			if (from.type < 0)
+			{
+				const u32 c = get(ins.getOperand(0));
+				return put(cg_add(&f, CG_SELECT, t.type, c, a, b));
+			}
+			if (from.type != CG_V128 || t.type != CG_V128 || (t.bits != 1 && t.count * t.bits != 128))
+				return false;
+			return put(cg_add(&f, CG_VBLEND, CG_V128, xget(ins.getOperand(0)), a, b));
+		}
+		case Instruction::ShuffleVector:
+		{
+			const auto& shuffle = cast<ShuffleVectorInst>(ins);
+			Value* a = ins.getOperand(0);
+			Value* b = ins.getOperand(1);
+			if (t.type != CG_V128 || from.type != CG_V128 || t.bits == 1)
+				return false;
+			const auto kind = [](Value* v) { return isa<UndefValue>(v) ? CG_ANY : isa<Constant>(v) && cast<Constant>(v)->isNullValue() ? CG_ZERO : 0; };
+			const int of_a = kind(a), of_b = b == a ? 0 : kind(b);
+			const u32 each = t.bits / 8;
+			u8 bytes[16];
+			bool uses_a = false, uses_b = false;
+			std::memset(bytes, CG_ANY, sizeof(bytes));
+			for (u32 i = 0; i < t.count; i++)
+			{
+				const int part = shuffle.getMaskValue(i);
+				if (part < 0)
+					continue;
+				const bool second = static_cast<u32>(part) >= from.count;
+				const int fixed = second ? of_b : of_a;
+				const u32 first = (second && b != a ? 16 : 0) + (part % from.count) * each;
+				(second && b != a ? uses_b : uses_a) |= !fixed;
+				for (u32 k = 0; k < each; k++)
+					bytes[i * each + k] = static_cast<u8>(fixed ? fixed : first + k);
+			}
+			if (!uses_a && !uses_b)
+				return put(xsplat(32, 0));
+			if (!uses_a)
+			{
+				for (u8& byte : bytes)
+					byte -= byte < 32 ? 16 : 0;
+				std::swap(a, b);
+				uses_b = false;
+			}
+			const u32 va = xget(a);
+			return put(cg_vshuf(&f, va, uses_b ? xget(b) : CG_NO, bytes));
+		}
+		case Instruction::InsertElement:
+		{
+			const auto at = dyn_cast<ConstantInt>(ins.getOperand(2));
+			if (t.type != CG_V128 || !isa<UndefValue>(ins.getOperand(0)) || !at || !at->isZero())
+				return false;
+			Value* const part = ins.getOperand(1);
+			if (t.fp)
+				return put(xget(part));
+			return put(v1(t.bits == 64 ? CG_BITS_I64_F64 : CG_BITS_I32_F32, CG_V128, get(part)));
+		}
+		case Instruction::ExtractElement:
+		{
+			const auto at = dyn_cast<ConstantInt>(ins.getOperand(1));
+			if (from.type != CG_V128 || from.bits == 1 || !at || at->getZExtValue() >= from.count)
+				return false;
+			u32 a = xget(ins.getOperand(0));
+			if (!at->isZero())
+			{
+				const u32 each = from.bits / 8;
+				u8 bytes[16];
+				std::memset(bytes, CG_ANY, sizeof(bytes));
+				for (u32 k = 0; k < each; k++)
+					bytes[k] = static_cast<u8>(at->getZExtValue() * each + k);
+				a = cg_vshuf(&f, a, CG_NO, bytes);
+			}
+			if (from.fp)
+				return put(a);
+			if (from.bits == 64)
+				return put(v1(CG_BITS_F64_I64, CG_I64, a));
+			const u32 word = v1(CG_BITS_F32_I32, CG_I32, a);
+			return put(from.bits == 32 ? word : cg_add(&f, CG_TRUNC, from.bits == 16 ? CG_I16 : CG_I8, word, 0, 0));
+		}
+		case Instruction::Call:
+		{
+			const Function* const callee = cast<CallInst>(ins).getCalledFunction();
+			if (!callee || !callee->isIntrinsic())
+				return false;
+			const bool part_32 = t.type == CG_V128 && t.count == 4 && t.bits == 32;
+			const auto rounded = [&](int ps, int sd) { return part_32 ? put(v1(ps, t.type, xget(ins.getOperand(0)))) : t.type == CG_F64 && put(v1(sd, t.type, xget(ins.getOperand(0)))); };
+			const auto by_two = [&](int op) { const u32 a = xget(ins.getOperand(0)), b = xget(ins.getOperand(1)); return put(v2(op, a, b)); };
+			const auto limited = [&](int first)
+			{
+				return t.type == CG_V128 && t.count * t.bits == 128 && t.bits <= 16 && by_two(first + (t.bits == 16));
+			};
+			switch (callee->getIntrinsicID())
+			{
+			case Intrinsic::fma:
+			case Intrinsic::fmuladd:
+			{
+				if (t.type < 0 || (t.type == CG_V128 && !part_32))
+					return false;
+				const u32 a = xget(ins.getOperand(0)), b = xget(ins.getOperand(1)), c = xget(ins.getOperand(2));
+				return put(cg_add_aux(&f, CG_FMA, t.bits == 32, t.type, a, b, c));
+			}
+			case Intrinsic::sqrt:
+				return t.type == CG_F32 ? put(v1(CG_SQRT_F32, t.type, xget(ins.getOperand(0)))) : rounded(CG_SQRT_4F32, CG_SQRT_F64);
+			case Intrinsic::rint:
+			case Intrinsic::nearbyint:
+			case Intrinsic::roundeven: return rounded(CG_NEAR_4F32, CG_NEAR_F64);
+			case Intrinsic::floor: return rounded(CG_FLOOR_4F32, CG_FLOOR_F64);
+			case Intrinsic::ceil: return rounded(CG_CEIL_4F32, CG_CEIL_F64);
+			case Intrinsic::trunc: return rounded(CG_TRUNC_4F32, CG_TRUNC_F64);
+			case Intrinsic::fabs:
+				if (t.type < 0 || t.type == CG_V256)
+					return false;
+				return put(cg_add_aux(&f, CG_V2, CG_AND_X, t.type, xget(ins.getOperand(0)), xsplat(t.bits, ~(u64{1} << (t.bits - 1))), 0));
+			case Intrinsic::x86_sse2_cvttsd2si: return put(v1(CG_F64_I32, CG_I32, xget(ins.getOperand(0))));
+			case Intrinsic::x86_sse2_cvttsd2si64: return put(v1(CG_F64_I64, CG_I64, xget(ins.getOperand(0))));
+			case Intrinsic::x86_ssse3_pshuf_b_128: return by_two(CG_BYTES);
+			case Intrinsic::sadd_sat: return limited(CG_ADDS_S8);
+			case Intrinsic::ssub_sat: return limited(CG_SUBS_S8);
+			case Intrinsic::uadd_sat:
+				if (part_32)
+				{
+					const u32 a = xget(ins.getOperand(0)), b = xget(ins.getOperand(1));
+					return put(v2(CG_ADD_32, v2(CG_MIN_U32, a, xnot(b)), b));
+				}
+				return limited(CG_ADDS_U8);
+			case Intrinsic::usub_sat:
+				if (part_32)
+				{
+					const u32 a = xget(ins.getOperand(0)), b = xget(ins.getOperand(1));
+					return put(v2(CG_SUB_32, v2(CG_MAX_U32, a, b), b));
+				}
+				return limited(CG_SUBS_U8);
+			default: return false;
+			}
+		}
+		default: return false;
+		}
 	};
 
 	const auto convention = [](CallingConv::ID cc) -> int
@@ -1301,9 +1898,17 @@ static bool cg_from_llvm(cg_function& f, llvm::Function& func, cg_object& object
 
 		for (Instruction& ins : bb)
 		{
+			// (a call to another function, its operands are looked at below)
+			const auto call = dyn_cast<CallInst>(&ins);
+			const bool operand = ins.getNumOperands() && !isa<BranchInst>(ins) && (!call || (call->getCalledFunction() && call->getCalledFunction()->isIntrinsic()))
+				&& type_of(ins.getOperand(0)->getType()) < 0;
 			const int type = type_of(ins.getType());
-			if (type < 0)
-				return false;
+			if (type < 0 || operand)
+			{
+				if (!vector(ins))
+					return false;
+				continue;
+			}
 
 			const auto two = [&](int op)
 			{
@@ -1542,6 +2147,10 @@ bool jit_compiler::compile_plain(llvm::Module& _module, const std::string& path)
 		has |= CG_HAS_MOVBE;
 	if (subtarget.checkFeatures("+bmi2"))
 		has |= CG_HAS_BMI2;
+	if (subtarget.checkFeatures("+avx2"))
+		has |= CG_HAS_AVX2;
+	if (subtarget.checkFeatures("+fma"))
+		has |= CG_HAS_FMA;
 	if (subtarget.checkFeatures("+lzcnt"))
 		has |= CG_HAS_LZCNT;
 #ifdef _WIN32

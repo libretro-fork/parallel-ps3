@@ -13,6 +13,7 @@ extern "C" {
 
 enum x64_reg
 {
+   X64_RIP  = -2,          /* as a base: what follows the instruction */
    X64_NONE = -1,
    X64_RAX, X64_RCX, X64_RDX, X64_RBX, X64_RSP, X64_RBP, X64_RSI, X64_RDI,
    X64_R8,  X64_R9,  X64_R10, X64_R11, X64_R12, X64_R13, X64_R14, X64_R15
@@ -21,6 +22,7 @@ enum x64_reg
 /* An opcode: its byte, the map it is in and the prefix that is part of it */
 #define X64_0F     0x0100u
 #define X64_0F38   0x0200u
+#define X64_0F3A   0x0300u     /* (of VEX instructions only) */
 #define X64_P66  0x660000u
 #define X64_PF2  0xF20000u
 #define X64_PF3  0xF30000u
@@ -29,6 +31,7 @@ enum x64_reg
 #define X64_W      1u    /* 64 bits */
 #define X64_H      2u    /* 16 bits */
 #define X64_B      4u    /* a register operand is one byte */
+#define X64_L      8u    /* 256 bits: of VEX instructions */
 
 struct x64_buf
 {
@@ -56,8 +59,9 @@ void x64_rr(struct x64_buf *buf, uint32_t op, unsigned int width, int reg, int r
 /* op reg, [mem] */
 void x64_rm(struct x64_buf *buf, uint32_t op, unsigned int width, int reg, const struct x64_mem *mem);
 
-/* A VEX instruction of BMI2: op reg, rm, third */
-void x64_vex_rr(struct x64_buf *buf, uint32_t op, unsigned int width, int reg, int rm, int third);
+/* A VEX instruction: op reg, third, rm; third can be X64_NONE */
+void x64_vex_rr(struct x64_buf *buf, uint32_t op, unsigned int width, int reg, int third, int rm);
+void x64_vex_rm(struct x64_buf *buf, uint32_t op, unsigned int width, int reg, int third, const struct x64_mem *mem);
 
 /* The number to a register, the shortest way that leaves the flags alone */
 void x64_mov_imm(struct x64_buf *buf, int reg, uint64_t number);

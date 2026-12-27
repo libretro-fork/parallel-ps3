@@ -62,15 +62,20 @@ void x64_rr(struct x64_buf *buf, uint32_t op, unsigned int width, int reg, int r
    x64_byte(buf, 0xC0u | ((unsigned int)(reg & 7) << 3) | (unsigned int)(rm & 7));
 }
 
-void x64_rm(struct x64_buf *buf, uint32_t op, unsigned int width, int reg, const struct x64_mem *mem)
+/* What says where the memory is, with r in the middle of it */
+static void x64_where(struct x64_buf *buf, int reg, const struct x64_mem *mem)
 {
    const unsigned int r = (unsigned int)(reg & 7) << 3;
    const int base  = mem->x64_base;
    const int index = mem->x64_index;
    unsigned int mod;
 
-   x64_head(buf, op, width, reg, index, base, 0);
-
+   if (base == X64_RIP)
+   {
+      x64_byte(buf, r | 5);
+      x64_u32(buf, (uint32_t)mem->x64_disp);
+      return;
+   }
    if (base < 0)
    {
       /* disp32, by way of an index that can be none: without it the
@@ -102,16 +107,45 @@ void x64_rm(struct x64_buf *buf, uint32_t op, unsigned int width, int reg, const
       x64_u32(buf, (uint32_t)mem->x64_disp);
 }
 
-void x64_vex_rr(struct x64_buf *buf, uint32_t op, unsigned int width, int reg, int rm, int third)
+void x64_rm(struct x64_buf *buf, uint32_t op, unsigned int width, int reg, const struct x64_mem *mem)
+{
+   x64_head(buf, op, width, reg, mem->x64_index, mem->x64_base, 0);
+   x64_where(buf, reg, mem);
+}
+
+static void x64_vex(struct x64_buf *buf, uint32_t op, unsigned int width, int reg, int third, int index, int low)
 {
    const uint32_t prefix = op >> 16;
-   const unsigned int pp = prefix == 0x66 ? 1 : prefix == 0xF3 ? 2 : prefix == 0xF2 ? 3 : 0;
+   const unsigned int pp   = prefix == 0x66 ? 1 : prefix == 0xF3 ? 2 : prefix == 0xF2 ? 3 : 0;
+   const unsigned int last = ((unsigned int)(~(third < 0 ? 0 : third) & 15) << 3) | ((width & X64_L) ? 4u : 0) | pp;
+   const unsigned int r = (reg & 8) ? 0 : 0x80u;
+   const unsigned int i = index > 0 && (index & 8) ? 0 : 0x40u;
+   const unsigned int b = low > 0 && (low & 8) ? 0 : 0x20u;
 
-   x64_byte(buf, 0xC4);
-   x64_byte(buf, ((reg & 8) ? 0 : 0x80u) | 0x40u | ((rm & 8) ? 0 : 0x20u) | ((op >> 8) & 0x0F));
-   x64_byte(buf, ((width & X64_W) ? 0x80u : 0) | ((unsigned int)(~third & 15) << 3) | pp);
+   if (i && b && !(width & X64_W) && (op & 0x0F00) == X64_0F)
+   {
+      x64_byte(buf, 0xC5);
+      x64_byte(buf, r | last);
+   }
+   else
+   {
+      x64_byte(buf, 0xC4);
+      x64_byte(buf, r | i | b | ((op >> 8) & 0x0F));
+      x64_byte(buf, ((width & X64_W) ? 0x80u : 0) | last);
+   }
    x64_byte(buf, op & 0xFF);
+}
+
+void x64_vex_rr(struct x64_buf *buf, uint32_t op, unsigned int width, int reg, int third, int rm)
+{
+   x64_vex(buf, op, width, reg, third, 0, rm);
    x64_byte(buf, 0xC0u | ((unsigned int)(reg & 7) << 3) | (unsigned int)(rm & 7));
+}
+
+void x64_vex_rm(struct x64_buf *buf, uint32_t op, unsigned int width, int reg, int third, const struct x64_mem *mem)
+{
+   x64_vex(buf, op, width, reg, third, mem->x64_index, mem->x64_base);
+   x64_where(buf, reg, mem);
 }
 
 void x64_mov_imm(struct x64_buf *buf, int reg, uint64_t number)

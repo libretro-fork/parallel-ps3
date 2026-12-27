@@ -3,7 +3,10 @@
  * calls, branches and loops - run as machine code and worked out here step
  * by step. The registers, all memory and what was called with what have to
  * be the same, with and without the instructions not every processor has,
- * and with so many values at a time that they do not fit the registers. */
+ * and with so many values at a time that they do not fit the registers.
+ *
+ * Floating point and vectors are in between all that. A number that is none
+ * is as the processor makes it: the first of two that are not stays. */
 
 /* (MAP_ANONYMOUS) */
 #define _DEFAULT_SOURCE
@@ -16,9 +19,11 @@
 #if defined(__x86_64__) && defined(__unix__)
 #include <sys/mman.h>
 #include <cpuid.h>
+#include <immintrin.h>
 
 #define MEMORY 256
 #define CALLS  64
+#define INSTRUCTIONS 65536
 
 static uint64_t random_state;
 
@@ -49,7 +54,7 @@ static uint64_t rnd64(void)
 
 struct world
 {
-   uint8_t  memory[MEMORY];
+   uint8_t  memory[MEMORY + 32];
    uint64_t called[CALLS][4];
    uint32_t calls;
 };
@@ -115,6 +120,283 @@ static int holds(int cond, uint64_t a, uint64_t b, int type)
 
 static uint64_t *values;
 
+/* -- vectors ------------------------------------------------------------- */
+
+union vec
+{
+   uint8_t  u8[32];
+   int8_t   s8[32];
+   uint16_t u16[16];
+   int16_t  s16[16];
+   uint32_t u32[8];
+   int32_t  s32[8];
+   uint64_t u64[4];
+   int64_t  s64[4];
+   float    f32[8];
+   double   f64[4];
+};
+
+static union vec *vectors;
+
+static int bytes_of(int type)
+{
+   return type == CG_F32 ? 4 : type == CG_F64 ? 8 : type == CG_V128 ? 16 : 32;
+}
+
+static double op64(int op, double a, double b)
+{
+   volatile double x = a, y = b;
+   union { double d; uint64_t u; } n;
+   if (a != a || b != b)
+   {
+      n.d = a != a ? a : b;
+      n.u |= (uint64_t)1 << 51;
+      return n.d;
+   }
+   switch (op)
+   {
+      case 0: x = x + y; break;
+      case 1: x = x - y; break;
+      case 2: x = x * y; break;
+      case 3: x = x / y; break;
+   }
+   n.d = x;
+   if (x != x)
+      n.u = (uint64_t)0xFFF8 << 48;
+   return n.d;
+}
+
+static void op32(int op, const float *a, const float *b, float *to)
+{
+   volatile float x = *a, y = *b;
+   union { float f; uint32_t u; } n;
+   if (x != x || y != y)
+   {
+      memcpy(&n, x != x ? a : b, 4);
+      n.u |= 1u << 22;
+      memcpy(to, &n, 4);
+      return;
+   }
+   switch (op)
+   {
+      case 0: x = x + y; break;
+      case 1: x = x - y; break;
+      case 2: x = x * y; break;
+      case 3: x = x / y; break;
+   }
+   n.f = x;
+   if (x != x)
+      n.u = 0xFFC00000u;
+   memcpy(to, &n, 4);
+}
+
+static int fholds(int cond, double a, double b)
+{
+   const int none = a != a || b != b;
+   switch (cond)
+   {
+      case CG_F_OGT: return a > b;
+      case CG_F_OGE: return a >= b;
+      case CG_F_ULT: return none || a < b;
+      case CG_F_ULE: return none || a <= b;
+      case CG_F_UNO: return none;
+      case CG_F_ORD: return !none;
+      case CG_F_ONE: return !none && a != b;
+      case CG_F_UEQ: return none || a == b;
+      case CG_F_OEQ: return a == b;
+      case CG_F_UNE: return a != b;
+      case 10: return a < b;
+      case 11: return a <= b;
+      case 12: return none || a > b;
+   }
+   return none || a >= b;
+}
+
+static int64_t within(int64_t v, int64_t low, int64_t high)
+{
+   return v < low ? low : v > high ? high : v;
+}
+
+#define EACH(n, what) for (i = 0; i < n; i++) what; break
+
+static void work_v2(int op, const union vec *a, const union vec *b, union vec *r)
+{
+   int i;
+   switch (op)
+   {
+      case CG_ADD_8:  EACH(16, r->u8[i]  = (uint8_t)(a->u8[i] + b->u8[i]));
+      case CG_ADD_16: EACH(8,  r->u16[i] = (uint16_t)(a->u16[i] + b->u16[i]));
+      case CG_ADD_32: EACH(4,  r->u32[i] = a->u32[i] + b->u32[i]);
+      case CG_ADD_64: EACH(2,  r->u64[i] = a->u64[i] + b->u64[i]);
+      case CG_SUB_8:  EACH(16, r->u8[i]  = (uint8_t)(a->u8[i] - b->u8[i]));
+      case CG_SUB_16: EACH(8,  r->u16[i] = (uint16_t)(a->u16[i] - b->u16[i]));
+      case CG_SUB_32: EACH(4,  r->u32[i] = a->u32[i] - b->u32[i]);
+      case CG_SUB_64: EACH(2,  r->u64[i] = a->u64[i] - b->u64[i]);
+      case CG_MUL_16: EACH(8,  r->u16[i] = (uint16_t)((uint32_t)a->u16[i] * b->u16[i]));
+      case CG_MUL_32: EACH(4,  r->u32[i] = a->u32[i] * b->u32[i]);
+      case CG_AND_X:  EACH(2,  r->u64[i] = a->u64[i] & b->u64[i]);
+      case CG_ANDNOT_X: EACH(2, r->u64[i] = ~a->u64[i] & b->u64[i]);
+      case CG_OR_X:   EACH(2,  r->u64[i] = a->u64[i] | b->u64[i]);
+      case CG_XOR_X:  EACH(2,  r->u64[i] = a->u64[i] ^ b->u64[i]);
+      case CG_ADDS_S8:  EACH(16, r->s8[i]  = (int8_t)within(a->s8[i] + b->s8[i], -128, 127));
+      case CG_ADDS_S16: EACH(8,  r->s16[i] = (int16_t)within(a->s16[i] + b->s16[i], -32768, 32767));
+      case CG_ADDS_U8:  EACH(16, r->u8[i]  = (uint8_t)within(a->u8[i] + b->u8[i], 0, 255));
+      case CG_ADDS_U16: EACH(8,  r->u16[i] = (uint16_t)within(a->u16[i] + b->u16[i], 0, 65535));
+      case CG_SUBS_S8:  EACH(16, r->s8[i]  = (int8_t)within(a->s8[i] - b->s8[i], -128, 127));
+      case CG_SUBS_S16: EACH(8,  r->s16[i] = (int16_t)within(a->s16[i] - b->s16[i], -32768, 32767));
+      case CG_SUBS_U8:  EACH(16, r->u8[i]  = (uint8_t)within(a->u8[i] - b->u8[i], 0, 255));
+      case CG_SUBS_U16: EACH(8,  r->u16[i] = (uint16_t)within(a->u16[i] - b->u16[i], 0, 65535));
+      case CG_EQ_8:   EACH(16, r->u8[i]  = (uint8_t)(a->u8[i] == b->u8[i] ? 0xFF : 0));
+      case CG_EQ_16:  EACH(8,  r->u16[i] = (uint16_t)(a->u16[i] == b->u16[i] ? 0xFFFF : 0));
+      case CG_EQ_32:  EACH(4,  r->u32[i] = a->u32[i] == b->u32[i] ? 0xFFFFFFFFu : 0);
+      case CG_EQ_64:  EACH(2,  r->s64[i] = a->u64[i] == b->u64[i] ? -1 : 0);
+      case CG_GT_S8:  EACH(16, r->u8[i]  = (uint8_t)(a->s8[i] > b->s8[i] ? 0xFF : 0));
+      case CG_GT_S16: EACH(8,  r->u16[i] = (uint16_t)(a->s16[i] > b->s16[i] ? 0xFFFF : 0));
+      case CG_GT_S32: EACH(4,  r->u32[i] = a->s32[i] > b->s32[i] ? 0xFFFFFFFFu : 0);
+      case CG_GT_S64: EACH(2,  r->s64[i] = a->s64[i] > b->s64[i] ? -1 : 0);
+      case CG_MIN_S8:  EACH(16, r->s8[i]  = a->s8[i]  < b->s8[i]  ? a->s8[i]  : b->s8[i]);
+      case CG_MIN_S16: EACH(8,  r->s16[i] = a->s16[i] < b->s16[i] ? a->s16[i] : b->s16[i]);
+      case CG_MIN_S32: EACH(4,  r->s32[i] = a->s32[i] < b->s32[i] ? a->s32[i] : b->s32[i]);
+      case CG_MIN_U8:  EACH(16, r->u8[i]  = a->u8[i]  < b->u8[i]  ? a->u8[i]  : b->u8[i]);
+      case CG_MIN_U16: EACH(8,  r->u16[i] = a->u16[i] < b->u16[i] ? a->u16[i] : b->u16[i]);
+      case CG_MIN_U32: EACH(4,  r->u32[i] = a->u32[i] < b->u32[i] ? a->u32[i] : b->u32[i]);
+      case CG_MAX_S8:  EACH(16, r->s8[i]  = a->s8[i]  > b->s8[i]  ? a->s8[i]  : b->s8[i]);
+      case CG_MAX_S16: EACH(8,  r->s16[i] = a->s16[i] > b->s16[i] ? a->s16[i] : b->s16[i]);
+      case CG_MAX_S32: EACH(4,  r->s32[i] = a->s32[i] > b->s32[i] ? a->s32[i] : b->s32[i]);
+      case CG_MAX_U8:  EACH(16, r->u8[i]  = a->u8[i]  > b->u8[i]  ? a->u8[i]  : b->u8[i]);
+      case CG_MAX_U16: EACH(8,  r->u16[i] = a->u16[i] > b->u16[i] ? a->u16[i] : b->u16[i]);
+      case CG_MAX_U32: EACH(4,  r->u32[i] = a->u32[i] > b->u32[i] ? a->u32[i] : b->u32[i]);
+      case CG_BYTES:   EACH(16, r->u8[i]  = (uint8_t)(b->u8[i] & 0x80 ? 0 : a->u8[b->u8[i] & 15]));
+      case CG_SHL_32:  EACH(4,  r->u32[i] = b->u32[i] > 31 ? 0 : a->u32[i] << b->u32[i]);
+      case CG_LSHR_32: EACH(4,  r->u32[i] = b->u32[i] > 31 ? 0 : a->u32[i] >> b->u32[i]);
+      case CG_ASHR_32: EACH(4,  r->s32[i] = a->s32[i] >> (b->u32[i] > 31 ? 31 : b->u32[i]));
+      default: break;
+   }
+   if (op >= CG_FADD_4F32 && op <= CG_FDIV_4F32)
+      for (i = 0; i < 4; i++)
+         op32(op - CG_FADD_4F32, &a->f32[i], &b->f32[i], &r->f32[i]);
+   else if (op >= CG_FADD_4F64 && op <= CG_FDIV_4F64)
+      for (i = 0; i < 4; i++)
+         r->f64[i] = op64(op - CG_FADD_4F64, a->f64[i], b->f64[i]);
+   else if (op >= CG_FADD_F32 && op <= CG_FDIV_F32)
+      op32(op - CG_FADD_F32, &a->f32[0], &b->f32[0], &r->f32[0]);
+   else if (op >= CG_FADD_F64 && op <= CG_FDIV_F64)
+      r->f64[0] = op64(op - CG_FADD_F64, a->f64[0], b->f64[0]);
+   else if (op >= CG_OGT_4F32)
+      for (i = 0; i < 4; i++)
+         r->u32[i] = fholds(op - CG_OGT_4F32, (double)a->f32[i], (double)b->f32[i]) ? 0xFFFFFFFFu : 0;
+}
+
+/* By the processor itself: what is tried is what these are encoded as and
+ * where their operands are */
+__attribute__((target("avx2,fma")))
+static void work_v1(int op, const union vec *a, uint64_t number, union vec *r, uint64_t *out)
+{
+   const __m128i x = _mm_loadu_si128((const __m128i*)a);
+   const __m128  f = _mm_castsi128_ps(x);
+   const __m128d d = _mm_castsi128_pd(x);
+   __m128i v = _mm_setzero_si128();
+
+   switch (op)
+   {
+      case CG_F32_F64:   v = _mm_castpd_si128(_mm_cvtss_sd(d, f)); break;
+      case CG_F64_F32:   v = _mm_castps_si128(_mm_cvtsd_ss(f, d)); break;
+      case CG_4F32_4F64: _mm256_storeu_pd(r->f64, _mm256_cvtps_pd(f)); return;
+      case CG_4F64_4F32: v = _mm_castps_si128(_mm256_cvtpd_ps(_mm256_loadu_pd(a->f64))); break;
+      case CG_4I32_4F32: v = _mm_castps_si128(_mm_cvtepi32_ps(x)); break;
+      case CG_4F32_4I32: v = _mm_cvttps_epi32(f); break;
+      case CG_SQRT_F32:  v = _mm_castps_si128(_mm_sqrt_ss(f)); break;
+      case CG_SQRT_F64:  v = _mm_castpd_si128(_mm_sqrt_sd(d, d)); break;
+      case CG_SQRT_4F32: v = _mm_castps_si128(_mm_sqrt_ps(f)); break;
+      case CG_NEAR_4F32:  v = _mm_castps_si128(_mm_round_ps(f, 8)); break;
+      case CG_FLOOR_4F32: v = _mm_castps_si128(_mm_round_ps(f, 9)); break;
+      case CG_CEIL_4F32:  v = _mm_castps_si128(_mm_round_ps(f, 10)); break;
+      case CG_TRUNC_4F32: v = _mm_castps_si128(_mm_round_ps(f, 11)); break;
+      case CG_NEAR_F64:  v = _mm_castpd_si128(_mm_round_sd(d, d, 8)); break;
+      case CG_FLOOR_F64: v = _mm_castpd_si128(_mm_round_sd(d, d, 9)); break;
+      case CG_CEIL_F64:  v = _mm_castpd_si128(_mm_round_sd(d, d, 10)); break;
+      case CG_TRUNC_F64: v = _mm_castpd_si128(_mm_round_sd(d, d, 11)); break;
+      case CG_NEG_4F64: _mm256_storeu_pd(r->f64, _mm256_xor_pd(_mm256_loadu_pd(a->f64), _mm256_set1_pd(-0.0))); return;
+      case CG_I8_I16:  v = _mm_cvtepi8_epi16(x); break;
+      case CG_I16_I32: v = _mm_cvtepi16_epi32(x); break;
+      case CG_I32_I64: v = _mm_cvtepi32_epi64(x); break;
+      case CG_BITS_I32_F32: r->u32[0] = (uint32_t)number; return;
+      case CG_BITS_I64_F64: r->u64[0] = number; return;
+      case CG_I64_F64: r->f64[0] = (double)(int64_t)number; return;
+      case CG_BITS_F32_I32: *out = a->u32[0]; return;
+      case CG_BITS_F64_I64: *out = a->u64[0]; return;
+      case CG_F64_I32: *out = (uint32_t)_mm_cvttsd_si32(d); return;
+      case CG_F64_I64: *out = (uint64_t)_mm_cvttsd_si64(d); return;
+      case CG_SIGNS_16I8: *out = (uint32_t)_mm_movemask_epi8(x); return;
+   }
+   _mm_storeu_si128((__m128i*)r, v);
+}
+
+__attribute__((target("avx2,fma")))
+static void work_fma(int type, const union vec *a, const union vec *b, const union vec *c, union vec *r)
+{
+   if (type == CG_V256)
+      _mm256_storeu_pd(r->f64, _mm256_fmadd_pd(_mm256_loadu_pd(a->f64), _mm256_loadu_pd(b->f64), _mm256_loadu_pd(c->f64)));
+   else if (type == CG_V128)
+      _mm_storeu_ps(r->f32, _mm_fmadd_ps(_mm_loadu_ps(a->f32), _mm_loadu_ps(b->f32), _mm_loadu_ps(c->f32)));
+   else
+      _mm_store_sd(r->f64, _mm_fmadd_sd(_mm_load_sd(a->f64), _mm_load_sd(b->f64), _mm_load_sd(c->f64)));
+}
+
+/* One of these instructions; what is a number and not a vector to out */
+static void work_vector(const struct cg_function *f, uint32_t v, uint64_t *out)
+{
+   const struct cg_ins *ins = &f->ins[v];
+   const union vec *a = ins->ins_a < f->ins_size ? &vectors[ins->ins_a] : NULL;
+   const union vec *b = ins->ins_b < f->ins_size ? &vectors[ins->ins_b] : NULL;
+   union vec r;
+   int i;
+
+   memset(&r, 0, sizeof(r));
+   switch (ins->ins_op)
+   {
+      case CG_V1: work_v1(ins->ins_aux, a, values[ins->ins_a], &r, out); break;
+      case CG_V2: work_v2(ins->ins_aux, a, b, &r); break;
+      case CG_VSHIFT:
+         for (i = 0; i < 8; i++)
+            switch (ins->ins_aux)
+            {
+               case CG_LSHR_16_ALL: r.u16[i] = (uint16_t)(a->u16[i] >> ins->ins_b); break;
+               case CG_ASHR_16_ALL: r.s16[i] = (int16_t)(a->s16[i] >> ins->ins_b); break;
+               case CG_SHL_16_ALL:  r.u16[i] = (uint16_t)(a->u16[i] << ins->ins_b); break;
+               case CG_LSHR_32_ALL: r.u32[i & 3] = a->u32[i & 3] >> ins->ins_b; break;
+               case CG_ASHR_32_ALL: r.s32[i & 3] = a->s32[i & 3] >> ins->ins_b; break;
+               case CG_SHL_32_ALL:  r.u32[i & 3] = a->u32[i & 3] << ins->ins_b; break;
+               case CG_LSHR_64_ALL: r.u64[i & 1] = a->u64[i & 1] >> ins->ins_b; break;
+               case CG_SHL_64_ALL:  r.u64[i & 1] = a->u64[i & 1] << ins->ins_b; break;
+            }
+         break;
+      case CG_FMA: work_fma(ins->ins_type, a, b, &vectors[ins->ins_c], &r); break;
+      case CG_VBLEND:
+         for (i = 0; i < 16; i++)
+            r.u8[i] = a->u8[i] & 0x80 ? b->u8[i] : vectors[ins->ins_c].u8[i];
+         break;
+      case CG_VSHUF:
+         for (i = 0; i < 16; i++)
+         {
+            const uint8_t from = (uint8_t)(f->lists[ins->ins_c + (uint32_t)i / 4] >> (i % 4 * 8));
+            r.u8[i] = from < 16 ? a->u8[from] : from < 32 ? b->u8[from - 16] : 0;
+         }
+         break;
+      case CG_VTEST:
+         *out = ins->ins_aux ? (a->u64[0] & a->u64[1]) == ~(uint64_t)0 : !(a->u64[0] | a->u64[1]);
+         break;
+      case CG_FCMP:
+         *out = f->ins[ins->ins_a].ins_type == CG_F64 ? (uint64_t)fholds(ins->ins_aux, a->f64[0], b->f64[0])
+            : (uint64_t)fholds(ins->ins_aux, (double)a->f32[0], (double)b->f32[0]);
+         break;
+      case CG_LOAD: memcpy(&r, (const void*)(size_t)values[ins->ins_a], (size_t)bytes_of(ins->ins_type)); break;
+      case CG_SELECT: r = values[ins->ins_a] ? *b : vectors[ins->ins_c]; break;
+   }
+   if (ins->ins_type >= CG_F32)
+      vectors[v] = r;
+}
+
 static uint64_t work_out(const struct cg_function *f, const uint64_t *args)
 {
    uint32_t b = 0, from = 0, v = 0, i;
@@ -122,7 +404,12 @@ static uint64_t work_out(const struct cg_function *f, const uint64_t *args)
 
    /* (a number is there before it is come to) */
    for (i = 0; i < f->ins_size; i++)
-      if (f->ins[i].ins_op == CG_CONST)
+      if (f->ins[i].ins_op == CG_VCONST)
+      {
+         memset(&vectors[i], 0, sizeof(vectors[i]));
+         memcpy(&vectors[i], f->lists + f->ins[i].ins_c, 16);
+      }
+      else if (f->ins[i].ins_op == CG_CONST)
          values[i] = f->ins[i].ins_a | ((uint64_t)f->ins[i].ins_b << 32);
 
    for (;;)
@@ -145,6 +432,21 @@ static uint64_t work_out(const struct cg_function *f, const uint64_t *args)
       {
          ins = &f->ins[v];
          t   = ins->ins_type;
+         if (ins->ins_op == CG_VCONST)
+            continue;
+         if (ins->ins_op == CG_STORE && t >= CG_F32)
+         {
+            memcpy((void*)(size_t)values[ins->ins_a], &vectors[ins->ins_b], (size_t)bytes_of(t));
+            continue;
+         }
+         if (t >= CG_F32 || (ins->ins_op >= CG_VCONST && ins->ins_op != CG_DATA) || ins->ins_op == CG_FCMP)
+         {
+            uint64_t out = 0;
+            work_vector(f, v, &out);
+            if (t < CG_F32)
+               values[v] = cut(out, t);
+            continue;
+         }
          if (ins->ins_op != CG_CONST && ins->ins_op != CG_ARG && ins->ins_op != CG_BR && ins->ins_a != CG_NO)
          {
             if (ins->ins_op != CG_CALL)
@@ -155,6 +457,7 @@ static uint64_t work_out(const struct cg_function *f, const uint64_t *args)
          switch (ins->ins_op)
          {
             case CG_CONST: r = ins->ins_a | ((uint64_t)ins->ins_b << 32); break;
+            case CG_DATA:  r = (uint64_t)(size_t)(f->lists + ins->ins_c); break;
             case CG_ARG:   r = args[ins->ins_a]; break;
             case CG_ADD:   r = a + c; break;
             case CG_SUB:   r = a - c; break;
@@ -167,6 +470,7 @@ static uint64_t work_out(const struct cg_function *f, const uint64_t *args)
             case CG_ASHR:  r = (uint64_t)(sign(a, t) >> c); break;
             case CG_UDIV:  r = a / c; break;
             case CG_SDIV:  r = (uint64_t)(sign(a, t) / sign(c, t)); break;
+            case CG_UMULH: r = (uint64_t)(((unsigned __int128)a * c) >> 64); break;
             case CG_ZEXT:
             case CG_TRUNC: r = a; break;
             case CG_SEXT:  r = (uint64_t)sign(a, f->ins[ins->ins_a].ins_type); break;
@@ -230,7 +534,7 @@ static uint32_t pick(struct cg_function *f, int type)
    {
       const uint32_t v = pool[rnd(pool_size)];
       const int t = f->ins[v].ins_type;
-      if (t != type)
+      if (t != type && t < CG_F32)
          return cg_add(f, t > type ? CG_TRUNC : rnd(2) ? CG_ZEXT : CG_SEXT, type, v, 0, 0);
    }
    return cg_const(f, type, rnd64());
@@ -259,6 +563,164 @@ static uint32_t address(struct cg_function *f, uint32_t base, uint32_t size)
    return cg_add(f, CG_ADD, CG_I64, v, cg_const(f, CG_I64, off), 0);
 }
 
+static uint32_t xpick(struct cg_function *f, int type)
+{
+   uint32_t words[4], i;
+   for (i = 0; i < 24 && pool_size; i++)
+   {
+      const uint32_t v = pool[pool_size - 1 - rnd(pool_size < 40 ? pool_size : 40)];
+      if (f->ins[v].ins_type == type)
+         return v;
+   }
+   for (i = 0; i < 4; i++)
+      words[i] = (uint32_t)rnd64();
+   if (rnd(4) == 0)
+      memset(words, 0, sizeof(words));
+   else if (rnd(8) == 0)
+      memset(words, 0xFF, sizeof(words));
+   if (type == CG_F64 && rnd(2))
+      return cg_add_aux(f, CG_V1, CG_I64_F64, CG_F64, pick(f, CG_I64), 0, 0);
+   if (type == CG_V256 && rnd(4))
+      return cg_add_aux(f, CG_V1, CG_4F32_4F64, CG_V256, xpick(f, CG_V128), 0, 0);
+   return cg_vconst(f, type, words);
+}
+
+static int with_fma;
+
+/* Something with vectors or floating point. CG_NO: a store */
+static uint32_t some_vector(struct cg_function *f, uint32_t base)
+{
+   static const unsigned char wide[] = { 16, 16, 16, 32, 32, 32, 64, 64 };
+   uint32_t a, b, c;
+   int op;
+
+   switch (rnd(15))
+   {
+      case 0: case 1: case 2: case 3:
+         op = (int)rnd(CG_V2_COUNT);
+         {
+            const int type = op >= CG_FADD_4F64 && op <= CG_FDIV_4F64 ? CG_V256
+               : op >= CG_FADD_F32 && op <= CG_FDIV_F32 ? CG_F32 : op >= CG_FADD_F64 && op <= CG_FDIV_F64 ? CG_F64 : CG_V128;
+            a = xpick(f, type);
+            b = xpick(f, type);
+            if (op >= CG_SHL_32 && op <= CG_ASHR_32 && rnd(3))
+               b = cg_add_aux(f, CG_VSHIFT, CG_LSHR_32_ALL, CG_V128, b, 26, 0);
+            return cg_add_aux(f, CG_V2, op, type, a, b, 0);
+         }
+      case 4: case 5: case 6:
+      {
+         int from = CG_V128, type = CG_V128;
+         op = (int)rnd(CG_V1_COUNT);
+         switch (op)
+         {
+            case CG_F32_F64: from = CG_F32; type = CG_F64; break;
+            case CG_F64_F32: from = CG_F64; type = CG_F32; break;
+            case CG_4F32_4F64: type = CG_V256; break;
+            case CG_4F64_4F32: from = CG_V256; break;
+            case CG_NEG_4F64: from = type = CG_V256; break;
+            case CG_SQRT_F32: from = type = CG_F32; break;
+            case CG_SQRT_F64: case CG_NEAR_F64: case CG_FLOOR_F64: case CG_CEIL_F64: case CG_TRUNC_F64: from = type = CG_F64; break;
+            case CG_BITS_I32_F32: from = CG_I32; type = CG_F32; break;
+            case CG_BITS_I64_F64: case CG_I64_F64: from = CG_I64; type = CG_F64; break;
+            case CG_BITS_F32_I32: from = CG_F32; type = CG_I32; break;
+            case CG_BITS_F64_I64: case CG_F64_I64: from = CG_F64; type = CG_I64; break;
+            case CG_F64_I32: from = CG_F64; type = CG_I32; break;
+            case CG_SIGNS_16I8: type = CG_I32; break;
+         }
+         a = from >= CG_F32 ? xpick(f, from) : pick(f, from);
+         return cg_add_aux(f, CG_V1, op, type, a, 0, 0);
+      }
+      case 7:
+         op = (int)rnd(8);
+         return cg_add_aux(f, CG_VSHIFT, op, CG_V128, xpick(f, CG_V128), rnd(wide[op]), 0);
+      case 8:
+         if (!with_fma)
+            return cg_add(f, CG_UMULH, CG_I64, pick(f, CG_I64), pick(f, CG_I64), 0);
+         {
+            /* (of what are numbers: which of three that are not stays is
+             * for the generator to say) */
+            uint32_t m[3];
+            int i;
+            const int type = CG_F64 + (int)rnd(3);
+            for (i = 0; i < 3; i++)
+            {
+               if (type == CG_F64)
+                  m[i] = cg_add_aux(f, CG_V1, CG_I64_F64, CG_F64, pick(f, CG_I64), 0, 0);
+               else
+                  m[i] = cg_add_aux(f, CG_V1, CG_4I32_4F32, CG_V128, xpick(f, CG_V128), 0, 0);
+               if (type == CG_V256)
+                  m[i] = cg_add_aux(f, CG_V1, CG_4F32_4F64, CG_V256, m[i], 0, 0);
+               if (rnd(2))
+                  pool[pool_size++] = m[i];
+            }
+            return cg_add_aux(f, CG_FMA, type == CG_V128, type, m[rnd(3)], m[rnd(3)], m[rnd(3)]);
+         }
+      case 9:
+         a = cg_add_aux(f, CG_V2, rnd(2) ? CG_GT_S8 : CG_EQ_32, CG_V128, xpick(f, CG_V128), xpick(f, CG_V128), 0);
+         b = xpick(f, CG_V128);
+         c = xpick(f, CG_V128);
+         return cg_add(f, CG_VBLEND, CG_V128, a, b, c);
+      case 10: case 11:
+      {
+         uint8_t bytes[16];
+         uint32_t i, k = 1 + rnd(15);
+         const uint32_t kind = rnd(8), each = 1u << rnd(4), half = rnd(2) * 8, turn = rnd(2) * 16;
+         for (i = 0; i < 16; i++)
+            switch (kind)
+            {
+               case 0: bytes[i] = (uint8_t)(k + i); break;
+               case 1: bytes[i] = (uint8_t)((k + i) ^ 16); break;
+               case 2: case 3: bytes[i] = (uint8_t)((half + i / each / 2 * each + i % each + (i / each & 1) * 16) ^ turn); break;
+               case 4: bytes[i] = (uint8_t)(i % 4 + (i % 4 ? bytes[i - 1] & 28 : (rnd(4) * 4 + (i >= 8 ? 16 : 0)) ^ turn)); break;
+               case 5: bytes[i] = (uint8_t)(i % 4 ? bytes[i - 1] + 1u : rnd(4) * 4); break;
+               case 6: bytes[i] = (uint8_t)(rnd(4) ? rnd(32) : CG_ZERO); break;
+               default: bytes[i] = (uint8_t)(rnd(4) ? rnd(16) : CG_ZERO); break;
+            }
+         a = xpick(f, CG_V128);
+         return cg_vshuf(f, a, kind == 5 || kind == 7 ? CG_NO : xpick(f, CG_V128), bytes);
+      }
+      case 12:
+      {
+         static const unsigned char types[] = { CG_F32, CG_F64, CG_V128, CG_V256, CG_V128 };
+         const int type = types[rnd(5)];
+         a = rnd(2) ? cg_add_aux(f, CG_VTEST, (int)rnd(2), CG_I1, xpick(f, CG_V128), 0, 0)
+            : cg_add_aux(f, CG_FCMP, (int)rnd(10), CG_I1, xpick(f, CG_F64), xpick(f, CG_F64), 0);
+         if (rnd(3) == 0)
+            a = cg_add_aux(f, CG_FCMP, (int)rnd(10), CG_I1, xpick(f, CG_F32), xpick(f, CG_F32), 0);
+         if (rnd(3) == 0)
+            return a;
+         if (rnd(3) == 0)
+            return cg_add(f, CG_SELECT, CG_I64, a, pick(f, CG_I64), pick(f, CG_I64));
+         b = xpick(f, type);
+         c = xpick(f, type);
+         return cg_add(f, CG_SELECT, type, a, b, c);
+      }
+      case 13:
+         if (rnd(3) == 0)
+         {
+            /* From what does not change: its address itself is not the
+             * same here and there, and is not looked at */
+            uint8_t bytes[96];
+            uint32_t i;
+            for (i = 0; i < sizeof(bytes); i++)
+               bytes[i] = (uint8_t)rnd(256);
+            a = cg_add(f, CG_AND, CG_I64, pick(f, CG_I64), cg_const(f, CG_I64, 63), 0);
+            a = cg_add(f, CG_ADD, CG_I64, cg_data(f, bytes, sizeof(bytes) - rnd(2) * 5), a, 0);
+            return cg_add(f, CG_LOAD, CG_F32 + (int)rnd(3), a, 0, 0);
+         }
+         a = address(f, base, 32);
+         return cg_add(f, CG_LOAD, CG_F32 + (int)rnd(4), a, 0, 0);
+      default:
+         op = CG_F32 + (int)rnd(4);
+         b  = xpick(f, op);
+         a  = address(f, base, 32);
+         cg_add(f, CG_STORE, op, a, b, 0);
+         return CG_NO;
+   }
+}
+
+static int with_vectors;
+
 static void some(struct cg_function *f, uint32_t base, int count)
 {
    static const unsigned char conds[] = { CG_ULT, CG_UGE, CG_EQ, CG_NE, CG_ULE, CG_UGT, CG_SLT, CG_SGE, CG_SLE, CG_SGT };
@@ -267,6 +729,14 @@ static void some(struct cg_function *f, uint32_t base, int count)
       const int type = CG_I8 + (int)rnd(8) % 4;
       const int wide = rnd(2) ? CG_I64 : CG_I32;
       uint32_t v, a, b, c;
+
+      if (with_vectors && rnd(with_vectors) == 0)
+      {
+         v = some_vector(f, base);
+         if (v != CG_NO)
+            pool[pool_size++] = v;
+         continue;
+      }
 
       switch (rnd(17))
       {
@@ -541,6 +1011,10 @@ int main(int argc, char **argv)
    __cpuid(1, a, b, c, d);
    if (c & (1u << 22))
       has |= CG_HAS_MOVBE;
+   if (__builtin_cpu_supports("avx2"))
+      has |= CG_HAS_AVX2;
+   if (__builtin_cpu_supports("fma"))
+      has |= CG_HAS_FMA;
    __cpuid_count(7, 0, a, b, c, d);
    if (b & (1u << 8))
       has |= CG_HAS_BMI2;
@@ -548,7 +1022,8 @@ int main(int argc, char **argv)
    if (c & (1u << 5))
       has |= CG_HAS_LZCNT;
 
-   values    = (uint64_t*)malloc(65536 * sizeof(*values));
+   values    = (uint64_t*)malloc(INSTRUCTIONS * sizeof(*values));
+   vectors   = (union vec*)malloc(INSTRUCTIONS * sizeof(*vectors));
    gate_size = (gate(code, room) + 63) & ~(size_t)63;
    cg_init(&f);
 
@@ -563,6 +1038,8 @@ int main(int argc, char **argv)
       random_state = ((uint64_t)n + 1) * 0x9E3779B1u;
       for (i = 0; i < 8; i++)
          rnd(2);
+      with_fma     = (with & CG_HAS_FMA) != 0;
+      with_vectors = !(with & CG_HAS_AVX2) || n % 3 == 0 ? 0 : 1 + (int)rnd(4);
       make(&f, convention, n % 50 == 0 ? 400 : 4 + (int)rnd(40));
 
       /* (every other time so small that it does not fit: nothing is written
@@ -591,7 +1068,7 @@ int main(int argc, char **argv)
             x64_put_u32(&buf, f.relocs[i].reloc_at, (uint32_t)stub - (f.relocs[i].reloc_at + 4));
       }
 
-      for (i = 0; i < MEMORY; i++)
+      for (i = 0; i < sizeof(start.memory); i++)
          start.memory[i] = (uint8_t)rnd(256);
       for (i = 1; i < 6; i++)
          args[i] = rnd64();
@@ -635,6 +1112,7 @@ int main(int argc, char **argv)
 
    cg_free(&f);
    free(values);
+   free(vectors);
    munmap(code, room);
    if (test_failures)
       return 1;

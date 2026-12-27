@@ -14,6 +14,7 @@
 #include "Crypto/unzip.h"
 #include "Utilities/File.h"
 #include "Utilities/object_pack.h"
+#include "util/sysinfo.hpp"
 
 #include <encodings/crc32.h>
 #include "Emu/IdManager.h"
@@ -652,8 +653,8 @@ static void plain_functions()
 		const auto type = llvm::FunctionType::get(i64, {i64, i64}, false);
 		llvm::Function* before = nullptr;
 
-		// Each calls the one before it. Every fifth has a floating point
-		// number in it, which is LLVM's
+		// Each calls the one before it. Some have floating point in them,
+		// and every fifth something that is LLVM's to do
 		for (u32 n = 0; n < 40; n++)
 		{
 			const auto func = llvm::Function::Create(type, llvm::Function::ExternalLinkage, "plain_function_" + std::to_string(n), *mod);
@@ -661,6 +662,8 @@ static void plain_functions()
 			llvm::Value* x = b.CreateAdd(b.CreateMul(func->getArg(0), b.getInt64(n * 77 + 3)), func->getArg(1));
 			llvm::Value* const y = b.CreateXor(b.CreateLShr(func->getArg(1), n % 60 + 1), func->getArg(0));
 			if (n % 5 == 4)
+				x = b.CreateAdd(x, b.CreateFPToSI(b.CreateFMul(b.CreateUIToFP(b.CreateAnd(y, 0xffff), b.getDoubleTy()), llvm::ConstantFP::get(b.getDoubleTy(), 2.5)), i64));
+			if (n % 5 == 2)
 				x = b.CreateAdd(x, b.CreateFPToSI(b.CreateFMul(b.CreateSIToFP(b.CreateAnd(y, 0xffff), b.getDoubleTy()), llvm::ConstantFP::get(b.getDoubleTy(), 1.5)), i64));
 			if (before)
 				x = b.CreateXor(b.CreateCall(before, {x, y}), y);
@@ -682,7 +685,8 @@ static void plain_functions()
 		auto mod = make(writer, "mixed.obj");
 #ifdef ARCH_X64
 		CHECK(writer.compile_plain(*mod, dir));
-		CHECK(bodies(*mod) == 8);
+		// (without AVX2 floating point is LLVM's too)
+		CHECK(bodies(*mod) == (utils::has_avx2() ? 8 : 16));
 #else
 		CHECK(!writer.compile_plain(*mod, dir));
 		CHECK(bodies(*mod) == 40);

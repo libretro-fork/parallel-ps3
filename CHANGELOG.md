@@ -4,6 +4,10 @@ What changed in the libretro core of this fork, newest first. Changes that come 
 
 ## Unreleased
 
+- The first start of a game is shorter again: floating point and vectors
+  are compiled by the core's own code generator too, on processors with
+  AVX2. LLVM is left with one PPU function in several hundred.
+
 - The first start of a game is much shorter: most of a game's PPU code is
   compiled by a small code generator of the core's own now, and LLVM only
   does the rest (floating point and vectors). The code it makes is as fast

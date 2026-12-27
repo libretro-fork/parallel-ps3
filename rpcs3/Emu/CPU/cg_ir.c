@@ -112,6 +112,59 @@ static uint32_t cg_list(struct cg_function *f, uint32_t count)
    return at;
 }
 
+uint32_t cg_add_aux(struct cg_function *f, int op, int aux, int type, uint32_t a, uint32_t b, uint32_t c)
+{
+   const uint32_t v = cg_add(f, op, type, a, b, c);
+   if (!f->failed)
+      f->ins[v].ins_aux = (uint8_t)aux;
+   return v;
+}
+
+uint32_t cg_vconst(struct cg_function *f, int type, const uint32_t *words)
+{
+   const uint32_t count = type == CG_F32 ? 1 : type == CG_F64 ? 2 : type == CG_V256 ? 0 : 4;
+   const uint32_t list  = cg_list(f, 4);
+   uint32_t i;
+   if (list == CG_NO)
+      return 0;
+   for (i = 0; i < 4; i++)
+      f->lists[list + i] = i < count ? words[i] : 0;
+   return cg_add(f, CG_VCONST, type, 0, 0, list);
+}
+
+uint32_t cg_data(struct cg_function *f, const void *bytes, size_t size)
+{
+   const uint32_t count = (uint32_t)((size + 15) / 16) * 4;
+   const uint32_t list  = !size || size > 0x10000 ? CG_NO : cg_list(f, count);
+   uint32_t v;
+   if (list == CG_NO)
+      return 0;
+   memset(f->lists + list, 0, count * sizeof(*f->lists));
+   memcpy(f->lists + list, bytes, size);
+   v = cg_add(f, CG_DATA, CG_I64, 0, 0, list);
+   if (!f->failed)
+      f->ins[v].ins_count = count;
+   return v;
+}
+
+uint32_t cg_vshuf(struct cg_function *f, uint32_t a, uint32_t b, const uint8_t *bytes)
+{
+   /* The bytes; and what of them is of a, and of b, when they come from both */
+   const uint32_t list = cg_list(f, 12);
+   uint32_t i;
+   if (list == CG_NO)
+      return 0;
+   memset(f->lists + list, 0, 12 * sizeof(*f->lists));
+   for (i = 0; i < 16; i++)
+   {
+      const uint32_t byte = bytes[i], at = i % 4 * 8;
+      f->lists[list + i / 4]     |= byte << at;
+      f->lists[list + 4 + i / 4] |= (byte < 16 ? byte : CG_ZERO) << at;
+      f->lists[list + 8 + i / 4] |= (byte >= 16 && byte < 32 ? byte - 16 : CG_ZERO) << at;
+   }
+   return cg_add(f, CG_VSHUF, CG_V128, a, b, list);
+}
+
 uint32_t cg_call(struct cg_function *f, int type, int convention, unsigned int flags,
       uint32_t symbol, uint32_t address, const uint32_t *args, uint32_t count)
 {
