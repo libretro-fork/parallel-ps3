@@ -339,8 +339,13 @@ static void some(struct cg_function *f, uint32_t base, int count)
             }
             if (!c)
             {
+               if (rnd(4) == 0)
+               {
+                  cg_add(f, CG_FENCE, CG_VOID, 0, 0, 0);
+                  continue;
+               }
                a = address(f, base, 8);
-               b = pick(f, wide);
+               b = rnd(2) ? cg_const(f, wide, rnd(200)) : pick(f, wide);
                cg_add(f, CG_ATOMIC_OR, wide, a, b, 0);
                continue;
             }
@@ -392,6 +397,18 @@ static void make(struct cg_function *f, int convention, int size)
       return;
    }
    cond = pick(f, CG_I1);
+   if (rnd(2))
+   {
+      /* What is in memory with a number, and at times a store before the
+       * branch is come to */
+      const int type = CG_I8 + (int)rnd(4);
+      const uint32_t v = cg_add(f, CG_LOAD, type, address(f, base, 8), 0, 0);
+      const uint32_t n = cg_const(f, type, rnd64());
+      if (rnd(3) == 0)
+         cg_add(f, CG_STORE, type, f->ins[v].ins_a, n, 0);
+      cond = cg_add(f, CG_ICMP, CG_I1, v, n, 0);
+      f->ins[cond].ins_aux = (uint8_t)(rnd(2) ? CG_EQ : CG_SLT + rnd(4));
+   }
    cg_add(f, CG_CONDBR, CG_VOID, cond, left, right);
    cg_block_finish(f, e);
    entry_size = pool_size;

@@ -52,6 +52,8 @@
 #include <llvm/Support/MD5.h>
 #include <llvm/ADT/StableHashing.h>
 #include <llvm/ADT/StringMap.h>
+#include <llvm/ExecutionEngine/ExecutionEngine.h>
+#include <llvm/Target/TargetMachine.h>
 
 #include <thread>
 #ifdef _MSC_VER
@@ -630,8 +632,94 @@ static void llvm_hashes()
 	CHECK(map.size() == 1000 && map.lookup("123") == 123 && map.lookup("999") == 999 && !map.count("1000"));
 }
 
+// What the core's own code generator makes of a module
+// (jit_compiler::compile_plain) and what LLVM makes of the rest of it, two
+// objects in the cache, loaded into one engine: they call each other, and
+// each function gives what it gives with LLVM alone
+static void plain_functions()
+{
+	const std::string dir = (std::filesystem::temp_directory_path() / ("test_llvm_jit_plain." + std::to_string(::getpid()))).string() + "/";
+	std::filesystem::create_directories(dir);
+
+	const auto make = [](jit_compiler& jit, const char* name)
+	{
+		llvm::LLVMContext& ctx = jit.get_context();
+		auto mod = std::make_unique<llvm::Module>(name, ctx);
+		mod->setTargetTriple(llvm::Triple(jit_compiler::triple1()));
+		mod->setDataLayout(jit.get_engine().getTargetMachine()->createDataLayout());
+		llvm::IRBuilder<> b(ctx);
+		llvm::Type* const i64 = b.getInt64Ty();
+		const auto type = llvm::FunctionType::get(i64, {i64, i64}, false);
+		llvm::Function* before = nullptr;
+
+		// Each calls the one before it. Every fifth has a floating point
+		// number in it, which is LLVM's
+		for (u32 n = 0; n < 40; n++)
+		{
+			const auto func = llvm::Function::Create(type, llvm::Function::ExternalLinkage, "plain_function_" + std::to_string(n), *mod);
+			b.SetInsertPoint(llvm::BasicBlock::Create(ctx, "", func));
+			llvm::Value* x = b.CreateAdd(b.CreateMul(func->getArg(0), b.getInt64(n * 77 + 3)), func->getArg(1));
+			llvm::Value* const y = b.CreateXor(b.CreateLShr(func->getArg(1), n % 60 + 1), func->getArg(0));
+			if (n % 5 == 4)
+				x = b.CreateAdd(x, b.CreateFPToSI(b.CreateFMul(b.CreateSIToFP(b.CreateAnd(y, 0xffff), b.getDoubleTy()), llvm::ConstantFP::get(b.getDoubleTy(), 1.5)), i64));
+			if (before)
+				x = b.CreateXor(b.CreateCall(before, {x, y}), y);
+			b.CreateRet(b.CreateSelect(b.CreateICmpSLT(x, y), x, b.CreateSub(y, x)));
+			before = func;
+		}
+
+		CHECK(!llvm::verifyModule(*mod, &llvm::errs()));
+		return mod;
+	};
+
+	const auto bodies = [](const llvm::Module& mod)
+	{
+		return std::count_if(mod.begin(), mod.end(), [](const llvm::Function& f) { return !f.isDeclaration(); });
+	};
+
+	{
+		jit_compiler writer({}, "", 0x1);
+		auto mod = make(writer, "mixed.obj");
+#ifdef ARCH_X64
+		CHECK(writer.compile_plain(*mod, dir));
+		CHECK(bodies(*mod) == 8);
+#else
+		CHECK(!writer.compile_plain(*mod, dir));
+		CHECK(bodies(*mod) == 40);
+#endif
+		writer.add(std::move(mod), dir);
+		writer.add(make(writer, "llvm.obj"), dir);
+	}
+
+	jit_compiler mixed({}, "", 0x1), llvm_only({}, "", 0x1);
+	CHECK(mixed.add(dir + "mixed.obj", true));
+	CHECK(llvm_only.add(dir + "llvm.obj", true));
+	mixed.fin();
+	llvm_only.fin();
+
+	for (u32 n = 0; n < 40; n++)
+	{
+		const std::string name = "plain_function_" + std::to_string(n);
+		const auto a = reinterpret_cast<u64 (*)(u64, u64)>(mixed.get(name));
+		const auto b = reinterpret_cast<u64 (*)(u64, u64)>(llvm_only.get(name));
+		CHECK(a && b && a != b);
+
+		u64 x = n + 1;
+		for (u32 i = 0; a && b && i < 200; i++)
+		{
+			x = x * 0x9E3779B97F4A7C15ull + i;
+			CHECK(a(x, x >> (i % 64)) == b(x, x >> (i % 64)));
+		}
+	}
+
+	jit_compiler::close_object_packs();
+	std::filesystem::remove_all(dir);
+}
+
 int main()
 {
+	plain_functions();
+
 	ppu_analysis();
 	if (std::getenv("PPU_ANALYSE_ONLY"))
 		return failures != 0;

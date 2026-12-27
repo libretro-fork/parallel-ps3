@@ -428,6 +428,10 @@ endif()
 target_sources(rpcs3_emu PRIVATE
     CPU/CPUThread.cpp
     CPU/CPUTranslator.cpp
+    CPU/cg_ir.c
+    CPU/cg_object.c
+    CPU/cg_x64.c
+    CPU/x64_emit.c
     CPU/jit_host_symbols.c
     CPU/cpu_slots.c
     CPU/cpu_guard.c

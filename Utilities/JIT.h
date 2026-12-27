@@ -399,8 +399,13 @@ public:
 	// Returns false after LLVM fatal recovery. The compiler must be discarded.
 	bool try_add(std::unique_ptr<llvm::Module> _module, std::string& error);
 
-	// Add object (path to obj file)
-	bool add(const std::string& path);
+	// Compiles what the core's own code generator can (Emu/CPU/cg_ir.h) of a
+	// module that add is to be given next, into an object beside the one that
+	// makes. Those functions are gone from the module then
+	bool compile_plain(llvm::Module& _module, const std::string& path);
+
+	// Add object (path to obj file), and the one compile_plain made beside it
+	bool add(const std::string& path, bool with_plain = false);
 
 	// Update global mapping for a single value
 	void update_global_mapping(const std::string& name, u64 addr);

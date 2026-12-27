@@ -4,6 +4,12 @@ What changed in the libretro core of this fork, newest first. Changes that come 
 
 ## Unreleased
 
+- The first start of a game is much shorter: most of a game's PPU code is
+  compiled by a small code generator of the core's own now, and LLVM only
+  does the rest (floating point and vectors). The code it makes is as fast
+  as LLVM's. PPU code is compiled again once for every game, as its cache
+  has a new version. On x86-64; on ARM all of it is LLVM's as before.
+
 - Encrypted game files (EDAT, SDAT): Small reads are much faster. Each read
   decrypted the whole block it was in again, through two buffers made for it;
   a block is decrypted once now, where it lies, and kept for the reads that

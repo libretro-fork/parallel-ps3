@@ -10,6 +10,8 @@
 #include "util/asm.hpp"
 #include "Crypto/unzip.h"
 #include "object_pack.h"
+#include "Emu/CPU/cg_ir.h"
+#include "Emu/CPU/cg_object.h"
 
 #include <retro_atomic.h>
 #include <queues/retro_retire.h>
@@ -67,9 +69,15 @@ LOG_CHANNEL(jit_log, "JIT");
 #include "llvm/Analysis/TargetLibraryInfo.h"
 #include "llvm/Analysis/TargetTransformInfo.h"
 #include "llvm/Analysis/TypeBasedAliasAnalysis.h"
+#include "llvm/ADT/MapVector.h"
 #include "llvm/IR/Dominators.h"
+#include "llvm/IR/Instructions.h"
+#include "llvm/IR/Intrinsics.h"
+#include "llvm/IR/Operator.h"
 #include "llvm/IR/PassManager.h"
 #include "llvm/IR/PassInstrumentation.h"
+#include "llvm/MC/MCSubtargetInfo.h"
+#include "llvm/Target/TargetMachine.h"
 #ifdef _MSC_VER
 #pragma warning(pop)
 #else
@@ -758,6 +766,9 @@ void jit_compiler::close_object_packs()
 	}
 }
 
+// After a module's name: the object of what compile_plain made of it
+static constexpr const char* s_plain_suffix = "+";
+
 // Helper class
 class ObjectCache final : public llvm::ObjectCache
 {
@@ -1179,6 +1190,430 @@ jit_compiler::~jit_compiler() noexcept
 {
 }
 
+#ifdef ARCH_X64
+// An LLVM function as one of the core's own code generator's (Emu/CPU/cg_ir.h).
+// False when there is something in it that it cannot do
+static bool cg_from_llvm(cg_function& f, llvm::Function& func, cg_object& object)
+{
+	using namespace llvm;
+
+	const DataLayout& layout = func.getParent()->getDataLayout();
+	DenseMap<const Value*, u32> values;
+	DenseMap<const BasicBlock*, u32> blocks;
+	std::vector<PHINode*> phis;
+
+	const auto type_of = [](Type* t) -> int
+	{
+		if (t->isVoidTy())
+			return CG_VOID;
+		if (t->isPointerTy())
+			return CG_I64;
+		if (!t->isIntegerTy())
+			return -1;
+		switch (t->getIntegerBitWidth())
+		{
+		case 1: return CG_I1;
+		case 8: return CG_I8;
+		case 16: return CG_I16;
+		case 32: return CG_I32;
+		case 64: return CG_I64;
+		default: return -1;
+		}
+	};
+
+	const auto constant = [&](Value* v) -> u32
+	{
+		const int type = type_of(v->getType());
+		if (type <= CG_VOID)
+			return CG_NO;
+		if (const auto c = dyn_cast<ConstantInt>(v))
+			return cg_const(&f, type, c->getZExtValue());
+		if (isa<ConstantPointerNull>(v) || isa<UndefValue>(v))
+			return cg_const(&f, type, 0);
+		return CG_NO;
+	};
+
+	bool good = true;
+
+	const auto get = [&](Value* v) -> u32
+	{
+		if (isa<Constant>(v))
+		{
+			const u32 c = constant(v);
+			if (c == CG_NO)
+			{
+				good = false;
+			}
+
+			return c;
+		}
+		const auto found = values.find(v);
+		if (found == values.end())
+		{
+			good = false;
+			return 0;
+		}
+		return found->second;
+	};
+
+	const auto convention = [](CallingConv::ID cc) -> int
+	{
+		return cc == CallingConv::GHC ? CG_CALL_GHC : cc == CallingConv::C ? CG_CALL_C : -1;
+	};
+
+	const int own = convention(func.getCallingConv());
+	if (own < 0 || func.isVarArg())
+		return false;
+
+	cg_reset(&f, own);
+	for (BasicBlock& bb : func)
+		blocks[&bb] = cg_block_new(&f);
+
+	for (BasicBlock& bb : func)
+	{
+		const u32 block = blocks[&bb];
+		cg_block_begin(&f, block);
+
+		if (&bb == &func.getEntryBlock())
+		{
+			for (Argument& arg : func.args())
+			{
+				const int type = type_of(arg.getType());
+				if (type <= CG_VOID)
+				{
+					if (!arg.use_empty())
+						return false;
+					continue;
+				}
+				values[&arg] = cg_add(&f, CG_ARG, type, arg.getArgNo(), 0, 0);
+			}
+
+			// The numbers phis are, which have to be somewhere
+			for (BasicBlock& other : func)
+				for (PHINode& phi : other.phis())
+					for (Value* v : phi.incoming_values())
+						if (isa<Constant>(v) && !values.count(v))
+						{
+							if ((values[v] = constant(v)) == CG_NO)
+								return false;
+						}
+		}
+
+		for (Instruction& ins : bb)
+		{
+			const int type = type_of(ins.getType());
+			if (type < 0)
+				return false;
+
+			const auto two = [&](int op)
+			{
+				const u32 a = get(ins.getOperand(0)), b = get(ins.getOperand(1));
+				values[&ins] = cg_add(&f, op, type, a, b, 0);
+			};
+			const auto one = [&](int op)
+			{
+				const u32 a = get(ins.getOperand(0));
+				values[&ins] = cg_add(&f, op, type, a, 0, 0);
+			};
+
+			switch (ins.getOpcode())
+			{
+			case Instruction::Add: two(CG_ADD); break;
+			case Instruction::Sub: two(CG_SUB); break;
+			case Instruction::Mul: two(CG_MUL); break;
+			case Instruction::And: two(CG_AND); break;
+			case Instruction::Or: two(CG_OR); break;
+			case Instruction::Xor: two(CG_XOR); break;
+			case Instruction::Shl: two(CG_SHL); break;
+			case Instruction::LShr: two(CG_LSHR); break;
+			case Instruction::AShr: two(CG_ASHR); break;
+			case Instruction::UDiv:
+			case Instruction::SDiv:
+				if (type < CG_I32)
+					return false;
+				two(ins.getOpcode() == Instruction::UDiv ? CG_UDIV : CG_SDIV);
+				break;
+			case Instruction::ZExt: one(CG_ZEXT); break;
+			case Instruction::SExt: one(CG_SEXT); break;
+			case Instruction::Trunc: one(CG_TRUNC); break;
+			case Instruction::Freeze:
+			case Instruction::IntToPtr:
+			case Instruction::PtrToInt:
+			case Instruction::BitCast:
+				if (type_of(ins.getOperand(0)->getType()) != type)
+					return false;
+				values[&ins] = get(ins.getOperand(0));
+				break;
+			case Instruction::ICmp:
+			{
+				const auto p = cast<ICmpInst>(ins).getPredicate();
+				if (type_of(ins.getOperand(0)->getType()) <= CG_VOID)
+					return false;
+				two(CG_ICMP);
+				if (good && !f.failed)
+					f.ins[values[&ins]].ins_aux =
+						p == CmpInst::ICMP_EQ ? CG_EQ : p == CmpInst::ICMP_NE ? CG_NE :
+						p == CmpInst::ICMP_ULT ? CG_ULT : p == CmpInst::ICMP_ULE ? CG_ULE :
+						p == CmpInst::ICMP_UGT ? CG_UGT : p == CmpInst::ICMP_UGE ? CG_UGE :
+						p == CmpInst::ICMP_SLT ? CG_SLT : p == CmpInst::ICMP_SLE ? CG_SLE :
+						p == CmpInst::ICMP_SGT ? CG_SGT : CG_SGE;
+				break;
+			}
+			case Instruction::Select:
+			{
+				const u32 a = get(ins.getOperand(0)), b = get(ins.getOperand(1)), c = get(ins.getOperand(2));
+				values[&ins] = cg_add(&f, CG_SELECT, type, a, b, c);
+				break;
+			}
+			case Instruction::GetElementPtr:
+			{
+				const auto& gep = cast<GEPOperator>(ins);
+				SmallMapVector<Value*, APInt, 4> parts;
+				APInt offset(64, 0);
+				if (!gep.collectOffset(layout, 64, parts, offset))
+					return false;
+				u32 at = get(ins.getOperand(0));
+				for (auto& [index, each] : parts)
+				{
+					u32 i = get(index);
+					const int t = type_of(index->getType());
+					if (t < CG_I8)
+						return false;
+					if (t != CG_I64)
+						i = cg_add(&f, CG_SEXT, CG_I64, i, 0, 0);
+					const u64 n = each.getZExtValue();
+					if (n != 1 && !(n & (n - 1)))
+						i = cg_add(&f, CG_SHL, CG_I64, i, cg_const(&f, CG_I64, std::countr_zero(n)), 0);
+					else if (n != 1)
+						i = cg_add(&f, CG_MUL, CG_I64, i, cg_const(&f, CG_I64, n), 0);
+					at = cg_add(&f, CG_ADD, CG_I64, at, i, 0);
+				}
+				if (const u64 n = offset.getZExtValue())
+					at = cg_add(&f, CG_ADD, CG_I64, at, cg_const(&f, CG_I64, n), 0);
+				values[&ins] = at;
+				break;
+			}
+			case Instruction::Load:
+				if (type == CG_I1)
+				{
+					// A byte, 0 or 1
+					const u32 at = get(ins.getOperand(0));
+					values[&ins] = cg_add(&f, CG_TRUNC, CG_I1, cg_add(&f, CG_LOAD, CG_I8, at, 0, 0), 0, 0);
+					break;
+				}
+				if (type < CG_I8)
+					return false;
+				one(CG_LOAD);
+				break;
+			case Instruction::Store:
+			{
+				auto& store = cast<StoreInst>(ins);
+				const int t = type_of(store.getValueOperand()->getType());
+				if (t <= CG_VOID)
+					return false;
+				if (store.getOrdering() == AtomicOrdering::SequentiallyConsistent)
+					return false;
+				const u32 v = get(store.getValueOperand()), a = get(ins.getOperand(1));
+				if (t != CG_I1)
+					cg_add(&f, CG_STORE, t, a, v, 0);
+				else if (const auto c = dyn_cast<ConstantInt>(store.getValueOperand()))
+					cg_add(&f, CG_STORE, CG_I8, a, cg_const(&f, CG_I8, c->getZExtValue()), 0);
+				else
+					cg_add(&f, CG_STORE, CG_I8, a, cg_add(&f, CG_ZEXT, CG_I8, v, 0, 0), 0);
+				break;
+			}
+			case Instruction::AtomicRMW:
+			{
+				const auto& rmw = cast<AtomicRMWInst>(ins);
+				if (rmw.getOperation() != AtomicRMWInst::Or || !ins.use_empty() || type < CG_I32)
+					return false;
+				const u32 a = get(ins.getOperand(0)), v = get(ins.getOperand(1));
+				cg_add(&f, CG_ATOMIC_OR, type, a, v, 0);
+				break;
+			}
+			case Instruction::Fence:
+				// Of the others the processor keeps the order as it is
+				if (cast<FenceInst>(ins).getOrdering() == AtomicOrdering::SequentiallyConsistent)
+					cg_add(&f, CG_FENCE, CG_VOID, 0, 0, 0);
+				break;
+			case Instruction::PHI:
+			{
+				auto& phi = cast<PHINode>(ins);
+				values[&ins] = cg_phi(&f, type, phi.getNumIncomingValues());
+				phis.push_back(&phi);
+				break;
+			}
+			case Instruction::Br:
+			{
+				const auto& br = cast<BranchInst>(ins);
+				if (br.isConditional())
+				{
+					const u32 c = get(br.getCondition());
+					cg_add(&f, CG_CONDBR, CG_VOID, c, blocks[br.getSuccessor(0)], blocks[br.getSuccessor(1)]);
+				}
+				else
+				{
+					cg_add(&f, CG_BR, CG_VOID, blocks[br.getSuccessor(0)], 0, 0);
+				}
+				break;
+			}
+			case Instruction::Ret:
+				cg_add(&f, CG_RET, CG_VOID, ins.getNumOperands() ? get(ins.getOperand(0)) : CG_NO, 0, 0);
+				break;
+			case Instruction::Call:
+			{
+				auto& call = cast<CallInst>(ins);
+				Function* const callee = call.getCalledFunction();
+				if (callee && callee->isIntrinsic())
+				{
+					switch (callee->getIntrinsicID())
+					{
+					case Intrinsic::bswap: one(CG_BSWAP); break;
+					case Intrinsic::ctlz:
+						if (type < CG_I32)
+							return false;
+						one(CG_CTLZ);
+						break;
+					case Intrinsic::assume:
+					case Intrinsic::donothing:
+						break;
+					default:
+						return false;
+					}
+					break;
+				}
+				const int cc = convention(call.getCallingConv());
+				if (cc < 0 || call.getFunctionType()->isVarArg() || call.isInlineAsm())
+					return false;
+				SmallVector<u32, 8> args;
+				for (Value* arg : call.args())
+				{
+					if (type_of(arg->getType()) <= CG_VOID)
+						return false;
+					args.push_back(get(arg));
+				}
+				u32 sym = CG_NO, address = 0;
+				if (callee)
+					sym = cg_object_name(&object, callee->getName().data(), callee->getName().size());
+				else
+					address = get(call.getCalledOperand());
+				const bool tail = call.isTailCall() && isa<ReturnInst>(ins.getNextNode()) && !ins.getNextNode()->getNumOperands();
+				if (own == CG_CALL_C && cc == CG_CALL_GHC)
+					return false;
+				const u32 v = cg_call(&f, type, cc, tail ? CG_TAIL : 0, sym, address, args.data(), ::size32(args));
+				values[&ins] = v;
+				if (!good)
+					return false;
+				if (tail)
+					goto finished;
+				break;
+			}
+			default:
+				return false;
+			}
+
+			if (!good)
+				return false;
+		}
+	finished:
+		cg_block_finish(&f, block);
+	}
+
+	for (PHINode* phi : phis)
+	{
+		for (u32 i = 0; i < phi->getNumIncomingValues(); i++)
+		{
+			const auto found = values.find(phi->getIncomingValue(i));
+			if (found == values.end())
+				return false;
+			cg_phi_set(&f, values[phi], i, blocks[phi->getIncomingBlock(i)], found->second);
+		}
+	}
+
+	return !f.failed;
+}
+
+bool jit_compiler::compile_plain(llvm::Module& _module, const std::string& path)
+{
+	const auto& subtarget = *m_engine->getTargetMachine()->getMCSubtargetInfo();
+
+	u32 has = 0;
+	if (subtarget.checkFeatures("+movbe"))
+		has |= CG_HAS_MOVBE;
+	if (subtarget.checkFeatures("+bmi2"))
+		has |= CG_HAS_BMI2;
+	if (subtarget.checkFeatures("+lzcnt"))
+		has |= CG_HAS_LZCNT;
+#ifdef _WIN32
+	has |= CG_WINDOWS;
+#endif
+
+	cg_function f;
+	cg_object object;
+	cg_init(&f);
+	cg_object_init(&object);
+
+	std::vector<llvm::Function*> done;
+
+	for (llvm::Function& func : _module)
+	{
+		if (func.isDeclaration() || !cg_from_llvm(f, func, object))
+		{
+			continue;
+		}
+
+		// The code goes where it stays; what does not fit is made again with room for it
+		usz room = 0, size = 0;
+		u8* code = cg_object_space(&object, 4096, &room);
+
+		if (code && (size = cg_x64_compile(&f, has, code, room)) > room)
+		{
+			code = cg_object_space(&object, size, &room);
+			size = code ? cg_x64_compile(&f, has, code, room) : 0;
+		}
+
+		if (!code || !size)
+		{
+			continue;
+		}
+
+		const auto name = func.getName();
+
+		if (cg_object_function(&object, cg_object_name(&object, name.data(), name.size()), &f, size))
+		{
+			done.push_back(&func);
+		}
+	}
+
+	const std::string name = std::string(_module.getName()) + s_plain_suffix;
+	const usz size = cg_object_finish(&object, m_engine->getTargetMachine()->getTargetTriple().isOSBinFormatCOFF() ? CG_OBJECT_COFF : CG_OBJECT_ELF);
+
+	// Written before LLVM's object: where that one is, this one is too
+	const bool good = size && add_sub_disk_space(0 - size) && pack_append(pack_for(path), name, reinterpret_cast<const char*>(object.obj_file), size);
+
+	cg_object_free(&object);
+	cg_free(&f);
+
+	if (!good)
+	{
+		// All of it is LLVM's then
+		return false;
+	}
+
+	for (llvm::Function* func : done)
+	{
+		func->deleteBody();
+	}
+
+	return true;
+}
+#else
+bool jit_compiler::compile_plain(llvm::Module&, const std::string&)
+{
+	return false;
+}
+#endif
+
 void jit_compiler::add(std::unique_ptr<llvm::Module> _module, const std::string& path)
 {
 	ObjectCache cache{path, this};
@@ -1258,8 +1693,26 @@ bool jit_compiler::try_add(std::unique_ptr<llvm::Module> _module, std::string& e
 	return true;
 }
 
-bool jit_compiler::add(const std::string& path)
+bool jit_compiler::add(const std::string& path, bool with_plain)
 {
+	// (there is none when there was nothing in the module that it could do)
+	if (with_plain)
+	{
+		if (auto cache = ObjectCache::load(path + s_plain_suffix))
+		{
+			auto object_file = llvm::object::ObjectFile::createObjectFile(*cache);
+
+			if (!object_file)
+			{
+				llvm::consumeError(object_file.takeError());
+				jit_log.error("ObjectCache: Adding failed: %s%s", path, s_plain_suffix);
+				return false;
+			}
+
+			m_engine->addObjectFile(llvm::object::OwningBinary<llvm::object::ObjectFile>(std::move(*object_file), std::move(cache)));
+		}
+	}
+
 	auto cache = ObjectCache::load(path);
 
 	if (!cache)
