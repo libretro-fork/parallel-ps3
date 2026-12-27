@@ -4,6 +4,14 @@ What changed in the libretro core of this fork, newest first. Changes that come 
 
 ## Unreleased
 
+- Direct3D 11/12: Shorter hitches where a game shows something new for the
+  first time. A picture that is copied by the processor, for a shader that is
+  still being made, had the renderer wait for the GPU and put the old picture
+  into memory first, all of which was then written over, a page fault for
+  each 4 KB of it.
+- All renderers: What a game's threads have written to its textures is gone
+  through once, in order, instead of page by page.
+
 - OpenGL: As in Direct3D and Vulkan, drawing goes on while a thread of the
   game waits for a picture the GPU has not finished.
 

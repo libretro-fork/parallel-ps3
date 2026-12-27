@@ -85,6 +85,21 @@ int rsx_page_locks_pending(void);
 /* Takes a note: the address of its page. 0 when there is none. */
 int rsx_page_locks_take(uint32_t *page_address);
 
+/* Every note there is, at once: runs has room for RSX_PAGE_NOTES. In the
+ * order of their addresses, pages next to each other as one, from the first
+ * byte of its first page to the last of its last. How many */
+struct rsx_page_run
+{
+   uint32_t run_first;
+   uint32_t run_last;
+};
+uint32_t rsx_page_locks_take_runs(struct rsx_page_run *runs);
+
+/* The first of those with something of the memory from first to last; count
+ * when none has */
+uint32_t rsx_page_runs_find(const struct rsx_page_run *runs, uint32_t count,
+      uint32_t first, uint32_t last);
+
 /* How many sections have the page of address locked read-only, and
  * no-access */
 void rsx_page_locks_get(uint32_t address, uint32_t *read_only,

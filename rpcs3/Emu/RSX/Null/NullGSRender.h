@@ -1,6 +1,7 @@
 #pragma once
 #include "Emu/RSX/GSRender.h"
 #include "Emu/RSX/Common/drawn_memory.h"
+#include "Emu/RSX/Common/guest_page_locks.h"
 #include "Emu/RSX/Common/tiled_rows.h"
 
 class NullGSRender : public GSRender
@@ -136,6 +137,7 @@ protected:
 	template <typename Backend> bool d3d_copy_image(Backend& draw, u32 src_address, u32 src_pitch,
 		u32 dst_address, u32 dst_pitch, rsx_image_copy& copy, u32 unit, u32 to_unit, bool interpolate, const rsx::blit_dst_info* swizzled = nullptr);
 	template <typename Backend> bool d3d_scaled_image(Backend& draw, const rsx::blit_src_info& src, const rsx::blit_dst_info& dst, bool interpolate);
+	template <typename Backend> void d3d_memory_to_write(Backend& draw, u32 address, u32 pitch, u32 width, u32 height);
 	template <typename Backend> void d3d_written_beside(Backend& draw, u32 address, u32 pitch, u32 width, u32 height);
 	template <typename Backend> bool d3d_buffer(Backend& draw, u32 src_address, u32 src_pitch, u32 dst_address, u32 dst_pitch, u32 line_length, u32 line_count);
 	// The programs' textures: found or made from what the game has in
@@ -195,6 +197,7 @@ protected:
 	template <typename Backend> void d3d_target_behind(Backend& draw, typename Backend::target_type* target);
 	template <typename Backend> void d3d_targets_behind(Backend& draw, bool colour, bool depth);
 	rsx_drawn_reads m_d3d_reads{};
+	rsx_page_run m_d3d_written[RSX_PAGE_NOTES]; // d3d_sync_texture_writes' alone
 	bool m_d3d_backs = false;   // whether copies are on their way
 
 	// How many times anything was drawn to a buffer: of two over the same

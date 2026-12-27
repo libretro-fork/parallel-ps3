@@ -6,11 +6,13 @@
  *   that is locked read-only and by nothing no-access - not on a page
  *   nothing has locked, which is somebody else's fault to handle, and not
  *   where something has to be written back first;
+ * - taken all at once they are in order, neighbours as one, and which has
+ *   something of a range is found;
  * - a note is the faulting page, taken once; with no room for a note the
  *   fault is declined, and nothing is left behind;
  * - four threads leave notes for pages of their own while a fifth takes
  *   them and others lock and unlock ranges over the same pages: every
- *   note left is taken exactly once, and the counts end where they began. (Built a
+ *   page with a note is taken, no more often than one was left, and the counts end where they began. (Built a
  *   second time with ThreadSanitizer.)
  *
  * Usage: test_guest_page_locks */
@@ -145,6 +147,42 @@ static void alone(void)
       ;
    TEST_CHECK(i == RSX_PAGE_NOTES);
    TEST_CHECK(!rsx_page_locks_pending());
+
+   /* All at once: 100 pages, and others in no order, some next to each other,
+    * one next to the 100 and one twice */
+   {
+      static struct rsx_page_run runs[RSX_PAGE_NOTES];
+      static const uint32_t others[8] = { 302, 200, 199, 300, 100, 301, 200, 500 };
+      const uint32_t base = 0x40000000;
+      uint32_t count;
+      TEST_CHECK(!rsx_page_locks_take_runs(runs));
+      TEST_CHECK(rsx_page_runs_find(runs, 0, base, base) == 0);
+      for (i = 0; i < 100; i++)
+         TEST_CHECK(note_write(base + 0x10 + i * 4096u));
+      TEST_CHECK(rsx_page_locks_take_runs(runs) == 1 && runs[0].run_first == base && runs[0].run_last == base + 100 * 4096u - 1);
+      for (i = 0; i < 100; i++)
+         TEST_CHECK(note_write(base + 0x10 + i * 4096u));
+      for (i = 0; i < 8; i++)
+         TEST_CHECK(note_write(base + others[i] * 4096u));
+      count = rsx_page_locks_take_runs(runs);
+      TEST_CHECK(count == 4 && !rsx_page_locks_pending());
+      TEST_CHECK(runs[0].run_first == base && runs[0].run_last == base + 101 * 4096u - 1);
+      TEST_CHECK(runs[1].run_first == base + 199 * 4096u && runs[1].run_last == base + 201 * 4096u - 1);
+      TEST_CHECK(runs[2].run_first == base + 300 * 4096u && runs[2].run_last == base + 303 * 4096u - 1);
+      TEST_CHECK(runs[3].run_first == base + 500 * 4096u && runs[3].run_last == base + 501 * 4096u - 1);
+      TEST_CHECK(rsx_page_runs_find(runs, count, 0, base - 1) == count);
+      TEST_CHECK(rsx_page_runs_find(runs, count, 0, base) == 0);
+      TEST_CHECK(rsx_page_runs_find(runs, count, base + 101 * 4096u, base + 199 * 4096u - 1) == count);
+      TEST_CHECK(rsx_page_runs_find(runs, count, base + 101 * 4096u, base + 199 * 4096u) == 1);
+      TEST_CHECK(rsx_page_runs_find(runs, count, base + 250 * 4096u, base + 600 * 4096u) == 2);
+      TEST_CHECK(rsx_page_runs_find(runs, count, base + 501 * 4096u, 0xFFFFFFFFu) == count);
+
+      /* All there is room for, wherever they begin */
+      for (i = 0; i < RSX_PAGE_NOTES; i++)
+         TEST_CHECK(note_write(base + i * 4096u));
+      TEST_CHECK(rsx_page_locks_take_runs(runs) == 1 && runs[0].run_last == base + RSX_PAGE_NOTES * 4096u - 1);
+      TEST_CHECK(!rsx_page_locks_pending());
+   }
    rsx_page_locks_reset();
 }
 
@@ -209,13 +247,20 @@ static void *taker(void *arg)
    {
       int was_done = retro_atomic_load_acquire_int(&done);
 
-      while (rsx_page_locks_take(&page))
+      static struct rsx_page_run runs[RSX_PAGE_NOTES];
+      uint32_t count = rsx_page_locks_take_runs(runs);
+      uint32_t i;
+
+      for (i = 0; i < count; i++)
       {
-         uint32_t n = (page - 0x50000000u) / 4096u;
-         if (page & 0xFFF || n >= WRITERS * PAGES)
-            retro_atomic_fetch_add_int(&bad, 1);
-         else
-            retro_atomic_fetch_add_int(&taken[n], 1);
+         for (page = runs[i].run_first; page < runs[i].run_last; page += 4096u)
+         {
+            uint32_t n = (page - 0x50000000u) / 4096u;
+            if (page & 0xFFF || n >= WRITERS * PAGES)
+               retro_atomic_fetch_add_int(&bad, 1);
+            else
+               retro_atomic_fetch_add_int(&taken[n], 1);
+         }
       }
 
       if (was_done)
@@ -249,7 +294,10 @@ static void together(void)
 
    for (n = 0; n < WRITERS * PAGES; n++)
    {
-      differ += retro_atomic_load_acquire_int(&left[n]) != retro_atomic_load_acquire_int(&taken[n]);
+      /* (two that waited together for one page are taken as one) */
+      const int have = retro_atomic_load_acquire_int(&left[n]);
+      const int got  = retro_atomic_load_acquire_int(&taken[n]);
+      differ += got > have || !got != !have;
       total  += retro_atomic_load_acquire_int(&left[n]);
    }
 

@@ -764,6 +764,7 @@ namespace rsx
 		rsx::simple_array<section_storage_type*> m_asked; // (some of them were answered)
 		u32 m_ajar[4]{};      // pages open for the renderer itself (page_ajar)
 		u32 m_ajar_count = 0;
+		rsx_page_run m_written[RSX_PAGE_NOTES]; // sync_guest_writes' alone
 		address_range32 no_access_range;
 
 		//Map of messages to only emit once
@@ -2457,10 +2458,11 @@ namespace rsx
 
 			cache_scope in_cache(m_cache_depth);
 
-			u32 page_address;
-			while (rsx_page_locks_take(&page_address))
+			// (by runs of pages, as a copy leaves them)
+			const u32 count = rsx_page_locks_take_runs(m_written);
+			for (u32 i = 0; i < count; ++i)
 			{
-				invalidate_range_impl_base(cmd, page_for(page_address), invalidation_cause::write, extras...);
+				invalidate_range_impl_base(cmd, address_range32::start_end(m_written[i].run_first, m_written[i].run_last), invalidation_cause::write, extras...);
 			}
 		}
 
