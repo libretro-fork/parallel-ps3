@@ -405,6 +405,11 @@ public:
 	// can be an object with the rest beside the one that makes
 	bool compile_plain(llvm::Module& _module, const std::string& path);
 
+	// The same of a module that it can do all of, which is then loaded as
+	// after add, and stored when there is a path. The module is not needed
+	// any more. False: nothing was done
+	bool compile_whole(llvm::Module& _module, const std::string& path);
+
 	// Add object (path to obj file), and the one compile_plain made beside it
 	bool add(const std::string& path, bool with_plain = false);
 

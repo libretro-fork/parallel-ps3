@@ -430,6 +430,7 @@ target_sources(rpcs3_emu PRIVATE
     CPU/CPUTranslator.cpp
     CPU/cg_ir.c
     CPU/cg_object.c
+    CPU/cg_order.c
     CPU/cg_x64.c
     CPU/x64_emit.c
     CPU/jit_host_symbols.c

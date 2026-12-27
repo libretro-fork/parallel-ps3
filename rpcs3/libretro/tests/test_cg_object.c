@@ -56,19 +56,37 @@ static void check(int format, uint32_t count)
    struct cg_object obj;
    struct cg_function f;
    const uint8_t *file, *relocs, *symbols, *names, *text;
-   uint32_t n, relocs_size, symbols_size, calls = 0, wrong = 0, first = 0;
+   uint32_t n, relocs_size, symbols_size, calls = 0, wrong = 0, first = 0, inside = 0;
+   uint32_t *begins;
    const int elf = format == CG_OBJECT_ELF;
    size_t size;
 
    cg_object_init(&obj);
    cg_init(&f);
    TEST_CHECK(!cg_object_finish(&obj, format));
+   begins = (uint32_t*)malloc(count * sizeof(*begins));
    for (n = 0; n < count; n++)
+   {
+      char name[32];
+      uint32_t own;
       make(&obj, &f, n);
+      sprintf(name, "f%u", (unsigned int)n);
+      own       = cg_object_name(&obj, name, strlen(name));
+      begins[n] = obj.obj_symbols[own].sym_at;
+      if (n % 3 == 1)
+      {
+         /* One that is only for the others */
+         cg_object_inside(&obj, own);
+         inside++;
+      }
+   }
    size = cg_object_finish(&obj, format);
    TEST_CHECK(size > 0);
    if (!size)
+   {
+      free(begins);
       return;
+   }
    file = obj.obj_file;
 
    if (elf)
@@ -104,17 +122,50 @@ static void check(int format, uint32_t count)
       names        = symbols + symbols_size * 18;
       TEST_CHECK((size_t)(names - file) + get(names, 4) == size);
    }
-   TEST_CHECK(relocs_size - first == count * 9);
+   /* What is left for who loads it are the calls to what is not here; how
+    * far it is to the others is there already */
+   TEST_CHECK(relocs_size - first == count * 8);
+   TEST_CHECK(symbols_size - (uint32_t)elf == count - inside + (count < 50 ? count : 50));
+   for (n = 0; n < count; n++)
+   {
+      const uint32_t end = n + 1 < count ? begins[n + 1] : (uint32_t)(relocs - text);
+      uint32_t at = end;
+      /* (the jump is the last thing in it, and INT3 what comes after) */
+      while (at > begins[n] && text[at - 1] == 0xCC)
+         at--;
+      while (at > begins[n] && at + (uint32_t)get(text + at - 4, 4) != begins[n / 2])
+         at--;
+      wrong += at == begins[n] || text[at - 5] != 0xE9;
+   }
+   for (n = (uint32_t)elf; n < symbols_size; n++)
+   {
+      const uint8_t *symbol = symbols + n * (elf ? 24 : 18);
+      unsigned int which = 0;
+      if (get(symbol + (elf ? 6 : 12), 2) != 1)
+         continue;
+      if (elf || !get(symbol, 4))
+         wrong += sscanf((const char*)names + get(symbol + (elf ? 0 : 4), 4), "f%u", &which) != 1;
+      else
+      {
+         char got[9];
+         memcpy(got, symbol, 8);
+         got[8] = 0;
+         wrong += sscanf(got, "f%u", &which) != 1;
+      }
+      wrong += which >= count || which % 3 == 1 || get(symbol + 8, 4) != begins[which % count];
+      calls++;
+   }
+   TEST_CHECK(calls == count - inside && !wrong);
+   calls = 0;
 
    for (n = first; n < relocs_size; n++)
    {
-      const uint32_t function = (n - first) / 9;
+      const uint32_t function = (n - first) / 8;
       const uint8_t *reloc = relocs + n * (elf ? 24 : 10);
       const uint32_t at  = get(reloc, 4);
       const uint32_t sym = elf ? get(reloc + 12, 4) : get(reloc + 4, 4);
       const uint8_t *symbol = symbols + sym * (elf ? 24 : 18);
       char name[32], got[32];
-      const int last = (n - first) % 9 == 8;
 
       if (sym >= symbols_size)
       {
@@ -126,21 +177,15 @@ static void check(int format, uint32_t count)
          strncpy(got, (const char*)names + get(symbol + (elf ? 0 : 4), 4), sizeof(got) - 1);
       else
          memcpy(got, symbol, 8);
-      if (last)
-         sprintf(name, "f%u", (unsigned int)(function / 2));
-      else
-         sprintf(name, "callee-%u", (unsigned int)(function % 50));
+      sprintf(name, "callee-%u", (unsigned int)(function % 50));
       wrong += strcmp(got, name) != 0;
-      /* A call, or a jump, in front of it, and what it is to: a function
-       * that is here, or not */
-      wrong += text[at - 1] != (last ? 0xE9 : 0xE8) || get(text + at, 4);
-      wrong += get(symbol + (elf ? 6 : 12), 2) != (uint32_t)last;
-      if (last)
-         /* It begins where one does: with the stack made room on */
-         wrong += memcmp(text + get(symbol + 8, 4), "\x48\x81\xEC", 3) != 0 || (get(symbol + 8, 4) & 15);
+      /* A call in front of it, and to what is not here */
+      wrong += text[at - 1] != 0xE8 || get(text + at, 4);
+      wrong += get(symbol + (elf ? 6 : 12), 2) != 0;
       calls++;
    }
-   TEST_CHECK(calls == count * 9 && !wrong);
+   TEST_CHECK(calls == count * 8 && !wrong);
+   free(begins);
    cg_object_free(&obj);
    cg_free(&f);
 }

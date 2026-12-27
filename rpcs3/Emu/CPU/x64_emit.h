@@ -32,6 +32,8 @@ enum x64_reg
 #define X64_H      2u    /* 16 bits */
 #define X64_B      4u    /* a register operand is one byte */
 #define X64_L      8u    /* 256 bits: of VEX instructions */
+#define X64_LL     16u   /* 512 bits, */
+#define X64_EVEX   32u   /* and what a VEX instruction is an EVEX one with */
 
 struct x64_buf
 {

@@ -43,6 +43,7 @@
 #pragma GCC diagnostic ignored "-Wsuggest-override"
 #pragma GCC diagnostic ignored "-Wcast-qual"
 #endif
+#include <llvm/AsmParser/Parser.h>
 #include <llvm/IR/GlobalVariable.h>
 #include <llvm/IR/IRBuilder.h>
 #include <llvm/IR/Module.h>
@@ -52,6 +53,7 @@
 #include <llvm/Support/DynamicLibrary.h>
 #include <llvm/Support/Hash.h>
 #include <llvm/Support/MD5.h>
+#include <llvm/Support/SourceMgr.h>
 #include <llvm/ADT/StableHashing.h>
 #include <llvm/ADT/StringMap.h>
 #include <llvm/ExecutionEngine/ExecutionEngine.h>
@@ -908,14 +910,325 @@ static void plain_functions(const std::string& cpu)
 	std::filesystem::remove_all(dir);
 }
 
+// A module as the SPU recompiler makes them: vectors that go around a loop,
+// a function of its own that keeps every register, whole numbers of 256 and
+// 512 bits that are checked against others, and parts put into vectors and
+// taken out. All of it is the core's own code generator's to do
+static const char* const s_vector_module = R"(
+declare void @vector_test_seen(ptr)
+declare <16 x i8> @llvm.x86.ssse3.pshuf.b.128(<16 x i8>, <16 x i8>)
+declare <16 x i8> @llvm.ctpop.v16i8(<16 x i8>)
+
+define internal preserve_allcc void @keeps_all(ptr %p) {
+  %a = load i32, ptr %p, align 4
+  %c = icmp eq i32 %a, 0
+  br i1 %c, label %one, label %two
+one:
+  notail call void @vector_test_seen(ptr %p)
+  ret void
+two:
+  ret void
+}
+
+; around, with a call to that seldom
+define void @vector_function_0(ptr %p, i32 %n) {
+  %out = getelementptr i8, ptr %p, i64 256
+  %flag = getelementptr i8, ptr %p, i64 508
+  %x = load <4 x i32>, ptr %p, align 16
+  %at = getelementptr i8, ptr %p, i64 16
+  %y = load <4 x i32>, ptr %at, align 16
+  %many = and i32 %n, 15
+  br label %loop
+loop:
+  %a = phi <4 x i32> [ %x, %0 ], [ %b2, %next ]
+  %b = phi <4 x i32> [ %y, %0 ], [ %a2, %next ]
+  %k = phi i32 [ 0, %0 ], [ %k2, %next ]
+  %f = load volatile i32, ptr %flag, align 4
+  %z = icmp eq i32 %f, 0
+  br i1 %z, label %next, label %rare, !prof !0
+rare:
+  call void @keeps_all(ptr %flag)
+  br label %next
+next:
+  %a2 = add <4 x i32> %a, %b
+  %u = icmp ugt <4 x i32> %a, splat (i32 1000)
+  %us = sext <4 x i1> %u to <4 x i32>
+  %un = xor <4 x i32> %us, splat (i32 -1)
+  %w = icmp ult <4 x i32> %b, splat (i32 77)
+  %ws = sext <4 x i1> %w to <4 x i32>
+  %b1 = xor <4 x i32> %b, %un
+  %b2 = sub <4 x i32> %b1, %ws
+  %k2 = add i32 %k, 1
+  %t = trunc <4 x i32> %b2 to <4 x i1>
+  %ti = bitcast <4 x i1> %t to i4
+  %tz = zext i4 %ti to i32
+  %tp = getelementptr i32, ptr %out, i32 %tz
+  store i32 %k2, ptr %tp, align 4
+  %e = icmp ult i32 %k2, %many
+  br i1 %e, label %loop, label %done
+done:
+  %o2 = getelementptr i8, ptr %out, i64 64
+  store <4 x i32> %a2, ptr %o2, align 16
+  %o3 = getelementptr i8, ptr %out, i64 80
+  store <4 x i32> %b2, ptr %o3, align 16
+  ret void
+}
+
+; is what is there what it was
+define void @vector_function_1(ptr %p, i32 %n) {
+  %out = getelementptr i8, ptr %p, i64 256
+  %a = load <16 x i32>, ptr %p, align 4
+  %p1 = getelementptr i8, ptr %p, i64 64
+  %b = load <16 x i32>, ptr %p1, align 4
+  %bz = shufflevector <16 x i32> %b, <16 x i32> zeroinitializer, <16 x i32> <i32 0, i32 1, i32 2, i32 16, i32 4, i32 5, i32 6, i32 7, i32 8, i32 9, i32 10, i32 11, i32 12, i32 13, i32 30, i32 31>
+  %s = add <16 x i32> %a, %bz
+  %q = and i32 %n, 1
+  %zero = icmp eq i32 %q, 0
+  %sx = xor <16 x i32> %s, %s
+  br i1 %zero, label %same, label %join
+same:
+  br label %join
+join:
+  %v = phi <16 x i32> [ %s, %0 ], [ %sx, %same ]
+  %w = bitcast <16 x i32> %v to <8 x i64>
+  %e0 = extractelement <8 x i64> %w, i64 0
+  %e1 = extractelement <8 x i64> %w, i64 1
+  %e2 = extractelement <8 x i64> %w, i64 2
+  %e3 = extractelement <8 x i64> %w, i64 3
+  %e4 = extractelement <8 x i64> %w, i64 4
+  %e5 = extractelement <8 x i64> %w, i64 5
+  %e6 = extractelement <8 x i64> %w, i64 6
+  %e7 = extractelement <8 x i64> %w, i64 7
+  %o1 = or i64 %e0, %e1
+  %o2 = or i64 %o1, %e2
+  %o3 = or i64 %o2, %e3
+  %o4 = or i64 %o3, %e4
+  %o5 = or i64 %o4, %e5
+  %o6 = or i64 %o5, %e6
+  %o7 = or i64 %o6, %e7
+  %c = icmp ne i64 %o7, 0
+  %r = zext i1 %c to i64
+  store i64 %r, ptr %out, align 8
+  %x0 = xor i64 %e5, %e2
+  %t1 = getelementptr i8, ptr %out, i64 8
+  store i64 %x0, ptr %t1, align 8
+  %h = load <8 x i32>, ptr %p1, align 4
+  %hx = sub <8 x i32> %h, <i32 1, i32 2, i32 3, i32 4, i32 5, i32 6, i32 7, i32 -8>
+  %t2 = getelementptr i8, ptr %out, i64 32
+  store <8 x i32> %hx, ptr %t2, align 4
+  ret void
+}
+
+; parts of vectors
+define void @vector_function_2(ptr %p, i32 %n) {
+  %out = getelementptr i8, ptr %p, i64 256
+  %a = load <4 x i32>, ptr %p, align 16
+  %p1 = getelementptr i8, ptr %p, i64 16
+  %b = load <8 x i16>, ptr %p1, align 16
+  %p2 = getelementptr i8, ptr %p, i64 32
+  %c = load <16 x i8>, ptr %p2, align 16
+  %p3 = getelementptr i8, ptr %p, i64 48
+  %d = load <4 x i32>, ptr %p3, align 16
+  %i3 = and i32 %n, 3
+  %i7 = and i32 %n, 7
+  %i15 = and i32 %n, 15
+  %d3 = extractelement <4 x i32> %d, i32 3
+  %a1 = insertelement <4 x i32> %a, i32 %n, i32 2
+  %a2 = insertelement <4 x i32> %a1, i32 %d3, i32 %i3
+  %a3 = extractelement <4 x i32> %a, i32 1
+  %a4 = insertelement <4 x i32> %a2, i32 %a3, i32 %i3
+  store <4 x i32> %a4, ptr %out, align 16
+  %b6 = extractelement <8 x i16> %b, i32 6
+  %b1 = insertelement <8 x i16> %b, i16 %b6, i32 %i7
+  %b2 = insertelement <8 x i16> %b1, i16 7, i32 1
+  %o1 = getelementptr i8, ptr %out, i64 16
+  store <8 x i16> %b2, ptr %o1, align 16
+  %c9 = extractelement <16 x i8> %c, i32 9
+  %c1 = insertelement <16 x i8> %c, i8 %c9, i32 %i15
+  %c2 = insertelement <16 x i8> %c1, i8 %c9, i32 0
+  %o2 = getelementptr i8, ptr %out, i64 32
+  store <16 x i8> %c2, ptr %o2, align 16
+  %k = insertelement <4 x i32> <i32 269554195, i32 336926231, i32 404298267, i32 471670303>, i32 66051, i32 %i3
+  %o3 = getelementptr i8, ptr %out, i64 48
+  store <4 x i32> %k, ptr %o3, align 16
+  %z = insertelement <4 x i32> zeroinitializer, i32 %n, i32 3
+  %o4 = getelementptr i8, ptr %out, i64 64
+  store <4 x i32> %z, ptr %o4, align 16
+  %pc = call <16 x i8> @llvm.ctpop.v16i8(<16 x i8> %c)
+  %o5 = getelementptr i8, ptr %out, i64 80
+  store <16 x i8> %pc, ptr %o5, align 16
+  %low = trunc i32 %n to i4
+  %m = bitcast i4 %low to <4 x i1>
+  %ms = sext <4 x i1> %m to <4 x i32>
+  %o6 = getelementptr i8, ptr %out, i64 96
+  store <4 x i32> %ms, ptr %o6, align 16
+  %half = trunc i32 %n to i16
+  %mb = bitcast i16 %half to <16 x i1>
+  %mc = sext <16 x i1> %mb to <16 x i8>
+  %o7 = getelementptr i8, ptr %out, i64 112
+  store <16 x i8> %mc, ptr %o7, align 16
+  ret void
+}
+
+; doubles, and the sign of 64 bits
+define void @vector_function_3(ptr %p, i32 %n) {
+  %out = getelementptr i8, ptr %p, i64 256
+  %a = load <4 x i32>, ptr %p, align 16
+  %p1 = getelementptr i8, ptr %p, i64 16
+  %b = load <2 x i64>, ptr %p1, align 16
+  %lo = shufflevector <4 x i32> %a, <4 x i32> zeroinitializer, <4 x i32> <i32 0, i32 4, i32 1, i32 5>
+  %x = sitofp <4 x i32> %lo to <4 x float>
+  %y = shufflevector <4 x float> %x, <4 x float> zeroinitializer, <2 x i32> <i32 0, i32 2>
+  %d = fpext <2 x float> %y to <2 x double>
+  %e = fmul <2 x double> %d, splat (double 1.5)
+  %f = fsub <2 x double> %e, <double 3.0, double -7.0>
+  %g = fadd <2 x double> %f, %d
+  store <2 x double> %g, ptr %out, align 16
+  %s = ashr <2 x i64> %b, splat (i64 32)
+  %o1 = getelementptr i8, ptr %out, i64 16
+  store <2 x i64> %s, ptr %o1, align 16
+  %s2 = ashr <2 x i64> %b, splat (i64 7)
+  %o2 = getelementptr i8, ptr %out, i64 32
+  store <2 x i64> %s2, ptr %o2, align 16
+  %sb = bitcast <2 x i64> %b to <16 x i8>
+  %se = ashr <16 x i8> %sb, splat (i8 3)
+  %o3 = getelementptr i8, ptr %out, i64 48
+  store <16 x i8> %se, ptr %o3, align 16
+  %tb = trunc <16 x i8> %sb to <16 x i1>
+  %ti = bitcast <16 x i1> %tb to i16
+  %neg = icmp slt i16 %ti, 0
+  %nz = zext i1 %neg to i32
+  %o4 = getelementptr i8, ptr %out, i64 64
+  store i32 %nz, ptr %o4, align 4
+  %q = icmp eq i32 %n, 3
+  br i1 %q, label %go, label %end
+go:
+  tail call void @vector_function_2(ptr %p, i32 %n)
+  br label %end
+end:
+  ret void
+}
+
+!0 = !{!"branch_weights", i32 999, i32 1}
+)";
+
+static u32 s_vector_seen = 0;
+
+static void vector_test_seen(u8* p)
+{
+	s_vector_seen += p[0] + 1;
+#if defined(ARCH_X64) && !defined(_WIN32)
+	// (nothing is left of what it need not keep)
+	__asm__ volatile("pcmpeqd %%xmm0, %%xmm0\n movaps %%xmm0, %%xmm1\n movaps %%xmm0, %%xmm2\n movaps %%xmm0, %%xmm3\n movaps %%xmm0, %%xmm4\n"
+		"movaps %%xmm0, %%xmm5\n movaps %%xmm0, %%xmm6\n movaps %%xmm0, %%xmm7\n movaps %%xmm0, %%xmm8\n movaps %%xmm0, %%xmm9\n"
+		"mov $-1, %%rcx\n mov %%rcx, %%rdx\n mov %%rcx, %%rsi\n mov %%rcx, %%rdi\n mov %%rcx, %%r8\n mov %%rcx, %%r9\n mov %%rcx, %%r10"
+		: : : "rcx", "rdx", "rsi", "rdi", "r8", "r9", "r10", "xmm0", "xmm1", "xmm2", "xmm3", "xmm4", "xmm5", "xmm6", "xmm7", "xmm8", "xmm9");
+#endif
+}
+
+static void vector_functions(const std::string& cpu)
+{
+#ifdef ARCH_X64
+	const std::string dir = (std::filesystem::temp_directory_path() / ("test_llvm_jit_vector." + std::to_string(::getpid()))).string() + "/";
+	std::filesystem::create_directories(dir);
+
+	using function = void (*)(u8*, u32);
+	std::array<function, 4> functions[3]{};
+	std::unique_ptr<jit_compiler> jits[3];
+
+	for (u32 n = 0; n < 3; n++)
+	{
+		jits[n] = std::make_unique<jit_compiler>(std::unordered_map<std::string, u64>{}, jit_compiler::cpu(cpu), 0x1);
+		jit_compiler& jit = *jits[n];
+		jit.update_global_mapping("vector_test_seen", reinterpret_cast<u64>(&vector_test_seen));
+
+		llvm::SMDiagnostic error;
+		auto mod = llvm::parseAssemblyString(s_vector_module, error, jit.get_context());
+		CHECK(mod);
+		if (!mod)
+		{
+			error.print("vector_module", llvm::errs());
+			return;
+		}
+		mod->setModuleIdentifier(n ? "vector.obj" : "vector_llvm.obj");
+		mod->setTargetTriple(llvm::Triple(jit_compiler::triple1()));
+		mod->setDataLayout(jit.get_engine().getTargetMachine()->createDataLayout());
+
+		if (n == 1)
+		{
+			// All of it, stored; and only what it calls is asked for when it is loaded
+			std::vector<std::string> names;
+			CHECK(jit.compile_whole(*mod, dir));
+			CHECK(jit_compiler::check(dir + "vector.obj"));
+			CHECK(jit_compiler::undefined_symbols(dir + "vector.obj", names) && names.size() == 1);
+		}
+		else
+		{
+			// By LLVM; or found there
+			jit.add(std::move(mod), dir);
+		}
+		jit.fin();
+		for (u32 i = 0; i < 4; i++)
+			CHECK((functions[n][i] = reinterpret_cast<function>(jit.get("vector_function_" + std::to_string(i)))));
+	}
+
+	u64 x = 1;
+	for (u32 i = 0; i < 4 * 3000; i++)
+	{
+		alignas(32) u8 start[512], got[3][512];
+		u32 seen[3]{};
+		for (u32 k = 0; k < 512; k += 4)
+		{
+			x = x * 0x9E3779B97F4A7C15ull + k + 1;
+			const u32 word = static_cast<u32>(x >> 32) >> (x % 3 * 11);
+			std::memcpy(start + k, &word, 4);
+		}
+		if (i & 8)
+			std::memset(start + 508, 0, 4);
+		if (i & 16)
+			std::memset(start + 64, 0, 64), std::memset(start, 0, i & 32 ? 64 : 0);
+		for (u32 n = 0; n < 3; n++)
+		{
+			alignas(32) static u8 memory[512];
+			std::memcpy(memory, start, 512);
+			s_vector_seen = 0;
+			if (functions[n][i % 4])
+				functions[n][i % 4](memory, static_cast<u32>(x >> 40));
+			seen[n] = s_vector_seen;
+			std::memcpy(got[n], memory, 512);
+		}
+		if (std::memcmp(got[0], got[1], 512) || std::memcmp(got[1], got[2], 512) || seen[0] != seen[1] || seen[1] != seen[2])
+		{
+			std::fprintf(stderr, "vector_function_%u for \"%s\"\n", i % 4, cpu.c_str());
+			CHECK(false);
+			break;
+		}
+	}
+
+	for (auto& jit : jits)
+		jit.reset();
+	jit_compiler::close_object_packs();
+	std::filesystem::remove_all(dir);
+#endif
+}
+
 int main()
 {
 	plain_functions("");
+	vector_functions("");
 #ifdef ARCH_X64
 	if (utils::has_sse41())
+	{
 		plain_functions("nehalem");
+		vector_functions("nehalem");
+	}
 	if (utils::has_avx())
+	{
 		plain_functions("sandybridge");
+		vector_functions("sandybridge");
+	}
+	if (utils::has_avx2())
+		vector_functions("haswell");
 #endif
 
 	ppu_analysis();

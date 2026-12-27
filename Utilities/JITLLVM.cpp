@@ -71,12 +71,14 @@ LOG_CHANNEL(jit_log, "JIT");
 #include "llvm/Analysis/TargetTransformInfo.h"
 #include "llvm/Analysis/TypeBasedAliasAnalysis.h"
 #include "llvm/ADT/MapVector.h"
+#include "llvm/ADT/PostOrderIterator.h"
 #include "llvm/IR/Dominators.h"
 #include "llvm/IR/Instructions.h"
 #include "llvm/IR/Intrinsics.h"
 #include "llvm/IR/IntrinsicsX86.h"
 #include "llvm/IR/Operator.h"
 #include "llvm/IR/PassManager.h"
+#include "llvm/IR/ProfDataUtils.h"
 #include "llvm/IR/PassInstrumentation.h"
 #include "llvm/MC/MCSubtargetInfo.h"
 #include "llvm/Target/TargetMachine.h"
@@ -1236,6 +1238,7 @@ static bool cg_from_llvm(cg_function& f, llvm::Function& func, cg_object& object
 		switch (t->getIntegerBitWidth())
 		{
 		case 1: return CG_I1;
+		case 4: // (always with nothing above it: see the loop below)
 		case 8: return CG_I8;
 		case 16: return CG_I16;
 		case 32: return CG_I32;
@@ -1422,8 +1425,65 @@ static bool cg_from_llvm(cg_function& f, llvm::Function& func, cg_object& object
 		return (part->isIntegerTy() || part->isDoubleTy() || part->isFloatTy()) && vec->getNumElements() * bits == 256 && !(part->isDoubleTy() && (has & CG_HAS_AVX2));
 	};
 
+	// Whole numbers of 256 and 512 bits: as many of what a register has as they are, one being a value
+	DenseMap<const Value*, std::array<u32, 4>> fours;
+	const u32 large_size = has & CG_HAS_AVX2 ? 32 : 16;
+	const int large_type = has & CG_HAS_AVX2 ? CG_V256 : CG_V128;
+
+	const auto large_parts = [&](Type* type) -> u32
+	{
+		const auto vec = dyn_cast<FixedVectorType>(type);
+		if (!vec || !vec->getElementType()->isIntegerTy())
+			return 0;
+		const u32 bits = vec->getNumElements() * vec->getScalarSizeInBits();
+		return (bits == 256 || bits == 512) && vec->getScalarSizeInBits() >= 8 ? bits / 8 / large_size : 0;
+	};
+
+	const auto large_const = [&](Constant* c, u32 part) -> u32
+	{
+		const auto vec = cast<FixedVectorType>(c->getType());
+		const u32 each = vec->getScalarSizeInBits() / 8;
+		u8 bytes[32]{};
+		u32 words[8];
+		for (u32 i = 0; i < large_size / each && !isa<UndefValue>(c); i++)
+		{
+			const Constant* const n = c->getAggregateElement(part * (large_size / each) + i);
+			const u64 value = n && isa<ConstantInt>(n) ? cast<ConstantInt>(n)->getZExtValue() : 0;
+			if (!n || (!isa<ConstantInt>(n) && !isa<UndefValue>(n)))
+				good = false;
+			std::memcpy(bytes + i * each, &value, each);
+		}
+		std::memcpy(words, bytes, 32);
+		return cg_vconst(&f, large_type, words);
+	};
+
+	const auto lget = [&](Value* v, u32 part) -> u32
+	{
+		if (const auto c = dyn_cast<Constant>(v))
+			return large_const(c, part);
+		if (const auto two = fours.find(v); two != fours.end())
+			return two->second[part];
+		if (const auto one = values.find(v); one != values.end())
+			return one->second;
+		if (const auto apart = pairs.find(v); apart != pairs.end() && large_type == CG_V128)
+			return part ? apart->second.second : apart->second.first;
+		else if (apart != pairs.end())
+			return cg_add_aux(&f, CG_V2, CG_JOIN_V256, CG_V256, apart->second.first, apart->second.second, 0);
+		good = false;
+		return 0;
+	};
+
 	const auto pget = [&](Value* v) -> std::pair<u32, u32>
 	{
+		if (const auto apart = fours.find(v); apart != fours.end() && large_type == CG_V128)
+			return {apart->second[0], apart->second[1]};
+		if (large_parts(v->getType()) == 1 && !isa<Constant>(v) && !pairs.count(v) && values.count(v))
+		{
+			const u32 one = values[v];
+			const u32 low = cg_add_aux(&f, CG_V1, CG_LOWER_V256, CG_V128, one, 0, 0);
+			// (not kept: another block may ask, where these are not)
+			return {low, cg_add_aux(&f, CG_V1, CG_UPPER_V256, CG_V128, one, 0, 0)};
+		}
 		if (const auto c = dyn_cast<Constant>(v))
 		{
 			const auto vec = cast<FixedVectorType>(v->getType());
@@ -1530,6 +1590,20 @@ static bool cg_from_llvm(cg_function& f, llvm::Function& func, cg_object& object
 
 		switch (ins.getOpcode())
 		{
+		case Instruction::Load:
+		{
+			const u32 at = get(ins.getOperand(0));
+			const u32 low = cg_add(&f, CG_LOAD, CG_V128, at, 0, 0);
+			return put({low, cg_add(&f, CG_LOAD, CG_V128, cg_add(&f, CG_ADD, CG_I64, at, cg_const(&f, CG_I64, 16), 0), 0, 0)});
+		}
+		case Instruction::Store:
+		{
+			const half v = pget(ins.getOperand(0));
+			const u32 at = get(ins.getOperand(1));
+			cg_add(&f, CG_STORE, CG_V128, at, v.first, 0);
+			cg_add(&f, CG_STORE, CG_V128, cg_add(&f, CG_ADD, CG_I64, at, cg_const(&f, CG_I64, 16), 0), v.second, 0);
+			return good;
+		}
 		case Instruction::Add: return two(by_bits(CG_ADD_8, bits));
 		case Instruction::Sub: return two(by_bits(CG_SUB_8, bits));
 		case Instruction::Mul: return (bits == 16 || bits == 32) && two(bits == 16 ? CG_MUL_16 : CG_MUL_32);
@@ -1632,7 +1706,14 @@ static bool cg_from_llvm(cg_function& f, llvm::Function& func, cg_object& object
 					const int part = shuf.getMaskValue((h * 16 + i) / each);
 					bytes[i] = static_cast<u8>(part < 0 ? CG_ANY : part * each + i % each);
 				}
-				done[h] = shuffle(a, b, bytes);
+				// (one of them as it is)
+				u32 same_a = 0, same_b = 0;
+				for (u32 i = 0; i < 16; i++)
+				{
+					same_a += bytes[i] == i || bytes[i] == CG_ANY;
+					same_b += bytes[i] == i + 16 || bytes[i] == CG_ANY;
+				}
+				done[h] = same_a == 16 ? a : same_b == 16 ? b : shuffle(a, b, bytes);
 			}
 			return put({done[0], done[1]});
 		}
@@ -1654,8 +1735,140 @@ static bool cg_from_llvm(cg_function& f, llvm::Function& func, cg_object& object
 		}
 	};
 
+	// Those of 256 and 512 bits, as far as it is one operation for all of it. False: not that
+	const auto large = [&](Instruction& ins) -> bool
+	{
+		Type* const type = ins.getType()->isVoidTy() ? ins.getOperand(0)->getType() : ins.getType();
+		const u32 parts = large_parts(type), from = large_parts(ins.getOperand(0)->getType());
+		const u32 bits = type->getScalarSizeInBits();
+		const auto known = [&](Value* v) { return isa<Constant>(v) || values.count(v) || fours.count(v) || (large_type == CG_V128 && pairs.count(v)); };
+		const auto put = [&](const std::array<u32, 4>& done)
+		{
+			if (parts > 1)
+				fours[&ins] = done;
+			else
+				values[&ins] = done[0];
+			return good;
+		};
+		const auto each = [&](int op)
+		{
+			if (!known(ins.getOperand(0)) || !known(ins.getOperand(1)))
+				return false;
+			std::array<u32, 4> done{};
+			for (u32 i = 0; i < parts; i++)
+			{
+				const u32 a = lget(ins.getOperand(0), i), b = lget(ins.getOperand(1), i);
+				done[i] = cg_add_aux(&f, CG_V2, op, large_type, a, b, 0);
+			}
+			return put(done);
+		};
+		const auto after = [&](u32 at, u32 i) { return i ? cg_add(&f, CG_ADD, CG_I64, at, cg_const(&f, CG_I64, i * large_size), 0) : at; };
+
+		switch (ins.getOpcode())
+		{
+		case Instruction::Load:
+		{
+			const u32 at = get(ins.getOperand(0));
+			std::array<u32, 4> done{};
+			for (u32 i = 0; i < parts; i++)
+				done[i] = cg_add(&f, CG_LOAD, large_type, after(at, i), 0, 0);
+			return put(done);
+		}
+		case Instruction::Store:
+		{
+			if (!known(ins.getOperand(0)))
+				return false;
+			const u32 at = get(ins.getOperand(1));
+			for (u32 i = 0; i < parts; i++)
+			{
+				const u32 v = lget(ins.getOperand(0), i);
+				cg_add(&f, CG_STORE, large_type, after(at, i), v, 0);
+			}
+			return good;
+		}
+		case Instruction::Add: return each(CG_ADD_8 + std::countr_zero(bits / 8));
+		case Instruction::Sub: return each(CG_SUB_8 + std::countr_zero(bits / 8));
+		case Instruction::And: return each(CG_AND_X);
+		case Instruction::Or: return each(CG_OR_X);
+		case Instruction::Xor: return each(CG_XOR_X);
+		case Instruction::Freeze:
+		case Instruction::BitCast:
+			if (from != parts || !known(ins.getOperand(0)))
+				return false;
+			{
+				std::array<u32, 4> done{};
+				for (u32 i = 0; i < parts; i++)
+					done[i] = lget(ins.getOperand(0), i);
+				return put(done);
+			}
+		case Instruction::ShuffleVector:
+		{
+			// Parts of it, where they are, and 0 for the others
+			const auto& shuffle = cast<ShuffleVectorInst>(ins);
+			const auto zero = dyn_cast<Constant>(ins.getOperand(1));
+			const u32 count = cast<FixedVectorType>(type)->getNumElements();
+			u8 bytes[64]{};
+			if (from != parts || !known(ins.getOperand(0)) || !zero || !(zero->isNullValue() || isa<UndefValue>(zero)))
+				return false;
+			for (u32 i = 0; i < count; i++)
+			{
+				const int part = shuffle.getMaskValue(i);
+				if (part >= 0 && static_cast<u32>(part) < count)
+				{
+					if (static_cast<u32>(part) != i)
+						return false;
+					std::memset(bytes + i * (bits / 8), 0xff, bits / 8);
+				}
+			}
+			std::array<u32, 4> done{};
+			for (u32 i = 0; i < parts; i++)
+			{
+				u32 words[8]{};
+				std::memcpy(words, bytes + i * large_size, large_size);
+				const u32 a = lget(ins.getOperand(0), i);
+				done[i] = cg_add_aux(&f, CG_V2, CG_AND_X, large_type, a, cg_vconst(&f, large_type, words), 0);
+			}
+			return put(done);
+		}
+		default: return false;
+		}
+	};
+
+	// Whether v is all of a vector's parts, one or the other: that vector
+	const auto any_of = [&](Value* v) -> Value*
+	{
+		SmallVector<Value*, 16> todo{v};
+		Value* all = nullptr;
+		u32 seen = 0;
+		while (!todo.empty())
+		{
+			Value* const now = todo.pop_back_val();
+			if (const auto both = dyn_cast<BinaryOperator>(now); both && both->getOpcode() == Instruction::Or)
+			{
+				todo.push_back(both->getOperand(0));
+				todo.push_back(both->getOperand(1));
+				continue;
+			}
+			const auto part = dyn_cast<ExtractElementInst>(now);
+			const auto at = part ? dyn_cast<ConstantInt>(part->getIndexOperand()) : nullptr;
+			if (!at || (all && part->getVectorOperand() != all) || at->getZExtValue() >= 32 || (seen >> at->getZExtValue() & 1) || isa<Constant>(part->getVectorOperand()))
+				return nullptr;
+			all = part->getVectorOperand();
+			seen |= 1u << at->getZExtValue();
+		}
+		const auto type = cast<FixedVectorType>(all->getType());
+		return type->getNumElements() < 32 && seen == (1u << type->getNumElements()) - 1 ? all : nullptr;
+	};
+
 	const auto xnot = [&](u32 v)
 	{
+		// (what is not not it is it)
+		if (!f.failed && f.ins[v].ins_op == CG_V2 && f.ins[v].ins_aux == CG_XOR_X && f.ins[f.ins[v].ins_b].ins_op == CG_VCONST)
+		{
+			const u32* const words = f.lists + f.ins[f.ins[v].ins_b].ins_c;
+			if ((words[0] & words[1] & words[2] & words[3]) == 0xffffffff)
+				return f.ins[v].ins_a;
+		}
 		return cg_add_aux(&f, CG_V2, CG_XOR_X, CG_V128, v, xsplat(32, 0xffffffff), 0);
 	};
 
@@ -1674,12 +1887,138 @@ static bool cg_from_llvm(cg_function& f, llvm::Function& func, cg_object& object
 	};
 
 	// False when it is not something this does
+	// Whether the bits of each byte of it are all the same
+	const auto alike = [&](u32 v, u32 depth, const auto& self) -> bool
+	{
+		if (f.failed || depth > 4 || f.ins[v].ins_op != CG_V2)
+			return false;
+		const cg_ins& ins = f.ins[v];
+		if ((ins.ins_aux >= CG_EQ_8 && ins.ins_aux <= CG_EQ_64) || (ins.ins_aux >= CG_GT_S8 && ins.ins_aux <= CG_GT_S64))
+			return true;
+		return (ins.ins_aux == CG_AND_X || ins.ins_aux == CG_OR_X) && self(ins.ins_a, depth + 1, self) && self(ins.ins_b, depth + 1, self);
+	};
+
+	// Parts of vectors, by the load that is not of all of one
+	DenseMap<const Value*, u32> alone;
+
+	// Which part of a vector: by its number, where it was asked for and how many there are. (+ 1: 0 is none)
+	std::map<std::tuple<const Value*, const BasicBlock*, u32>, u32> part_masks;
+
 	const auto vector = [&](Instruction& ins) -> bool
 	{
 		const vector_type t = xtype(ins.getType());
 		const vector_type from = ins.getNumOperands() ? xtype(ins.getOperand(0)->getType()) : vector_type{-1, 0, 0, false};
 		const bool to_wide = ins.getType()->isIntegerTy(128);
+		const auto put_value = [&](Instruction& to, u32 v) { values[&to] = v; return good; };
 		const bool from_wide = ins.getNumOperands() && ins.getOperand(0)->getType()->isIntegerTy(128);
+
+		// What only some processors have, in 256 and 512 bits: of it only 128 are asked for
+		if (const auto call = dyn_cast<IntrinsicInst>(&ins))
+		{
+			switch (call->getIntrinsicID())
+			{
+			case Intrinsic::x86_avx512_permvar_qi_256:
+			{
+				const auto user = ins.hasOneUse() ? dyn_cast<ShuffleVectorInst>(*ins.user_begin()) : nullptr;
+				if (!(has & CG_HAS_VBMI) || !user || user->getOperand(0) != &ins || user->getShuffleMask().size() != 16)
+					return false;
+				for (int i = 0; i < 16; i++)
+					if (user->getMaskValue(i) != i && user->getMaskValue(i) >= 0)
+						return false;
+				const u32 bytes = lget(ins.getOperand(0), 0), numbers = pget(ins.getOperand(1)).first;
+				alone[&ins] = cg_vx(&f, CG_VX_PERMB_LOW, CG_V128, numbers, bytes, CG_NO, 0);
+				return good;
+			}
+			case Intrinsic::vector_insert:
+			case Intrinsic::x86_avx512_vpermi2var_d_512:
+				// (looked at from where it is used)
+				return (has & CG_HAS_AVX512) && ins.getType() == FixedVectorType::get(Type::getInt32Ty(ins.getContext()), 16);
+			case Intrinsic::vector_extract:
+			{
+				const auto look = dyn_cast<IntrinsicInst>(ins.getOperand(0));
+				if (!look || look->getIntrinsicID() != Intrinsic::x86_avx512_vpermi2var_d_512 || !(has & CG_HAS_AVX512) ||
+					t.type != CG_V128 || !cast<ConstantInt>(ins.getOperand(1))->isZero())
+					return false;
+				u32 words[32];
+				for (u32 i = 0; i < 32; i++)
+				{
+					const auto table = dyn_cast<Constant>(look->getOperand(i / 16 * 2));
+					const auto n = table ? dyn_cast_or_null<ConstantInt>(table->getAggregateElement(i % 16)) : nullptr;
+					if (!n)
+						return false;
+					words[i] = static_cast<u32>(n->getZExtValue());
+				}
+				if (const auto known = dyn_cast<Constant>(look->getOperand(1)))
+				{
+					u32 result[4]{};
+					for (u32 i = 0; i < 4; i++)
+						if (const auto n = dyn_cast_or_null<ConstantInt>(known->getAggregateElement(i)))
+							result[i] = words[n->getZExtValue() & 31];
+					return put_value(ins, cg_vconst(&f, CG_V128, result));
+				}
+				const auto in = dyn_cast<IntrinsicInst>(look->getOperand(1));
+				if (!in || in->getIntrinsicID() != Intrinsic::vector_insert || !cast<ConstantInt>(in->getOperand(2))->isZero() ||
+					in->getOperand(1)->getType() != ins.getType())
+					return false;
+				return put_value(ins, cg_vtable(&f, xget(in->getOperand(1)), words));
+			}
+			default: break;
+			}
+		}
+		if (const auto low = isa<ShuffleVectorInst>(ins) ? alone.find(ins.getOperand(0)) : alone.end(); low != alone.end())
+			return put_value(ins, low->second);
+
+		// All of a vector, whether it is 0
+		if (const auto compare = dyn_cast<ICmpInst>(&ins); compare && compare->isEquality() && isa<ConstantInt>(ins.getOperand(1)) && cast<ConstantInt>(ins.getOperand(1))->isZero())
+		{
+			Value* const all = any_of(ins.getOperand(0));
+			const u32 parts = all ? large_parts(all->getType()) : 0;
+			const vector_type kind = all ? xtype(all->getType()) : vector_type{-1, 0, 0, false};
+			u32 v = CG_NO;
+			if (parts && (values.count(all) || fours.count(all)))
+			{
+				v = lget(all, 0);
+				for (u32 i = 1; i < parts; i++)
+				{
+					const u32 other = lget(all, i);
+					v = cg_add_aux(&f, CG_V2, CG_OR_X, large_type, v, other, 0);
+				}
+			}
+			else if (all && pairs.count(all))
+			{
+				const auto both = pget(all);
+				v = cg_add_aux(&f, CG_V2, CG_OR_X, CG_V128, both.first, both.second, 0);
+			}
+			else if (kind.type == CG_V128 && kind.bits != 1 && kind.count * kind.bits == 128)
+				v = xget(all);
+			if (v != CG_NO)
+			{
+				const u32 none = cg_add_aux(&f, CG_VTEST, 0, CG_I1, v, 0, 0);
+				values[&ins] = compare->getPredicate() == CmpInst::ICMP_EQ ? none : cg_add(&f, CG_XOR, CG_I1, none, cg_const(&f, CG_I1, 1), 0);
+				return good;
+			}
+			if (type_of(ins.getOperand(0)->getType()) >= 0)
+				// (as any other)
+				return false;
+		}
+
+		if ((large_parts(ins.getType()) || (ins.getNumOperands() && large_parts(ins.getOperand(0)->getType()))) && large(ins))
+			return true;
+		if (const auto part = dyn_cast<ExtractElementInst>(&ins); part && large_parts(part->getVectorOperandType()) && !pairs.count(part->getVectorOperand()))
+		{
+			// Of one of its quarters, or eighths
+			const auto at = dyn_cast<ConstantInt>(part->getIndexOperand());
+			const u32 bits = part->getVectorOperandType()->getScalarSizeInBits(), count = 128 / bits;
+			if (!at || bits < 32)
+				return false;
+			const u32 n = static_cast<u32>(at->getZExtValue());
+			const u32 from_large = lget(part->getVectorOperand(), n / count / (large_size / 16));
+			u32 v = large_type == CG_V128 ? from_large : cg_add_aux(&f, CG_V1, n / count % 2 ? CG_UPPER_V256 : CG_LOWER_V256, CG_V128, from_large, 0, 0);
+			if (n % count)
+				v = cg_add_aux(&f, CG_VSHIFT, CG_LSHR_BYTES, CG_V128, v, n % count * (bits / 8), 0);
+			values[&ins] = cg_add_aux(&f, CG_V1, bits == 64 ? CG_BITS_F64_I64 : CG_BITS_F32_I32, bits == 64 ? CG_I64 : CG_I32, v, 0, 0);
+			return good;
+		}
 
 		if (is_pair(ins.getType()) || (ins.getNumOperands() && is_pair(ins.getOperand(0)->getType())))
 			return halved(ins);
@@ -1696,7 +2035,7 @@ static bool cg_from_llvm(cg_function& f, llvm::Function& func, cg_object& object
 		// For one of the four that floating point has
 		const auto real = [&](int op)
 		{
-			const int first = t.type == CG_F32 ? CG_FADD_F32 : t.type == CG_F64 ? CG_FADD_F64 : t.type == CG_V256 ? CG_FADD_4F64 : t.count == 4 && t.bits == 32 ? CG_FADD_4F32 : -1;
+			const int first = t.type == CG_F32 ? CG_FADD_F32 : t.type == CG_F64 ? CG_FADD_F64 : t.type == CG_V256 ? CG_FADD_4F64 : t.count == 4 && t.bits == 32 ? CG_FADD_4F32 : t.count == 2 && t.bits == 64 ? CG_FADD_2F64 : -1;
 			if (first < 0)
 				return false;
 			const u32 a = xget(ins.getOperand(0)), b = xget(ins.getOperand(1));
@@ -1710,6 +2049,16 @@ static bool cg_from_llvm(cg_function& f, llvm::Function& func, cg_object& object
 			if (t.type < 0 || t.bits == 1 || (t.type == CG_V128 && t.count * t.bits != 128))
 				return false;
 			const u32 at = get(ins.getOperand(0));
+			if (const auto part = ins.hasOneUse() ? dyn_cast<ExtractElementInst>(*ins.user_begin()) : nullptr; part && t.type == CG_V128 && !t.fp && !ins.isVolatile())
+			{
+				// One of its parts is all that is asked for
+				if (const auto which = dyn_cast<ConstantInt>(part->getIndexOperand()); which && which->getZExtValue() < t.count)
+				{
+					const u64 n = which->getZExtValue() * (t.bits / 8);
+					alone[&ins] = cg_add(&f, CG_LOAD, type_of(part->getType()), n ? two(CG_ADD, at, number(n)) : at, 0, 0);
+					return good;
+				}
+			}
 			return put(cg_add(&f, CG_LOAD, t.type, at, 0, 0));
 		}
 		case Instruction::Store:
@@ -1742,6 +2091,8 @@ static bool cg_from_llvm(cg_function& f, llvm::Function& func, cg_object& object
 			const u32 a = xget(ins.getOperand(0));
 			if (s.type == CG_F32 && d.type == CG_F64)
 				return put(v1(longer ? CG_F32_F64 : CG_F64_F32, t.type, a));
+			if (s.type == CG_V128 && s.count == 2 && d.type == CG_V128 && d.count == 2)
+				return put(v1(longer ? CG_2F32_2F64 : CG_2F64_2F32, t.type, a));
 			if (s.type == CG_V128 && s.count == 4 && d.type == CG_V256)
 				return put(v1(longer ? CG_4F32_4F64 : CG_4F64_4F32, t.type, a));
 			return false;
@@ -1750,6 +2101,8 @@ static bool cg_from_llvm(cg_function& f, llvm::Function& func, cg_object& object
 		{
 			if (t.type != CG_V128 || t.count != 4 || from.bits != 32)
 				return false;
+			if (has & CG_HAS_AVX512)
+				return put(cg_vx(&f, CG_VX_4U32_4F32, CG_V128, xget(ins.getOperand(0)), CG_NO, CG_NO, 0));
 			// The two halves of each, both exact, and rounded once as they are added
 			const u32 a = xget(ins.getOperand(0));
 			const u32 low = v2(CG_OR_X, v2(CG_AND_X, a, xsplat(32, 0xffff)), xsplat(32, 0x4b000000));
@@ -1760,6 +2113,9 @@ static bool cg_from_llvm(cg_function& f, llvm::Function& func, cg_object& object
 		{
 			if (from.type != CG_V128 || from.count != 4 || from.bits != 32 || t.bits != 32)
 				return false;
+			// (for this one it is known what becomes of what is too large, and who asks for it relies on that)
+			if (has & CG_HAS_AVX512)
+				return put(cg_vx(&f, CG_VX_4F32_4U32, CG_V128, xget(ins.getOperand(0)), CG_NO, CG_NO, 0));
 			// From 2 to the 31 on: what is over it, and it
 			const u32 a = xget(ins.getOperand(0));
 			const u32 less = v1(CG_4F32_4I32, t.type, a);
@@ -1812,6 +2168,28 @@ static bool cg_from_llvm(cg_function& f, llvm::Function& func, cg_object& object
 				return put(v1(CG_BITS_F64_I64, CG_I64, xget(ins.getOperand(0))));
 			if (from.bits == 1 && from.count == 16 && d == CG_I16)
 				return put(cg_add(&f, CG_TRUNC, CG_I16, v1(CG_SIGNS_16I8, CG_I32, xget(ins.getOperand(0))), 0, 0));
+			if (from.bits == 1 && from.count == 4 && ins.getType()->isIntegerTy(4))
+				return put(cg_add(&f, CG_TRUNC, CG_I8, v1(CG_SIGNS_4F32, CG_I32, xget(ins.getOperand(0))), 0, 0));
+			if (from.bits == 1 && from.count == 8 && d == CG_I8)
+			{
+				const u32 a = xget(ins.getOperand(0));
+				return put(cg_add(&f, CG_TRUNC, CG_I8, v1(CG_SIGNS_16I8, CG_I32, v2(CG_PACKS_S16, a, a)), 0, 0));
+			}
+			if (t.bits == 1 && t.type == CG_V128 && s > CG_VOID && t.count >= 4 && ins.getOperand(0)->getType()->getIntegerBitWidth() == t.count)
+			{
+				// Its bit alone in each part of all of it
+				const u32 all = v1(CG_BITS_I32_F32, CG_V128, cg_add(&f, CG_ZEXT, CG_I32, get(ins.getOperand(0)), 0, 0));
+				const u32 each = 16 / t.count;
+				u8 spread[16], alone[16]{};
+				u32 words[4];
+				for (u32 i = 0; i < 16; i++)
+					spread[i] = static_cast<u8>(each == 1 ? i / 8 : each == 2 ? i % 2 ? +CG_ZERO : 0 : i % 4);
+				for (u32 i = 0; i < t.count; i++)
+					alone[i * each] = static_cast<u8>(1u << i % 8);
+				std::memcpy(words, alone, 16);
+				const u32 only = cg_vconst(&f, CG_V128, words);
+				return put(v2(by_bits(CG_EQ_8, each * 8), v2(CG_AND_X, cg_vshuf(&f, all, CG_NO, spread), only), only));
+			}
 			if (from.type < CG_V128 || from.type != t.type || (from.bits == 1) != (t.bits == 1))
 				return false;
 			return put(xget(ins.getOperand(0)));
@@ -1887,6 +2265,26 @@ static bool cg_from_llvm(cg_function& f, llvm::Function& func, cg_object& object
 			if (from.bits == 64)
 				return false;
 			const bool least = p == CmpInst::ICMP_ULE || p == CmpInst::ICMP_UGT;
+			if (const auto c = dyn_cast<Constant>(right); c && (p == CmpInst::ICMP_UGT || p == CmpInst::ICMP_ULT))
+			{
+				// As not less than the next number, or not more than the one before
+				const u64 most = from.bits == 32 ? 0xffffffff : (u64{1} << from.bits) - 1;
+				u8 bytes[16]{};
+				bool next = true;
+				for (u32 i = 0; i < from.count && next; i++)
+				{
+					const auto n = dyn_cast_or_null<ConstantInt>(c->getAggregateElement(i));
+					next = n && n->getZExtValue() != (least ? most : 0);
+					const u64 value = next ? n->getZExtValue() + (least ? 1 : -1) : 0;
+					std::memcpy(bytes + i * (from.bits / 8), &value, from.bits / 8);
+				}
+				if (next)
+				{
+					u32 words[4];
+					std::memcpy(words, bytes, 16);
+					return put(v2(eq, v2(by_bits(least ? CG_MAX_U8 : CG_MIN_U8, from.bits), a, cg_vconst(&f, CG_V128, words)), a));
+				}
+			}
 			const u32 same = v2(eq, v2(by_bits(least ? CG_MIN_U8 : CG_MAX_U8, from.bits), a, b), a);
 			return put(p == CmpInst::ICMP_ULE || p == CmpInst::ICMP_UGE ? same : xnot(same));
 		}
@@ -1938,7 +2336,10 @@ static bool cg_from_llvm(cg_function& f, llvm::Function& func, cg_object& object
 					return put(v2(CG_ANDNOT_X, a, b));
 				}
 			}
-			const u32 a = xget(ins.getOperand(0)), b = xget(ins.getOperand(1));
+			const u32 a = xget(ins.getOperand(0));
+			if (const auto all = dyn_cast<Constant>(ins.getOperand(1)); all && all->isAllOnesValue() && !is_and && !is_or)
+				return put(xnot(a));
+			const u32 b = xget(ins.getOperand(1));
 			return put(v2(is_and ? CG_AND_X : is_or ? CG_OR_X : CG_XOR_X, a, b));
 		}
 		case Instruction::Shl:
@@ -1977,8 +2378,14 @@ static bool cg_from_llvm(cg_function& f, llvm::Function& func, cg_object& object
 					return put(shift(left ? CG_SHL_16_ALL : sign ? CG_ASHR_16_ALL : CG_LSHR_16_ALL));
 				if (t.bits == 32)
 					return put(shift(left ? CG_SHL_32_ALL : sign ? CG_ASHR_32_ALL : CG_LSHR_32_ALL));
+				if (sign && t.bits == 64)
+				{
+					// What was the sign, up from where it is then
+					const u32 was = xsplat(64, u64{1} << (63 - n));
+					return put(v2(CG_SUB_64, v2(CG_XOR_X, shift(CG_LSHR_64_ALL), was), was));
+				}
 				if (sign)
-					return false;
+					return put(shift_each(false, true, 8, a, xsplat(8, n)));
 				if (t.bits == 64)
 					return put(shift(left ? CG_SHL_64_ALL : CG_LSHR_64_ALL));
 				return put(v2(CG_AND_X, shift(left ? CG_SHL_16_ALL : CG_LSHR_16_ALL), xsplat(8, left ? 0xff << n & 0xff : 0xff >> n)));
@@ -2032,8 +2439,16 @@ static bool cg_from_llvm(cg_function& f, llvm::Function& func, cg_object& object
 					return false;
 				return put(type == CG_I64 ? low : cg_add(&f, CG_TRUNC, type, low, 0, 0));
 			}
+			if (from.type == CG_V128 && from.count * from.bits == 128 && t.bits == 1 && (from.bits == 16 || from.bits == 32))
+			{
+				const bool small_parts = from.bits == 16;
+				const u32 top = cg_add_aux(&f, CG_VSHIFT, small_parts ? CG_SHL_16_ALL : CG_SHL_32_ALL, CG_V128, xget(ins.getOperand(0)), from.bits - 1, 0);
+				return put(cg_add_aux(&f, CG_VSHIFT, small_parts ? CG_ASHR_16_ALL : CG_ASHR_32_ALL, CG_V128, top, from.bits - 1, 0));
+			}
 			if (from.type != CG_V128 || from.bits != 8 || from.count != 16 || t.bits != 1)
 				return false;
+			if (const u32 a = xget(ins.getOperand(0)); good && alike(a, 0, alike))
+				return put(a);
 			// The lowest bit of each byte: made the highest, which is all a CG_SIGNS_16I8 looks at
 			const u32 top = cg_add_aux(&f, CG_VSHIFT, CG_SHL_16_ALL, CG_V128, xget(ins.getOperand(0)), 7, 0);
 			if (ins.hasOneUse() && isa<BitCastInst>(ins.user_back()))
@@ -2052,6 +2467,15 @@ static bool cg_from_llvm(cg_function& f, llvm::Function& func, cg_object& object
 			}
 			if (from.type != CG_V128 || t.type != CG_V128 || (t.bits != 1 && t.count * t.bits != 128))
 				return false;
+			if (const auto sign = dyn_cast<ICmpInst>(ins.getOperand(0)); sign && (has & CG_HAS_AVX) && from.count == 16)
+			{
+				// Whether there is a sign is what it looks at, and all: what has it is as good
+				const auto with = dyn_cast<Constant>(sign->getOperand(1));
+				if (with && with->isNullValue() && sign->getPredicate() == CmpInst::ICMP_SLT)
+					return put(cg_add_aux(&f, CG_VBLEND, 1, CG_V128, xget(sign->getOperand(0)), a, b));
+				if (with && with->isNullValue() && sign->getPredicate() == CmpInst::ICMP_SGE)
+					return put(cg_add_aux(&f, CG_VBLEND, 1, CG_V128, xget(sign->getOperand(0)), b, a));
+			}
 			return put(cg_add(&f, CG_VBLEND, CG_V128, xget(ins.getOperand(0)), a, b));
 		}
 		case Instruction::ShuffleVector:
@@ -2094,9 +2518,91 @@ static bool cg_from_llvm(cg_function& f, llvm::Function& func, cg_object& object
 		case Instruction::InsertElement:
 		{
 			const auto at = dyn_cast<ConstantInt>(ins.getOperand(2));
-			if (t.type != CG_V128 || !isa<UndefValue>(ins.getOperand(0)) || !at || !at->isZero())
-				return false;
 			Value* const part = ins.getOperand(1);
+			if (t.type != CG_V128 || t.bits == 1 || (at && at->getZExtValue() >= t.count))
+				return false;
+			if (!at || !at->isZero() || !isa<UndefValue>(ins.getOperand(0)))
+			{
+				const auto old = dyn_cast<Constant>(ins.getOperand(0));
+				const auto fresh = dyn_cast<Constant>(part);
+				const u32 each = t.bits / 8;
+				const auto single = [&]() -> u32
+				{
+					if (!t.fp)
+						return get(part);
+					return v1(t.bits == 64 ? CG_BITS_F64_I64 : CG_BITS_F32_I32, t.bits == 64 ? CG_I64 : CG_I32, xget(part));
+				};
+				if (at)
+				{
+					const u32 n = static_cast<u32>(at->getZExtValue());
+					if (old && old->isNullValue() && t.bits >= 32)
+					{
+						const u32 low = v1(t.bits == 64 ? CG_BITS_I64_F64 : CG_BITS_I32_F32, CG_V128, single());
+						return put(n ? cg_add_aux(&f, CG_VSHIFT, CG_SHL_BYTES, CG_V128, low, n * each, 0) : low);
+					}
+					const u32 a = xget(ins.getOperand(0)), b = single();
+					return put(cg_add_aux(&f, CG_VINSERT, std::countr_zero(each) * 16 + n, CG_V128, a, b, 0));
+				}
+				const int by = type_of(ins.getOperand(2)->getType());
+				if (by < CG_I32)
+					return false;
+				const u32 which = get(ins.getOperand(2));
+				// How far into a table of 16 bytes for each: by as much as can be of how
+				// the number was made, which goes into the address
+				const auto row = [&](const void* table, usz size) -> u32
+				{
+					const auto low = dyn_cast<BinaryOperator>(ins.getOperand(2));
+					const auto with = low && low->getOpcode() == Instruction::And ? dyn_cast<ConstantInt>(low->getOperand(1)) : nullptr;
+					const auto down = with ? dyn_cast<BinaryOperator>(low->getOperand(0)) : nullptr;
+					const auto by_down = down && down->getOpcode() == Instruction::LShr ? dyn_cast<ConstantInt>(down->getOperand(1)) : nullptr;
+					const u32 data = cg_data(&f, table, size);
+					u32 far_in = 0;
+					if (by_down && by_down->getZExtValue() >= 1 && by_down->getZExtValue() <= 3 && values.count(down->getOperand(0)) && with->getZExtValue() < 16)
+					{
+						const u32 n = static_cast<u32>(by_down->getZExtValue());
+						const u32 part_of = cg_add(&f, CG_AND, by, get(down->getOperand(0)), cg_const(&f, by, with->getZExtValue() << n), 0);
+						far_in = two(CG_SHL, by == CG_I64 ? part_of : cg_add(&f, CG_ZEXT, CG_I64, part_of, 0, 0), number(4 - n));
+					}
+					else
+						far_in = two(CG_SHL, by == CG_I64 ? which : cg_add(&f, CG_ZEXT, CG_I64, which, 0, 0), number(4));
+					return cg_add(&f, CG_LOAD, CG_V128, two(CG_ADD, data, far_in), 0, 0);
+				};
+				if (old && fresh && !t.fp && isa<ConstantInt>(fresh) && t.count * t.bits == 128)
+				{
+					// One of as many as there are parts
+					std::vector<u8> all(t.count * 16);
+					for (u32 i = 0; i < t.count; i++)
+						for (u32 k = 0; k < t.count; k++)
+						{
+							const auto number_k = dyn_cast_or_null<ConstantInt>(i == k ? fresh : old->getAggregateElement(k));
+							const u64 value = number_k ? number_k->getZExtValue() : 0;
+							std::memcpy(all.data() + i * 16 + k * each, &value, each);
+						}
+					return put(row(all.data(), all.size()));
+				}
+				// All of them it, and of those the one with that number. (Which one that is
+				// is often asked for more than once)
+				auto& mask = part_masks[{ins.getOperand(2), ins.getParent(), t.count}];
+				if (!mask)
+				{
+					u8 masks[256]{};
+					for (u32 i = 0; i < t.count; i++)
+						std::memset(masks + i * 16 + i * each, 0xff, each);
+					mask = row(masks, t.count * 16) + 1;
+				}
+				const u32 a = xget(ins.getOperand(0));
+				if (const auto same = fresh ? dyn_cast<ConstantInt>(fresh) : nullptr)
+					return put(cg_add(&f, CG_VBLEND, CG_V128, mask - 1, xsplat(t.bits, same->getZExtValue()), a));
+				u8 spread[16];
+				const auto source = dyn_cast<ExtractElementInst>(part);
+				const auto place = source && !alone.count(source->getVectorOperand()) && xtype(source->getVectorOperandType()).type == CG_V128
+					? dyn_cast<ConstantInt>(source->getIndexOperand()) : nullptr;
+				const u32 first = place && place->getZExtValue() < t.count ? static_cast<u32>(place->getZExtValue()) * each : 0;
+				for (u32 i = 0; i < 16; i++)
+					spread[i] = static_cast<u8>(first + i % each);
+				const u32 b = cg_vshuf(&f, place ? xget(source->getVectorOperand()) : v1(t.bits == 64 ? CG_BITS_I64_F64 : CG_BITS_I32_F32, CG_V128, single()), CG_NO, spread);
+				return put(cg_add(&f, CG_VBLEND, CG_V128, mask - 1, b, a));
+			}
 			if (t.fp)
 				return put(xget(part));
 			return put(v1(t.bits == 64 ? CG_BITS_I64_F64 : CG_BITS_I32_F32, CG_V128, get(part)));
@@ -2106,7 +2612,11 @@ static bool cg_from_llvm(cg_function& f, llvm::Function& func, cg_object& object
 			const auto at = dyn_cast<ConstantInt>(ins.getOperand(1));
 			if (from.type != CG_V128 || from.bits == 1 || (at && at->getZExtValue() >= from.count))
 				return false;
+			if (const auto found = alone.find(ins.getOperand(0)); found != alone.end())
+				return put(found->second);
 			u32 a = xget(ins.getOperand(0));
+			if (at && !from.fp && (!at->isZero() || from.bits < 32))
+				return put(cg_add_aux(&f, CG_VPART, std::countr_zero(from.bits / 8) * 16 + static_cast<u32>(at->getZExtValue()), type_of(ins.getType()), a, 0, 0));
 			if (!at)
 			{
 				// The bytes of it, by their numbers
@@ -2197,6 +2707,38 @@ static bool cg_from_llvm(cg_function& f, llvm::Function& func, cg_object& object
 			case Intrinsic::x86_sse2_cvttsd2si: return put(v1(CG_F64_I32, CG_I32, xget(ins.getOperand(0))));
 			case Intrinsic::x86_sse2_cvttsd2si64: return put(v1(CG_F64_I64, CG_I64, xget(ins.getOperand(0))));
 			case Intrinsic::x86_ssse3_pshuf_b_128: return by_two(CG_BYTES);
+			case Intrinsic::x86_avx512_permvar_qi_128:
+			case Intrinsic::x86_avx512_vpermi2var_qi_128:
+			case Intrinsic::x86_avx512_mask_range_ps_128:
+			case Intrinsic::x86_avx512_mask_fixupimm_ps_128:
+			case Intrinsic::x86_avx512_dbpsadbw_128:
+			case Intrinsic::x86_vgf2p8affineqb_128:
+			case Intrinsic::x86_avx512_vpdpbusd_128:
+			case Intrinsic::ctlz:
+			{
+				// What only some processors have
+				const auto id = callee->getIntrinsicID();
+				const auto number_at = [&](u32 i) { const auto n = dyn_cast<ConstantInt>(ins.getOperand(i)); good &= !!n; return n ? static_cast<u32>(n->getZExtValue()) : 0; };
+				const auto all_of = [&](u32 i) { const auto n = dyn_cast<ConstantInt>(ins.getOperand(i)); return n && (n->getZExtValue() & 15) == 15; };
+				const u32 need = id == Intrinsic::x86_vgf2p8affineqb_128 ? CG_HAS_GFNI : id == Intrinsic::x86_avx512_vpdpbusd_128 ? CG_HAS_VNNI | CG_HAS_AVXVNNI :
+					id == Intrinsic::x86_avx512_permvar_qi_128 || id == Intrinsic::x86_avx512_vpermi2var_qi_128 ? CG_HAS_VBMI : CG_HAS_AVX512;
+				if (!(has & need) || t.type != CG_V128 || (id == Intrinsic::ctlz && t.bits != 32))
+					return false;
+				const u32 a = xget(ins.getOperand(0));
+				if (id == Intrinsic::ctlz)
+					return put(cg_vx(&f, CG_VX_LZCNT_32, CG_V128, a, CG_NO, CG_NO, 0));
+				const u32 b = xget(ins.getOperand(1));
+				switch (id)
+				{
+				case Intrinsic::x86_avx512_permvar_qi_128: return put(cg_vx(&f, CG_VX_PERMB, CG_V128, b, a, CG_NO, 0));
+				case Intrinsic::x86_avx512_vpermi2var_qi_128: return put(cg_vx(&f, CG_VX_PERMB2, CG_V128, b, a, xget(ins.getOperand(2)), 0));
+				case Intrinsic::x86_avx512_mask_range_ps_128: return all_of(4) && put(cg_vx(&f, CG_VX_RANGE_4F32, CG_V128, a, b, CG_NO, number_at(2)));
+				case Intrinsic::x86_avx512_mask_fixupimm_ps_128: return all_of(4) && put(cg_vx(&f, CG_VX_FIXUP_4F32, CG_V128, a, b, xget(ins.getOperand(2)), number_at(3)));
+				case Intrinsic::x86_avx512_dbpsadbw_128: return put(cg_vx(&f, CG_VX_SAD_U8, CG_V128, a, b, CG_NO, number_at(2)));
+				case Intrinsic::x86_vgf2p8affineqb_128: return put(cg_vx(&f, CG_VX_AFFINE, CG_V128, a, b, CG_NO, number_at(2)));
+				default: return put(cg_vx(&f, CG_VX_DOT_U8S8, CG_V128, a, b, xget(ins.getOperand(2)), 0));
+				}
+			}
 			case Intrinsic::sadd_sat:
 			case Intrinsic::ssub_sat:
 			{
@@ -2212,6 +2754,16 @@ static bool cg_from_llvm(cg_function& f, llvm::Function& func, cg_object& object
 					return put(cg_add(&f, CG_VBLEND, CG_V128, signs(over), v2(CG_XOR_X, signs(a), xsplat(32, 0x7fffffff)), all));
 				}
 				return limited(add ? CG_ADDS_S8 : CG_SUBS_S8);
+			}
+			case Intrinsic::ctpop:
+			{
+				if (t.type != CG_V128 || t.count != 16 || t.bits != 8)
+					return false;
+				// Of each half of a byte, from a table
+				static constexpr u32 table[]{0x02010100, 0x03020201, 0x03020201, 0x04030302};
+				const u32 a = xget(ins.getOperand(0)), half = xsplat(8, 15), each = cg_vconst(&f, CG_V128, table);
+				const u32 low = v2(CG_BYTES, each, v2(CG_AND_X, a, half));
+				return put(v2(CG_ADD_8, low, v2(CG_BYTES, each, v2(CG_AND_X, cg_add_aux(&f, CG_VSHIFT, CG_LSHR_16_ALL, CG_V128, a, 4, 0), half))));
 			}
 			case Intrinsic::fshl:
 			case Intrinsic::fshr:
@@ -2248,9 +2800,12 @@ static bool cg_from_llvm(cg_function& f, llvm::Function& func, cg_object& object
 		}
 	};
 
-	const auto convention = [](CallingConv::ID cc) -> int
+	const auto convention = [&](CallingConv::ID cc) -> int
 	{
-		return cc == CallingConv::GHC ? CG_CALL_GHC : cc == CallingConv::C ? CG_CALL_C : -1;
+		// (which for Windows is the same as C, and what the recompilers say there)
+		if (cc == CallingConv::Win64 && (has & CG_WINDOWS))
+			cc = CallingConv::C;
+		return cc == CallingConv::GHC ? CG_CALL_GHC : cc == CallingConv::C ? CG_CALL_C : cc == CallingConv::PreserveAll ? CG_CALL_KEEPS : -1;
 	};
 
 	const int own = convention(func.getCallingConv());
@@ -2258,11 +2813,16 @@ static bool cg_from_llvm(cg_function& f, llvm::Function& func, cg_object& object
 		return false;
 
 	cg_reset(&f, own);
-	for (BasicBlock& bb : func)
-		blocks[&bb] = cg_block_new(&f);
+	// (so that what gives a value comes before what uses it. Blocks nothing leads to have been taken out)
+	const ReversePostOrderTraversal<Function*> in_order(&func);
+	if (static_cast<usz>(std::distance(in_order.begin(), in_order.end())) != func.size())
+		return false;
+	for (BasicBlock* const each_block : in_order)
+		blocks[each_block] = cg_block_new(&f);
 
-	for (BasicBlock& bb : func)
+	for (BasicBlock* const each_block : in_order)
 	{
+		BasicBlock& bb = *each_block;
 		const u32 block = blocks[&bb];
 		cg_block_begin(&f, block);
 
@@ -2284,9 +2844,21 @@ static bool cg_from_llvm(cg_function& f, llvm::Function& func, cg_object& object
 			for (BasicBlock& other : func)
 				for (PHINode& phi : other.phis())
 					for (Value* v : phi.incoming_values())
-						if (isa<Constant>(v) && !values.count(v))
+						if (isa<Constant>(v) && !values.count(v) && !fours.count(v) && !pairs.count(v))
 						{
-							if ((values[v] = constant(v)) == CG_NO)
+							const u32 parts = large_parts(v->getType());
+							if (parts > 1)
+							{
+								std::array<u32, 4> all{};
+								for (u32 i = 0; i < parts; i++)
+									all[i] = large_const(cast<Constant>(v), i);
+								fours[v] = all;
+							}
+							else if (!parts && is_pair(v->getType()))
+								pairs[v] = pget(v);
+							else if (const u32 one = parts ? large_const(cast<Constant>(v), 0) : type_of(v->getType()) < 0 ? xget(v) : constant(v); one != CG_NO && good)
+								values[v] = one;
+							else
 								return false;
 						}
 		}
@@ -2298,6 +2870,39 @@ static bool cg_from_llvm(cg_function& f, llvm::Function& func, cg_object& object
 			const bool operand = ins.getNumOperands() && !isa<BranchInst>(ins) && (!call || (call->getCalledFunction() && call->getCalledFunction()->isIntrinsic()))
 				&& type_of(ins.getOperand(0)->getType()) < 0;
 			const int type = type_of(ins.getType());
+
+			// Of 4 bits: only what leaves nothing above them
+			if (ins.getType()->isIntegerTy(4) && !isa<PHINode>(ins) && !isa<SelectInst>(ins) && !isa<BitCastInst>(ins) && !isa<TruncInst>(ins) &&
+				ins.getOpcode() != Instruction::And && ins.getOpcode() != Instruction::Or && ins.getOpcode() != Instruction::Xor)
+				return false;
+			if (ins.getNumOperands() && ins.getOperand(0)->getType()->isIntegerTy(4) && (isa<SExtInst>(ins) || (isa<ICmpInst>(ins) && cast<ICmpInst>(ins).isSigned())))
+				return false;
+
+			if (const auto phi = dyn_cast<PHINode>(&ins); phi && type < 0)
+			{
+				const u32 parts = large_parts(ins.getType()), count = phi->getNumIncomingValues();
+				const vector_type t = xtype(ins.getType());
+				if (parts > 1)
+				{
+					std::array<u32, 4> all{};
+					for (u32 i = 0; i < parts; i++)
+						all[i] = cg_phi(&f, large_type, count);
+					fours[&ins] = all;
+				}
+				else if (!parts && is_pair(ins.getType()))
+				{
+					const u32 low = cg_phi(&f, CG_V128, count);
+					pairs[&ins] = {low, cg_phi(&f, CG_V128, count)};
+				}
+				else if (parts || t.type >= 0)
+					values[&ins] = cg_phi(&f, parts ? large_type : t.type, count);
+				else
+					return false;
+				phis.push_back(phi);
+				continue;
+			}
+			if (const auto compare = dyn_cast<ICmpInst>(&ins); compare && !operand && compare->isEquality() && any_of(ins.getOperand(0)) && vector(ins))
+				continue;
 			if (type < 0 || operand)
 			{
 				if (!vector(ins))
@@ -2345,7 +2950,11 @@ static bool cg_from_llvm(cg_function& f, llvm::Function& func, cg_object& object
 			}
 			case Instruction::ZExt: one(CG_ZEXT); break;
 			case Instruction::SExt: one(CG_SEXT); break;
-			case Instruction::Trunc: one(CG_TRUNC); break;
+			case Instruction::Trunc:
+				one(CG_TRUNC);
+				if (ins.getType()->isIntegerTy(4))
+					values[&ins] = cg_add(&f, CG_AND, CG_I8, values[&ins], cg_const(&f, CG_I8, 15), 0);
+				break;
 			case Instruction::Freeze:
 			case Instruction::IntToPtr:
 			case Instruction::PtrToInt:
@@ -2390,7 +2999,13 @@ static bool cg_from_llvm(cg_function& f, llvm::Function& func, cg_object& object
 					if (t < CG_I8)
 						return false;
 					if (t != CG_I64)
-						i = cg_add(&f, CG_SEXT, CG_I64, i, 0, 0);
+					{
+						// (with no sign to be seen it is there as it is)
+						const auto less = dyn_cast<BinaryOperator>(index);
+						const auto with = less ? dyn_cast<ConstantInt>(less->getOperand(1)) : nullptr;
+						const bool plain = with && ((less->getOpcode() == Instruction::And && !with->isNegative()) || (less->getOpcode() == Instruction::LShr && !with->isZero()));
+						i = cg_add(&f, plain ? CG_ZEXT : CG_SEXT, CG_I64, i, 0, 0);
+					}
 					const u64 n = each.getZExtValue();
 					if (n != 1 && !(n & (n - 1)))
 						i = cg_add(&f, CG_SHL, CG_I64, i, cg_const(&f, CG_I64, std::countr_zero(n)), 0);
@@ -2459,7 +3074,10 @@ static bool cg_from_llvm(cg_function& f, llvm::Function& func, cg_object& object
 				if (br.isConditional())
 				{
 					const u32 c = get(br.getCondition());
-					cg_add(&f, CG_CONDBR, CG_VOID, c, blocks[br.getSuccessor(0)], blocks[br.getSuccessor(1)]);
+					const u32 way = cg_add(&f, CG_CONDBR, CG_VOID, c, blocks[br.getSuccessor(0)], blocks[br.getSuccessor(1)]);
+					u64 one_in = 0, other_in = 0;
+					if (extractBranchWeights(br, one_in, other_in) && !f.failed)
+						f.ins[way].ins_flags = one_in < other_in / 16 ? +CG_RARE_B : other_in < one_in / 16 ? +CG_RARE_C : 0;
 				}
 				else
 				{
@@ -2473,7 +3091,8 @@ static bool cg_from_llvm(cg_function& f, llvm::Function& func, cg_object& object
 			case Instruction::Call:
 			{
 				auto& call = cast<CallInst>(ins);
-				Function* const callee = call.getCalledFunction();
+				// (also one that is called as another type than its own)
+				Function* const callee = dyn_cast<Function>(call.getCalledOperand()->stripPointerCasts());
 				if (callee && callee->isIntrinsic())
 				{
 					switch (callee->getIntrinsicID())
@@ -2522,7 +3141,8 @@ static bool cg_from_llvm(cg_function& f, llvm::Function& func, cg_object& object
 					}
 					break;
 				}
-				const int cc = convention(call.getCallingConv());
+				// (what keeps all does, whatever the call says)
+				const int cc = convention(callee && callee->getCallingConv() == CallingConv::PreserveAll ? callee->getCallingConv() : call.getCallingConv());
 				if (cc < 0 || call.getFunctionType()->isVarArg() || call.isInlineAsm())
 					return false;
 				SmallVector<u32, 8> args;
@@ -2537,8 +3157,11 @@ static bool cg_from_llvm(cg_function& f, llvm::Function& func, cg_object& object
 					sym = cg_object_name(&object, callee->getName().data(), callee->getName().size());
 				else
 					address = get(call.getCalledOperand());
-				const bool tail = call.isTailCall() && isa<ReturnInst>(ins.getNextNode()) && !ins.getNextNode()->getNumOperands();
-				if (own == CG_CALL_C && cc == CG_CALL_GHC)
+				// (also on the way to where nothing is done but to return)
+				const auto next = dyn_cast<BranchInst>(ins.getNextNode());
+				const Instruction* const then = next && next->isUnconditional() ? &next->getSuccessor(0)->front() : ins.getNextNode();
+				const bool tail = call.isTailCall() && isa<ReturnInst>(then) && !then->getNumOperands();
+				if (own != CG_CALL_GHC && cc == CG_CALL_GHC)
 					return false;
 				const u32 v = cg_call(&f, type, cc, tail ? CG_TAIL : 0, sym, address, args.data(), ::size32(args));
 				values[&ins] = v;
@@ -2563,7 +3186,27 @@ static bool cg_from_llvm(cg_function& f, llvm::Function& func, cg_object& object
 	{
 		for (u32 i = 0; i < phi->getNumIncomingValues(); i++)
 		{
-			const auto found = values.find(phi->getIncomingValue(i));
+			Value* const v = phi->getIncomingValue(i);
+			const u32 parts = large_parts(phi->getType());
+			if (parts > 1)
+			{
+				const auto all = fours.find(v);
+				if (all == fours.end())
+					return false;
+				for (u32 k = 0; k < parts; k++)
+					cg_phi_set(&f, fours[phi][k], i, blocks[phi->getIncomingBlock(i)], all->second[k]);
+				continue;
+			}
+			if (const auto apart = pairs.find(phi); apart != pairs.end())
+			{
+				const auto both = pairs.find(v);
+				if (both == pairs.end())
+					return false;
+				cg_phi_set(&f, apart->second.first, i, blocks[phi->getIncomingBlock(i)], both->second.first);
+				cg_phi_set(&f, apart->second.second, i, blocks[phi->getIncomingBlock(i)], both->second.second);
+				continue;
+			}
+			const auto found = values.find(v);
 			if (found == values.end())
 				return false;
 			cg_phi_set(&f, values[phi], i, blocks[phi->getIncomingBlock(i)], found->second);
@@ -2573,9 +3216,10 @@ static bool cg_from_llvm(cg_function& f, llvm::Function& func, cg_object& object
 	return !f.failed;
 }
 
-bool jit_compiler::compile_plain(llvm::Module& _module, const std::string& path)
+// What the CPU the code is for has, for the code generator
+static u32 cg_features(llvm::ExecutionEngine& engine)
 {
-	const auto& subtarget = *m_engine->getTargetMachine()->getMCSubtargetInfo();
+	const auto& subtarget = *engine.getTargetMachine()->getMCSubtargetInfo();
 
 	u32 has = 0;
 	if (subtarget.checkFeatures("+movbe"))
@@ -2592,9 +3236,110 @@ bool jit_compiler::compile_plain(llvm::Module& _module, const std::string& path)
 		has |= CG_HAS_FMA;
 	if (subtarget.checkFeatures("+lzcnt"))
 		has |= CG_HAS_LZCNT;
+	if (has & CG_HAS_AVX2)
+	{
+		if (subtarget.checkFeatures("+avx512f,+avx512cd,+avx512bw,+avx512dq,+avx512vl"))
+			has |= CG_HAS_AVX512;
+		if ((has & CG_HAS_AVX512) && subtarget.checkFeatures("+avx512vbmi"))
+			has |= CG_HAS_VBMI;
+		if ((has & CG_HAS_AVX512) && subtarget.checkFeatures("+avx512vnni"))
+			has |= CG_HAS_VNNI;
+		if (subtarget.checkFeatures("+avxvnni"))
+			has |= CG_HAS_AVXVNNI;
+		if (subtarget.checkFeatures("+gfni"))
+			has |= CG_HAS_GFNI;
+	}
 #ifdef _WIN32
 	has |= CG_WINDOWS;
 #endif
+	return has;
+}
+
+// func's code into the object. False when there is something in it that cg_from_llvm does not know
+static bool cg_compile(cg_function& f, cg_object& object, llvm::Function& func, u32 has)
+{
+	if (!cg_from_llvm(f, func, object, has))
+	{
+		return false;
+	}
+
+	// The code goes where it stays; what does not fit is made again with room for it
+	usz room = 0, size = 0;
+	u8* code = cg_object_space(&object, 4096, &room);
+
+	if (code && (size = cg_x64_compile(&f, has, code, room)) > room)
+	{
+		code = cg_object_space(&object, size, &room);
+		size = code ? cg_x64_compile(&f, has, code, room) : 0;
+	}
+
+	const auto name = func.getName();
+	return code && size && cg_object_function(&object, cg_object_name(&object, name.data(), name.size()), &f, size);
+}
+
+bool jit_compiler::compile_whole(llvm::Module& _module, const std::string& path)
+{
+	const u32 has = cg_features(*m_engine);
+
+	cg_function f;
+	cg_object object;
+	cg_init(&f);
+	cg_object_init(&object);
+
+	bool whole = true;
+
+	for (llvm::Function& func : _module)
+	{
+		if (func.isDeclaration())
+		{
+			continue;
+		}
+
+		if (!cg_compile(f, object, func, has))
+		{
+			whole = false;
+			break;
+		}
+
+		if (func.hasLocalLinkage())
+		{
+			const auto name = func.getName();
+			cg_object_inside(&object, cg_object_name(&object, name.data(), name.size()));
+		}
+	}
+
+	const usz size = whole ? cg_object_finish(&object, m_engine->getTargetMachine()->getTargetTriple().isOSBinFormatCOFF() ? CG_OBJECT_COFF : CG_OBJECT_ELF) : 0;
+
+	cg_free(&f);
+
+	if (size)
+	{
+		if (!path.empty())
+		{
+			ObjectCache(path, this).notifyObjectCompiled(&_module, llvm::MemoryBufferRef(llvm::StringRef(reinterpret_cast<const char*>(object.obj_file), size), _module.getName()));
+		}
+
+		auto buffer = llvm::MemoryBuffer::getMemBufferCopy(llvm::StringRef(reinterpret_cast<const char*>(object.obj_file), size));
+		auto file = llvm::object::ObjectFile::createObjectFile(*buffer);
+		whole = !!file;
+
+		if (whole)
+		{
+			m_engine->addObjectFile(llvm::object::OwningBinary<llvm::object::ObjectFile>(std::move(*file), std::move(buffer)));
+		}
+		else
+		{
+			llvm::consumeError(file.takeError());
+		}
+	}
+
+	cg_object_free(&object);
+	return size && whole;
+}
+
+bool jit_compiler::compile_plain(llvm::Module& _module, const std::string& path)
+{
+	const u32 has = cg_features(*m_engine);
 
 	cg_function f;
 	cg_object object;
@@ -2605,29 +3350,7 @@ bool jit_compiler::compile_plain(llvm::Module& _module, const std::string& path)
 
 	for (llvm::Function& func : _module)
 	{
-		if (func.isDeclaration() || !cg_from_llvm(f, func, object, has))
-		{
-			continue;
-		}
-
-		// The code goes where it stays; what does not fit is made again with room for it
-		usz room = 0, size = 0;
-		u8* code = cg_object_space(&object, 4096, &room);
-
-		if (code && (size = cg_x64_compile(&f, has, code, room)) > room)
-		{
-			code = cg_object_space(&object, size, &room);
-			size = code ? cg_x64_compile(&f, has, code, room) : 0;
-		}
-
-		if (!code || !size)
-		{
-			continue;
-		}
-
-		const auto name = func.getName();
-
-		if (cg_object_function(&object, cg_object_name(&object, name.data(), name.size()), &f, size))
+		if (!func.isDeclaration() && cg_compile(f, object, func, has))
 		{
 			done.push_back(&func);
 		}
@@ -2662,6 +3385,11 @@ bool jit_compiler::compile_plain(llvm::Module& _module, const std::string& path)
 }
 #else
 bool jit_compiler::compile_plain(llvm::Module&, const std::string&)
+{
+	return false;
+}
+
+bool jit_compiler::compile_whole(llvm::Module&, const std::string&)
 {
 	return false;
 }

@@ -112,9 +112,16 @@ uint32_t cg_object_name(struct cg_object *obj, const char *name, size_t length)
    obj->obj_symbols[obj->symbols_size].sym_name = obj->names_size;
    obj->obj_symbols[obj->symbols_size].sym_at   = CG_NO;
    obj->obj_symbols[obj->symbols_size].sym_size = 0;
+   obj->obj_symbols[obj->symbols_size].sym_inside = 0;
    obj->names_size  += (uint32_t)length + 1;
    obj->obj_table[h] = ++obj->symbols_size;
    return obj->symbols_size - 1;
+}
+
+void cg_object_inside(struct cg_object *obj, uint32_t symbol)
+{
+   if (symbol < obj->symbols_size)
+      obj->obj_symbols[symbol].sym_inside = 1;
 }
 
 uint8_t *cg_object_space(struct cg_object *obj, size_t least, size_t *room)
@@ -316,11 +323,46 @@ static uint32_t cgo_coff(struct cg_object *obj)
    return size;
 }
 
+/* How far it is from a call to what is in here is known: nobody has to put
+ * it in when it is loaded. (Of the functions for others too: which one of a
+ * name it is is not in question.) What is left of the symbols after that has
+ * new numbers */
+static void cgo_inside(struct cg_object *obj)
+{
+   uint32_t i, k;
+
+   for (i = 0, k = 0; i < obj->relocs_size; i++)
+   {
+      const struct cg_reloc reloc = obj->obj_relocs[i];
+      struct cg_object_symbol *sym = &obj->obj_symbols[reloc.reloc_symbol];
+      if (sym->sym_at != CG_NO && !reloc.reloc_whole)
+         cgo_put(obj->obj_file + CGO_CODE_AT + reloc.reloc_at, (uint64_t)sym->sym_at - reloc.reloc_at - 4, 4);
+      else
+      {
+         sym->sym_inside      = 0;
+         obj->obj_relocs[k++] = reloc;
+      }
+   }
+   obj->relocs_size = k;
+
+   /* (the table of the names is not used after this) */
+   for (i = 0, k = 0; i < obj->symbols_size; i++)
+      if (!obj->obj_symbols[i].sym_inside || obj->obj_symbols[i].sym_at == CG_NO)
+      {
+         obj->obj_table[i]   = k;
+         obj->obj_symbols[k++] = obj->obj_symbols[i];
+      }
+   obj->symbols_size = k;
+   for (i = 0; i < obj->relocs_size; i++)
+      obj->obj_relocs[i].reloc_symbol = obj->obj_table[obj->obj_relocs[i].reloc_symbol];
+}
+
 size_t cg_object_finish(struct cg_object *obj, int format)
 {
    uint32_t size;
    if (obj->obj_failed || !obj->obj_functions)
       return 0;
+   cgo_inside(obj);
    size = format == CG_OBJECT_COFF ? cgo_coff(obj) : cgo_elf(obj);
    if (obj->obj_failed)
       return 0;

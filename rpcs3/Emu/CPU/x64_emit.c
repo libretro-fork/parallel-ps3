@@ -63,7 +63,8 @@ void x64_rr(struct x64_buf *buf, uint32_t op, unsigned int width, int reg, int r
 }
 
 /* What says where the memory is, with r in the middle of it */
-static void x64_where(struct x64_buf *buf, int reg, const struct x64_mem *mem)
+/* (large: no distance is written as one byte) */
+static void x64_where(struct x64_buf *buf, int reg, const struct x64_mem *mem, int large)
 {
    const unsigned int r = (unsigned int)(reg & 7) << 3;
    const int base  = mem->x64_base;
@@ -88,7 +89,7 @@ static void x64_where(struct x64_buf *buf, int reg, const struct x64_mem *mem)
 
    if (!mem->x64_disp && (base & 7) != 5)
       mod = 0;
-   else if (mem->x64_disp >= -128 && mem->x64_disp <= 127)
+   else if (!large && mem->x64_disp >= -128 && mem->x64_disp <= 127)
       mod = 0x40;
    else
       mod = 0x80;
@@ -110,7 +111,7 @@ static void x64_where(struct x64_buf *buf, int reg, const struct x64_mem *mem)
 void x64_rm(struct x64_buf *buf, uint32_t op, unsigned int width, int reg, const struct x64_mem *mem)
 {
    x64_head(buf, op, width, reg, mem->x64_index, mem->x64_base, 0);
-   x64_where(buf, reg, mem);
+   x64_where(buf, reg, mem, 0);
 }
 
 static void x64_vex(struct x64_buf *buf, uint32_t op, unsigned int width, int reg, int third, int index, int low)
@@ -121,6 +122,17 @@ static void x64_vex(struct x64_buf *buf, uint32_t op, unsigned int width, int re
    const unsigned int r = (reg & 8) ? 0 : 0x80u;
    const unsigned int i = index > 0 && (index & 8) ? 0 : 0x40u;
    const unsigned int b = low > 0 && (low & 8) ? 0 : 0x20u;
+
+   if (width & X64_EVEX)
+   {
+      /* (of the 32 registers the first 16, and nothing left out) */
+      x64_byte(buf, 0x62);
+      x64_byte(buf, r | i | b | 0x10u | ((op >> 8) & 0x0F));
+      x64_byte(buf, ((width & X64_W) ? 0x80u : 0) | ((unsigned int)(~(third < 0 ? 0 : third) & 15) << 3) | 4u | pp);
+      x64_byte(buf, ((width & X64_LL) ? 0x40u : (width & X64_L) ? 0x20u : 0) | 8u);
+      x64_byte(buf, op & 0xFF);
+      return;
+   }
 
    if (i && b && !(width & X64_W) && (op & 0x0F00) == X64_0F)
    {
@@ -145,7 +157,8 @@ void x64_vex_rr(struct x64_buf *buf, uint32_t op, unsigned int width, int reg, i
 void x64_vex_rm(struct x64_buf *buf, uint32_t op, unsigned int width, int reg, int third, const struct x64_mem *mem)
 {
    x64_vex(buf, op, width, reg, third, mem->x64_index, mem->x64_base);
-   x64_where(buf, reg, mem);
+   /* (EVEX counts one byte of distance in vectors) */
+   x64_where(buf, reg, mem, (width & X64_EVEX) != 0);
 }
 
 void x64_mov_imm(struct x64_buf *buf, int reg, uint64_t number)

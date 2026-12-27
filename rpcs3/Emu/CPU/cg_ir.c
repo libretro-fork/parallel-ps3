@@ -122,14 +122,31 @@ uint32_t cg_add_aux(struct cg_function *f, int op, int aux, int type, uint32_t a
 
 uint32_t cg_vconst(struct cg_function *f, int type, const uint32_t *words)
 {
-   const uint32_t count = type == CG_F32 ? 1 : type == CG_F64 ? 2 : type == CG_V256 ? 0 : 4;
-   const uint32_t list  = cg_list(f, 4);
+   const uint32_t count = type == CG_F32 ? 1 : type == CG_F64 ? 2 : type == CG_V256 ? 8 : 4;
+   const uint32_t list  = cg_list(f, 8);
    uint32_t i;
    if (list == CG_NO)
       return 0;
-   for (i = 0; i < 4; i++)
+   for (i = 0; i < 8; i++)
       f->lists[list + i] = i < count ? words[i] : 0;
    return cg_add(f, CG_VCONST, type, 0, 0, list);
+}
+
+uint32_t cg_vx(struct cg_function *f, int op, int type, uint32_t a, uint32_t b, uint32_t c, uint32_t number)
+{
+   const uint32_t v = cg_add_aux(f, CG_VX, op, type, a, b, c);
+   if (!f->failed)
+      f->ins[v].ins_count = number;
+   return v;
+}
+
+uint32_t cg_vtable(struct cg_function *f, uint32_t a, const uint32_t *words)
+{
+   const uint32_t list = cg_list(f, 32);
+   if (list == CG_NO)
+      return 0;
+   memcpy(f->lists + list, words, 32 * sizeof(*words));
+   return cg_add(f, CG_VTABLE, CG_V128, a, 0, list);
 }
 
 uint32_t cg_data(struct cg_function *f, const void *bytes, size_t size)

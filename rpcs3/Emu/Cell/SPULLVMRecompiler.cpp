@@ -1748,7 +1748,7 @@ public:
 	{
 		if (m_object_target.empty())
 		{
-			m_object_target = jit_compiler::cpu(g_cfg.core.llvm_cpu.to_string()) + " " LLVM_VERSION_STRING " v2";
+			m_object_target = jit_compiler::cpu(g_cfg.core.llvm_cpu.to_string()) + " " LLVM_VERSION_STRING " v3";
 		}
 
 		sha1_state ctx;
@@ -4251,7 +4251,7 @@ public:
 
 			if (m_object_target.empty())
 			{
-				m_object_target = jit_compiler::cpu(g_cfg.core.llvm_cpu.to_string()) + " " LLVM_VERSION_STRING " v2";
+				m_object_target = jit_compiler::cpu(g_cfg.core.llvm_cpu.to_string()) + " " LLVM_VERSION_STRING " v3";
 			}
 
 			const std::string& target = m_object_target;
@@ -4426,9 +4426,16 @@ public:
 				m_jit.fin();
 			}
 #else
-			if (use_object_cache)
+			const std::string dir = use_object_cache ? m_spurt->get_cache_path() + "llvm/" : std::string{};
+
+			// (one that is in the cache is only to be loaded)
+			if (!have_object && m_jit.compile_whole(*_module, dir))
 			{
-				m_jit.add(std::move(_module), m_spurt->get_cache_path() + "llvm/");
+				_module.reset();
+			}
+			else if (use_object_cache)
+			{
+				m_jit.add(std::move(_module), dir);
 			}
 			else
 			{
@@ -4456,7 +4463,7 @@ public:
 		}
 
 		// Register function pointer
-		const spu_function_t fn = reinterpret_cast<spu_function_t>(m_jit.get_engine().getPointerToFunction(main_func));
+		const spu_function_t fn = reinterpret_cast<spu_function_t>(ensure(m_jit.get_engine().getFunctionAddress(m_hash)));
 
 		// Install unconditionally, possibly replacing existing one from spu_fast
 		add_loc->set_compiled(fn);

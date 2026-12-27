@@ -4,6 +4,15 @@ What changed in the libretro core of this fork, newest first. Changes that come 
 
 ## Unreleased
 
+- SPU code is compiled by the core's own code generator too, on x86-64
+  processors with SSE4.1: a game's SPU functions are there in a fraction of
+  the time, on the first start and when new ones come up while playing. On
+  average the code is faster than LLVM's, as a value keeps its register
+  through a loop in which the emulator is only seldom called. AVX, AVX2,
+  AVX-512 and GFNI are used where the processor has them. A function with
+  something in it the generator does not know is still LLVM's. SPU code is
+  compiled again once for every game.
+
 - The first start of a game is shorter again: on x86-64 processors with
   SSE4.1, LLVM has no part in compiling a game's PPU code any more. What it
   still did (128-bit shifts, rotates and saturation of vectors, conversions,

@@ -481,11 +481,11 @@ test_url_parse: test_url_parse.c test_common.h ../../../Utilities/url_parse.c ..
 # The core's own code generator (C89). The addresses it is
 # given are whole numbers: nothing for the sanitizers in what it makes
 CG := ../../Emu/CPU
-test_cg: test_cg.c test_common.h $(CG)/cg_ir.c $(CG)/cg_ir.h $(CG)/cg_x64.c $(CG)/x64_emit.c $(CG)/x64_emit.h
-	$(CC) $(CFLAGS) $(TEST_STD) $(SANITIZE) -Wno-long-long -Wno-unused-function -o $@ test_cg.c $(CG)/cg_ir.c $(CG)/cg_x64.c $(CG)/x64_emit.c $(LDFLAGS) $(LDLIBS)
+test_cg: test_cg.c test_common.h $(CG)/cg_ir.c $(CG)/cg_ir.h $(CG)/cg_order.c $(CG)/cg_x64.c $(CG)/x64_emit.c $(CG)/x64_emit.h
+	$(CC) $(CFLAGS) $(TEST_STD) $(SANITIZE) -Wno-long-long -Wno-unused-function -o $@ test_cg.c $(CG)/cg_ir.c $(CG)/cg_order.c $(CG)/cg_x64.c $(CG)/x64_emit.c $(LDFLAGS) $(LDLIBS)
 
-test_cg_object: test_cg_object.c test_common.h $(CG)/cg_object.c $(CG)/cg_object.h $(CG)/cg_ir.c $(CG)/cg_ir.h $(CG)/cg_x64.c $(CG)/x64_emit.c
-	$(CC) $(CFLAGS) $(TEST_STD) $(SANITIZE) -Wno-long-long -Wno-unused-function -o $@ test_cg_object.c $(CG)/cg_object.c $(CG)/cg_ir.c $(CG)/cg_x64.c $(CG)/x64_emit.c $(LDFLAGS) $(LDLIBS)
+test_cg_object: test_cg_object.c test_common.h $(CG)/cg_object.c $(CG)/cg_object.h $(CG)/cg_ir.c $(CG)/cg_ir.h $(CG)/cg_order.c $(CG)/cg_x64.c $(CG)/x64_emit.c
+	$(CC) $(CFLAGS) $(TEST_STD) $(SANITIZE) -Wno-long-long -Wno-unused-function -o $@ test_cg_object.c $(CG)/cg_object.c $(CG)/cg_ir.c $(CG)/cg_order.c $(CG)/cg_x64.c $(CG)/x64_emit.c $(LDFLAGS) $(LDLIBS)
 
 # The memory the RSX was given (C89)
 test_shared_memory: test_shared_memory.c test_common.h ../../Emu/RSX/Common/shared_memory.c ../../Emu/RSX/Common/shared_memory.h

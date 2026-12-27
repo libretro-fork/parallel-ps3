@@ -4,8 +4,9 @@
  * one (cgx_names); from the end of the function on, what is needed is
  * marked, an operand that goes into its user's instruction not being
  * (cgx_need); how long each value lives (cgx_live); a register or a place
- * on the stack for each, once and for all of its life (cgx_allocate); and
- * the instructions, in the order they came in (cgx_emit).
+ * on the stack for each, once and for all of its life (cgx_allocate); for
+ * those on the stack a register that is left, from call to call
+ * (cgx_visits); and the instructions, in the order they came in (cgx_emit).
  *
  * RAX and R11 are never given to a value: they are there to put one in that
  * is on the stack, and to turn around in. Of the vector registers XMM0 and
@@ -49,8 +50,26 @@ struct cgx_value
    uint32_t val_end;
    uint32_t val_block;
    int32_t  val_at;          /* register, place on the stack or CGX_NONE */
+   int32_t  val_home;        /* that, but for visits */
    int32_t  val_hint;
    uint32_t val_flags;
+   uint32_t val_phi;         /* a phi it is on its way to, CG_NO: none */
+   uint32_t val_visit;       /* the last time it was in a register, though it is on the stack */
+};
+
+/* Where a value that is on the stack is in a register for some time: from
+ * where it is first read, or given, to the last place that reads it before
+ * something is called or the code is come to from elsewhere. Its place on
+ * the stack is as it should be all the while */
+struct cgx_visit
+{
+   uint32_t vis_value;
+   uint32_t vis_from;        /* as val_start: odd for what an instruction gives, */
+   uint32_t vis_to;
+   uint32_t vis_count;       /* how often it is read */
+   int32_t  vis_at;          /* CGX_NONE: there was no register for it */
+   uint32_t vis_ins;         /* the instruction it begins at */
+   int      vis_made;        /* that one gives it, and it goes to the stack too */
 };
 
 struct cgx_clobber
@@ -81,6 +100,7 @@ struct cgx_move
    int32_t  move_to;
    int32_t  move_from;       /* CGX_NONE: the number below */
    uint32_t move_const;
+   int      move_type;
 };
 
 struct cgx
@@ -91,11 +111,17 @@ struct cgx
    uint32_t           *preds;      /* pairs, two for each block */
    uint32_t           *stack;
    uint32_t           *seen;
+   uint8_t            *aside;      /* blocks that cgx_aside is true for */
    uint32_t           *starts;     /* of blocks, in the code */
    struct cgx_clobber *clobbers;
    struct cgx_fixup   *fixups;
    struct cgx_move    *moves;
    struct cgx_number_at *numbers;
+   struct cgx_visit   *visits;
+   uint32_t            visits_size;
+   uint32_t            visits_room;
+   uint32_t            visits_now;     /* the next to begin */
+   uint32_t            visits_open;    /* the first of those that go on; vis_ins: the next */
    uint32_t            numbers_size;
    uint32_t            clobbers_size;
    uint32_t            fixups_size;
@@ -106,8 +132,10 @@ struct cgx
    uint32_t            slots;
    uint32_t            slots_at;   /* the first one's distance from RSP */
    uint32_t            frame;
+   uint32_t            vectors_at; /* of a CG_CALL_KEEPS: where all of them are kept */
    uint32_t            saved;      /* registers to give back as they were */
    int                 calls;      /* something is called and comes back */
+   int                 aligned;    /* something on the stack is to be where 16 bytes begin */
    int                 upper;      /* 256 bits are used: their upper halves are
                                     * cleared for who comes next */
    int                 failed;
@@ -125,6 +153,8 @@ static int cgx_arg(const struct cgx *x, int convention, uint32_t n)
 {
    if (convention == CG_CALL_GHC)
       return n < sizeof(cgx_args_ghc) ? cgx_args_ghc[n] : CGX_NONE;
+   if (convention == CG_CALL_KEEPS && n)
+      return CGX_NONE;
    if (x->has & CG_WINDOWS)
       return n < sizeof(cgx_args_windows) ? cgx_args_windows[n] : CGX_NONE;
    return n < sizeof(cgx_args_unix) ? cgx_args_unix[n] : CGX_NONE;
@@ -208,6 +238,8 @@ static int cgx_clean(const struct cgx *x, uint32_t v)
          return 0;
       case CG_LOAD:
          return !(x->val[name].val_flags & CGX_SIGNED) || x->f->ins[v].ins_type == CG_I64;
+      case CG_VPART:
+         return 1;
    }
    return ins->ins_type == CG_I1 || ins->ins_type == CG_I32 || ins->ins_type == CG_I64;
 }
@@ -313,7 +345,7 @@ static uint32_t cgx_uses(const struct cgx *x, uint32_t v, uint32_t *out)
    {
       case CG_ADD: case CG_SUB: case CG_MUL: case CG_AND: case CG_OR: case CG_XOR:
       case CG_SHL: case CG_LSHR: case CG_ASHR: case CG_UDIV: case CG_SDIV: case CG_ICMP:
-      case CG_UMULH: case CG_FCMP: case CG_V2:
+      case CG_UMULH: case CG_FCMP: case CG_V2: case CG_VINSERT:
          out[n++] = ins->ins_a;
          out[n++] = ins->ins_b;
          break;
@@ -322,12 +354,19 @@ static uint32_t cgx_uses(const struct cgx *x, uint32_t v, uint32_t *out)
          out[n++] = ins->ins_b;
          out[n++] = ins->ins_c;
          break;
+      case CG_VX:
+         out[n++] = ins->ins_a;
+         if (ins->ins_b != CG_NO)
+            out[n++] = ins->ins_b;
+         if (ins->ins_c != CG_NO)
+            out[n++] = ins->ins_c;
+         break;
       case CG_VSHUF:
          out[n++] = ins->ins_a;
          if (ins->ins_b != CG_NO)
             out[n++] = ins->ins_b;
          break;
-      case CG_V1: case CG_VSHIFT: case CG_VTEST:
+      case CG_V1: case CG_VSHIFT: case CG_VTEST: case CG_VPART: case CG_VTABLE:
       case CG_ZEXT: case CG_SEXT: case CG_TRUNC: case CG_BSWAP: case CG_CTLZ:
          out[n++] = ins->ins_a;
          break;
@@ -339,6 +378,16 @@ static uint32_t cgx_uses(const struct cgx *x, uint32_t v, uint32_t *out)
             if (x->f->ins[ins->ins_a].ins_op == CG_VTEST)
             {
                out[n++] = with;
+               if (ins->ins_op == CG_SELECT)
+               {
+                  out[n++] = ins->ins_b;
+                  out[n++] = ins->ins_c;
+               }
+               break;
+            }
+            if ((x->val[with].val_flags & CGX_FUSED) && x->f->ins[with].ins_op == CG_AND)
+            {
+               out[n++] = x->f->ins[with].ins_a;
                if (ins->ins_op == CG_SELECT)
                {
                   out[n++] = ins->ins_b;
@@ -402,6 +451,33 @@ static uint32_t cgx_uses(const struct cgx *x, uint32_t v, uint32_t *out)
 
 /* -- the passes ---------------------------------------------------------- */
 
+/* The operands as the instruction has them: of the first kind the one it
+ * goes to, a (in the middle) and b; of the second a, which it goes to, b and
+ * c */
+struct cgx_vx_row
+{
+   uint32_t vx_op;
+   uint16_t vx_has;          /* one of these */
+   uint8_t  vx_width;
+   uint8_t  vx_own;          /* the second kind */
+   uint8_t  vx_imm;          /* it has a number */
+};
+
+static const struct cgx_vx_row cgx_vx_rows[CG_VX_COUNT] =
+{
+   { X64_P66 | X64_0F38 | 0x8D, CG_HAS_VBMI, X64_EVEX, 0, 0 },
+   { X64_P66 | X64_0F38 | 0x8D, CG_HAS_VBMI, X64_EVEX | X64_L, 0, 0 },
+   { X64_P66 | X64_0F38 | 0x75, CG_HAS_VBMI, X64_EVEX, 1, 0 },
+   { X64_P66 | X64_0F3A | 0x50, CG_HAS_AVX512, X64_EVEX, 0, 1 },
+   { X64_P66 | X64_0F3A | 0x54, CG_HAS_AVX512, X64_EVEX, 1, 1 },
+   { X64_P66 | X64_0F3A | 0x42, CG_HAS_AVX512, X64_EVEX, 0, 1 },
+   { X64_P66 | X64_0F38 | 0x44, CG_HAS_AVX512, X64_EVEX, 0, 0 },
+   { X64_0F | 0x78, CG_HAS_AVX512, X64_EVEX, 0, 0 },
+   { X64_PF2 | X64_0F | 0x7A, CG_HAS_AVX512, X64_EVEX, 0, 0 },
+   { X64_P66 | X64_0F3A | 0xCE, CG_HAS_GFNI, X64_W, 0, 1 },
+   { X64_P66 | X64_0F38 | 0x50, CG_HAS_VNNI | CG_HAS_AVXVNNI, 0, 1, 0 }
+};
+
 static int cgx_check(const struct cgx *x, uint32_t v)
 {
    return v < x->f->ins_size && x->f->ins[v].ins_type != CG_VOID;
@@ -426,12 +502,17 @@ static void cgx_names(struct cgx *x)
       val->val_at    = CGX_NONE;
       val->val_hint  = CGX_NONE;
       val->val_start = CG_NO;
+      val->val_visit = CG_NO;
+      val->val_phi   = CG_NO;
 
-      if (ins->ins_type == CG_V256)
+      if (ins->ins_type == CG_V256 || ins->ins_op == CG_VTABLE)
          x->upper = 1;
-      if ((cgx_is_x(ins->ins_type) && (!(x->has & CG_HAS_SSE41) || ins->ins_op == CG_ARG || ins->ins_op == CG_PHI
+      if ((cgx_is_x(ins->ins_type) && (!(x->has & CG_HAS_SSE41) || ins->ins_op == CG_ARG
                   || (ins->ins_op == CG_CALL && ins->ins_type > CG_F64)))
             || (ins->ins_type == CG_V256 && !(x->has & CG_HAS_AVX2))
+            || (ins->ins_op == CG_VBLEND && ins->ins_aux && !(x->has & CG_HAS_AVX))
+            || (ins->ins_op == CG_VTABLE && !(x->has & CG_HAS_AVX512))
+            || (ins->ins_op == CG_VX && (ins->ins_aux >= CG_VX_COUNT || !(x->has & cgx_vx_rows[ins->ins_aux].vx_has)))
             || (ins->ins_op == CG_FMA && (x->has & (CG_HAS_FMA | CG_HAS_AVX)) != (CG_HAS_FMA | CG_HAS_AVX)))
       {
          /* (nothing asks for one as an argument of its own, or around) */
@@ -450,7 +531,7 @@ static void cgx_names(struct cgx *x)
             break;
          case CG_ADD: case CG_SUB: case CG_MUL: case CG_AND: case CG_OR: case CG_XOR:
          case CG_SHL: case CG_LSHR: case CG_ASHR: case CG_UDIV: case CG_SDIV: case CG_ICMP:
-         case CG_STORE: case CG_ATOMIC_OR: case CG_UMULH: case CG_FCMP: case CG_V2:
+         case CG_STORE: case CG_ATOMIC_OR: case CG_UMULH: case CG_FCMP: case CG_V2: case CG_VINSERT:
             op[n++] = ins->ins_a;
             op[n++] = ins->ins_b;
             break;
@@ -459,12 +540,19 @@ static void cgx_names(struct cgx *x)
             op[n++] = ins->ins_b;
             op[n++] = ins->ins_c;
             break;
+         case CG_VX:
+            op[n++] = ins->ins_a;
+            if (ins->ins_b != CG_NO)
+               op[n++] = ins->ins_b;
+            if (ins->ins_c != CG_NO)
+               op[n++] = ins->ins_c;
+            break;
          case CG_VSHUF:
             op[n++] = ins->ins_a;
             if (ins->ins_b != CG_NO)
                op[n++] = ins->ins_b;
             break;
-         case CG_V1: case CG_VSHIFT: case CG_VTEST:
+         case CG_V1: case CG_VSHIFT: case CG_VTEST: case CG_VPART: case CG_VTABLE:
             op[n++] = ins->ins_a;
             break;
          case CG_ZEXT: case CG_SEXT: case CG_TRUNC: case CG_BSWAP: case CG_CTLZ:
@@ -499,7 +587,8 @@ static void cgx_names(struct cgx *x)
          case CG_PHI:
             for (i = 0; i < ins->ins_count; i++)
             {
-               if (!cgx_check(x, f->lists[ins->ins_c + i * 2 + 1]))
+               if (!cgx_check(x, f->lists[ins->ins_c + i * 2 + 1])
+                     || cgx_is_x(f->ins[f->lists[ins->ins_c + i * 2 + 1]].ins_type) != cgx_is_x(ins->ins_type))
                {
                   x->failed = 1;
                   return;
@@ -574,6 +663,18 @@ static void cgx_names(struct cgx *x)
             if (f->ins[a].ins_op != CG_ICMP)
                break;
             x->val[a].val_flags |= CGX_FUSED;
+            {
+               /* Whether some of its bits are set */
+               const uint32_t all = f->ins[a].ins_a, with = f->ins[a].ins_b;
+               if ((f->ins[a].ins_aux == CG_EQ || f->ins[a].ins_aux == CG_NE) && cgx_is_const(x, with) && !cgx_number(x, with)
+                     && f->ins[all].ins_op == CG_AND && x->val[all].val_uses == 1 && x->val[all].val_name == all
+                     && cgx_is_const(x, f->ins[all].ins_b) && !cgx_is_const(x, cgx_name(x, f->ins[all].ins_a))
+                     && cgx_number(x, f->ins[all].ins_b) <= 0x7FFFFFFF)
+               {
+                  x->val[all].val_flags |= CGX_FUSED;
+                  break;
+               }
+            }
             if (ins->ins_op == CG_CONDBR)
             {
                /* Something in memory with a number, when nothing goes on
@@ -695,6 +796,22 @@ static void cgx_extend(struct cgx_value *val, uint32_t at)
       val->val_end = at;
 }
 
+/* Whether block b, which is come to from one other, has nothing to do with
+ * vector registers: what is in one goes through it, and is in none's way
+ * there that was not in its way before */
+static int cgx_aside(const struct cgx *x, uint32_t b)
+{
+   const struct cg_function *f = x->f;
+   uint32_t v;
+   if (x->starts[b + 1] - x->starts[b] != 1)
+      return 0;
+   for (v = f->blocks[b].block_first; v < f->blocks[b].block_end; v++)
+      if ((cgx_is_x(f->ins[v].ins_type) && (x->val[v].val_flags & CGX_NEED))
+            || (f->ins[v].ins_op == CG_CALL && f->ins[v].ins_aux != CG_CALL_KEEPS))
+         return 0;
+   return 1;
+}
+
 /* v is used at a place in block b: it lives from where it is made to there,
  * whichever way that is */
 static void cgx_used(struct cgx *x, uint32_t v, uint32_t b, uint32_t at)
@@ -710,14 +827,17 @@ static void cgx_used(struct cgx *x, uint32_t v, uint32_t b, uint32_t at)
    while (top)
    {
       const uint32_t now = x->stack[--top];
-      cgx_extend(val, x->f->blocks[now].block_first * 2);
+      const int aside = now != b && x->aside[now] && cgx_is_x(x->f->ins[v].ins_type);
+      if (!aside)
+         cgx_extend(val, x->f->blocks[now].block_first * 2);
       for (i = x->starts[now]; i < x->starts[now + 1]; i++)
       {
          const uint32_t from = x->preds[i];
          if (x->seen[from] == v + 1)
             continue;
          x->seen[from] = v + 1;
-         cgx_extend(val, x->f->blocks[from].block_end * 2 - 1);
+         if (!x->aside[from] || !cgx_is_x(x->f->ins[v].ins_type) || from == val->val_block)
+            cgx_extend(val, x->f->blocks[from].block_end * 2 - 1);
          if (from != val->val_block)
             x->stack[top++] = from;
       }
@@ -739,6 +859,9 @@ static void cgx_live(struct cgx *x)
    for (b = 0; b < f->blocks_size; b++)
       for (n = (uint32_t)cgx_successors(x, b, to); n--; )
          x->preds[x->starts[to[n] + 1]++] = b;
+
+   for (b = 0; b < f->blocks_size; b++)
+      x->aside[b] = (uint8_t)cgx_aside(x, b);
 
    for (v = 0; v < f->ins_size; v++)
    {
@@ -765,7 +888,7 @@ static void cgx_live(struct cgx *x)
                continue;
             cgx_used(x, u, block, v * 2);
             if (x->val[u].val_hint < 0 && !cgx_is_x(f->ins[u].ins_type))
-               x->val[u].val_hint = cgx_arg(x, ins->ins_aux, i);
+               x->val[u].val_hint = ins->ins_aux == CG_CALL_KEEPS ? CGX_NONE : cgx_arg(x, ins->ins_aux, i);
          }
       else if (ins->ins_op == CG_PHI)
          for (i = 0; i < ins->ins_count; i++)
@@ -777,8 +900,11 @@ static void cgx_live(struct cgx *x)
                x->failed = 1;
                return;
             }
-            if (!cgx_is_const(x, u))
-               cgx_used(x, u, from, f->blocks[from].block_end * 2 - 1);
+            if (cgx_is_const(x, u))
+               continue;
+            cgx_used(x, u, from, f->blocks[from].block_end * 2 - 1);
+            if (x->val[v].val_flags & CGX_NEED)
+               x->val[u].val_phi = v;
          }
 
       switch (ins->ins_op)
@@ -794,6 +920,7 @@ static void cgx_live(struct cgx *x)
             x->calls = 1;
             x->clobbers[x->clobbers_size].clob_ins    = v;
             x->clobbers[x->clobbers_size++].clob_mask = ins->ins_aux == CG_CALL_GHC ? CGX_FREE | CGX_FREE_X
+               : ins->ins_aux == CG_CALL_KEEPS ? CGX_BIT(cgx_arg(x, CG_CALL_C, 0))
                : (CGX_FREE | CGX_FREE_X) & ~((x->has & CG_WINDOWS) ? CGX_KEPT_WINDOWS : CGX_KEPT);
             break;
          case CG_UDIV: case CG_SDIV: case CG_UMULH:
@@ -817,6 +944,22 @@ static uint32_t cgx_worth(const struct cgx_value *val)
 {
    const uint32_t length = val->val_end - val->val_start + 1;
    return val->val_wanted >= 0x10000 ? 0xFFFFFFFFu : (val->val_wanted << 16) / length;
+}
+
+/* A place on the stack. A vector's is where 16 bytes begin, so that none is
+ * in two lines of the cache */
+static int32_t cgx_slot_new(struct cgx *x, int type)
+{
+   const uint32_t many = type == CG_V256 ? 4 : type == CG_V128 ? 2 : 1;
+   uint32_t at;
+   if (many > 1)
+   {
+      x->slots  += x->slots & 1;
+      x->aligned = 1;
+   }
+   at        = x->slots;
+   x->slots += many;
+   return CGX_SLOTS + (int32_t)at;
 }
 
 static void cgx_allocate(struct cgx *x)
@@ -874,7 +1017,7 @@ static void cgx_allocate(struct cgx *x)
 
       if (ins->ins_op == CG_ARG)
          r = val->val_hint;
-      else if ((ins->ins_op >= CG_ADD && ins->ins_op <= CG_CTLZ) || ins->ins_op >= CG_V1)
+      else if (((ins->ins_op >= CG_ADD && ins->ins_op <= CG_CTLZ) || ins->ins_op >= CG_V1) && ins->ins_op != CG_DATA)
       {
          /* Where what it is made of was, when that is over */
          const uint32_t a = cgx_name(x, ins->ins_a);
@@ -885,6 +1028,21 @@ static void cgx_allocate(struct cgx *x)
       }
       else
          r = val->val_hint;
+
+      /* Where the phi is that it is to be, or where what a phi is was: then
+       * there is nothing to be moved */
+      if (ins->ins_op == CG_PHI)
+      {
+         for (k = 0; k < ins->ins_count && r < 0; k++)
+         {
+            const uint32_t u = cgx_name(x, f->lists[ins->ins_c + k * 2 + 1]);
+            if (!cgx_is_const(x, u) && x->val[u].val_at >= 0 && x->val[u].val_at < CGX_SLOTS && active[x->val[u].val_at] == CG_NO)
+               r = x->val[u].val_at;
+         }
+      }
+      else if (val->val_phi != CG_NO && x->val[val->val_phi].val_at >= 0 && x->val[val->val_phi].val_at < CGX_SLOTS
+            && active[x->val[val->val_phi].val_at] == CG_NO && ins->ins_op != CG_ARG)
+         r = x->val[val->val_phi].val_at;
 
       if (r < 0 || active[r] != CG_NO || !(can & CGX_BIT(r)))
       {
@@ -908,19 +1066,152 @@ static void cgx_allocate(struct cgx *x)
             }
          if (r < 0)
          {
-            val->val_at = CGX_SLOTS + (int32_t)x->slots;
-            x->slots   += wide;
+            val->val_at = cgx_slot_new(x, ins->ins_type);
             continue;
          }
-         {
-            const int type = f->ins[active[r]].ins_type;
-            x->val[active[r]].val_at = CGX_SLOTS + (int32_t)x->slots;
-            x->slots += type == CG_V256 ? 4 : type == CG_V128 ? 2 : 1;
-         }
+         x->val[active[r]].val_at = cgx_slot_new(x, f->ins[active[r]].ins_type);
       }
       val->val_at = r;
       active[r]   = now;
       x->saved   |= CGX_BIT(r);
+   }
+}
+
+/* v, which is on the stack, is read at a place */
+static void cgx_visit_read(struct cgx *x, uint32_t v, uint32_t ins, uint32_t at, uint32_t since, int only_on)
+{
+   struct cgx_value *val = &x->val[v];
+   struct cgx_visit *visit;
+
+   if (val->val_at < CGX_SLOTS || (x->aside[x->val[ins].val_block] && cgx_is_x(x->f->ins[v].ins_type)))
+      return;
+   if (val->val_visit != CG_NO && x->visits[val->val_visit].vis_ins >= since)
+   {
+      visit = &x->visits[val->val_visit];
+      visit->vis_count++;
+      visit->vis_to = at;
+      return;
+   }
+   if (only_on || x->visits_size == x->visits_room || !ins)
+      return;
+   visit            = &x->visits[x->visits_size];
+   visit->vis_value = v;
+   visit->vis_from  = ins * 2 - 1;
+   visit->vis_to    = at;
+   visit->vis_count = 1;
+   visit->vis_ins   = ins;
+   visit->vis_made  = 0;
+   val->val_visit   = x->visits_size++;
+}
+
+static void cgx_visits(struct cgx *x)
+{
+   const struct cg_function *f = x->f;
+   const uint32_t may = CGX_FREE | CGX_FREE_X;
+   uint32_t next[CGX_SLOTS], until[CGX_SLOTS];
+   uint32_t b, v, i, k, n, use[8], since = 0, first = 0, held = 0;
+
+   for (v = 0; v < f->ins_size; v++)
+      x->val[v].val_home = x->val[v].val_at;
+   if (!x->slots)
+      return;
+   for (b = 0; b < f->blocks_size; b++)
+   {
+      /* On from the block before it, when there is no other way here */
+      if (b && (x->starts[b + 1] - x->starts[b] != 1 || x->preds[x->starts[b]] != b - 1 || x->aside[b] || x->aside[b - 1]))
+         since = f->blocks[b].block_first;
+      for (v = f->blocks[b].block_first; v < f->blocks[b].block_end; v++)
+      {
+         const struct cg_ins *ins = &f->ins[v];
+         struct cgx_value *val = &x->val[v];
+
+         if ((cgx_pure(ins->ins_op) && !(val->val_flags & CGX_NEED)) || (val->val_flags & CGX_FUSED))
+            continue;
+         n = cgx_uses(x, v, use);
+         for (i = 0; i < n; i++)
+            cgx_visit_read(x, use[i], v, v * 2 + (ins->ins_op == CG_UDIV || ins->ins_op == CG_SDIV || ins->ins_op == CG_UMULH), since, 0);
+         if (ins->ins_op == CG_CALL)
+         {
+            for (i = 0; i < ins->ins_count; i++)
+            {
+               const uint32_t u = cgx_name(x, f->lists[ins->ins_c + i]);
+               if (!cgx_is_const(x, u))
+                  cgx_visit_read(x, u, v, v * 2, since, 0);
+            }
+            if (ins->ins_aux != CG_CALL_KEEPS)
+               since = v + 1;
+         }
+         if ((val->val_flags & CGX_NEED) && val->val_at >= CGX_SLOTS && x->visits_size < x->visits_room
+               && ins->ins_op != CG_PHI && ins->ins_op != CG_ARG && ins->ins_op != CG_CALL)
+         {
+            struct cgx_visit *visit = &x->visits[x->visits_size];
+            visit->vis_value = v;
+            visit->vis_from  = v * 2 + 1;
+            visit->vis_to    = v * 2 + 1;
+            visit->vis_count = 0;
+            visit->vis_ins   = v;
+            visit->vis_made  = 1;
+            val->val_visit   = x->visits_size++;
+         }
+      }
+      /* What is on its way to a phi */
+      n = (uint32_t)cgx_successors(x, b, use);
+      while (n--)
+         for (v = f->blocks[use[n]].block_first; f->ins[v].ins_op == CG_PHI; v++)
+            for (i = 0; i < f->ins[v].ins_count && (x->val[v].val_flags & CGX_NEED); i++)
+               if (f->lists[f->ins[v].ins_c + i * 2] == b)
+               {
+                  const uint32_t u = cgx_name(x, f->lists[f->ins[v].ins_c + i * 2 + 1]);
+                  if (!cgx_is_const(x, u))
+                     cgx_visit_read(x, u, f->blocks[b].block_end - 1, f->blocks[b].block_end * 2 - 1, since, 1);
+               }
+   }
+
+   /* A register that is left, between the values that have it for good.
+    * They are in the order in which those begin, as the visits are */
+   for (k = 0; k < CGX_SLOTS; k++)
+      next[k] = until[k] = 0;
+   for (i = 0; i < x->order_size; i++)
+      if (x->val[x->order[i]].val_at < CGX_SLOTS)
+         held |= CGX_BIT(x->val[x->order[i]].val_at);
+   for (i = 0; i < x->visits_size; i++)
+   {
+      struct cgx_visit *visit = &x->visits[i];
+      const int type = f->ins[visit->vis_value].ins_type;
+      uint32_t can = may & (cgx_is_x(type) ? CGX_FREE_X : CGX_FREE);
+
+      visit->vis_at = CGX_NONE;
+      if (visit->vis_count + (uint32_t)visit->vis_made < 2)
+         continue;
+      if (f->convention != CG_CALL_GHC)
+         /* (none that would have to be kept for it) */
+         can &= ~((x->has & CG_WINDOWS) ? CGX_KEPT_WINDOWS : CGX_KEPT) | (held & CGX_FREE);
+      if (!(x->has & CG_HAS_AVX))
+         can &= ~CGX_BIT(CGX_X + CGX_X2);
+      while (first < x->clobbers_size && x->clobbers[first].clob_ins * 2 < visit->vis_from)
+         first++;
+      for (k = first; k < x->clobbers_size && x->clobbers[k].clob_ins * 2 < visit->vis_to; k++)
+         can &= ~x->clobbers[k].clob_mask;
+      for (k = 0; k < CGX_SLOTS && visit->vis_at < 0; k++)
+      {
+         uint32_t at;
+         if (!(can & CGX_BIT(k)) || until[k] > visit->vis_from)
+            continue;
+         for (at = next[k]; at < x->order_size; at++)
+         {
+            const struct cgx_value *val = &x->val[x->order[at]];
+            if (val->val_at != (int32_t)k)
+               continue;
+            if (val->val_end > visit->vis_from)
+               break;
+         }
+         next[k] = at;
+         if (at < x->order_size && x->val[x->order[at]].val_start < visit->vis_to)
+            continue;
+         visit->vis_at = (int32_t)k;
+         until[k]      = visit->vis_to;
+         x->saved     |= CGX_BIT(k);
+      }
    }
 }
 
@@ -1105,6 +1396,17 @@ static int cgx_compare(struct cgx *x, uint32_t v)
    uint32_t a = ins->ins_a, b = ins->ins_b;
    int cond = ins->ins_aux, r;
 
+   if ((x->val[a].val_flags & CGX_FUSED) && x->f->ins[a].ins_op == CG_AND)
+   {
+      const uint32_t n = (uint32_t)cgx_number(x, x->f->ins[a].ins_b);
+      r = cgx_reg(x, x->f->ins[a].ins_a, CGX_T0);
+      x64_rr(&x->buf, n <= 0xFF ? 0xF6 : 0xF7, n <= 0xFF ? X64_B : 0, 0, r);
+      if (n <= 0xFF)
+         x64_byte(&x->buf, n);
+      else
+         x64_u32(&x->buf, n);
+      return cond;
+   }
    if (x->val[a].val_flags & CGX_FUSED)
    {
       const struct x64_mem mem = cgx_mem(x, x->f->ins[a].ins_a);
@@ -1122,6 +1424,13 @@ static int cgx_compare(struct cgx *x, uint32_t v)
       a    = ins->ins_b;
       b    = ins->ins_a;
       cond = turned[cond];
+   }
+   if ((type == CG_I8 || type == CG_I16) && cgx_is_const(x, b) && !cgx_number(x, b))
+   {
+      /* (of as many bits as it has) */
+      r = cgx_reg(x, a, CGX_T0);
+      x64_rr(&x->buf, type == CG_I8 ? 0x84 : X64_P66 | 0x85, type == CG_I8 ? X64_B : 0, r, r);
+      return cond;
    }
    if (type == CG_I8 || type == CG_I16)
    {
@@ -1151,9 +1460,44 @@ static void cgx_move(struct cgx *x, int32_t to, uint32_t v)
    v = cgx_name(x, v);
    move->move_to    = to;
    move->move_const = v;
+   move->move_type  = x->f->ins[v].ins_type;
    move->move_from  = cgx_is_const(x, v) ? CGX_NONE : x->val[v].val_at;
    if (move->move_from != to)
       x->moves_size++;
+}
+
+static int  cgx_x_reg(struct cgx *x, uint32_t v, int spare);
+static void cgx_x_mov(struct cgx *x, unsigned int width, int to, int from);
+static int  cgx_x_to(const struct cgx *x, uint32_t v);
+static void cgx_x_put(struct cgx *x, uint32_t v);
+static void cgx_x_slot(struct cgx *x, int type, int r, int32_t slot, int store);
+
+/* One, which is no number and has nothing in its way */
+static void cgx_move_one(struct cgx *x, int type, int32_t to, int32_t from)
+{
+   if (!cgx_is_x(type))
+   {
+      if (to < CGX_SLOTS)
+         cgx_get(x, to, from);
+      else if (from < CGX_SLOTS)
+         cgx_put(x, to, from);
+      else
+      {
+         cgx_get(x, CGX_T0, from);
+         cgx_put(x, to, CGX_T0);
+      }
+      return;
+   }
+   if (to < CGX_SLOTS && from < CGX_SLOTS)
+      cgx_x_mov(x, type == CG_V256 ? X64_L : 0, to - CGX_X, from - CGX_X);
+   else
+   {
+      const int r = to < CGX_SLOTS ? (int)to - CGX_X : from < CGX_SLOTS ? (int)from - CGX_X : CGX_X0;
+      if (from >= CGX_SLOTS)
+         cgx_x_slot(x, type, r, from, 0);
+      if (to >= CGX_SLOTS)
+         cgx_x_slot(x, type, r, to, 1);
+   }
 }
 
 /* All of the moves at once. RAX is left alone unless something goes from
@@ -1177,29 +1521,22 @@ static void cgx_moves(struct cgx *x)
                break;
          if (k < x->moves_size)
             continue;
-         if (m[i].move_to < CGX_SLOTS)
-            cgx_get(x, m[i].move_to, m[i].move_from);
-         else if (m[i].move_from < CGX_SLOTS)
-            cgx_put(x, m[i].move_to, m[i].move_from);
-         else
-         {
-            cgx_get(x, CGX_T0, m[i].move_from);
-            cgx_put(x, m[i].move_to, CGX_T0);
-         }
+         cgx_move_one(x, m[i].move_type, m[i].move_to, m[i].move_from);
          m[i].move_to = CGX_NONE;
          left--;
       }
       if (left == before)
       {
          /* In a circle: one of it steps aside, and is the last to arrive */
-         int32_t from;
+         int32_t from, aside;
          for (i = 0; m[i].move_to < 0 || m[i].move_from < 0; i++)
             ;
-         from = m[i].move_from;
-         cgx_get(x, CGX_T1, from);
+         from  = m[i].move_from;
+         aside = cgx_is_x(m[i].move_type) ? CGX_X + CGX_X1 : CGX_T1;
+         cgx_move_one(x, m[i].move_type, aside, from);
          for (i = 0; i < x->moves_size; i++)
             if (m[i].move_from == from)
-               m[i].move_from = CGX_T1;
+               m[i].move_from = aside;
       }
    }
 
@@ -1207,6 +1544,14 @@ static void cgx_moves(struct cgx *x)
    {
       if (m[i].move_to < 0)
          continue;
+      if (cgx_is_x(m[i].move_type))
+      {
+         const int to = m[i].move_to < CGX_SLOTS ? (int)m[i].move_to - CGX_X : CGX_X0;
+         cgx_x_reg(x, m[i].move_const, to);
+         if (m[i].move_to >= CGX_SLOTS)
+            cgx_x_slot(x, m[i].move_type, to, m[i].move_to, 1);
+         continue;
+      }
       x64_mov_imm(&x->buf, m[i].move_to < CGX_SLOTS ? m[i].move_to : CGX_T0, cgx_number(x, m[i].move_const));
       if (m[i].move_to >= CGX_SLOTS)
          cgx_put(x, m[i].move_to, CGX_T0);
@@ -1233,7 +1578,7 @@ static int cgx_edge(struct cgx *x, uint32_t from, uint32_t to)
          x->failed = 1;
          return 0;
       }
-      cgx_move(x, x->val[v].val_at, f->lists[f->ins[v].ins_c + i * 2 + 1]);
+      cgx_move(x, x->val[v].val_home, f->lists[f->ins[v].ins_c + i * 2 + 1]);
    }
    return x->moves_size != 0;
 }
@@ -1269,7 +1614,7 @@ static void cgx_frame(struct cgx *x, int leave)
    uint32_t at = x->slots_at + x->slots * 8;
    int r;
 
-   if (leave)
+   if (leave && x->f->convention != CG_CALL_KEEPS)
       cgx_upper(x);
    if (!x->frame)
       return;
@@ -1289,17 +1634,24 @@ static void cgx_frame(struct cgx *x, int leave)
          x64_rm(&x->buf, leave ? 0x8B : 0x89, X64_W, r, &mem);
          at += 8;
       }
+   for (r = 0; x->f->convention == CG_CALL_KEEPS && r < 16; r++)
+   {
+      struct x64_mem mem;
+      mem.x64_base  = X64_RSP;
+      mem.x64_index = X64_NONE;
+      mem.x64_scale = 0;
+      mem.x64_disp  = (int32_t)x->vectors_at + r * 32;
+      if (x->has & CG_HAS_AVX)
+         x64_vex_rm(&x->buf, X64_0F | (leave ? 0x10 : 0x11), X64_L, r, X64_NONE, &mem);
+      else
+         x64_rm(&x->buf, X64_0F | (leave ? 0x10 : 0x11), 0, r, &mem);
+   }
    if (leave)
    {
       x64_rr(&x->buf, 0x81, X64_W, 0, X64_RSP);
       x64_u32(&x->buf, x->frame);
    }
 }
-
-static int  cgx_x_reg(struct cgx *x, uint32_t v, int spare);
-static void cgx_x_mov(struct cgx *x, unsigned int width, int to, int from);
-static int  cgx_x_to(const struct cgx *x, uint32_t v);
-static void cgx_x_put(struct cgx *x, uint32_t v);
 
 static void cgx_call(struct cgx *x, uint32_t v)
 {
@@ -1326,7 +1678,7 @@ static void cgx_call(struct cgx *x, uint32_t v)
    }
    if (tail)
       cgx_frame(x, 1);
-   else
+   else if (ins->ins_aux != CG_CALL_KEEPS)
       cgx_upper(x);
 
    if (ins->ins_a == CG_NO)
@@ -1789,6 +2141,8 @@ static const struct cgx_v1_row cgx_v1_rows[CG_V1_COUNT] =
    { X64_P66 | X64_0F38 | 0x25, 0, CGX_XX, 0xFF, 0 },
    { X64_0F | 0x5A, 0, CGX_XX, 0xFF, 0 },                        /* CG_2F32_2F64 */
    { X64_P66 | X64_0F | 0x5A, 0, CGX_XX, 0xFF, 0 },
+   { X64_0F | 0x28, 0, CGX_XX, 0xFF, 0 },                        /* CG_LOWER_V256 */
+   { X64_P66 | X64_0F3A | 0x39, X64_L, CGX_XX, 1, 0 },
    { X64_P66 | X64_0F | 0x6E, 0, CGX_XG, 0xFF, 0 },              /* CG_BITS_I32_F32 */
    { X64_P66 | X64_0F | 0x6E, X64_W, CGX_XG, 0xFF, 0 },
    { X64_P66 | X64_0F | 0x7E, 0, CGX_GX, 0xFF, 0 },
@@ -1796,7 +2150,9 @@ static const struct cgx_v1_row cgx_v1_rows[CG_V1_COUNT] =
    { X64_PF2 | X64_0F | 0x2A, X64_W, CGX_XG, 0xFF, 1 },          /* CG_I64_F64 */
    { X64_PF2 | X64_0F | 0x2C, 0, CGX_GX, 0xFF, 0 },
    { X64_PF2 | X64_0F | 0x2C, X64_W, CGX_GX, 0xFF, 0 },
-   { X64_P66 | X64_0F | 0xD7, 0, CGX_GX, 0xFF, 0 }               /* CG_SIGNS_16I8 */
+   { X64_P66 | X64_0F | 0xD7, 0, CGX_GX, 0xFF, 0 },              /* CG_SIGNS_16I8 */
+   { X64_0F | 0x50, 0, CGX_GX, 0xFF, 0 },
+   { X64_P66 | X64_0F | 0x50, 0, CGX_GX, 0xFF, 0 }
 };
 
 struct cgx_v2_row
@@ -1836,6 +2192,8 @@ static const struct cgx_v2_row cgx_v2_rows[CG_V2_COUNT] =
    { X64_P66 | X64_0F38 | 0x0C, 0, 0xFF, 0 },                                                 /* CG_WORDS */
    { X64_P66 | X64_0F38 | 0x47, 0, 0xFF, 0 }, { X64_P66 | X64_0F38 | 0x45, 0, 0xFF, 0 },      /* CG_SHL_32 */
    { X64_P66 | X64_0F38 | 0x46, 0, 0xFF, 0 },
+   { X64_P66 | X64_0F3A | 0x38, X64_L, 1, 0 },                                                /* CG_JOIN_V256 */
+   { X64_P66 | X64_0F | 0x63, 0, 0xFF, 0 },                                                   /* CG_PACKS_S16 */
    /* (of two that are not numbers the first stays: they keep their places) */
    { X64_0F | 0x58, 0, 0xFF, 0 }, { X64_0F | 0x5C, 0, 0xFF, 0 },                              /* CG_FADD_4F32 */
    { X64_0F | 0x59, 0, 0xFF, 0 }, { X64_0F | 0x5E, 0, 0xFF, 0 },
@@ -1888,7 +2246,11 @@ static void cgx_x_op(struct cgx *x, uint32_t op, unsigned int width, int to, int
 {
    v = cgx_name(x, v);
    if (cgx_is_const(x, v))
+   {
       cgx_x_op_list(x, op, width, to, third, x->f->ins[v].ins_c, tail);
+      if (x->f->ins[v].ins_type == CG_V256)
+         x->numbers[x->numbers_size - 1].num_words = 8;
+   }
    else if (x->val[v].val_at >= CGX_SLOTS)
    {
       const struct x64_mem mem = cgx_slot(x, x->val[v].val_at);
@@ -1907,15 +2269,14 @@ static void cgx_x_op(struct cgx *x, uint32_t op, unsigned int width, int to, int
       cgx_vrr(x, op, width, to, third, x->val[v].val_at - CGX_X);
 }
 
-/* The operand of an operation: a constant 0 is made and not read (256 bits
- * of one there are not to be read) */
+/* The operand of an operation: a constant 0 is made and not read */
 static int cgx_x_zero(const struct cgx *x, uint32_t v)
 {
    const uint32_t *w;
    if (!cgx_is_const(x, v))
       return 0;
    w = x->f->lists + x->f->ins[v].ins_c;
-   return !(w[0] | w[1] | w[2] | w[3]);
+   return !(w[0] | w[1] | w[2] | w[3] | w[4] | w[5] | w[6] | w[7]);
 }
 
 /* The register v is in, which is spare when it was in none */
@@ -1955,15 +2316,18 @@ static int cgx_x_to(const struct cgx *x, uint32_t v)
    return (x->val[v].val_flags & CGX_NEED) && at >= CGX_X && at < CGX_SLOTS ? (int)at - CGX_X : CGX_X0;
 }
 
+static void cgx_x_slot(struct cgx *x, int type, int r, int32_t slot, int store)
+{
+   const struct x64_mem mem = cgx_slot(x, slot);
+   unsigned int width;
+   const uint32_t op = cgx_x_move_op(type, &width);
+   cgx_vrm(x, op + (uint32_t)store, width, r, X64_NONE, &mem);
+}
+
 static void cgx_x_put(struct cgx *x, uint32_t v)
 {
    if ((x->val[v].val_flags & CGX_NEED) && x->val[v].val_at >= CGX_SLOTS)
-   {
-      const struct x64_mem mem = cgx_slot(x, x->val[v].val_at);
-      unsigned int width;
-      const uint32_t op = cgx_x_move_op(x->f->ins[v].ins_type, &width);
-      cgx_vrm(x, op + 1, width, CGX_X0, X64_NONE, &mem);
-   }
+      cgx_x_slot(x, x->f->ins[v].ins_type, CGX_X0, x->val[v].val_at, 1);
 }
 
 static void cgx_vector_load(struct cgx *x, const struct cg_ins *ins, int to)
@@ -1991,13 +2355,14 @@ static int cgx_vector_flags(struct cgx *x, const struct cg_ins *ins)
 
    if (ins->ins_op == CG_VTEST)
    {
+      const unsigned int width = x->f->ins[cgx_name(x, ins->ins_a)].ins_type == CG_V256 ? X64_L : 0;
       if (ins->ins_aux)
       {
-         cgx_vrr(x, X64_P66 | X64_0F | 0x76, 0, CGX_X1, CGX_X1, CGX_X1);
-         cgx_vrr(x, X64_P66 | X64_0F38 | 0x17, 0, a, X64_NONE, CGX_X1);
+         cgx_vrr(x, X64_P66 | X64_0F | 0x76, width, CGX_X1, CGX_X1, CGX_X1);
+         cgx_vrr(x, X64_P66 | X64_0F38 | 0x17, width, a, X64_NONE, CGX_X1);
          return CG_ULT;
       }
-      cgx_vrr(x, X64_P66 | X64_0F38 | 0x17, 0, a, X64_NONE, a);
+      cgx_vrr(x, X64_P66 | X64_0F38 | 0x17, width, a, X64_NONE, a);
       return CG_EQ;
    }
    cgx_x_op(x, (x->f->ins[ins->ins_a].ins_type == CG_F64 ? X64_P66 : 0) | X64_0F | 0x2E, 0, a, X64_NONE, ins->ins_b, 0);
@@ -2018,6 +2383,19 @@ static void cgx_v1(struct cgx *x, const struct cg_ins *ins, int to)
       cgx_vrr(x, X64_P66 | X64_0F | 0x73, X64_L, 6, CGX_X1, CGX_X1);
       x64_byte(&x->buf, 63);
       cgx_vrr(x, row->v1_op, row->v1_width, to, CGX_X1, r);
+      return;
+   }
+   if (ins->ins_aux == CG_LOWER_V256 || ins->ins_aux == CG_UPPER_V256)
+   {
+      const int r = cgx_x_reg(x, ins->ins_a, CGX_X0);
+      if (ins->ins_aux == CG_LOWER_V256)
+         cgx_x_mov(x, 0, to, r);
+      else
+      {
+         /* (the one it comes from is where others have the one it goes to) */
+         cgx_vrr(x, row->v1_op, row->v1_width, r, X64_NONE, to);
+         x64_byte(&x->buf, 1);
+      }
       return;
    }
    if (row->v1_way == CGX_XG)
@@ -2083,6 +2461,7 @@ static void cgx_v2(struct cgx *x, const struct cg_ins *ins, int to)
 {
    const struct cgx_v2_row *row = &cgx_v2_rows[ins->ins_aux];
    const uint32_t tail = row->v2_imm != 0xFF;
+   const unsigned int width = row->v2_width | (ins->ins_type == CG_V256 ? X64_L : 0);
    uint32_t a = cgx_name(x, ins->ins_a), b = cgx_name(x, ins->ins_b);
    int ra;
 
@@ -2119,20 +2498,20 @@ static void cgx_v2(struct cgx *x, const struct cg_ins *ins, int to)
    if (ins->ins_aux == CG_XOR_X && !cgx_is_const(x, a) && cgx_is_const(x, b))
    {
       const uint32_t *w = x->f->lists + x->f->ins[b].ins_c;
-      if ((w[0] & w[1] & w[2] & w[3]) == 0xFFFFFFFFu)
+      if ((w[0] & w[1] & w[2] & w[3]) == 0xFFFFFFFFu && (ins->ins_type != CG_V256 || (w[4] & w[5] & w[6] & w[7]) == 0xFFFFFFFFu))
       {
          /* All bits the other way: made here too */
          ra = cgx_x_reg(x, a, CGX_X0);
-         cgx_vrr(x, X64_P66 | X64_0F | 0x76, 0, CGX_X1, CGX_X1, CGX_X1);
-         cgx_vrr(x, row->v2_op, 0, to, CGX_X1, ra);
+         cgx_vrr(x, X64_P66 | X64_0F | 0x76, width, CGX_X1, CGX_X1, CGX_X1);
+         cgx_vrr(x, row->v2_op, width, to, CGX_X1, ra);
          return;
       }
    }
    ra = cgx_x_reg(x, a, CGX_X0);
    if (cgx_x_zero(x, b))
-      cgx_vrr(x, row->v2_op, row->v2_width, to, ra, cgx_x_reg(x, b, CGX_X1));
+      cgx_vrr(x, row->v2_op, width, to, ra, cgx_x_reg(x, b, CGX_X1));
    else
-      cgx_x_op(x, row->v2_op, row->v2_width, to, ra, b, tail);
+      cgx_x_op(x, row->v2_op, width, to, ra, b, tail);
    if (tail)
       x64_byte(&x->buf, row->v2_imm);
 }
@@ -2317,11 +2696,51 @@ static void cgx_shuffle(struct cgx *x, const struct cg_ins *ins, int to)
    cgx_vrr(x, X64_P66 | X64_0F | 0xEB, 0, to, CGX_X0, CGX_X1);
 }
 
+static void cgx_vpart(struct cgx *x, const struct cg_ins *ins, int to)
+{
+   static const uint32_t parts[] = { X64_P66 | X64_0F3A | 0x14, X64_P66 | X64_0F | 0xC5, X64_P66 | X64_0F3A | 0x16, X64_P66 | X64_0F3A | 0x16 };
+   const int r = cgx_x_reg(x, ins->ins_a, CGX_X0);
+   const int which = ins->ins_aux >> 4;
+   if (which == 1)
+      cgx_vrr(x, parts[which], 0, to, X64_NONE, r);
+   else
+      cgx_vrr(x, parts[which], which == 3 ? X64_W : 0, r, X64_NONE, to);
+   x64_byte(&x->buf, ins->ins_aux & 15u);
+}
+
+static void cgx_vx(struct cgx *x, const struct cg_ins *ins, int to)
+{
+   const struct cgx_vx_row *row = &cgx_vx_rows[ins->ins_aux];
+   unsigned int width = row->vx_width | (ins->ins_type == CG_V256 ? X64_L : 0);
+
+   if (ins->ins_aux == CG_VX_DOT_U8S8 && (x->has & CG_HAS_VNNI))
+      width |= X64_EVEX;
+   if (row->vx_own)
+   {
+      const uint32_t c = cgx_name(x, ins->ins_c);
+      const int b = cgx_x_reg(x, ins->ins_b, CGX_X1);
+      /* (what it goes to is not to be what is read after it) */
+      const int own = to == b || (!cgx_is_const(x, c) && x->val[c].val_at == CGX_X + to) ? CGX_X0 : to;
+      cgx_x_mov(x, 0, own, cgx_x_reg(x, ins->ins_a, own));
+      cgx_x_op(x, row->vx_op, width, own, b, c, row->vx_imm);
+      if (row->vx_imm)
+         x64_byte(&x->buf, ins->ins_count);
+      cgx_x_mov(x, 0, to, own);
+      return;
+   }
+   if (ins->ins_b == CG_NO)
+      cgx_x_op(x, row->vx_op, width, to, X64_NONE, ins->ins_a, row->vx_imm);
+   else
+      cgx_x_op(x, row->vx_op, width, to, cgx_x_reg(x, ins->ins_a, CGX_X0), ins->ins_b, row->vx_imm);
+   if (row->vx_imm)
+      x64_byte(&x->buf, ins->ins_count);
+}
+
 static void cgx_vector(struct cgx *x, uint32_t v, int to)
 {
    static const struct { uint32_t shift_op; int shift_digit; } shifts[] =
    {
-      { 0x71, 2 }, { 0x71, 4 }, { 0x71, 6 }, { 0x72, 2 }, { 0x72, 4 }, { 0x72, 6 }, { 0x73, 2 }, { 0x73, 6 }
+      { 0x71, 2 }, { 0x71, 4 }, { 0x71, 6 }, { 0x72, 2 }, { 0x72, 4 }, { 0x72, 6 }, { 0x73, 2 }, { 0x73, 6 }, { 0x73, 3 }, { 0x73, 7 }
    };
    const struct cg_ins *ins = &x->f->ins[v];
    const unsigned int width = ins->ins_type == CG_V256 ? X64_L : 0;
@@ -2338,7 +2757,7 @@ static void cgx_vector(struct cgx *x, uint32_t v, int to)
       case CG_VSHIFT:
          ra = cgx_x_reg(x, ins->ins_a, CGX_X0);
          if (x->has & CG_HAS_AVX)
-            x64_vex_rr(&x->buf, X64_P66 | X64_0F | shifts[ins->ins_aux].shift_op, 0, shifts[ins->ins_aux].shift_digit, to, ra);
+            x64_vex_rr(&x->buf, X64_P66 | X64_0F | shifts[ins->ins_aux].shift_op, width, shifts[ins->ins_aux].shift_digit, to, ra);
          else
          {
             cgx_x_mov(x, 0, to, ra);
@@ -2346,15 +2765,41 @@ static void cgx_vector(struct cgx *x, uint32_t v, int to)
          }
          x64_byte(&x->buf, ins->ins_b);
          break;
+      case CG_VINSERT:
+      {
+         static const uint32_t parts[] = { X64_P66 | X64_0F3A | 0x20, X64_P66 | X64_0F | 0xC4, X64_P66 | X64_0F3A | 0x22, X64_P66 | X64_0F3A | 0x22 };
+         const int r = cgx_reg(x, ins->ins_b, CGX_T0);
+         ra = cgx_x_reg(x, ins->ins_a, CGX_X0);
+         if (!(x->has & CG_HAS_AVX))
+         {
+            cgx_x_mov(x, 0, to, ra);
+            ra = X64_NONE;
+         }
+         cgx_vrr(x, parts[ins->ins_aux >> 4], ins->ins_aux >> 4 == 3 ? X64_W : 0, to, ra, r);
+         x64_byte(&x->buf, ins->ins_aux & 15u);
+         break;
+      }
+      case CG_VX:
+         cgx_vx(x, ins, to);
+         break;
+      case CG_VTABLE:
+         /* Both halves of the table are 64 bytes */
+         ra = cgx_x_reg(x, ins->ins_a, CGX_X1);
+         cgx_x_op_list(x, X64_0F | 0x10, X64_EVEX | X64_LL, CGX_X0, X64_NONE, ins->ins_c, 0);
+         x->numbers[x->numbers_size - 1].num_words = 16;
+         cgx_x_op_list(x, X64_P66 | X64_0F38 | 0x7E, X64_EVEX | X64_LL, CGX_X0, ra, ins->ins_c + 16, 0);
+         x->numbers[x->numbers_size - 1].num_words = 16;
+         cgx_x_mov(x, 0, to, CGX_X0);
+         break;
       case CG_FMA:
          cgx_fma(x, ins, to);
          break;
       case CG_VBLEND:
          /* The mask is an operand of its own, a register always */
-         if (cgx_x_zero(x, cgx_name(x, ins->ins_b)))
+         if (cgx_x_zero(x, cgx_name(x, ins->ins_b)) && !ins->ins_aux)
          {
             ra = cgx_x_reg(x, ins->ins_a, CGX_X0);
-            cgx_x_op(x, X64_P66 | X64_0F | 0xDF, 0, to, ra, ins->ins_c, 0);
+            cgx_x_op(x, X64_P66 | X64_0F | 0xDF, width, to, ra, ins->ins_c, 0);
             break;
          }
          ra = cgx_x_reg(x, ins->ins_a, CGX_X0);
@@ -2369,7 +2814,7 @@ static void cgx_vector(struct cgx *x, uint32_t v, int to)
             cgx_x_mov(x, 0, to, CGX_X2);
             break;
          }
-         cgx_x_op(x, X64_P66 | X64_0F3A | 0x4C, 0, to, rb, ins->ins_b, 1);
+         cgx_x_op(x, X64_P66 | X64_0F3A | 0x4C, width, to, rb, ins->ins_b, 1);
          x64_byte(&x->buf, (unsigned int)ra << 4);
          break;
       case CG_VSHUF:
@@ -2398,6 +2843,52 @@ static void cgx_vector(struct cgx *x, uint32_t v, int to)
    }
 }
 
+/* The visits that begin at instruction v. What it gives is to go to the
+ * place that is returned too, CGX_NONE: nowhere */
+static int32_t cgx_visit_begin(struct cgx *x, uint32_t v)
+{
+   int32_t made = CGX_NONE;
+   for (; x->visits_now < x->visits_size && x->visits[x->visits_now].vis_ins <= v; x->visits_now++)
+   {
+      struct cgx_visit *visit = &x->visits[x->visits_now];
+      struct cgx_value *val = &x->val[visit->vis_value];
+      const int32_t slot = val->val_at;
+      if (visit->vis_at < 0)
+         continue;
+      if (visit->vis_made)
+         made = slot;
+      else
+         cgx_move_one(x, x->f->ins[visit->vis_value].ins_type, visit->vis_at, slot);
+      val->val_at    = visit->vis_at;
+      visit->vis_at  = slot;
+      visit->vis_ins = x->visits_open;
+      x->visits_open = x->visits_now;
+   }
+   return made;
+}
+
+static void cgx_visit_store(struct cgx *x, uint32_t v, int32_t slot)
+{
+   cgx_move_one(x, x->f->ins[v].ins_type, slot, x->val[v].val_at);
+}
+
+/* Those that are over after instruction v */
+static void cgx_visit_end(struct cgx *x, uint32_t v)
+{
+   uint32_t i = x->visits_open, *from = &x->visits_open;
+   while (i != CG_NO)
+   {
+      struct cgx_visit *visit = &x->visits[i];
+      i = visit->vis_ins;
+      if (visit->vis_to > v * 2 + 1)
+      {
+         from = &visit->vis_ins;
+         continue;
+      }
+      x->val[visit->vis_value].val_at = visit->vis_at;
+      *from = i;
+   }
+}
 
 static void cgx_emit(struct cgx *x)
 {
@@ -2413,6 +2904,7 @@ static void cgx_emit(struct cgx *x)
          move->move_to    = x->val[v].val_at;
          move->move_from  = cgx_arg(x, f->convention, f->ins[v].ins_a);
          move->move_const = 0;
+         move->move_type  = CG_I64;
          if (move->move_to != move->move_from)
             x->moves_size++;
       }
@@ -2426,6 +2918,7 @@ static void cgx_emit(struct cgx *x)
          const struct cg_ins *ins = &f->ins[v];
          const struct cgx_value *val = &x->val[v];
          const int need = (int)(val->val_flags & CGX_NEED);
+         const int32_t made = cgx_visit_begin(x, v);
          const int to   = need && val->val_at >= 0 && val->val_at < CGX_SLOTS ? (int)val->val_at : CGX_T0;
          struct x64_mem mem;
          int cond, r;
@@ -2517,9 +3010,12 @@ static void cgx_emit(struct cgx *x)
                   cgx_x_put(x, v);
                   break;
                }
-               if (ins->ins_op == CG_V1)
+               if (ins->ins_op == CG_V1 || ins->ins_op == CG_VPART)
                {
-                  cgx_v1(x, ins, to);
+                  if (ins->ins_op == CG_V1)
+                     cgx_v1(x, ins, to);
+                  else
+                     cgx_vpart(x, ins, to);
                   if (val->val_at >= CGX_SLOTS)
                      cgx_put(x, val->val_at, to);
                   break;
@@ -2529,6 +3025,9 @@ static void cgx_emit(struct cgx *x)
                   cgx_put(x, val->val_at, to);
                break;
          }
+         if (made != CGX_NONE)
+            cgx_visit_store(x, v, made);
+         cgx_visit_end(x, v);
       }
    }
 
@@ -2599,27 +3098,35 @@ static void *cgx_room(uint8_t **at, size_t size)
 
 size_t cg_x64_compile(struct cg_function *f, unsigned int has, uint8_t *code, size_t room)
 {
-   const size_t n = f->ins_size, blocks = f->blocks_size;
-   size_t need, most = 0, symbols = 0, i;
+   size_t n = f->ins_size, blocks = f->blocks_size;
+   size_t need, most = 0, symbols = 0, phis = 0, i;
    uint32_t kept;
    struct cgx x;
    uint8_t *at;
 
    if (f->failed || !n || n > 0x1000000 || !blocks || blocks > n)
       return 0;
+   x.f = f;
+   if (!cgx_blocks(&x) || !cg_order(f))
+      return 0;
+   n      = f->ins_size;
+   blocks = f->blocks_size;
    for (i = 0; i < n; i++)
    {
       if (f->ins[i].ins_op == CG_DATA)
          symbols += f->ins[i].ins_aux ? f->ins[i].ins_count / 2 : 0;
       else if (f->ins[i].ins_count > most)
          most = f->ins[i].ins_count;
+      if (f->ins[i].ins_op == CG_PHI)
+         phis += f->ins[i].ins_count;
    }
    if (most < n)
       most = n;
 
    need = n * (sizeof(struct cgx_value) + sizeof(uint32_t) + sizeof(struct cgx_clobber))
-      + (blocks + 2) * (sizeof(uint32_t) * 6 + sizeof(struct cgx_fixup) * 2)
-      + (most + 1) * sizeof(struct cgx_move) + n * 3 * sizeof(struct cgx_number_at) + 16 * 16;
+      + (blocks + 2) * (sizeof(uint32_t) * 7 + sizeof(struct cgx_fixup) * 2)
+      + (most + 1) * sizeof(struct cgx_move) + (n * 3 + phis) * sizeof(struct cgx_number_at)
+      + n * sizeof(struct cgx_visit) + 16 * 16;
    if (need > f->work_room)
    {
       void *more = realloc(f->work, need * 2);
@@ -2641,6 +3148,7 @@ size_t cg_x64_compile(struct cg_function *f, unsigned int has, uint8_t *code, si
    memset(&x, 0, sizeof(x));
    x.f            = f;
    x.has          = has;
+   x.upper        = f->convention == CG_CALL_KEEPS && (has & CG_HAS_AVX);
    x.buf.x64_code = code;
    x.buf.x64_room = room;
    at             = (uint8_t*)f->work;
@@ -2650,15 +3158,17 @@ size_t cg_x64_compile(struct cg_function *f, unsigned int has, uint8_t *code, si
    x.preds        = (uint32_t*)cgx_room(&at, blocks * 2 * sizeof(uint32_t));
    x.stack        = (uint32_t*)cgx_room(&at, (blocks + 1) * sizeof(uint32_t));
    x.seen         = (uint32_t*)cgx_room(&at, blocks * sizeof(uint32_t));
+   x.aside        = (uint8_t*)cgx_room(&at, blocks);
    x.starts       = (uint32_t*)cgx_room(&at, (blocks + 2) * sizeof(uint32_t));
    x.fixups       = (struct cgx_fixup*)cgx_room(&at, blocks * 2 * sizeof(*x.fixups));
    x.moves        = (struct cgx_move*)cgx_room(&at, (most + 1) * sizeof(*x.moves));
-   x.numbers      = (struct cgx_number_at*)cgx_room(&at, n * 3 * sizeof(*x.numbers));
+   x.numbers      = (struct cgx_number_at*)cgx_room(&at, (n * 3 + phis) * sizeof(*x.numbers));
+   x.visits       = (struct cgx_visit*)cgx_room(&at, n * sizeof(*x.visits));
+   x.visits_room  = (uint32_t)n;
+   x.visits_open  = CG_NO;
    memset(x.val, 0, n * sizeof(*x.val));
    memset(x.seen, 0, blocks * sizeof(*x.seen));
 
-   if (!cgx_blocks(&x))
-      return 0;
    cgx_names(&x);
    if (x.failed)
       return 0;
@@ -2667,14 +3177,23 @@ size_t cg_x64_compile(struct cg_function *f, unsigned int has, uint8_t *code, si
    if (x.failed)
       return 0;
    cgx_allocate(&x);
+   cgx_visits(&x);
 
-   kept     = f->convention == CG_CALL_GHC ? 0 : (has & CG_WINDOWS) ? CGX_KEPT_WINDOWS : CGX_KEPT;
+   kept     = f->convention == CG_CALL_GHC ? 0 : f->convention == CG_CALL_KEEPS ? 0xFFFFu & ~(CGX_BIT(X64_RSP) | CGX_BIT(X64_R11)) : (has & CG_WINDOWS) ? CGX_KEPT_WINDOWS : CGX_KEPT;
    x.saved &= kept;
+   if (f->convention == CG_CALL_KEEPS)
+      /* (what it calls keeps the others) */
+      x.saved |= kept & ~CGX_KEPT;
    x.slots_at = x.calls && (has & CG_WINDOWS) ? 32 : 0;
    x.frame    = x.slots_at + x.slots * 8;
    for (kept = x.saved; kept; kept &= kept - 1)
       x.frame += 8;
-   if (x.calls && x.frame % 16 != 8)
+   if (f->convention == CG_CALL_KEEPS)
+   {
+      x.vectors_at = x.frame;
+      x.frame     += 16 * 32;
+   }
+   if ((x.calls || x.aligned) && x.frame % 16 != 8)
       x.frame += 8;
 
    cgx_emit(&x);

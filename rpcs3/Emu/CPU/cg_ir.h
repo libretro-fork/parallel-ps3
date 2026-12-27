@@ -55,8 +55,13 @@ enum cg_op
    CG_V1,         /* of a; aux: enum cg_v1 */
    CG_V2,         /* of a and b; aux: enum cg_v2 */
    CG_VSHIFT,     /* a by the number b; aux: enum cg_vshift */
+   CG_VINSERT,    /* a, with b (a whole number) as one of its parts; aux: enum cg_vinsert + which */
+   CG_VPART,      /* one of a's parts, a whole number; aux: as CG_VINSERT */
+   CG_VX,         /* a, b and c; aux: enum cg_vx, count: the number it has */
+   CG_VTABLE,     /* for each 32 bits of a, 0-31, that one of the 32 words at c */
    CG_FMA,        /* a * b + c, rounded once; aux: 0 of 64, 1 of 32 bits */
-   CG_VBLEND,     /* a ? b : c for each byte, all of whose bits in a are the same */
+   CG_VBLEND,     /* a ? b : c for each byte, all of whose bits in a are the same; aux 1: only
+                   * the highest of them counts, which is for CG_HAS_AVX */
    CG_VSHUF,      /* each byte one of a's or b's, or 0: cg_vshuf */
    CG_VTEST,      /* whether all bits of a are 0; aux 1: whether all are 1 */
    CG_DATA        /* the address of words that do not change: c, count: them. aux 1: they are
@@ -85,14 +90,16 @@ enum cg_v1
    CG_NEAR_F64, CG_FLOOR_F64, CG_CEIL_F64, CG_TRUNC_F64, CG_NEG_4F64,
    CG_I8_I16, CG_I16_I32, CG_I32_I64,      /* of the lower half, with their sign */
    CG_2F32_2F64, CG_2F64_2F32,             /* the lower half, from and to; the upper is 0 */
+   CG_LOWER_V256, CG_UPPER_V256,           /* a half of 256 bits */
    /* From and to other registers */
    CG_BITS_I32_F32, CG_BITS_I64_F64, CG_BITS_F32_I32, CG_BITS_F64_I64,
    CG_I64_F64, CG_F64_I32, CG_F64_I64,
-   CG_SIGNS_16I8,                          /* the highest bit of each byte */
+   CG_SIGNS_16I8, CG_SIGNS_4F32, CG_SIGNS_2F64, /* the highest bit of each */
    CG_V1_COUNT
 };
 
-/* Whole numbers by how wide each is; X is all of it */
+/* Whole numbers by how wide each is; X is all of it. Those up to CG_MAX_U32
+ * are also there for CG_V256 */
 enum cg_v2
 {
    CG_ADD_8, CG_ADD_16, CG_ADD_32, CG_ADD_64, CG_SUB_8, CG_SUB_16, CG_SUB_32, CG_SUB_64,
@@ -104,6 +111,8 @@ enum cg_v2
    CG_BYTES,                               /* the bytes of a that b says; 0 where its highest bit is set */
    CG_WORDS,                               /* the ones of 32 bits of a that the lowest 2 of b say */
    CG_SHL_32, CG_LSHR_32, CG_ASHR_32,      /* each by its own; 0 or its sign from 32 on */
+   CG_JOIN_V256,                           /* a the lower half, b the upper */
+   CG_PACKS_S16,                           /* the 16 bits of a, then b, as 8 bits as near as there are */
    CG_FADD_4F32, CG_FSUB_4F32, CG_FMUL_4F32, CG_FDIV_4F32,
    CG_FADD_4F64, CG_FSUB_4F64, CG_FMUL_4F64, CG_FDIV_4F64,
    CG_FADD_2F64, CG_FSUB_2F64, CG_FMUL_2F64, CG_FDIV_2F64,
@@ -120,7 +129,32 @@ enum cg_v2
 enum cg_vshift
 {
    CG_LSHR_16_ALL, CG_ASHR_16_ALL, CG_SHL_16_ALL, CG_LSHR_32_ALL, CG_ASHR_32_ALL, CG_SHL_32_ALL,
-   CG_LSHR_64_ALL, CG_SHL_64_ALL
+   CG_LSHR_64_ALL, CG_SHL_64_ALL,
+   CG_LSHR_BYTES, CG_SHL_BYTES             /* all of it, by a number of bytes */
+};
+
+/* What only some processors have, for who knows that it is there. As the
+ * instruction is; b and c can be CG_NO. For CG_V128, the first also CG_V256 */
+enum cg_vx
+{
+   CG_VX_PERMB,            /* the bytes of b by the numbers in a: CG_HAS_VBMI */
+   CG_VX_PERMB_LOW,        /* the same of 32 bytes b, by 16 numbers */
+   CG_VX_PERMB2,           /* of b and c */
+   CG_VX_RANGE_4F32,       /* CG_HAS_AVX512 */
+   CG_VX_FIXUP_4F32,       /* a, by what b is and the table c */
+   CG_VX_SAD_U8,
+   CG_VX_LZCNT_32,         /* of a */
+   CG_VX_4F32_4U32,        /* of a; what is not in it is all ones */
+   CG_VX_4U32_4F32,        /* of a */
+   CG_VX_AFFINE,           /* CG_HAS_GFNI */
+   CG_VX_DOT_U8S8,         /* a + b * c: CG_HAS_VNNI or CG_HAS_AVXVNNI */
+   CG_VX_COUNT
+};
+
+/* How wide the part of a CG_VINSERT or a CG_VPART is */
+enum cg_vinsert
+{
+   CG_PART_8 = 0, CG_PART_16 = 16, CG_PART_32 = 32, CG_PART_64 = 48
 };
 
 #define CG_ZERO 0x80
@@ -130,13 +164,18 @@ enum cg_vshift
 enum cg_convention
 {
    CG_CALL_C,     /* as the system's C compiler does */
-   CG_CALL_GHC    /* arguments in registers a C function keeps; keeps none */
+   CG_CALL_GHC,   /* arguments in registers a C function keeps; keeps none */
+   CG_CALL_KEEPS  /* one argument, where a C function has it: keeps all, vectors
+                   * too, but for that and R11 */
 };
 
 #define CG_NO 0xFFFFFFFFu
 
 /* Of a CG_CALL: the last thing the function does, and nothing comes back */
 #define CG_TAIL 1u
+/* of a CG_CONDBR: the way to one of them is seldom taken */
+#define CG_RARE_B 1u
+#define CG_RARE_C 2u
 
 struct cg_ins
 {
@@ -193,6 +232,13 @@ struct cg_function
 #define CG_HAS_AVX   32u
 #define CG_HAS_AVX2  64u
 #define CG_HAS_FMA   128u    /* with CG_HAS_AVX */
+/* With CG_HAS_AVX2. The first is F, CD, BW, DQ and VL, and there for
+ * CG_VTABLE and the next two */
+#define CG_HAS_AVX512  0x100u
+#define CG_HAS_VBMI    0x200u
+#define CG_HAS_VNNI    0x400u
+#define CG_HAS_AVXVNNI 0x800u
+#define CG_HAS_GFNI    0x1000u
 
 void cg_init(struct cg_function *f);
 void cg_free(struct cg_function *f);
@@ -215,12 +261,13 @@ uint32_t cg_data(struct cg_function *f, const void *bytes, size_t size);
  * says which */
 uint32_t cg_data_symbols(struct cg_function *f, uint32_t count);
 void     cg_data_symbol(struct cg_function *f, uint32_t data, uint32_t at, uint32_t symbol);
-/* A number of a vector register's: words is four, or as many as its type has.
- * Of 256 bits there is only 0 */
+/* A number of a vector register's: words is four, or as many as its type has */
 uint32_t cg_vconst(struct cg_function *f, int type, const uint32_t *words);
 /* bytes: for each its number in a (0-15) or b (16-31), CG_ZERO or CG_ANY. b
  * can be CG_NO */
 uint32_t cg_vshuf(struct cg_function *f, uint32_t a, uint32_t b, const uint8_t *bytes);
+uint32_t cg_vx(struct cg_function *f, int op, int type, uint32_t a, uint32_t b, uint32_t c, uint32_t number);
+uint32_t cg_vtable(struct cg_function *f, uint32_t a, const uint32_t *words);
 /* The operations with an aux */
 uint32_t cg_add_aux(struct cg_function *f, int op, int aux, int type, uint32_t a, uint32_t b, uint32_t c);
 uint32_t cg_call(struct cg_function *f, int type, int convention, unsigned int flags,
@@ -229,6 +276,11 @@ uint32_t cg_call(struct cg_function *f, int type, int convention, unsigned int f
 /* With room for count pairs, which cg_phi_set fills */
 uint32_t cg_phi(struct cg_function *f, int type, uint32_t count);
 void     cg_phi_set(struct cg_function *f, uint32_t phi, uint32_t at, uint32_t block, uint32_t value);
+
+/* Puts the blocks into the order the code is best in, which gives all values
+ * new numbers. For a function as cg_x64_compile found it good, which is who
+ * calls it. 0: no memory, or a value or block there is not */
+int cg_order(struct cg_function *f);
 
 /* The machine code to code, which has this much room. How many bytes it is
  * (when that is more than room it is not whole), or 0: not something this

@@ -21,6 +21,7 @@ struct cg_object_symbol
    uint32_t sym_name;      /* where in the names */
    uint32_t sym_at;        /* in the code; CG_NO: somewhere else */
    uint32_t sym_size;
+   uint32_t sym_inside;    /* nobody else is to know of it */
 };
 
 struct cg_object
@@ -44,6 +45,10 @@ void cg_object_free(struct cg_object *obj);
 
 /* The symbol of this name: what cg_call is given */
 uint32_t cg_object_name(struct cg_object *obj, const char *name, size_t length);
+
+/* A function that is only for others in here: it has no name in the file,
+ * but for when its address is somewhere */
+void cg_object_inside(struct cg_object *obj, uint32_t symbol);
 
 /* Where the next function's code goes, and how much room is there: least at
  * the least. NULL without memory */

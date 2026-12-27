@@ -74,6 +74,24 @@ static uint64_t callee(uint64_t a, uint64_t b, uint64_t c)
    return (a ^ (b << 7)) + c;
 }
 
+__attribute__((target("avx")))
+static void mess_avx(void)
+{
+   __asm__ volatile ("vzeroall" : : : "xmm0", "xmm1", "xmm2", "xmm3", "xmm4", "xmm5", "xmm6", "xmm7", "xmm8",
+      "xmm9", "xmm10", "xmm11", "xmm12", "xmm13", "xmm14", "xmm15");
+}
+
+/* As that, and nothing is left of what it need not keep */
+static uint64_t callee_mess(uint64_t a, uint64_t b, uint64_t c)
+{
+   const uint64_t r = callee(a, b, c);
+   if (__builtin_cpu_supports("avx"))
+      mess_avx();
+   __asm__ volatile ("mov $-1, %%rcx\n mov %%rcx, %%rdx\n mov %%rcx, %%rsi\n mov %%rcx, %%rdi\n mov %%rcx, %%r8\n"
+      "mov %%rcx, %%r9\n mov %%rcx, %%r10\n mov %%rcx, %%r11" : : : "rcx", "rdx", "rsi", "rdi", "r8", "r9", "r10", "r11");
+   return r;
+}
+
 static int bits_of(int type)
 {
    static const unsigned char bits[] = { 0, 1, 8, 16, 32, 64 };
@@ -348,6 +366,10 @@ static void work_v1(int op, const union vec *a, uint64_t number, union vec *r, u
       case CG_F64_I32: *out = (uint32_t)_mm_cvttsd_si32(d); return;
       case CG_F64_I64: *out = (uint64_t)_mm_cvttsd_si64(d); return;
       case CG_SIGNS_16I8: *out = (uint32_t)_mm_movemask_epi8(x); return;
+      case CG_SIGNS_4F32: *out = (uint32_t)_mm_movemask_ps(f); return;
+      case CG_SIGNS_2F64: *out = (uint32_t)_mm_movemask_pd(d); return;
+      case CG_LOWER_V256: v = x; break;
+      case CG_UPPER_V256: v = _mm_loadu_si128((const __m128i*)a + 1); break;
    }
    _mm_storeu_si128((__m128i*)r, v);
 }
@@ -363,6 +385,59 @@ static void work_fma(int type, const union vec *a, const union vec *b, const uni
       _mm_store_sd(r->f64, _mm_fmadd_sd(_mm_load_sd(a->f64), _mm_load_sd(b->f64), _mm_load_sd(c->f64)));
 }
 
+/* What only some have. (imm is one of those random_vx asks for) */
+#define VX_TARGET __attribute__((target("avx512f,avx512cd,avx512bw,avx512dq,avx512vl,avx512vbmi,avx512vnni,gfni")))
+
+VX_TARGET
+static void work_vx(const struct cg_ins *ins, const union vec *pa, const union vec *pb, const union vec *pc, const uint32_t *table, union vec *r)
+{
+   const __m128i a = _mm_loadu_si128((const __m128i*)pa);
+   const __m128i b = pb ? _mm_loadu_si128((const __m128i*)pb) : a;
+   const __m128i c = pc ? _mm_loadu_si128((const __m128i*)pc) : a;
+   __m128i v = a;
+   int i;
+
+   if (ins->ins_op == CG_VTABLE)
+   {
+      for (i = 0; i < 4; i++)
+         r->u32[i] = table[pa->u32[i] & 31];
+      return;
+   }
+   switch (ins->ins_aux)
+   {
+      case CG_VX_PERMB:
+         if (ins->ins_type == CG_V256)
+         {
+            for (i = 0; i < 32; i++)
+               r->u8[i] = pb->u8[pa->u8[i] & 31];
+            return;
+         }
+         for (i = 0; i < 16; i++)
+            r->u8[i] = pb->u8[pa->u8[i] & 15];
+         return;
+      case CG_VX_PERMB_LOW:
+         for (i = 0; i < 16; i++)
+            r->u8[i] = pb->u8[pa->u8[i] & 31];
+         return;
+      case CG_VX_PERMB2:
+         for (i = 0; i < 16; i++)
+            r->u8[i] = pa->u8[i] & 16 ? pc->u8[pa->u8[i] & 15] : pb->u8[pa->u8[i] & 15];
+         return;
+      case CG_VX_RANGE_4F32: v = _mm_castps_si128(_mm_range_ps(_mm_castsi128_ps(a), _mm_castsi128_ps(b), 2)); break;
+      case CG_VX_FIXUP_4F32:
+         v = _mm_castps_si128(ins->ins_count ? _mm_fixupimm_ps(_mm_castsi128_ps(a), _mm_castsi128_ps(b), c, 16)
+               : _mm_fixupimm_ps(_mm_castsi128_ps(a), _mm_castsi128_ps(b), c, 0));
+         break;
+      case CG_VX_SAD_U8: v = _mm_dbsad_epu8(a, b, 0); break;
+      case CG_VX_LZCNT_32: v = _mm_lzcnt_epi32(a); break;
+      case CG_VX_4F32_4U32: v = _mm_cvttps_epu32(_mm_castsi128_ps(a)); break;
+      case CG_VX_4U32_4F32: v = _mm_castps_si128(_mm_cvtepu32_ps(a)); break;
+      case CG_VX_AFFINE: v = ins->ins_count ? _mm_gf2p8affine_epi64_epi8(a, b, 0x7F) : _mm_gf2p8affine_epi64_epi8(a, b, 0); break;
+      case CG_VX_DOT_U8S8: v = _mm_dpbusd_epi32(a, b, c); break;
+   }
+   _mm_storeu_si128((__m128i*)r, v);
+}
+
 /* One of these instructions; what is a number and not a vector to out */
 static void work_vector(const struct cg_function *f, uint32_t v, uint64_t *out)
 {
@@ -376,7 +451,36 @@ static void work_vector(const struct cg_function *f, uint32_t v, uint64_t *out)
    switch (ins->ins_op)
    {
       case CG_V1: work_v1(ins->ins_aux, a, values[ins->ins_a], &r, out); break;
-      case CG_V2: work_v2(ins->ins_aux, a, b, &r); break;
+      case CG_V2:
+         if (ins->ins_aux == CG_JOIN_V256)
+         {
+            memcpy(&r, a, 16);
+            memcpy(&r.u8[16], b, 16);
+         }
+         else if (ins->ins_aux == CG_PACKS_S16)
+            for (i = 0; i < 16; i++)
+               r.s8[i] = (int8_t)within(i < 8 ? a->s16[i] : b->s16[i - 8], -128, 127);
+         else if (ins->ins_type == CG_V256 && ins->ins_aux <= CG_MAX_U32)
+         {
+            union vec half[3];
+            memset(half, 0, sizeof(half));
+            work_v2(ins->ins_aux, a, b, &r);
+            memcpy(&half[0], &a->u8[16], 16);
+            memcpy(&half[1], &b->u8[16], 16);
+            work_v2(ins->ins_aux, &half[0], &half[1], &half[2]);
+            memcpy(&r.u8[16], &half[2], 16);
+         }
+         else
+            work_v2(ins->ins_aux, a, b, &r);
+         break;
+      case CG_VINSERT:
+         memcpy(&r, a, 16);
+         memcpy(&r.u8[(ins->ins_aux & 15) << (ins->ins_aux >> 4)], &values[ins->ins_b], (size_t)1 << (ins->ins_aux >> 4));
+         break;
+      case CG_VPART:
+         *out = 0;
+         memcpy(out, &a->u8[(ins->ins_aux & 15) << (ins->ins_aux >> 4)], (size_t)1 << (ins->ins_aux >> 4));
+         break;
       case CG_VSHIFT:
          for (i = 0; i < 8; i++)
             switch (ins->ins_aux)
@@ -389,11 +493,21 @@ static void work_vector(const struct cg_function *f, uint32_t v, uint64_t *out)
                case CG_SHL_32_ALL:  r.u32[i & 3] = a->u32[i & 3] << ins->ins_b; break;
                case CG_LSHR_64_ALL: r.u64[i & 1] = a->u64[i & 1] >> ins->ins_b; break;
                case CG_SHL_64_ALL:  r.u64[i & 1] = a->u64[i & 1] << ins->ins_b; break;
+               case CG_LSHR_BYTES:
+               case CG_SHL_BYTES:
+                  if (!i && ins->ins_aux == CG_LSHR_BYTES)
+                     memcpy(&r.u8[0], &a->u8[ins->ins_b], 16 - ins->ins_b);
+                  else if (!i)
+                     memcpy(&r.u8[ins->ins_b], &a->u8[0], 16 - ins->ins_b);
+                  break;
             }
+         break;
+      case CG_VX: case CG_VTABLE:
+         work_vx(ins, a, ins->ins_op == CG_VX ? b : NULL, ins->ins_op == CG_VX && ins->ins_c != CG_NO ? &vectors[ins->ins_c] : NULL, f->lists + ins->ins_c, &r);
          break;
       case CG_FMA: work_fma(ins->ins_type, a, b, &vectors[ins->ins_c], &r); break;
       case CG_VBLEND:
-         for (i = 0; i < 16; i++)
+         for (i = 0; i < bytes_of(ins->ins_type); i++)
             r.u8[i] = a->u8[i] & 0x80 ? b->u8[i] : vectors[ins->ins_c].u8[i];
          break;
       case CG_VSHUF:
@@ -404,7 +518,11 @@ static void work_vector(const struct cg_function *f, uint32_t v, uint64_t *out)
          }
          break;
       case CG_VTEST:
-         *out = ins->ins_aux ? (a->u64[0] & a->u64[1]) == ~(uint64_t)0 : !(a->u64[0] | a->u64[1]);
+         if (f->ins[ins->ins_a].ins_type == CG_V256)
+            *out = ins->ins_aux ? (a->u64[0] & a->u64[1] & a->u64[2] & a->u64[3]) == ~(uint64_t)0
+               : !(a->u64[0] | a->u64[1] | a->u64[2] | a->u64[3]);
+         else
+            *out = ins->ins_aux ? (a->u64[0] & a->u64[1]) == ~(uint64_t)0 : !(a->u64[0] | a->u64[1]);
          break;
       case CG_FCMP:
          *out = f->ins[ins->ins_a].ins_type == CG_F64 ? (uint64_t)fholds(ins->ins_aux, a->f64[0], b->f64[0])
@@ -421,13 +539,14 @@ static uint64_t work_out(const struct cg_function *f, const uint64_t *args)
 {
    uint32_t b = 0, from = 0, v = 0, i;
    uint64_t phi[16];
+   union vec vphi[16];
 
    /* (a number is there before it is come to) */
    for (i = 0; i < f->ins_size; i++)
       if (f->ins[i].ins_op == CG_VCONST)
       {
          memset(&vectors[i], 0, sizeof(vectors[i]));
-         memcpy(&vectors[i], f->lists + f->ins[i].ins_c, 16);
+         memcpy(&vectors[i], f->lists + f->ins[i].ins_c, 32);
       }
       else if (f->ins[i].ins_op == CG_CONST)
          values[i] = f->ins[i].ins_a | ((uint64_t)f->ins[i].ins_b << 32);
@@ -443,10 +562,14 @@ static uint64_t work_out(const struct cg_function *f, const uint64_t *args)
          uint32_t k = 0;
          while (f->lists[f->ins[v].ins_c + k * 2] != from)
             k++;
-         phi[i] = values[f->lists[f->ins[v].ins_c + k * 2 + 1]];
+         phi[i]  = values[f->lists[f->ins[v].ins_c + k * 2 + 1]];
+         vphi[i] = vectors[f->lists[f->ins[v].ins_c + k * 2 + 1]];
       }
       for (v = f->blocks[b].block_first, i = 0; f->ins[v].ins_op == CG_PHI; v++, i++)
-         values[v] = phi[i];
+      {
+         values[v]  = phi[i];
+         vectors[v] = vphi[i];
+      }
 
       for (;; v++)
       {
@@ -522,6 +645,11 @@ static uint64_t work_out(const struct cg_function *f, const uint64_t *args)
             case CG_FENCE:
                continue;
             case CG_CALL:
+               if (ins->ins_aux == CG_CALL_KEEPS)
+               {
+                  callee(values[f->lists[ins->ins_c]], 77, values[f->lists[ins->ins_c]]);
+                  continue;
+               }
                r = callee(values[f->lists[ins->ins_c]], values[f->lists[ins->ins_c + 1]], values[f->lists[ins->ins_c + 2]]);
                if (ins->ins_flags & CG_TAIL)
                   return r;
@@ -592,14 +720,14 @@ static uint32_t address(struct cg_function *f, uint32_t base, uint32_t size)
 
 static uint32_t xpick(struct cg_function *f, int type)
 {
-   uint32_t words[4], i;
+   uint32_t words[8], i;
    for (i = 0; i < 24 && pool_size; i++)
    {
       const uint32_t v = pool[pool_size - 1 - rnd(pool_size < 40 ? pool_size : 40)];
       if (f->ins[v].ins_type == type)
          return v;
    }
-   for (i = 0; i < 4; i++)
+   for (i = 0; i < 8; i++)
       words[i] = (uint32_t)rnd64();
    if (rnd(4) == 0)
       memset(words, 0, sizeof(words));
@@ -612,7 +740,26 @@ static uint32_t xpick(struct cg_function *f, int type)
    return cg_vconst(f, type, words);
 }
 
-static int with_fma, with_256, with_avx;
+static int with_fma, with_256, with_avx, with_vx;
+
+static uint32_t some_vx(struct cg_function *f)
+{
+   const int op = (int)rnd(CG_VX_COUNT + 1);
+   const int type = op == CG_VX_PERMB && rnd(2) ? CG_V256 : CG_V128;
+   uint32_t a = xpick(f, type), b, c, words[32], i;
+
+   if (op == CG_VX_COUNT)
+   {
+      for (i = 0; i < 32; i++)
+         words[i] = (uint32_t)rnd64();
+      return cg_vtable(f, a, words);
+   }
+   if (op == CG_VX_LZCNT_32 || op == CG_VX_4F32_4U32 || op == CG_VX_4U32_4F32)
+      return cg_vx(f, op, CG_V128, a, CG_NO, CG_NO, 0);
+   b = xpick(f, op == CG_VX_PERMB_LOW ? CG_V256 : type);
+   c = op == CG_VX_PERMB2 || op == CG_VX_FIXUP_4F32 || op == CG_VX_DOT_U8S8 ? xpick(f, CG_V128) : CG_NO;
+   return cg_vx(f, op, type, a, b, c, op == CG_VX_RANGE_4F32 ? 2 : op == CG_VX_FIXUP_4F32 ? rnd(2) * 16 : op == CG_VX_AFFINE ? rnd(2) * 0x7F : 0);
+}
 
 /* Something with vectors or floating point. CG_NO: a store */
 static uint32_t some_vector(struct cg_function *f, uint32_t base)
@@ -621,28 +768,30 @@ static uint32_t some_vector(struct cg_function *f, uint32_t base)
    uint32_t a, b, c;
    int op;
 
+   if (with_vx && rnd(4) == 0)
+      return some_vx(f);
    switch (rnd(15))
    {
       case 0: case 1: case 2: case 3:
          do
             op = (int)rnd(CG_V2_COUNT);
-         while ((!with_256 && ((op >= CG_FADD_4F64 && op <= CG_FDIV_4F64) || (op >= CG_SHL_32 && op <= CG_ASHR_32) || op == CG_GT_S64))
+         while ((!with_256 && ((op >= CG_FADD_4F64 && op <= CG_FDIV_4F64) || (op >= CG_SHL_32 && op <= CG_ASHR_32) || op == CG_GT_S64 || op == CG_JOIN_V256))
                || (!with_avx && op == CG_WORDS));
          {
-            const int type = op >= CG_FADD_4F64 && op <= CG_FDIV_4F64 ? CG_V256
+            const int type = (op >= CG_FADD_4F64 && op <= CG_FDIV_4F64) || (with_256 && op <= CG_MAX_U32 && rnd(3) == 0) ? CG_V256
                : op >= CG_FADD_F32 && op <= CG_FDIV_F32 ? CG_F32 : op >= CG_FADD_F64 && op <= CG_FDIV_F64 ? CG_F64 : CG_V128;
             a = xpick(f, type);
             b = xpick(f, type);
             if (op >= CG_SHL_32 && op <= CG_ASHR_32 && rnd(3))
                b = cg_add_aux(f, CG_VSHIFT, CG_LSHR_32_ALL, CG_V128, b, 26, 0);
-            return cg_add_aux(f, CG_V2, op, type, a, b, 0);
+            return cg_add_aux(f, CG_V2, op, op == CG_JOIN_V256 ? CG_V256 : type, a, b, 0);
          }
       case 4: case 5: case 6:
       {
          int from = CG_V128, type = CG_V128;
          do
             op = (int)rnd(CG_V1_COUNT);
-         while (!with_256 && (op == CG_4F32_4F64 || op == CG_4F64_4F32 || op == CG_NEG_4F64));
+         while (!with_256 && (op == CG_4F32_4F64 || op == CG_4F64_4F32 || op == CG_NEG_4F64 || op == CG_LOWER_V256 || op == CG_UPPER_V256));
          switch (op)
          {
             case CG_F32_F64: from = CG_F32; type = CG_F64; break;
@@ -657,14 +806,24 @@ static uint32_t some_vector(struct cg_function *f, uint32_t base)
             case CG_BITS_F32_I32: from = CG_F32; type = CG_I32; break;
             case CG_BITS_F64_I64: case CG_F64_I64: from = CG_F64; type = CG_I64; break;
             case CG_F64_I32: from = CG_F64; type = CG_I32; break;
-            case CG_SIGNS_16I8: type = CG_I32; break;
+            case CG_LOWER_V256: case CG_UPPER_V256: from = CG_V256; break;
+            case CG_SIGNS_16I8: case CG_SIGNS_4F32: case CG_SIGNS_2F64: type = CG_I32; break;
          }
          a = from >= CG_F32 ? xpick(f, from) : pick(f, from);
          return cg_add_aux(f, CG_V1, op, type, a, 0, 0);
       }
       case 7:
-         op = (int)rnd(8);
-         return cg_add_aux(f, CG_VSHIFT, op, CG_V128, xpick(f, CG_V128), rnd(wide[op]), 0);
+         op = (int)rnd(10);
+         if (rnd(3) == 0)
+         {
+            /* One of its parts, or another in its place */
+            const uint32_t each = rnd(4), at = rnd(16u >> each);
+            a = xpick(f, CG_V128);
+            if (rnd(2))
+               return cg_add_aux(f, CG_VPART, (int)(each * 16 + at), CG_I8 + (int)each, a, 0, 0);
+            return cg_add_aux(f, CG_VINSERT, (int)(each * 16 + at), CG_V128, a, pick(f, CG_I8 + (int)each), 0);
+         }
+         return cg_add_aux(f, CG_VSHIFT, op, CG_V128, xpick(f, CG_V128), op >= CG_LSHR_BYTES ? 1 + rnd(15) : rnd(wide[op]), 0);
       case 8:
          if (!with_fma)
          {
@@ -699,6 +858,11 @@ static uint32_t some_vector(struct cg_function *f, uint32_t base)
          a = cg_add_aux(f, CG_V2, rnd(2) ? CG_GT_S8 : CG_EQ_32, CG_V128, xpick(f, CG_V128), xpick(f, CG_V128), 0);
          b = xpick(f, CG_V128);
          c = xpick(f, CG_V128);
+         if (with_256 && rnd(3) == 0)
+            return cg_add(f, CG_VBLEND, CG_V256, cg_add_aux(f, CG_V2, CG_EQ_32, CG_V256, xpick(f, CG_V256), xpick(f, CG_V256), 0), xpick(f, CG_V256), xpick(f, CG_V256));
+         if (with_avx && rnd(3) == 0)
+            /* (by what is only looked at for its sign) */
+            return cg_add_aux(f, CG_VBLEND, 1, CG_V128, xpick(f, CG_V128), b, c);
          return cg_add(f, CG_VBLEND, CG_V128, a, b, c);
       case 10: case 11:
       {
@@ -723,7 +887,7 @@ static uint32_t some_vector(struct cg_function *f, uint32_t base)
       {
          static const unsigned char types[] = { CG_F32, CG_F64, CG_V128, CG_V128, CG_V256 };
          const int type = types[rnd(with_256 ? 5 : 4)];
-         a = rnd(2) ? cg_add_aux(f, CG_VTEST, (int)rnd(2), CG_I1, xpick(f, CG_V128), 0, 0)
+         a = rnd(2) ? cg_add_aux(f, CG_VTEST, (int)rnd(2), CG_I1, xpick(f, with_256 && rnd(3) == 0 ? CG_V256 : CG_V128), 0, 0)
             : cg_add_aux(f, CG_FCMP, (int)rnd(10), CG_I1, xpick(f, CG_F64), xpick(f, CG_F64), 0);
          if (rnd(3) == 0)
             a = cg_add_aux(f, CG_FCMP, (int)rnd(10), CG_I1, xpick(f, CG_F32), xpick(f, CG_F32), 0);
@@ -812,6 +976,13 @@ static void some(struct cg_function *f, uint32_t base, int count)
             b = pick(f, type);
             v = cg_add(f, CG_ICMP, CG_I1, a, b, 0);
             f->ins[v].ins_aux = conds[rnd(10)];
+            if (rnd(3) == 0)
+            {
+               /* Whether some of its bits are */
+               b = cg_add(f, CG_AND, type, pick(f, type), cg_const(f, type, rnd64()), 0);
+               v = cg_add(f, CG_ICMP, CG_I1, b, cg_const(f, type, 0), 0);
+               f->ins[v].ins_aux = (uint8_t)(rnd(2) ? CG_EQ : CG_NE);
+            }
             if (rnd(3))
             {
                a = pick(f, wide);
@@ -862,6 +1033,12 @@ static void some(struct cg_function *f, uint32_t base, int count)
             {
                uint32_t args[3];
                args[0] = pick(f, CG_I64);
+               if (rnd(3) == 0)
+               {
+                  /* Which leaves everything as it is */
+                  cg_call(f, CG_VOID, CG_CALL_KEEPS, 0, 2, 0, args, 1);
+                  continue;
+               }
                args[1] = pick(f, CG_I64);
                args[2] = pick(f, CG_I64);
                /* (sometimes one that says yes or no: it is only that bit) */
@@ -877,8 +1054,11 @@ static void some(struct cg_function *f, uint32_t base, int count)
 /* entry -> [left | right] -> join, a loop of a few times around -> end */
 static void make(struct cg_function *f, int convention, int size)
 {
-   uint32_t base, i, entry_size, cond, l[4], r[4], phi[4], loop[4], next[4], times, count, args[3];
-   uint32_t e, left, right, join, end;
+   uint32_t base, i, exits, entry_size, cond, l[8], r[8], phi[8], loop[8], next[8], times, count, args[3];
+   uint32_t e, left, right, join, end, rare = 0, again = 0, back = 0;
+   /* What goes around, and with vectors four of those more */
+   const uint32_t around = with_vectors ? 8 : 4;
+   static const unsigned char kinds[] = { CG_I32, CG_I64, CG_I32, CG_I64, CG_V128, CG_F64, CG_V128, CG_F64 };
 
    cg_reset(f, convention);
    pool_size = 0;
@@ -886,6 +1066,15 @@ static void make(struct cg_function *f, int convention, int size)
    left  = cg_block_new(f);
    right = cg_block_new(f);
    join  = cg_block_new(f);
+   if (rnd(2))
+   {
+      /* Out of the middle of the loop, seldom, and back */
+      rare  = cg_block_new(f);
+      again = cg_block_new(f);
+   }
+   if (rnd(2))
+      /* (what is done only when it goes around once more) */
+      back = cg_block_new(f);
    end   = cg_block_new(f);
 
    cg_block_begin(f, e);
@@ -925,8 +1114,8 @@ static void make(struct cg_function *f, int convention, int size)
 
    cg_block_begin(f, left);
    some(f, base, size / 3);
-   for (i = 0; i < 4; i++)
-      l[i] = pick(f, CG_I32 + (int)(i & 1));
+   for (i = 0; i < around; i++)
+      l[i] = i < 4 ? pick(f, kinds[i]) : xpick(f, kinds[i]);
    if (rnd(2))
       /* (a way that is not always taken, with something to move on it) */
       cg_add(f, CG_CONDBR, CG_VOID, pick(f, CG_I1), join, right);
@@ -937,44 +1126,85 @@ static void make(struct cg_function *f, int convention, int size)
 
    cg_block_begin(f, right);
    some(f, base, size / 3);
-   for (i = 0; i < 4; i++)
-      r[i] = pick(f, CG_I32 + (int)(i & 1));
+   for (i = 0; i < around; i++)
+      r[i] = i < 4 ? pick(f, kinds[i]) : xpick(f, kinds[i]);
    cg_add(f, CG_BR, CG_VOID, join, 0, 0);
    cg_block_finish(f, right);
    pool_size = entry_size;
 
    cg_block_begin(f, join);
-   for (i = 0; i < 4; i++)
-      pool[pool_size++] = phi[i] = cg_phi(f, CG_I32 + (int)(i & 1), 3);
+   for (i = 0; i < around; i++)
+      pool[pool_size++] = phi[i] = cg_phi(f, kinds[i], 3);
    times = cg_phi(f, CG_I32, 3);
+   if (rare)
+      some(f, base, (int)rnd(8));
+   if (rare)
+   {
+      const uint32_t before = pool_size, way = cg_add(f, CG_CONDBR, CG_VOID, pick(f, CG_I1), rare, again);
+      f->ins[way].ins_flags = CG_RARE_B;
+      cg_block_finish(f, join);
+      cg_block_begin(f, rare);
+      args[0] = pick(f, CG_I64);
+      cg_add(f, CG_STORE, CG_I64, address(f, base, 8), args[0], 0);
+      if (with_vectors && rnd(2))
+      {
+         /* (one that is there twice, and none is made) */
+         const uint32_t twice = phi[4 + rnd(4)];
+         cg_add(f, CG_STORE, f->ins[twice].ins_type, address(f, base, 32), twice, 0);
+         cg_add(f, CG_STORE, f->ins[twice].ins_type, address(f, base, 32), twice, 0);
+      }
+      if (rnd(3))
+         cg_call(f, CG_VOID, CG_CALL_KEEPS, 0, 2, 0, args, 1);
+      else
+         some(f, base, 3);
+      cg_add(f, CG_BR, CG_VOID, again, 0, 0);
+      cg_block_finish(f, rare);
+      pool_size = before;
+      cg_block_begin(f, again);
+   }
    some(f, base, size / 2);
-   for (i = 0; i < 4; i++)
-      /* (around, some of them only change places) */
-      next[i] = rnd(2) ? phi[(i + 2) & 3] : pick(f, CG_I32 + (int)(i & 1));
-   for (i = 0; i < 4; i++)
-      loop[i] = next[i];
    count = cg_add(f, CG_ADD, CG_I32, times, cg_const(f, CG_I32, 1), 0);
    cond  = cg_add(f, CG_ICMP, CG_I1, count, cg_const(f, CG_I32, 5), 0);
    f->ins[cond].ins_aux = CG_ULT;
-   cg_add(f, CG_CONDBR, CG_VOID, cond, join, end);
-   cg_block_finish(f, join);
+   i = pool_size;
+   if (back)
+   {
+      cg_add(f, CG_CONDBR, CG_VOID, cond, back, end);
+      cg_block_finish(f, rare ? again : join);
+      cg_block_begin(f, back);
+      some(f, base, size / 4);
+   }
+   exits = i;
+   for (i = 0; i < around; i++)
+      /* (around, some of them only change places) */
+      next[i] = rnd(2) ? phi[i ^ 2] : i < 4 ? pick(f, kinds[i]) : xpick(f, kinds[i]);
+   for (i = 0; i < around; i++)
+      loop[i] = next[i];
+   if (back)
+      cg_add(f, CG_BR, CG_VOID, join, 0, 0);
+   else
+      cg_add(f, CG_CONDBR, CG_VOID, cond, join, end);
+   cg_block_finish(f, back ? back : rare ? again : join);
+   pool_size = exits;
 
    cg_block_begin(f, end);
    args[0] = cg_add(f, CG_ZEXT, CG_I64, pick(f, CG_I32), 0, 0);
    args[1] = phi[1];
    args[2] = pick(f, CG_I64);
+   for (i = 4; i < around; i++)
+      cg_add(f, CG_STORE, kinds[i], address(f, base, 32), phi[i], 0);
    if (rnd(2))
       cg_call(f, CG_I64, CG_CALL_C, CG_TAIL, 0, 0, args, 3);
    else
       cg_add(f, CG_RET, CG_VOID, args[2], 0, 0);
    cg_block_finish(f, end);
 
-   for (i = 0; i < 5; i++)
+   for (i = 0; i <= around; i++)
    {
-      const uint32_t v = i < 4 ? phi[i] : times;
-      cg_phi_set(f, v, 0, left, i < 4 ? l[i] : cg_const(f, CG_I32, 0));
-      cg_phi_set(f, v, 1, right, i < 4 ? r[i] : 0);
-      cg_phi_set(f, v, 2, join, i < 4 ? loop[i] : count);
+      const uint32_t v = i < around ? phi[i] : times;
+      cg_phi_set(f, v, 0, left, i < around ? l[i] : cg_const(f, CG_I32, 0));
+      cg_phi_set(f, v, 1, right, i < around ? r[i] : 0);
+      cg_phi_set(f, v, 2, back ? back : rare ? again : join, i < around ? loop[i] : count);
    }
    /* (numbers made after the end have no place: the first one there is) */
    f->ins_size = f->blocks[end].block_end;
@@ -1093,6 +1323,36 @@ static void windows_keeps(struct cg_function *f, uint8_t *code, size_t room, uns
    TEST_CHECK(!memcmp(want, out, sizeof(out)));
 }
 
+/* The function that keeps everything: callee(a, 77, a). Where it calls that
+ * goes in at the end */
+static size_t keeps(struct cg_function *f, uint8_t *code, size_t room, unsigned int has)
+{
+   uint32_t args[3];
+   size_t size;
+   struct x64_buf buf;
+
+   cg_reset(f, CG_CALL_KEEPS);
+   cg_block_new(f);
+   cg_block_begin(f, 0);
+   args[0] = args[2] = cg_add(f, CG_ARG, CG_I64, 0, 0, 0);
+   args[1] = cg_const(f, CG_I64, 77);
+   cg_call(f, CG_I64, CG_CALL_C, 0, 3, 0, args, 3);
+   cg_add(f, CG_RET, CG_VOID, CG_NO, 0, 0);
+   cg_block_finish(f, 0);
+   size = cg_x64_compile(f, has, code, room);
+   TEST_CHECK(size && f->relocs_size == 1);
+   if (!size)
+      return 0;
+   buf.x64_code = code;
+   buf.x64_size = size;
+   buf.x64_room = room;
+   x64_put_u32(&buf, f->relocs[0].reloc_at, (uint32_t)size - (f->relocs[0].reloc_at + 4));
+   /* (and leaves nothing in what a function need not keep) */
+   x64_mov_imm(&buf, X64_RAX, (uint64_t)(size_t)callee_mess);
+   x64_rr(&buf, 0xFF, 0, 4, X64_RAX);
+   return (buf.x64_size + 63) & ~(size_t)63;
+}
+
 typedef uint64_t (*run_c)(uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t);
 typedef uint64_t (*run_gate)(const void *function, const uint64_t *args);
 
@@ -1104,7 +1364,7 @@ int main(int argc, char **argv)
    static struct world start, want, got;
    struct cg_function f;
    unsigned int a, b, c, d, has = 0;
-   size_t gate_size, bytes = 0;
+   size_t gate_size, keeps_at[2], bytes = 0;
    uint32_t n, tested = 0;
 
    if (code == (uint8_t*)MAP_FAILED)
@@ -1120,6 +1380,10 @@ int main(int argc, char **argv)
       has |= CG_HAS_AVX2;
    if (__builtin_cpu_supports("fma"))
       has |= CG_HAS_FMA;
+   if (__builtin_cpu_supports("avx512f") && __builtin_cpu_supports("avx512cd") && __builtin_cpu_supports("avx512bw")
+         && __builtin_cpu_supports("avx512dq") && __builtin_cpu_supports("avx512vl") && __builtin_cpu_supports("avx512vbmi")
+         && __builtin_cpu_supports("avx512vnni") && __builtin_cpu_supports("gfni"))
+      has |= CG_HAS_AVX512 | CG_HAS_VBMI | CG_HAS_VNNI | CG_HAS_GFNI;
    __cpuid_count(7, 0, a, b, c, d);
    if (b & (1u << 8))
       has |= CG_HAS_BMI2;
@@ -1131,6 +1395,11 @@ int main(int argc, char **argv)
    vectors   = (union vec*)malloc(INSTRUCTIONS * sizeof(*vectors));
    gate_size = (gate(code, room) + 63) & ~(size_t)63;
    cg_init(&f);
+   keeps_at[0] = gate_size;
+   gate_size  += keeps(&f, code + gate_size, room - gate_size, 0);
+   keeps_at[1] = gate_size;
+   if (has & CG_HAS_AVX)
+      gate_size += keeps(&f, code + gate_size, room - gate_size, CG_HAS_SSE41 | CG_HAS_AVX);
 
    for (n = 0; n < rounds && test_failures < 5; n++)
    {
@@ -1149,7 +1418,10 @@ int main(int argc, char **argv)
       if (!(with & CG_HAS_AVX))
          with &= ~(CG_HAS_AVX2 | CG_HAS_FMA);
       with_fma     = (with & CG_HAS_FMA) != 0;
+      if (!(with & CG_HAS_AVX2))
+         with &= 0xFFu;
       with_256     = (with & CG_HAS_AVX2) != 0;
+      with_vx      = (with & (CG_HAS_AVX512 | CG_HAS_VBMI | CG_HAS_VNNI | CG_HAS_GFNI)) == (CG_HAS_AVX512 | CG_HAS_VBMI | CG_HAS_VNNI | CG_HAS_GFNI);
       with_avx     = (with & CG_HAS_AVX) != 0;
       with_vectors = !(with & CG_HAS_SSE41) || n % 3 == 0 ? 0 : 1 + (int)rnd(4);
       make(&f, convention, n % 50 == 0 ? 400 : 4 + (int)rnd(40));
@@ -1159,9 +1431,9 @@ int main(int argc, char **argv)
       code[gate_size + 64] = 0xCC;
       size = cg_x64_compile(&f, with, code + gate_size, 64);
       TEST_CHECK(code[gate_size + 64] == 0xCC);
-      TEST_CHECK(size == cg_x64_compile(&f, with, code + gate_size, room - gate_size - 64));
+      TEST_CHECK(size == cg_x64_compile(&f, with, code + gate_size, room - gate_size - 256));
       TEST_CHECK(size > 0);
-      if (!size || size > room - gate_size - 64)
+      if (!size || size > room - gate_size - 256)
          continue;
       bytes += size;
 
@@ -1171,13 +1443,18 @@ int main(int argc, char **argv)
          const size_t stub = (size + 15) & ~(size_t)15;
          buf.x64_code = code + gate_size + stub;
          buf.x64_size = 0;
-         buf.x64_room = 64;
+         buf.x64_room = 128;
          x64_mov_imm(&buf, X64_RAX, (uint64_t)(size_t)callee);
          x64_rr(&buf, 0xFF, 0, 4, X64_RAX);
          while (buf.x64_size < 32)
             x64_byte(&buf, 0xCC);
          x64_mov_imm(&buf, X64_RAX, (uint64_t)(size_t)callee3);
          x64_rr(&buf, 0xFF, 0, 4, X64_RAX);
+         while (buf.x64_size < 64)
+            x64_byte(&buf, 0xCC);
+         /* (it can do with no register but R11) */
+         x64_mov_imm(&buf, X64_R11, (uint64_t)(size_t)(with & CG_HAS_AVX ? code + keeps_at[1] : code + keeps_at[0]));
+         x64_rr(&buf, 0xFF, 0, 4, X64_R11);
          buf.x64_code = code + gate_size;
          buf.x64_room = size;
          for (i = 0; i < f.relocs_size; i++)
