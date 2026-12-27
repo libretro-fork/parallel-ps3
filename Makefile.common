@@ -186,7 +186,7 @@ SOURCES_RPCS3 := \
 	$(CORE_DIR)/Utilities/File.cpp \
 	$(CORE_DIR)/Utilities/JITASM.cpp \
 	$(CORE_DIR)/Utilities/JITLLVM.cpp \
-	$(CORE_DIR)/Utilities/LUrlParser.cpp \
+	$(CORE_DIR)/Utilities/url_parse.c \
 	$(CORE_DIR)/Utilities/lf_item_pool.c \
 	$(CORE_DIR)/Utilities/lf_block_slots.c \
 	$(CORE_DIR)/Utilities/lf_sig_table.c \
@@ -203,7 +203,8 @@ SOURCES_RPCS3 := \
 	$(CORE_DIR)/Utilities/version.cpp \
 	$(CORE_DIR)/rpcs3/Crypto/decrypt_binaries.cpp \
 	$(CORE_DIR)/rpcs3/Crypto/key_vault.cpp \
-	$(CORE_DIR)/rpcs3/Crypto/lz.cpp \
+	$(CORE_DIR)/rpcs3/Crypto/edat_kept.c \
+	$(CORE_DIR)/rpcs3/Crypto/edat_lz.c \
 	$(CORE_DIR)/rpcs3/Crypto/unedat.cpp \
 	$(CORE_DIR)/rpcs3/Crypto/unpkg.cpp \
 	$(CORE_DIR)/rpcs3/Crypto/unself.cpp \

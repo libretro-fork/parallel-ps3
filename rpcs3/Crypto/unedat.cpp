@@ -2,7 +2,7 @@
 #include "key_vault.h"
 #include "unedat.h"
 #include <lrc_hash.h>
-#include "lz.h"
+#include "edat_lz.h"
 #include "utils.h"
 
 #include "Emu/system_utils.hpp"
@@ -72,56 +72,8 @@ void generate_hash(int hash_mode, int version, u8* hash_final, const u8* hash)
 	};
 }
 
-bool decrypt(int hash_mode, int crypto_mode, int version, const u8* in, u8* out, usz length, const u8* key, const u8* iv, const u8* hash, const u8* test_hash)
-{
-	// Setup buffers for key, iv and hash.
-	u8 key_final[0x10] = {};
-	u8 iv_final[0x10] = {};
-	u8 hash_final_10[0x10] = {};
-	u8 hash_final_14[0x14] = {};
-
-	// Generate crypto key and hash.
-	generate_key(crypto_mode, version, key_final, iv_final, key, iv);
-	if ((hash_mode & 0xFF) == 0x01)
-		generate_hash(hash_mode, version, hash_final_14, hash);
-	else
-		generate_hash(hash_mode, version, hash_final_10, hash);
-
-	if ((crypto_mode & 0xFF) == 0x01)  // No algorithm.
-	{
-		memcpy(out, in, length);
-	}
-	else if ((crypto_mode & 0xFF) == 0x02)  // AES128-CBC
-	{
-		aescbc128_decrypt(key_final, iv_final, in, out, length);
-	}
-	else
-	{
-		edat_log.error("Unknown crypto algorithm!");
-		return false;
-	}
-
-	if ((hash_mode & 0xFF) == 0x01) // 0x14 SHA1-HMAC
-	{
-		return hmac_hash_compare(hash_final_14, 0x14, in, length, test_hash, 0x14);
-	}
-	else if ((hash_mode & 0xFF) == 0x02)  // 0x10 AES-CMAC
-	{
-		return cmac_hash_compare(hash_final_10, 0x10, in, length, test_hash, 0x10);
-	}
-	else if ((hash_mode & 0xFF) == 0x04) //0x10 SHA1-HMAC
-	{
-		return hmac_hash_compare(hash_final_10, 0x10, in, length, test_hash, 0x10);
-	}
-	else
-	{
-		edat_log.error("Unknown hashing algorithm!");
-		return false;
-	}
-}
-
-// decrypt() for data that is to be decrypted where it lies: the hash is taken of the encrypted data, so it is
-// checked first and the data decrypted over itself after. Nothing is changed at @data unless the hash fits
+// Decrypts data where it lies: the hash is taken of the encrypted data, so it is checked first and the data
+// decrypted over itself after. Nothing is changed at @data unless the hash fits
 static bool decrypt_in_place(int hash_mode, int crypto_mode, int version, u8* data, usz length, const u8* key, const u8* iv, const u8* hash, const u8* test_hash)
 {
 	u8 key_final[0x10] = {};
@@ -209,10 +161,12 @@ u128 get_block_key(int block, const NPD_HEADER& npd)
 	return dest_key;
 }
 
-// for out data, allocate a buffer the size of 'edat.block_size'
-// Also, set 'in file' to the beginning of the encrypted data, which may be offset if inside another file, but normally just reset to beginning of file
+// Block @block_num to @out, which has room for @out_room octets: it is read and decrypted there, or in @packed
+// (@packed_room octets) first when it is to be unpacked.
+// @in is at the beginning of the encrypted data, which may be offset if inside another file, but normally just the
+// beginning of the file
 // returns number of bytes written, -1 for error
-s64 decrypt_block(const fs::file& in, std::vector<u8>& out, const EDAT_HEADER& edat, const NPD_HEADER& npd, const u8* crypt_key, u32 block_num, u32 total_blocks, u64 size_left, bool is_out_buffer_aligned = false, bool verbose = true)
+static s64 decrypt_block(const fs::file& in, u8* out, usz out_room, u8* packed, usz packed_room, const EDAT_HEADER& edat, const NPD_HEADER& npd, const u8* crypt_key, u32 block_num, u32 total_blocks, bool verbose)
 {
 	// Get metadata info and setup buffers.
 	const u64 metadata_section_size = ((edat.flags & EDAT_COMPRESSED_FLAG) != 0 || (edat.flags & EDAT_FLAG_0x20) != 0) ? 0x20 : 0x10;
@@ -285,25 +239,33 @@ s64 decrypt_block(const fs::file& in, std::vector<u8>& out, const EDAT_HEADER& e
 			length = static_cast<s32>(edat.file_size % edat.block_size);
 	}
 
+	const bool should_decompress = ((edat.flags & EDAT_COMPRESSED_FLAG) != 0) && compression_end;
+
 	// Locate the real data.
 	const usz pad_length = length;
 	length = utils::align<usz>(pad_length, 0x10);
 
-	// Setup buffers for decryption and read the data.
-	std::vector<u8> enc_data_buf(is_out_buffer_aligned || length == pad_length ? 0 : length);
-	std::vector<u8> dec_data_buf(length);
+	u8* const block = should_decompress ? packed : out;
 
-	// Try to use out buffer for file reads if no padding is needed instead of a new buffer
-	std::vector<u8>* enc_data = enc_data_buf.empty() ? &out : &enc_data_buf;
+	// (the length of a compressed block is the file's word for it)
+	if (length < pad_length || length > (should_decompress ? packed_room : out_room))
+	{
+		if (verbose)
+		{
+			edat_log.error("Block at offset 0x%llx is larger than the file's blocks (0x%llx)!", offset, pad_length);
+		}
 
-	// Variable to avoid copies when possible
-	std::vector<u8>* dec_data = &dec_data_buf;
+		return -1;
+	}
 
 	std::memset(hash, 0, 0x10);
 	std::memset(key_result, 0, 0x10);
 
-	ensure(enc_data->size() >= length);
-	in.read_at(offset, enc_data->data(), length);
+	// (zeros for what the file does not have: the end of the last block can be missing)
+	if (const u64 got = std::min<u64>(in.read_at(offset, block, length), length); got < length)
+	{
+		std::memset(block + got, 0, length - got);
+	}
 
 	// Generate a key for the current block.
 	auto b_key = get_block_key(block_num, npd);
@@ -337,24 +299,9 @@ s64 decrypt_block(const fs::file& in, std::vector<u8>& out, const EDAT_HEADER& e
 		hash_mode |= 0x10000000;
 	}
 
-	const bool should_decompress = ((edat.flags & EDAT_COMPRESSED_FLAG) != 0) && compression_end;
-
 	if ((edat.flags & EDAT_DEBUG_DATA_FLAG) != 0)
 	{
-		// Reset the flags.
-		crypto_mode |= 0x01000000;
-		hash_mode |= 0x01000000;
-
-		// Simply copy the data without the header or the footer.
-		if (should_decompress)
-		{
-			std::memcpy(dec_data->data(), enc_data->data(), length);
-		}
-		else
-		{
-			// Optimize when decompression is not needed by avoiding 2 copies
-			dec_data = enc_data;
-		}
+		// The data as it is in the file, without the header or the footer
 	}
 	else
 	{
@@ -362,7 +309,7 @@ s64 decrypt_block(const fs::file& in, std::vector<u8>& out, const EDAT_HEADER& e
 		const u8* iv = (npd.version <= 1) ? empty_iv : npd.digest;
 
 		// Call main crypto routine on this data block.
-		if (!decrypt(hash_mode, crypto_mode, (npd.version == 4), enc_data->data(), dec_data->data(), length, key_result, iv, hash, hash_result))
+		if (!decrypt_in_place(hash_mode, crypto_mode, (npd.version == 4), block, length, key_result, iv, hash, hash_result))
 		{
 			if (verbose)
 			{
@@ -376,27 +323,14 @@ s64 decrypt_block(const fs::file& in, std::vector<u8>& out, const EDAT_HEADER& e
 	// Apply additional de-compression if needed and write the decrypted data.
 	if (should_decompress)
 	{
-		const int res = decompress(out.data(), dec_data->data(), edat.block_size);
+		const int res = edat_lz_decode(out, std::min<usz>(out_room, edat.block_size), packed, length);
 
-		size_left -= res;
-
-		if (size_left == 0)
+		if (res < 0 && verbose)
 		{
-			if (res < 0)
-			{
-				edat_log.error("Decompression failed!");
-				return -1;
-			}
+			edat_log.error("Decompression failed!");
 		}
 
 		return res;
-	}
-
-	if (dec_data != &out)
-	{
-		ensure(out.size() >= pad_length);
-		ensure(dec_data->size() >= pad_length);
-		std::memcpy(out.data(), dec_data->data(), pad_length);
 	}
 
 	return pad_length;
@@ -736,32 +670,24 @@ bool EDATADecrypter::ReadHeader(bool verbose)
 	return true;
 }
 
-// @count whole blocks from @first_block of a file that is not compressed, straight into @out (@length octets: the
-// blocks' data, each a multiple of 16 octets). decrypt_block reads each block's hash and then its data with a read
-// of its own, into a buffer made for the call, decrypts it into a second and copies it out twice (to its caller's
-// buffer and from there to the reader's); here the hashes of all the blocks are one read, their data - which lies
-// end to end in the file - is one read into the reader's own buffer, and each block is checked and decrypted where
-// it lies. No buffer is made and nothing is copied. The keys, modes and checks are decrypt_block's
+// @count whole blocks from @first_block of a file that is not compressed and has its hashes in one place, straight
+// into @out (@length octets: the blocks' data, each a multiple of 16 octets). The hashes of all the blocks are one
+// read, their data - which lies end to end in the file - is one read into the reader's own buffer, and each block is
+// checked and decrypted where it lies. No buffer is made and nothing is copied. The keys, modes and checks are
+// decrypt_block's
 bool EDATADecrypter::ReadWholeBlocks(u32 first_block, u32 count, u8* out, u64 length, bool verbose)
 {
-	const u64 metadata_section_size = (edatHeader.flags & EDAT_FLAG_0x20) != 0 ? 0x20 : 0x10;
+	constexpr u64 metadata_section_size = 0x10;
 	constexpr u64 metadata_offset = 0x100;
 
-	u8 metadata[max_whole_blocks * 0x20];
+	u8 metadata[max_whole_blocks * 0x10];
 	ensure(count && count <= max_whole_blocks);
 
 	edata_file.read_at(metadata_offset + u64{first_block} * metadata_section_size, metadata, count * metadata_section_size);
 	edata_file.read_at(metadata_offset + u64{first_block} * edatHeader.block_size + total_blocks * metadata_section_size, out, length);
 
 	int crypto_mode = ((edatHeader.flags & EDAT_FLAG_0x02) == 0) ? 0x2 : 0x1;
-	int hash_mode;
-
-	if ((edatHeader.flags & EDAT_FLAG_0x10) == 0)
-		hash_mode = 0x02;
-	else if ((edatHeader.flags & EDAT_FLAG_0x20) == 0)
-		hash_mode = 0x04;
-	else
-		hash_mode = 0x01;
+	int hash_mode = ((edatHeader.flags & EDAT_FLAG_0x10) == 0) ? 0x02 : 0x04;
 
 	if ((edatHeader.flags & EDAT_ENCRYPTED_KEY_FLAG) != 0)
 	{
@@ -824,7 +750,7 @@ u64 EDATADecrypter::ReadData(u64 pos, u8* data, u64 size, bool verbose)
 {
 	size = std::min<u64>(size, pos > edatHeader.file_size ? 0 : edatHeader.file_size - pos);
 
-	if (!size)
+	if (!size || !edatHeader.block_size)
 	{
 		return 0;
 	}
@@ -840,9 +766,13 @@ u64 EDATADecrypter::ReadData(u64 pos, u8* data, u64 size, bool verbose)
 
 	u64 writeOffset = 0;
 
-	std::vector<u8> data_buf(edatHeader.block_size + 16);
+	// With flag 0x20 each block's hash is in front of it, and it is made of two halves
+	const bool plain = (edatHeader.flags & (EDAT_COMPRESSED_FLAG | EDAT_FLAG_0x20)) == 0;
 
-	const bool plain = (edatHeader.flags & EDAT_COMPRESSED_FLAG) == 0;
+	const usz packed_room = (edatHeader.flags & EDAT_COMPRESSED_FLAG) ? usz{edatHeader.block_size} + 64 : 0;
+
+	// The last block that was decrypted, and room for the next: taken when it is needed
+	edat_kept* kept = nullptr;
 
 	// The data of block @n: all blocks but the last are full
 	const auto block_length = [&](u32 n) -> u64
@@ -879,6 +809,7 @@ u64 EDATADecrypter::ReadData(u64 pos, u8* data, u64 size, bool verbose)
 						edat_log.error("Error Decrypting data");
 					}
 
+					edat_kept_give(&m_kept, kept);
 					return 0;
 				}
 
@@ -888,19 +819,47 @@ u64 EDATADecrypter::ReadData(u64 pos, u8* data, u64 size, bool verbose)
 			}
 		}
 
-		u64 res = decrypt_block(edata_file, data_buf, edatHeader, npdHeader, reinterpret_cast<u8*>(&dec_key), i, total_blocks, edatHeader.file_size, true, verbose);
-
-		if (res == umax)
+		if (!kept && !(kept = edat_kept_take(&m_kept, usz{edatHeader.block_size} + 64, packed_room)))
 		{
-			if (verbose)
-			{
-				edat_log.error("Error Decrypting data");
-			}
-
+			edat_log.error("No memory for a block of 0x%x", edatHeader.block_size);
 			return 0;
 		}
 
 		const usz skip_start = (i == starting_block ? startOffset : 0);
+		const bool is_kept = kept->kept_length && kept->kept_number == i;
+
+		// (a whole one is not kept: the reader has it)
+		const bool direct = !is_kept && !skip_start && size - writeOffset >= edatHeader.block_size && edatHeader.block_size % 16 == 0;
+
+		u8* const block = direct ? data + writeOffset : kept->kept_block;
+		u64 res = kept->kept_length;
+
+		if (!is_kept)
+		{
+			if (!direct)
+			{
+				kept->kept_length = 0;
+			}
+
+			res = decrypt_block(edata_file, block, direct ? usz{edatHeader.block_size} : kept->kept_room, kept->kept_packed, kept->kept_packed_room, edatHeader, npdHeader, reinterpret_cast<u8*>(&dec_key), i, total_blocks, verbose);
+
+			if (res == umax)
+			{
+				if (verbose)
+				{
+					edat_log.error("Error Decrypting data");
+				}
+
+				edat_kept_give(&m_kept, kept);
+				return 0;
+			}
+
+			if (!direct)
+			{
+				kept->kept_length = res;
+				kept->kept_number = i;
+			}
+		}
 
 		if (skip_start >= res)
 		{
@@ -910,11 +869,14 @@ u64 EDATADecrypter::ReadData(u64 pos, u8* data, u64 size, bool verbose)
 		const usz end_pos = (i != total_blocks - 1 ? edatHeader.block_size : (edatHeader.file_size - 1) % edatHeader.block_size + 1);
 		const usz read_end = std::min<usz>(res, i == ending_block - 1 ? std::min<usz>(end_pos, (startOffset + size - 1) % edatHeader.block_size + 1) : end_pos);
 
-		std::memcpy(data + writeOffset, data_buf.data() + skip_start, read_end - skip_start);
-		std::memset(data_buf.data(), 0, read_end - skip_start);
+		if (!direct)
+		{
+			std::memcpy(data + writeOffset, block + skip_start, read_end - skip_start);
+		}
 
 		writeOffset += read_end - skip_start;
 	}
 
+	edat_kept_give(&m_kept, kept);
 	return writeOffset;
 }

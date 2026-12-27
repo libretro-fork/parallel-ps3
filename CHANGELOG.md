@@ -4,6 +4,18 @@ What changed in the libretro core of this fork, newest first. Changes that come 
 
 ## Unreleased
 
+- Encrypted game files (EDAT, SDAT): Small reads are much faster. Each read
+  decrypted the whole block it was in again, through two buffers made for it;
+  a block is decrypted once now, where it lies, and kept for the reads that
+  follow. Whole blocks go straight into the game's memory, compressed ones
+  too.
+- Encrypted game files: Those with each block's hash in front of the block
+  could not be read a whole block at a time.
+- Encrypted game files: In compressed ones, a block that is stored as it is
+  came out empty, and a damaged one could crash the emulator.
+- cellHttpUtil: An address with a port that is not a number is an error for
+  the game, instead of a crash.
+
 - Direct3D 11/12: Shorter hitches where a game shows something new for the
   first time. A picture that is copied by the processor, for a shader that is
   still being made, had the renderer wait for the GPU and put the old picture

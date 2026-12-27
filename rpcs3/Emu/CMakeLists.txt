@@ -104,7 +104,7 @@ target_sources(rpcs3_emu PRIVATE
     ../../Utilities/File.cpp
     ../../Utilities/JITASM.cpp
     ../../Utilities/JITLLVM.cpp
-    ../../Utilities/LUrlParser.cpp
+    ../../Utilities/url_parse.c
     ../../Utilities/lf_item_pool.c
     ../../Utilities/lf_sig_table.c
     ../../Utilities/lf_hazard.c
@@ -136,7 +136,8 @@ set_source_files_properties("../../Utilities/JITLLVM.cpp" "../../Utilities/JITAS
 target_sources(rpcs3_emu PRIVATE
     ../Crypto/decrypt_binaries.cpp
     ../Crypto/key_vault.cpp
-    ../Crypto/lz.cpp
+    ../Crypto/edat_kept.c
+    ../Crypto/edat_lz.c
     ../Crypto/unedat.cpp
     ../Crypto/unpkg.cpp
     ../Crypto/unself.cpp

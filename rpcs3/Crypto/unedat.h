@@ -3,6 +3,7 @@
 #include <array>
 #include "Utilities/File.h"
 #include <retro_atomic.h>
+#include "edat_kept.h"
 #ifndef _MSC_VER
 #pragma GCC diagnostic push
 #pragma GCC diagnostic ignored "-Wold-style-cast"
@@ -152,6 +153,9 @@ struct EDATADecrypter final : fs::file_base
 
 	u128 dec_key{};
 
+	// The block decrypted last
+	retro_atomic_ptr_t m_kept;
+
 public:
 	EDATADecrypter(fs::file&& input, u128 dec_key = {}, std::string file_name = {}, bool is_key_final = true) noexcept
 		: m_edata_file(std::move(input))
@@ -160,6 +164,7 @@ public:
 		, m_is_key_final(is_key_final)
 		, dec_key(dec_key)
 	{
+		retro_atomic_ptr_init(&m_kept, nullptr);
 	}
 
 	EDATADecrypter(const fs::file& input, u128 dec_key = {}, std::string file_name = {}, bool is_key_final = true) noexcept
@@ -169,6 +174,12 @@ public:
 		, m_is_key_final(is_key_final)
 		, dec_key(dec_key)
 	{
+		retro_atomic_ptr_init(&m_kept, nullptr);
+	}
+
+	~EDATADecrypter() override
+	{
+		edat_kept_free(&m_kept);
 	}
 
 	// false if invalid. Clearing "verbose" mutes the log of a key that does not fit, which for a caller

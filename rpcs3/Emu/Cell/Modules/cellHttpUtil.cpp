@@ -1,6 +1,6 @@
 #include "stdafx.h"
 #include "Emu/Cell/PPUModule.h"
-#include "Utilities/LUrlParser.h"
+#include "Utilities/url_parse.h"
 
 #include "cellHttpUtil.h"
 
@@ -54,90 +54,46 @@ error_code cellHttpUtilParseUri(vm::ptr<CellHttpUri> uri, vm::cptr<char> str, vm
 		}
 	}
 
-	LUrlParser::clParseURL URL = LUrlParser::clParseURL::ParseURL(str.get_ptr());
-	if ( URL.IsValid() )
+	url_parts parts;
+
+	if (const char* const wrong = url_parse(&parts, str.get_ptr()))
 	{
-		std::string scheme = URL.m_Scheme;
-		std::string host = URL.m_Host;
-		std::string path = URL.m_Path;
-		std::string username = URL.m_UserName;
-		std::string password = URL.m_Password;
-
-		u32 schemeOffset = 0;
-		u32 hostOffset = ::size32(scheme) + 1;
-		u32 pathOffset = hostOffset + ::size32(host) + 1;
-		u32 usernameOffset = pathOffset + ::size32(path) + 1;
-		u32 passwordOffset = usernameOffset + ::size32(username) + 1;
-		u32 totalSize = passwordOffset + ::size32(password) + 1;
-
-		//called twice, first to setup pool, then to populate.
-		if (!uri)
-		{
-			*required = totalSize;
-			return CELL_OK;
-		}
-		else
-		{
-			std::memcpy(vm::base(pool.addr() + schemeOffset), scheme.c_str(), scheme.length() + 1);
-			std::memcpy(vm::base(pool.addr() + hostOffset), host.c_str(), host.length() + 1);
-			std::memcpy(vm::base(pool.addr() + pathOffset), path.c_str(), path.length() + 1);
-			std::memcpy(vm::base(pool.addr() + usernameOffset), username.c_str(), username.length() + 1);
-			std::memcpy(vm::base(pool.addr() + passwordOffset), password.c_str(), password.length() + 1);
-
-			uri->scheme.set(pool.addr() + schemeOffset);
-			uri->hostname.set(pool.addr() + hostOffset);
-			uri->path.set(pool.addr() + pathOffset);
-			uri->username.set(pool.addr() + usernameOffset);
-			uri->password.set(pool.addr() + passwordOffset);
-
-			if (!URL.m_Port.empty())
-			{
-				int port = stoi(URL.m_Port);
-				uri->port = port;
-			}
-			else
-			{
-				uri->port = 80;
-			}
-			return CELL_OK;
-		}
-	}
-	else
-	{
-		std::string parseError;
-		switch(URL.m_ErrorCode)
-		{
-			case LUrlParser::LUrlParserError_Ok:
-				parseError = "No error, URL was parsed fine";
-				break;
-			case LUrlParser::LUrlParserError_Uninitialized:
-				parseError = "Error, LUrlParser is uninitialized";
-				break;
-			case LUrlParser::LUrlParserError_NoUrlCharacter:
-				parseError = "Error, the URL has invalid characters";
-				break;
-			case LUrlParser::LUrlParserError_InvalidSchemeName:
-				parseError = "Error, the URL has an invalid scheme";
-				break;
-			case LUrlParser::LUrlParserError_NoDoubleSlash:
-				parseError = "Error, the URL did not contain a double slash";
-				break;
-			case LUrlParser::LUrlParserError_NoAtSign:
-				parseError = "Error, the URL did not contain an @ sign";
-				break;
-			case LUrlParser::LUrlParserError_UnexpectedEndOfLine:
-				parseError = "Error, unexpectedly got the end of the line";
-				break;
-			case LUrlParser::LUrlParserError_NoSlash:
-				parseError = "Error, URI didn't contain a slash";
-				break;
-			default:
-				parseError = "Error, unknown error #" + std::to_string(static_cast<int>(URL.m_ErrorCode));
-				break;
-		}
-		cellHttpUtil.error("%s, while parsing URI, %s.", parseError, str.get_ptr());
+		cellHttpUtil.error("Error, %s, while parsing URI, %s.", wrong, str.get_ptr());
 		return -1;
 	}
+
+	const int port = url_port_number(&parts, 80);
+
+	if (port < 0)
+	{
+		cellHttpUtil.error("Error, the URL has an invalid port, while parsing URI, %s.", str.get_ptr());
+		return CELL_HTTP_UTIL_ERROR_INVALID_URI;
+	}
+
+	//called twice, first to setup pool, then to populate.
+	if (!uri || !pool)
+	{
+		*required = ::narrow<u32>(parts.url_scheme.url_length + parts.url_host.url_length + parts.url_path.url_length + parts.url_user.url_length + parts.url_password.url_length + 5);
+		return CELL_OK;
+	}
+
+	u32 at = pool.addr();
+
+	const auto put = [&](const url_part& part, bool lower)
+	{
+		const u32 addr = at;
+		at += static_cast<u32>(url_part_copy(static_cast<char*>(vm::base(addr)), &part, lower));
+		return addr;
+	};
+
+	uri->scheme.set(put(parts.url_scheme, true));
+	uri->hostname.set(put(parts.url_host, false));
+	uri->path.set(put(parts.url_path, false));
+	uri->username.set(put(parts.url_user, false));
+	uri->password.set(put(parts.url_password, false));
+	uri->port = port;
+
+	return CELL_OK;
 }
 
 error_code cellHttpUtilParseUriPath(vm::ptr<CellHttpUriPath> path, vm::cptr<char> str, vm::ptr<void> pool, u32 size, vm::ptr<u32> required)
