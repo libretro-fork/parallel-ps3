@@ -22,7 +22,7 @@ enum x64_reg
 /* An opcode: its byte, the map it is in and the prefix that is part of it */
 #define X64_0F     0x0100u
 #define X64_0F38   0x0200u
-#define X64_0F3A   0x0300u     /* (of VEX instructions only) */
+#define X64_0F3A   0x0300u
 #define X64_P66  0x660000u
 #define X64_PF2  0xF20000u
 #define X64_PF3  0xF30000u

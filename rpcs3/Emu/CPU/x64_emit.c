@@ -50,8 +50,8 @@ static void x64_head(struct x64_buf *buf, uint32_t op, unsigned int width, int r
    if (op & 0x0F00)
    {
       x64_byte(buf, 0x0F);
-      if ((op & 0x0F00) == X64_0F38)
-         x64_byte(buf, 0x38);
+      if ((op & 0x0F00) != X64_0F)
+         x64_byte(buf, (op & 0x0F00) == X64_0F38 ? 0x38 : 0x3A);
    }
    x64_byte(buf, op & 0xFF);
 }

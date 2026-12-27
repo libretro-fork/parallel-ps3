@@ -4,6 +4,11 @@ What changed in the libretro core of this fork, newest first. Changes that come 
 
 ## Unreleased
 
+- The first start of a game is shorter on every x86-64 processor with SSE4.1,
+  not only on those with AVX2: the core's own code generator has a way without
+  AVX2, and without AVX, for floating point and vectors. AVX2, AVX and FMA are
+  used where the processor has them. "Use LLVM CPU" decides for it as well.
+
 - The first start of a game is shorter again: floating point and vectors
   are compiled by the core's own code generator too, on processors with
   AVX2. LLVM is left with one PPU function in several hundred.

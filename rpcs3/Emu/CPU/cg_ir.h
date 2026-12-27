@@ -44,7 +44,8 @@ enum cg_op
    CG_STORE,      /* b to a; type: b's */
    CG_ATOMIC_OR,  /* b into a; gives nothing */
    CG_FENCE,      /* of everything before with everything after */
-   CG_CALL,       /* a: symbol, or CG_NO and b: the address; c, count: arguments */
+   CG_CALL,       /* (arguments: whole numbers, or 3 at the most of CG_F64 and CG_F32)
+                   * a: symbol, or CG_NO and b: the address; c, count: arguments */
    CG_PHI,        /* c, count: pairs of block and value */
    CG_BR,         /* to block a */
    CG_CONDBR,     /* a ? block b : block c */
@@ -82,6 +83,7 @@ enum cg_v1
    CG_NEAR_4F32, CG_FLOOR_4F32, CG_CEIL_4F32, CG_TRUNC_4F32,
    CG_NEAR_F64, CG_FLOOR_F64, CG_CEIL_F64, CG_TRUNC_F64, CG_NEG_4F64,
    CG_I8_I16, CG_I16_I32, CG_I32_I64,      /* of the lower half, with their sign */
+   CG_2F32_2F64, CG_2F64_2F32,             /* the lower half, from and to; the upper is 0 */
    /* From and to other registers */
    CG_BITS_I32_F32, CG_BITS_I64_F64, CG_BITS_F32_I32, CG_BITS_F64_I64,
    CG_I64_F64, CG_F64_I32, CG_F64_I64,
@@ -102,6 +104,7 @@ enum cg_v2
    CG_SHL_32, CG_LSHR_32, CG_ASHR_32,      /* each by its own; 0 or its sign from 32 on */
    CG_FADD_4F32, CG_FSUB_4F32, CG_FMUL_4F32, CG_FDIV_4F32,
    CG_FADD_4F64, CG_FSUB_4F64, CG_FMUL_4F64, CG_FDIV_4F64,
+   CG_FADD_2F64, CG_FSUB_2F64, CG_FMUL_2F64, CG_FDIV_2F64,
    CG_FADD_F32, CG_FSUB_F32, CG_FMUL_F32, CG_FDIV_F32,
    CG_FADD_F64, CG_FSUB_F64, CG_FMUL_F64, CG_FDIV_F64,
    /* CG_FCMP's conditions, and the four that are those turned around */
@@ -180,8 +183,13 @@ struct cg_function
 #define CG_HAS_BMI2  2u
 #define CG_HAS_LZCNT 4u
 #define CG_WINDOWS   8u
-#define CG_HAS_AVX2  16u     /* and AVX. Without it there are no vectors, nor floating point */
-#define CG_HAS_FMA   32u
+/* Each of these with the ones before it. Without the first there are no
+ * vectors, nor floating point; CG_V256, CG_SHL_32, CG_LSHR_32 and CG_ASHR_32
+ * are for the last, CG_GT_S64 from the second on */
+#define CG_HAS_SSE41 16u
+#define CG_HAS_AVX   32u
+#define CG_HAS_AVX2  64u
+#define CG_HAS_FMA   128u    /* with CG_HAS_AVX */
 
 void cg_init(struct cg_function *f);
 void cg_free(struct cg_function *f);

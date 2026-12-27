@@ -637,7 +637,8 @@ static void llvm_hashes()
 // (jit_compiler::compile_plain) and what LLVM makes of the rest of it, two
 // objects in the cache, loaded into one engine: they call each other, and
 // each function gives what it gives with LLVM alone
-static void plain_functions()
+// (cpu: as for a processor that has less than this one, or "" for this one)
+static void plain_functions(const std::string& cpu)
 {
 	const std::string dir = (std::filesystem::temp_directory_path() / ("test_llvm_jit_plain." + std::to_string(::getpid()))).string() + "/";
 	std::filesystem::create_directories(dir);
@@ -665,6 +666,25 @@ static void plain_functions()
 				x = b.CreateAdd(x, b.CreateFPToSI(b.CreateFMul(b.CreateUIToFP(b.CreateAnd(y, 0xffff), b.getDoubleTy()), llvm::ConstantFP::get(b.getDoubleTy(), 2.5)), i64));
 			if (n % 5 == 2)
 				x = b.CreateAdd(x, b.CreateFPToSI(b.CreateFMul(b.CreateSIToFP(b.CreateAnd(y, 0xffff), b.getDoubleTy()), llvm::ConstantFP::get(b.getDoubleTy(), 1.5)), i64));
+			if (n % 5 == 1)
+			{
+				// Doubles by four, and shifts of each part by its own, which
+				// are one instruction or many by what the processor has
+				llvm::Type* const v4f32 = llvm::FixedVectorType::get(b.getFloatTy(), 4);
+				llvm::Type* const v4f64 = llvm::FixedVectorType::get(b.getDoubleTy(), 4);
+				llvm::Value* const none = llvm::PoisonValue::get(llvm::FixedVectorType::get(i64, 2));
+				llvm::Value* v = b.CreateShuffleVector(b.CreateInsertElement(none, x, b.getInt64(0)), b.CreateInsertElement(none, y, b.getInt64(0)), llvm::ArrayRef<int>{0, 2});
+				llvm::Value* const parts = b.CreateBitCast(v, llvm::FixedVectorType::get(b.getInt16Ty(), 8));
+				llvm::Value* const shifts = b.CreateAnd(b.CreateMul(parts, llvm::ConstantInt::get(parts->getType(), 7)), llvm::ConstantInt::get(parts->getType(), 15));
+				llvm::Value* const words = b.CreateBitCast(v, llvm::FixedVectorType::get(b.getInt32Ty(), 4));
+				llvm::Value* wide = b.CreateFPExt(b.CreateSIToFP(words, v4f32), v4f64);
+				wide = b.CreateIntrinsic(llvm::Intrinsic::fmuladd, {v4f64}, {wide, wide, llvm::ConstantFP::get(v4f64, 0.75)});
+				llvm::Value* const low = b.CreateSIToFP(b.CreateTrunc(x, b.getInt32Ty()), b.getDoubleTy());
+				llvm::Value* const once = b.CreateIntrinsic(llvm::Intrinsic::fma, {b.getDoubleTy()}, {b.CreateFDiv(low, llvm::ConstantFP::get(b.getDoubleTy(), 3.0)), low, llvm::ConstantFP::get(b.getDoubleTy(), 1.0 / 7)});
+				v = b.CreateBitCast(b.CreateFPTrunc(wide, v4f32), v->getType());
+				v = b.CreateXor(v, b.CreateBitCast(n % 2 ? b.CreateLShr(parts, shifts) : n % 4 ? b.CreateAShr(parts, shifts) : b.CreateShl(parts, shifts), v->getType()));
+				x = b.CreateAdd(b.CreateExtractElement(v, b.getInt64(1)), b.CreateXor(b.CreateExtractElement(v, b.getInt64(0)), b.CreateBitCast(once, i64)));
+			}
 			if (before)
 				x = b.CreateXor(b.CreateCall(before, {x, y}), y);
 			b.CreateRet(b.CreateSelect(b.CreateICmpSLT(x, y), x, b.CreateSub(y, x)));
@@ -681,12 +701,12 @@ static void plain_functions()
 	};
 
 	{
-		jit_compiler writer({}, "", 0x1);
+		jit_compiler writer({}, jit_compiler::cpu(cpu), 0x1);
 		auto mod = make(writer, "mixed.obj");
 #ifdef ARCH_X64
 		CHECK(writer.compile_plain(*mod, dir));
-		// (without AVX2 floating point is LLVM's too)
-		CHECK(bodies(*mod) == (utils::has_avx2() ? 8 : 16));
+		// (without SSE4.1 floating point is LLVM's too)
+		CHECK(bodies(*mod) == (utils::has_sse41() ? 8 : 24));
 #else
 		CHECK(!writer.compile_plain(*mod, dir));
 		CHECK(bodies(*mod) == 40);
@@ -695,7 +715,7 @@ static void plain_functions()
 		writer.add(make(writer, "llvm.obj"), dir);
 	}
 
-	jit_compiler mixed({}, "", 0x1), llvm_only({}, "", 0x1);
+	jit_compiler mixed({}, jit_compiler::cpu(cpu), 0x1), llvm_only({}, jit_compiler::cpu(cpu), 0x1);
 	CHECK(mixed.add(dir + "mixed.obj", true));
 	CHECK(llvm_only.add(dir + "llvm.obj", true));
 	mixed.fin();
@@ -722,7 +742,13 @@ static void plain_functions()
 
 int main()
 {
-	plain_functions();
+	plain_functions("");
+#ifdef ARCH_X64
+	if (utils::has_sse41())
+		plain_functions("nehalem");
+	if (utils::has_avx())
+		plain_functions("sandybridge");
+#endif
 
 	ppu_analysis();
 	if (std::getenv("PPU_ANALYSE_ONLY"))
