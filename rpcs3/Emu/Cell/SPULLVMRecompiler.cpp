@@ -1748,7 +1748,7 @@ public:
 	{
 		if (m_object_target.empty())
 		{
-			m_object_target = jit_compiler::cpu(g_cfg.core.llvm_cpu.to_string()) + " " LLVM_VERSION_STRING " v3";
+			m_object_target = jit_compiler::cpu(g_cfg.core.llvm_cpu.to_string()) + " " LLVM_VERSION_STRING " v4";
 		}
 
 		sha1_state ctx;
@@ -4256,7 +4256,7 @@ public:
 
 			if (m_object_target.empty())
 			{
-				m_object_target = jit_compiler::cpu(g_cfg.core.llvm_cpu.to_string()) + " " LLVM_VERSION_STRING " v3";
+				m_object_target = jit_compiler::cpu(g_cfg.core.llvm_cpu.to_string()) + " " LLVM_VERSION_STRING " v4";
 			}
 
 			const std::string& target = m_object_target;

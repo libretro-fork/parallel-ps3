@@ -1212,9 +1212,56 @@ static void vector_functions(const std::string& cpu)
 #endif
 }
 
+// Leaves something on the stack for who does not say what is there
+static __attribute__((noinline)) void used_stack()
+{
+	volatile f64 there[4096];
+	for (usz i = 0; i < std::size(there); i++)
+		there[i] = 1234.5;
+}
+
+// Nothing added, to four doubles at once: all of it is to be nothing
+static void zero_constant()
+{
+#ifdef ARCH_X64
+	if (!utils::has_avx2() || !utils::has_fma3())
+		return;
+
+	jit_compiler jit({}, jit_compiler::cpu("haswell"), 0x1);
+	llvm::SMDiagnostic error;
+	auto mod = llvm::parseAssemblyString(R"(
+declare <4 x double> @llvm.fmuladd.v4f64(<4 x double>, <4 x double>, <4 x double>)
+define void @zero_added(ptr %p) {
+  %f = load <4 x float>, ptr %p, align 16
+  %d = fpext <4 x float> %f to <4 x double>
+  %r = call <4 x double> @llvm.fmuladd.v4f64(<4 x double> %d, <4 x double> %d, <4 x double> zeroinitializer)
+  %g = fptrunc <4 x double> %r to <4 x float>
+  store <4 x float> %g, ptr %p, align 16
+  ret void
+}
+)", error, jit.get_context());
+	CHECK(mod);
+	if (!mod)
+		return;
+	mod->setModuleIdentifier("zero.obj");
+	mod->setTargetTriple(llvm::Triple(jit_compiler::triple1()));
+	mod->setDataLayout(jit.get_engine().getTargetMachine()->createDataLayout());
+	used_stack();
+	CHECK(jit.compile_whole(*mod, ""));
+	jit.fin();
+	const auto zero_added = reinterpret_cast<void (*)(f32*)>(jit.get("zero_added"));
+	CHECK(zero_added);
+	alignas(16) f32 four[4]{1, 2, 3, 4};
+	if (zero_added)
+		zero_added(four);
+	CHECK(four[0] == 1 && four[1] == 4 && four[2] == 9 && four[3] == 16);
+#endif
+}
+
 int main()
 {
 	plain_functions("");
+	zero_constant();
 	vector_functions("");
 #ifdef ARCH_X64
 	if (utils::has_sse41())

@@ -1411,7 +1411,8 @@ static bool cg_from_llvm(cg_function& f, llvm::Function& func, cg_object& object
 
 		const vector_type t = xtype(v->getType());
 		u8 bytes[16]{};
-		u32 words[4]{};
+		// (as many as a CG_V256 has: there the rest is 0 as well)
+		u32 words[8]{};
 		if (t.type == CG_V256 && !c->isNullValue())
 		{
 			// (no number is that long: of floats, when they are the same)

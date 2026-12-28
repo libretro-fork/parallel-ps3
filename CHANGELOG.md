@@ -4,6 +4,11 @@ What changed in the libretro core of this fork, newest first. Changes that come 
 
 ## Unreleased
 
+- Some multiplications of a game's PPU and SPU code had a wrong number added
+  to two of four values, one that was left somewhere in memory, where nothing
+  was to be added: on x86-64 processors with AVX2. All of a game's code is
+  compiled once more for it.
+
 - The first start of a game is shorter again, on x86-64 processors with
   SSE4.1: what is done twice in a game's PPU code is taken out by the core's
   own code generator now and not by LLVM, in a fraction of the time. SPU code
