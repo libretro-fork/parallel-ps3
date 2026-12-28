@@ -13,7 +13,7 @@
 #include "util/v128.hpp"
 #include "util/simd.hpp"
 #include <algorithm>
-#include <unordered_set>
+#include <charconv>
 #include <span>
 
 #ifdef ARCH_ARM64
@@ -182,6 +182,34 @@ Type* PPUTranslator::GetContextType()
 u32 ppu_get_far_jump(u32 pc);
 bool ppu_test_address_may_be_mmio(std::span<const be_t<u32>> insts);
 
+Function* PPUTranslator::GetFunction(u32 addr, FunctionType* type)
+{
+	Function*& found = m_functions[addr];
+
+	if (!found)
+	{
+		char name[16] = "__0x";
+		const auto end = std::to_chars(name + 4, std::end(name), addr, 16).ptr;
+		const StringRef str(name, end - name);
+
+		found = type ? cast<Function>(m_module->getOrInsertFunction(str, type).getCallee()) : ensure(m_module->getFunction(str));
+	}
+
+	return found;
+}
+
+Value* PPUTranslator::ByteSwap(Value* value, u32 size)
+{
+	Function*& func = m_bswap[std::countr_zero(size) - 4];
+
+	if (!func)
+	{
+		func = cast<Function>(m_module->getOrInsertFunction(fmt::format("llvm.bswap.i%u", size), value->getType(), value->getType()).getCallee());
+	}
+
+	return m_ir->CreateCall(func, {value});
+}
+
 Function* PPUTranslator::Translate(const ppu_function& info)
 {
 	// Instruction address is (m_addr + base)
@@ -189,9 +217,11 @@ Function* PPUTranslator::Translate(const ppu_function& info)
 	m_addr = info.addr - base;
 	m_attr = m_info.attr;
 
-	m_function = m_module->getFunction(fmt::format("__0x%x", m_addr));
+	// (declared before it is translated)
+	m_function = GetFunction(static_cast<u32>(m_addr), nullptr);
 
 	std::fill(std::begin(m_globals), std::end(m_globals), nullptr);
+	std::fill(std::begin(m_globals_set), std::end(m_globals_set), 0);
 	std::fill(std::begin(m_locals), std::end(m_locals), nullptr);
 
 	IRBuilder<> irb(BasicBlock::Create(m_context, "__entry", m_function));
@@ -275,6 +305,9 @@ Function* PPUTranslator::Translate(const ppu_function& info)
 			RegLoad(m_lr);
 		}
 
+		// (in the order of their addresses, as the instructions are)
+		auto rel_next = m_relocs.lower_bound(block.first);
+
 		// Process the instructions
 		for (m_addr = block.first - base; m_addr < block.first + block.second - base; m_addr += 4)
 		{
@@ -284,16 +317,13 @@ Function* PPUTranslator::Translate(const ppu_function& info)
 			}
 
 			// Find the relocation at current address
-			const auto rel_found = m_relocs.find(m_addr + base);
+			while (rel_next != m_relocs.end() && rel_next->first < m_addr + base)
+			{
+				rel_next++;
+			}
 
-			if (rel_found != m_relocs.end())
-			{
-				m_rel = rel_found->second;
-			}
-			else
-			{
-				m_rel = nullptr;
-			}
+			const auto rel_found = rel_next;
+			m_rel = rel_found != m_relocs.end() && rel_found->first == m_addr + base ? rel_found->second : nullptr;
 
 			// Reset MMIO hint
 			m_may_be_mmio = true;
@@ -371,7 +401,7 @@ Function* PPUTranslator::GetSymbolResolver(const ppu_module<lv2_obj>& info)
 		}
 
 		vec_addrs.push_back(static_cast<u32>(f.addr - base));
-		functions.push_back(cast<Function>(m_module->getOrInsertFunction(fmt::format("__0x%x", f.addr - base), ftype).getCallee()));
+		functions.push_back(GetFunction(static_cast<u32>(f.addr - base), ftype));
 	}
 
 	if (vec_addrs.empty())
@@ -565,55 +595,16 @@ void PPUTranslator::CallFunction(u64 target, Value* indirect)
 		}
 		else if (_target >= caddr && _target <= cend)
 		{
-			u32 target_last = static_cast<u32>(_target);
-			std::unordered_set<u32> passed_targets{target_last};
+			// (Following unconditional branches from there on triggers compilation issues in
+			// Asura's Wrath, see https://github.com/RPCS3/rpcs3/issues/18287)
+			const u32 target_last = static_cast<u32>(_target);
+			const auto func = GetFunction(static_cast<u32>(target_last - base), type);
+			func->setCallingConv(CallingConv::GHC);
+			callee = func;
 
-			// Try to follow unconditional branches as long as there is no infinite loop
-			// !! Triggers compilation issues in Asura's Wrath in other parts of the code
-			// !! See https://github.com/RPCS3/rpcs3/issues/18287
-			while (false)
+			if (g_cfg.core.ppu_prof)
 			{
-				const ppu_opcode_t op{*ensure(m_info.get_ptr<u32>(target_last))};
-				const ppu_itype::type itype = g_ppu_itype.decode(op.opcode);
-
-				if (((itype == ppu_itype::BC && (op.bo & 0x14) == 0x14) || itype == ppu_itype::B) && !op.lk)
-				{
-					const u32 new_target = (op.aa ? 0 : target_last) + (itype == ppu_itype::B ? +op.bt24 : +op.bt14);
-
-					if (target_last >= caddr && target_last <= cend)
-					{
-						if (passed_targets.emplace(new_target).second)
-						{
-							// Ok
-							target_last = new_target;
-							continue;
-						}
-
-						// Infinite loop detected
-						target_last = static_cast<u32>(_target);
-					}
-
-					// Odd destination
-				}
-				else if (itype == ppu_itype::BCLR && (op.bo & 0x14) == 0x14 && !op.lk)
-				{
-					// Special case: empty function
-					// In this case the branch can be treated as BCLR because previous CIA does not matter
-					indirect = RegLoad(m_lr);
-				}
-
-				break;
-			}
-
-			if (!indirect)
-			{
-				callee = m_module->getOrInsertFunction(fmt::format("__0x%x", target_last - base), type);
-				cast<Function>(callee.getCallee())->setCallingConv(CallingConv::GHC);
-
-				if (g_cfg.core.ppu_prof)
-				{
-					m_ir->CreateStore(GetAddr(target_last - m_addr), m_ir->CreateStructGEP(m_thread_type, m_thread, static_cast<uint>(&m_cia - m_locals)));
-				}
+				m_ir->CreateStore(GetAddr(target_last - m_addr), m_ir->CreateStructGEP(m_thread_type, m_thread, static_cast<uint>(&m_cia - m_locals)));
 			}
 		}
 		else
@@ -666,6 +657,7 @@ Value* PPUTranslator::RegInit(Value*& local)
 
 	// (Re)Initialize global, will be written in FlushRegisters
 	m_globals[index] = m_ir->CreateStructGEP(m_thread_type, m_thread, index);
+	m_globals_set[index / 64] |= u64{1} << (index % 64);
 
 	return m_globals[index];
 }
@@ -696,13 +688,25 @@ void PPUTranslator::FlushRegisters()
 {
 	const auto block = m_ir->GetInsertBlock();
 
-	for (auto& local : m_locals)
+	for (uint word = 0; word < std::size(m_globals_set); word++)
 	{
-		const auto index = ::narrow<uint>(&local - m_locals);
-
-		// Store value if necessary
-		if (local && m_globals[index])
+		for (u64 left = std::exchange(m_globals_set[word], 0); left; left &= left - 1)
 		{
+			const uint index = word * 64 + std::countr_zero(left);
+
+			if (!m_globals[index])
+			{
+				// (MTOCRF has written it itself)
+				continue;
+			}
+
+			if (!m_locals[index])
+			{
+				// Nothing to store yet
+				m_globals_set[word] |= left & (0 - left);
+				continue;
+			}
+
 			if (auto next = cast<Instruction>(m_globals[index])->getNextNode())
 			{
 				m_ir->SetInsertPoint(next);
@@ -712,7 +716,7 @@ void PPUTranslator::FlushRegisters()
 				m_ir->SetInsertPoint(block);
 			}
 
-			m_ir->CreateStore(local, m_globals[index]);
+			m_ir->CreateStore(m_locals[index], m_globals[index]);
 			m_globals[index] = nullptr;
 		}
 	}
@@ -918,7 +922,7 @@ Value* PPUTranslator::ReadMemory(Value* addr, Type* type, bool is_be, u32 align)
 			value = inst;
 		}
 
-		return bitcast(Call(int_type, fmt::format("llvm.bswap.i%u", size), value), type);
+		return bitcast(ByteSwap(value, size), type);
 	}
 
 	if (m_may_be_mmio && size == 32)
@@ -947,7 +951,7 @@ void PPUTranslator::WriteMemory(Value* addr, Value* value, bool is_be, u32 align
 	{
 		// Bitcast, byteswap
 		const auto int_type = m_ir->getIntNTy(size);
-		value = Call(int_type, fmt::format("llvm.bswap.i%u", size), bitcast(value, int_type));
+		value = ByteSwap(bitcast(value, int_type), size);
 	}
 
 	if (m_may_be_mmio && size == 32)
@@ -5449,6 +5453,7 @@ void PPUTranslator::build_interpreter()
 #define BUILD_VEC_INST(i) { \
 		m_function = llvm::cast<llvm::Function>(m_module->getOrInsertFunction("op_" #i, get_type<void>(), get_type<u8*>()).getCallee()); \
 		std::fill(std::begin(m_globals), std::end(m_globals), nullptr); \
+		std::fill(std::begin(m_globals_set), std::end(m_globals_set), 0); \
 		std::fill(std::begin(m_locals), std::end(m_locals), nullptr); \
 		IRBuilder<> irb(BasicBlock::Create(m_context, "__entry", m_function)); \
 		m_ir = &irb; \

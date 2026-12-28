@@ -1589,7 +1589,7 @@ int main(int argc, char **argv)
                f.ins[i].ins_flags = CG_MEM_VOLATILE;
          TEST_CHECK(cg_optimize(&f));
          for (i = 0; i < f.ins_size; i++)
-            less += f.ins[i].ins_op != plain.ins[i].ins_op;
+            less += f.ins[i].ins_op == CG_CONST && f.ins[i].ins_aux == CG_NOTHING;
       }
 
       /* (every other time so small that it does not fit: nothing is written

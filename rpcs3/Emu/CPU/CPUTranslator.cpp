@@ -490,6 +490,18 @@ llvm::Constant* cpu_translator::make_const_vector<v128>(v128 v, llvm::Type* t, u
 
 void cpu_translator::replace_intrinsics(llvm::Function& f)
 {
+	// None of them is called, mostly: then no instruction has to be looked at
+	const llvm::Module& _module = *f.getParent();
+
+	if (std::none_of(m_intrinsics.begin(), m_intrinsics.end(), [&](const auto& intrinsic)
+	{
+		const llvm::Function* const called = _module.getFunction(llvm::StringRef(intrinsic.first.data(), intrinsic.first.size()));
+		return called && !called->use_empty();
+	}))
+	{
+		return;
+	}
+
 	for (llvm::BasicBlock& bb : f)
 	{
 		std::set<std::string, std::less<>> names;

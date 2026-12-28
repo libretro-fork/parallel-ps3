@@ -46,6 +46,18 @@ void cg_object_free(struct cg_object *obj)
    cg_object_init(obj);
 }
 
+void cg_object_reset(struct cg_object *obj)
+{
+   obj->file_size     = CGO_CODE_AT;
+   obj->names_size    = 4;
+   obj->symbols_size  = 0;
+   obj->relocs_size   = 0;
+   obj->obj_functions = 0;
+   obj->obj_failed    = 0;
+   if (obj->obj_table)
+      memset(obj->obj_table, 0, obj->table_room * sizeof(*obj->obj_table));
+}
+
 static uint32_t cgo_hash(const char *name, size_t length)
 {
    uint32_t h = 2166136261u;

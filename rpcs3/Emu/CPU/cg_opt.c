@@ -7,8 +7,8 @@
  * written again, what is a number is made one, and a branch that only goes
  * one way is none. Then what nothing asks for is taken out.
  *
- * No value gets a new number here. What is taken out is a number nobody
- * uses, which is no code. */
+ * No value gets a new number here. What is taken out is a CG_NOTHING, which
+ * is a number nobody uses: cg_order leaves those out. */
 
 #include <stdlib.h>
 #include <string.h>
@@ -840,7 +840,7 @@ static void opt_block(struct opt *o, uint32_t b)
    for (v = f->blocks[b].block_first; v < f->blocks[b].block_end; v++)
    {
       struct cg_ins *ins        = &f->ins[v];
-      const unsigned int values = cg_values(ins);
+      const unsigned int values = CG_VALUES(ins);
 
       if (values & 1)
          ins->ins_a = opt_same(o, ins->ins_a);
@@ -981,7 +981,7 @@ static void opt_dead(struct opt *o)
    while (size)
    {
       struct cg_ins *ins        = &f->ins[stack[--size]];
-      const unsigned int values = cg_values(ins);
+      const unsigned int values = CG_VALUES(ins);
       const uint32_t step = ins->ins_op == CG_PHI ? 2 : ins->ins_op == CG_CALL ? 1 : 0;
       uint32_t *at[3];
       at[0] = &ins->ins_a;
@@ -1014,10 +1014,13 @@ static void opt_dead(struct opt *o)
       const uint32_t end = f->blocks[b].block_end;
       for (v = f->blocks[b].block_first; v < end; v++)
          if (!o->wanted[v] && v + 1 < end)
+         {
             opt_remove(o, v);
+            f->ins[v].ins_aux = CG_NOTHING;
+         }
       if (!o->blocks[b].blk_number)
       {
-         /* (it leads nowhere now) */
+         /* (nothing leads there, and it leads nowhere now) */
          opt_remove(o, end - 1);
          f->ins[end - 1].ins_op = CG_RET;
          f->ins[end - 1].ins_a  = CG_NO;
@@ -1093,5 +1096,6 @@ int cg_optimize(struct cg_function *f)
    if (o.ways_change)
       opt_ways(&o);
    opt_dead(&o);
+   f->checked = 1;
    return 1;
 }

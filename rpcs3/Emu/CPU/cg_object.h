@@ -43,6 +43,9 @@ struct cg_object
 void cg_object_init(struct cg_object *obj);
 void cg_object_free(struct cg_object *obj);
 
+/* Empty again, for another file, with the memory it has */
+void cg_object_reset(struct cg_object *obj);
+
 /* The symbol of this name: what cg_call is given */
 uint32_t cg_object_name(struct cg_object *obj, const char *name, size_t length);
 

@@ -21,6 +21,12 @@ class PPUTranslator final : public cpu_translator
 	// Relevant relocations
 	std::map<u64, const ppu_reloc*> m_relocs;
 
+	// Guest functions of the module by their addresses, each looked up by its name once
+	llvm::DenseMap<u32, llvm::Function*> m_functions;
+
+	// llvm.bswap for 16, 32, 64 and 128 bits
+	llvm::Function* m_bswap[4]{};
+
 	// Attributes for function calls which are "pure" and may be optimized away if their results are unused
 	const llvm::AttributeList m_pure_attr;
 
@@ -63,6 +69,8 @@ class PPUTranslator final : public cpu_translator
 	llvm::GlobalVariable* m_frsqrte_table{};
 	llvm::GlobalVariable* m_fres_table{};
 
+	// Which of m_globals can be set, a bit each: none is that has no bit
+	u64 m_globals_set[3]{};
 	llvm::Value* m_globals[175];
 	llvm::Value** const m_g_cr = m_globals + 99;
 	llvm::Value* m_locals[175];
@@ -304,6 +312,12 @@ public:
 
 	// Get memory pointer
 	llvm::Value* GetMemory(llvm::Value* addr);
+
+	// The function at this address (as in its name), of the type all of them have
+	llvm::Function* GetFunction(u32 addr, llvm::FunctionType* type);
+
+	// A whole number of size bits with its bytes the other way around
+	llvm::Value* ByteSwap(llvm::Value* value, u32 size);
 
 	// Read from memory
 	llvm::Value* ReadMemory(llvm::Value* addr, llvm::Type* type, bool is_be = true, u32 align = 1);

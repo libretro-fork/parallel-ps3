@@ -356,6 +356,7 @@ namespace llvm
 	class LLVMContext;
 	class ExecutionEngine;
 	class MemoryBuffer;
+	class Function;
 	class Module;
 	class RTDyldMemoryManager;
 	class StringRef;
@@ -364,6 +365,33 @@ namespace llvm
 enum class thread_state : u32;
 
 // Temporary compiler interface
+class jit_compiler;
+
+// compile_plain a function at a time, as each is made and before the next is:
+// nothing of one has to be kept for when all are there. What it takes is kept
+// from one module to the next. For one thread
+class jit_plain final
+{
+	struct state;
+	std::unique_ptr<state> m_state;
+
+public:
+	jit_plain() noexcept;
+	~jit_plain() noexcept;
+
+	// For a module that this compiler is to have
+	void begin(const jit_compiler& jit);
+
+	// False: LLVM has to. True: its code is there, its body is not needed any more
+	bool compile(llvm::Function& func);
+
+	// How many functions of the module it did not do
+	u32 left() const;
+
+	// Stores the object of what was done. False: that could not be done
+	bool finish(jit_compiler& jit, const llvm::Module& _module, const std::string& path);
+};
+
 class jit_compiler final
 {
 	// Local LLVM context
@@ -434,6 +462,9 @@ public:
 	// add is to be given the module next, for what is left in it, and there
 	// can be an object with the rest beside the one that makes
 	bool compile_plain(llvm::Module& _module, const std::string& path);
+
+	// What LLVM is left with after that: optimized as the rest was
+	static void optimize_left(llvm::Module& _module);
 
 	// The same of a module that it can do all of, which is then loaded as
 	// after add, and stored when there is a path. The module is not needed

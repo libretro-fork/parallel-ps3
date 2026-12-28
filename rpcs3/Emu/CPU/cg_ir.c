@@ -48,6 +48,7 @@ void cg_reset(struct cg_function *f, int convention)
    f->relocs_size = 0;
    f->convention  = convention;
    f->failed      = 0;
+   f->checked     = 0;
 }
 
 uint32_t cg_block_new(struct cg_function *f)
@@ -242,19 +243,23 @@ void cg_phi_set(struct cg_function *f, uint32_t phi, uint32_t at, uint32_t block
    f->lists[f->ins[phi].ins_c + at * 2 + 1] = value;
 }
 
+/* By enum cg_op */
+const uint8_t cg_value_rows[256] =
+{
+   0, 0,                                  /* CG_CONST, CG_ARG */
+   3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3,    /* CG_ADD to CG_UMULH */
+   1, 1, 1, 1, 1,                         /* CG_ZEXT to CG_CTLZ */
+   3, 3, 7,                               /* CG_ICMP, CG_FCMP, CG_SELECT */
+   1, 3, 3, 0,                            /* CG_LOAD, CG_STORE, CG_ATOMIC_OR, CG_FENCE */
+   8, 0, 0, 1, 8,                         /* CG_CALL, CG_PHI, CG_BR, CG_CONDBR, CG_RET */
+   0, 1, 3, 1, 3, 1, 8, 1,                /* CG_VCONST to CG_VTABLE */
+   7, 7, 8, 1, 0                          /* CG_FMA to CG_DATA */
+};
+
 unsigned int cg_values(const struct cg_ins *ins)
 {
    switch (ins->ins_op)
    {
-      case CG_ADD: case CG_SUB: case CG_MUL: case CG_AND: case CG_OR: case CG_XOR:
-      case CG_SHL: case CG_LSHR: case CG_ASHR: case CG_UDIV: case CG_SDIV: case CG_UMULH:
-      case CG_ICMP: case CG_FCMP: case CG_STORE: case CG_ATOMIC_OR: case CG_V2: case CG_VINSERT:
-         return 3;
-      case CG_ZEXT: case CG_SEXT: case CG_TRUNC: case CG_BSWAP: case CG_CTLZ: case CG_LOAD:
-      case CG_CONDBR: case CG_V1: case CG_VSHIFT: case CG_VTEST: case CG_VPART: case CG_VTABLE:
-         return 1;
-      case CG_SELECT: case CG_FMA: case CG_VBLEND:
-         return 7;
       case CG_VX:
          return 1u | (ins->ins_b == CG_NO ? 0 : 2u) | (ins->ins_c == CG_NO ? 0 : 4u);
       case CG_VSHUF:
@@ -264,7 +269,7 @@ unsigned int cg_values(const struct cg_ins *ins)
       case CG_CALL:
          return ins->ins_a == CG_NO ? 2 : 0;
    }
-   return 0;
+   return cg_value_rows[ins->ins_op];
 }
 
 int cg_check(const struct cg_function *f)
@@ -284,7 +289,7 @@ int cg_check(const struct cg_function *f)
       for (v = block->block_first; v < at; v++)
       {
          const struct cg_ins *ins  = &f->ins[v];
-         const unsigned int values = cg_values(ins);
+         const unsigned int values = CG_VALUES(ins);
          const int      op    = ins->ins_op;
          const int      last  = op == CG_BR || op == CG_CONDBR || op == CG_RET || (op == CG_CALL && (ins->ins_flags & CG_TAIL));
          const uint32_t words = op == CG_CALL ? ins->ins_count : op == CG_PHI ? ins->ins_count * 2 : 0;

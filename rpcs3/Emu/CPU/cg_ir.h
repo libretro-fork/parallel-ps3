@@ -176,6 +176,8 @@ enum cg_convention
 /* of a CG_CONDBR: the way to one of them is seldom taken */
 #define CG_RARE_B 1u
 #define CG_RARE_C 2u
+/* ins_aux of a CG_CONST: nobody uses it, something was there */
+#define CG_NOTHING 1u
 /* Of a CG_LOAD and a CG_STORE: to be done, as often as it is there and where
  * it is; */
 #define CG_MEM_VOLATILE 1u
@@ -225,6 +227,7 @@ struct cg_function
    size_t           work_room;
    int              convention;  /* of the function itself */
    int              failed;      /* no memory */
+   int              checked;     /* by cg_optimize, which left it good: not again */
 };
 
 /* What the processor has, and the system */
@@ -287,6 +290,9 @@ void     cg_phi_set(struct cg_function *f, uint32_t phi, uint32_t at, uint32_t b
 /* What of an instruction are values: 1 for ins_a, 2 for ins_b, 4 for ins_c.
  * Its list, if it has one of values, is not among them */
 unsigned int cg_values(const struct cg_ins *ins);
+/* The same at once for most: 8 there is one that has to be looked at */
+extern const uint8_t cg_value_rows[256];
+#define CG_VALUES(ins) (cg_value_rows[(ins)->ins_op] & 8u ? cg_values(ins) : cg_value_rows[(ins)->ins_op])
 
 /* Whether all it says is there: values, blocks and how each of those ends */
 int cg_check(const struct cg_function *f);
@@ -296,9 +302,10 @@ int cg_check(const struct cg_function *f);
  * would not be. 0: no memory, or it is not good, and is as it was */
 int cg_optimize(struct cg_function *f);
 
-/* Puts the blocks into the order the code is best in, which gives all values
- * new numbers. For a function as cg_x64_compile found it good, which is who
- * calls it. 0: no memory, or a value or block there is not */
+/* Leaves out every CG_NOTHING, and puts the blocks into the order the code
+ * is best in, which gives all values new numbers. For a function as
+ * cg_x64_compile found it good, which is who calls it. 0: no memory, or a
+ * value or block there is not */
 int cg_order(struct cg_function *f);
 
 /* The machine code to code, which has this much room. How many bytes it is

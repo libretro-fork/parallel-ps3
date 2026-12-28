@@ -171,7 +171,7 @@ bool serialize<ppu_thread::cr_bits>(utils::serial& ar, typename ppu_thread::cr_b
 extern void ppu_initialize();
 extern void ppu_finalize(const ppu_module<lv2_obj>& info, bool force_mem_release = false);
 extern bool ppu_initialize(const ppu_module<lv2_obj>& info, bool check_only = false, u64 file_size = 0);
-static void ppu_initialize2(class jit_compiler& jit, const ppu_module<lv2_obj>& module_part, const std::string& cache_path, const std::string& obj_name);
+static bool ppu_initialize2(class jit_compiler& jit, class jit_plain* plain, const ppu_module<lv2_obj>& module_part, const std::string& cache_path, const std::string& obj_name);
 extern bool ppu_load_exec(const ppu_exec_object&, bool virtual_load, const std::string&, utils::serial* = nullptr);
 extern std::pair<shared_ptr<lv2_overlay>, CellError> ppu_load_overlay(const ppu_exec_object&, bool virtual_load, const std::string& path, s64 file_offset, utils::serial* = nullptr);
 extern void ppu_unload_prx(const lv2_prx&);
@@ -5994,6 +5994,9 @@ bool ppu_initialize(const ppu_module<lv2_obj>& info, bool check_only, u64 file_s
 #ifdef __APPLE__
 				pthread_jit_write_protect_np(false);
 #endif
+				// (its memory serves all modules)
+				jit_plain plain;
+
 				for (usz i = static_cast<usz>(retro_atomic_fetch_add_64(work_cv, 1)); i < workload.size(); i = static_cast<usz>(retro_atomic_fetch_add_64(work_cv, 1)), retro_atomic_fetch_add_64(work_done, 1), progr_add(g_progr_pdone, 1))
 				{
 					if (cpu ? cpu->state.all_of(cpu_flag::exit) : Emu.IsStopped())
@@ -6009,7 +6012,13 @@ bool ppu_initialize(const ppu_module<lv2_obj>& info, bool check_only, u64 file_s
 					{
 						// Use another JIT instance
 						jit_compiler jit2({}, g_cfg.core.llvm_cpu.to_string(), 0x1);
-						ppu_initialize2(jit2, part, cache_path, obj_name);
+
+						if (!ppu_initialize2(jit2, &plain, part, cache_path, obj_name))
+						{
+							// What was compiled could not be kept: once more, all of it by LLVM
+							jit_compiler jit3({}, g_cfg.core.llvm_cpu.to_string(), 0x1);
+							ppu_initialize2(jit3, nullptr, part, cache_path, obj_name);
+						}
 					}
 
 					ppu_log.success("LLVM: Compiled module %s", obj_name);
@@ -6267,10 +6276,14 @@ bool ppu_initialize(const ppu_module<lv2_obj>& info, bool check_only, u64 file_s
 #endif
 }
 
-static void ppu_initialize2(jit_compiler& jit, const ppu_module<lv2_obj>& module_part, const std::string& cache_path, const std::string& obj_name)
+// False: nothing was kept of what plain compiled, which is gone
+static bool ppu_initialize2(jit_compiler& jit, jit_plain* plain, const ppu_module<lv2_obj>& module_part, const std::string& cache_path, const std::string& obj_name)
 {
 #ifdef LLVM_AVAILABLE
 	using namespace llvm;
+
+	// Names of values are for who reads the logs
+	jit.get_context().setDiscardValueNames(!g_cfg.core.llvm_logs);
 
 	// Create LLVM module
 	std::unique_ptr<Module> _module = std::make_unique<Module>(obj_name, jit.get_context());
@@ -6281,6 +6294,20 @@ static void ppu_initialize2(jit_compiler& jit, const ppu_module<lv2_obj>& module
 
 	// Initialize translator
 	PPUTranslator translator(jit.get_context(), _module.get(), module_part, jit.get_engine());
+
+	if (plain)
+	{
+		plain->begin(jit);
+	}
+
+	// Compiles a function that is ready, and lets go of what it was made from
+	const auto compile = [&](Function* func)
+	{
+		if (plain && !g_cfg.core.llvm_logs && plain->compile(*func))
+		{
+			func->deleteBody();
+		}
+	};
 
 	// Define some types
 	const auto _func = FunctionType::get(translator.get_type<void>(), {
@@ -6331,7 +6358,7 @@ static void ppu_initialize2(jit_compiler& jit, const ppu_module<lv2_obj>& module
 			if (Emu.IsStopped())
 			{
 				ppu_log.success("LLVM: Translation cancelled");
-				return;
+				return true;
 			}
 
 			if (mod_func.size)
@@ -6347,22 +6374,30 @@ static void ppu_initialize2(jit_compiler& jit, const ppu_module<lv2_obj>& module
 				min_addr = std::min<u32>(min_addr, mod_func.addr);
 
 				// Translate
-				if (!translator.Translate(mod_func))
+				const auto func = translator.Translate(mod_func);
+
+				if (!func)
 				{
 					Emu.Pause();
-					return;
+					return true;
 				}
+
+				compile(func);
 			}
 		}
 
 		// Run this only in one module for all functions compiled
 		if (module_part.jit_bounds)
 		{
-			if (!translator.GetSymbolResolver(module_part))
+			const auto func = translator.GetSymbolResolver(module_part);
+
+			if (!func)
 			{
 				Emu.Pause();
-				return;
+				return true;
 			}
+
+			compile(func);
 		}
 
 		//legacy::PassManager mpm;
@@ -6383,21 +6418,40 @@ static void ppu_initialize2(jit_compiler& jit, const ppu_module<lv2_obj>& module
 			result.clear();
 		}
 
-		if (verifyModule(*_module, &out))
+		if (plain && g_cfg.core.llvm_logs)
+		{
+			// (written as it was before)
+			for (Function& func : *_module)
+			{
+				if (!func.isDeclaration() && plain->compile(func))
+				{
+					func.deleteBody();
+				}
+			}
+		}
+
+		// What is left for LLVM, mostly nothing. The code generator looks at what it is given itself
+		if (std::any_of(_module->begin(), _module->end(), [](const Function& func) { return !func.isDeclaration(); }) && verifyModule(*_module, &out))
 		{
 			out.flush();
 			ppu_log.error("LLVM: Verification failed for %s:\n%s", obj_name, result);
 			Emu.CallFromMainThread([]{ Emu.GracefulShutdown(false, true); });
-			return;
+			return true;
 		}
 
 		ppu_log.notice("LLVM: %zu functions generated (code_size=0x%x, num_func=%d, max_addr(-)min_addr=0x%x)", _module->getFunctionList().size(), guest_code_size, num_func, max_addr - min_addr);
 	}
 
-	// It needs no optimizer: LLVM only does what is left, mostly nothing
-	if (!jit.compile_plain(*_module, cache_path))
+	if (plain && !plain->finish(jit, *_module, cache_path))
 	{
+		return false;
+	}
+
+	if (!plain || plain->left())
+	{
+		jit_compiler::optimize_left(*_module);
 		jit.add(std::move(_module), cache_path);
 	}
 #endif // LLVM_AVAILABLE
+	return true;
 }

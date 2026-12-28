@@ -70,7 +70,6 @@ LOG_CHANNEL(jit_log, "JIT");
 #include "llvm/Analysis/TargetLibraryInfo.h"
 #include "llvm/Analysis/TargetTransformInfo.h"
 #include "llvm/Analysis/TypeBasedAliasAnalysis.h"
-#include "llvm/Analysis/ValueTracking.h"
 #include "llvm/ADT/MapVector.h"
 #include "llvm/ADT/PostOrderIterator.h"
 #include "llvm/IR/Dominators.h"
@@ -1261,15 +1260,22 @@ jit_compiler::~jit_compiler() noexcept
 }
 
 #ifdef ARCH_X64
+// The symbols of a cg_object by the functions they are of, whose names are looked at once
+using cg_names = llvm::DenseMap<const llvm::Function*, u32>;
+
 // An LLVM function as one of the core's own code generator's (Emu/CPU/cg_ir.h).
 // False when there is something in it that it cannot do
-static bool cg_from_llvm(cg_function& f, llvm::Function& func, cg_object& object, u32 has)
+static bool cg_from_llvm(cg_function& f, llvm::Function& func, cg_object& object, cg_names& names, u32 has)
 {
 	using namespace llvm;
 
 	const DataLayout& layout = func.getParent()->getDataLayout();
-	DenseMap<const Value*, u32> values;
-	DenseMap<const BasicBlock*, u32> blocks;
+	// (with room for all of them: they do not grow bit by bit)
+	usz values_most = func.arg_size();
+	for (const BasicBlock& bb : func)
+		values_most += bb.size();
+	DenseMap<const Value*, u32> values(static_cast<u32>(values_most));
+	DenseMap<const BasicBlock*, u32> blocks(::size32(func));
 	std::vector<PHINode*> phis;
 
 	const auto type_of = [](Type* t) -> int
@@ -2866,20 +2872,34 @@ static bool cg_from_llvm(cg_function& f, llvm::Function& func, cg_object& object
 	for (BasicBlock* const each_block : in_order)
 		blocks[each_block] = cg_block_new(&f);
 
+	// What kind of memory each argument is for, as CG_MEM_KIND: what one has for itself, or what is not of those
+	std::array<u8, 16> argument_kinds{};
+	for (const Argument& arg : func.args())
+	{
+		if (arg.getArgNo() < argument_kinds.size() && arg.getType()->isPointerTy())
+		{
+			argument_kinds[arg.getArgNo()] = !arg.hasNoAliasAttr() ? 3 : arg.getArgNo() < 2 ? static_cast<u8>(arg.getArgNo() + 1) : 0;
+		}
+	}
+
 	// What loads and stores were made of ins, from first on, are to know of it
 	const auto memory_kind = [&](const Instruction* ins, u32 first)
 	{
 		if (!ins || f.failed || (!isa<LoadInst>(ins) && !isa<StoreInst>(ins)))
 			return;
 		const auto load = dyn_cast<LoadInst>(ins);
-		const auto store = dyn_cast<StoreInst>(ins);
-		// Of what an argument has for itself, or of another argument, which cannot be there
-		const auto arg = dyn_cast<Argument>(getUnderlyingObject(load ? load->getPointerOperand() : store->getPointerOperand(), 0));
-		const u32 kind = !arg ? 0 : !arg->hasNoAliasAttr() ? 3 : arg->getArgNo() < 2 ? arg->getArgNo() + 1 : 0;
-		const bool simple = load ? load->isSimple() : store->isSimple();
+		const bool simple = load ? load->isSimple() : cast<StoreInst>(ins)->isSimple();
 		for (u32 i = first; i < f.ins_size; i++)
-			if (f.ins[i].ins_op == CG_LOAD || f.ins[i].ins_op == CG_STORE)
-				f.ins[i].ins_flags = static_cast<u8>((simple ? 0 : CG_MEM_VOLATILE) | CG_MEM_KIND_IS(kind));
+		{
+			if (f.ins[i].ins_op != CG_LOAD && f.ins[i].ins_op != CG_STORE)
+				continue;
+			// (a pointer is what is added to)
+			u32 from = f.ins[i].ins_a;
+			while (f.ins[from].ins_op == CG_ADD)
+				from = f.ins[from].ins_a;
+			const u32 kind = f.ins[from].ins_op == CG_ARG && f.ins[from].ins_a < argument_kinds.size() ? argument_kinds[f.ins[from].ins_a] : 0;
+			f.ins[i].ins_flags = static_cast<u8>((simple ? 0 : CG_MEM_VOLATILE) | CG_MEM_KIND_IS(kind));
+		}
 	};
 
 	for (BasicBlock* const each_block : in_order)
@@ -3223,7 +3243,12 @@ static bool cg_from_llvm(cg_function& f, llvm::Function& func, cg_object& object
 				}
 				u32 sym = CG_NO, address = 0;
 				if (callee)
-					sym = cg_object_name(&object, callee->getName().data(), callee->getName().size());
+				{
+					const auto [known, fresh] = names.try_emplace(callee, 0);
+					if (fresh)
+						known->second = cg_object_name(&object, callee->getName().data(), callee->getName().size());
+					sym = known->second;
+				}
 				else
 					address = get(call.getCalledOperand());
 				// (also on the way to where nothing is done but to return)
@@ -3325,9 +3350,9 @@ static u32 cg_features(llvm::ExecutionEngine& engine)
 }
 
 // func's code into the object. False when there is something in it that cg_from_llvm does not know
-static bool cg_compile(cg_function& f, cg_object& object, llvm::Function& func, u32 has)
+static bool cg_compile(cg_function& f, cg_object& object, cg_names& names, llvm::Function& func, u32 has)
 {
-	if (!cg_from_llvm(f, func, object, has) || !cg_optimize(&f))
+	if (!cg_from_llvm(f, func, object, names, has) || !cg_optimize(&f))
 	{
 		return false;
 	}
@@ -3356,6 +3381,7 @@ bool jit_compiler::compile_whole(llvm::Module& _module, const std::string& path)
 	cg_object_init(&object);
 
 	bool whole = true;
+	cg_names names;
 
 	for (llvm::Function& func : _module)
 	{
@@ -3364,7 +3390,7 @@ bool jit_compiler::compile_whole(llvm::Module& _module, const std::string& path)
 			continue;
 		}
 
-		if (!cg_compile(f, object, func, has))
+		if (!cg_compile(f, object, names, func, has))
 		{
 			whole = false;
 			break;
@@ -3398,7 +3424,7 @@ bool jit_compiler::compile_whole(llvm::Module& _module, const std::string& path)
 }
 
 // What LLVM compiles after all: what is done twice taken out, as cg_optimize does it for the others
-static void optimize_left(llvm::Module& _module)
+void jit_compiler::optimize_left(llvm::Module& _module)
 {
 	// (declared in this order so that they are destroyed in the one they need)
 	llvm::LoopAnalysisManager lam;
@@ -3418,41 +3444,102 @@ static void optimize_left(llvm::Module& _module)
 	}
 }
 
-bool jit_compiler::compile_plain(llvm::Module& _module, const std::string& path)
+struct jit_plain::state
 {
-	const u32 has = cg_features(*m_engine);
-
 	cg_function f;
 	cg_object object;
-	cg_init(&f);
-	cg_object_init(&object);
+	cg_names names;
+	u32 has = 0;
+	u32 done = 0;
+	u32 left = 0;
+	bool began = false;
+};
 
-	std::vector<llvm::Function*> done;
+jit_plain::jit_plain() noexcept
+	: m_state(std::make_unique<state>())
+{
+	cg_init(&m_state->f);
+	cg_object_init(&m_state->object);
+}
 
-	for (llvm::Function& func : _module)
+jit_plain::~jit_plain() noexcept
+{
+	cg_object_free(&m_state->object);
+	cg_free(&m_state->f);
+}
+
+void jit_plain::begin(const jit_compiler& jit)
+{
+	// (all compilers it is given are for one processor)
+	if (!std::exchange(m_state->began, true))
 	{
-		if (!func.isDeclaration() && cg_compile(f, object, func, has))
-		{
-			done.push_back(&func);
-		}
+		m_state->has = cg_features(jit.get_engine());
+	}
+
+	cg_object_reset(&m_state->object);
+	m_state->names.clear();
+	m_state->done = 0;
+	m_state->left = 0;
+}
+
+bool jit_plain::compile(llvm::Function& func)
+{
+	const bool good = cg_compile(m_state->f, m_state->object, m_state->names, func, m_state->has);
+	(good ? m_state->done : m_state->left)++;
+	return good;
+}
+
+u32 jit_plain::left() const
+{
+	return m_state->left;
+}
+
+bool jit_plain::finish(jit_compiler& jit, const llvm::Module& _module, const std::string& path)
+{
+	if (!m_state->done)
+	{
+		// (a module of nothing has an object too)
+		m_state->left += !m_state->left;
+		return true;
 	}
 
 	// All of it: the module's own object, and there is none beside it - but
 	// when one was left there, by a run that ended before LLVM's was made
 	const std::string own{_module.getName()};
-	const bool whole = done.size() == static_cast<usz>(std::count_if(_module.begin(), _module.end(), [](const llvm::Function& func) { return !func.isDeclaration(); }))
-		&& !pack_load(pack_for(path), own + s_plain_suffix);
+	auto& pack = pack_for(path);
+
+	if (!m_state->left && object_pack_find(&pack, (own + s_plain_suffix).data(), ::size32(own) + 1))
+	{
+		m_state->left = 1;
+	}
+
+	const bool whole = !m_state->left;
 	const std::string name = whole ? own : own + s_plain_suffix;
+	cg_object& object = m_state->object;
+
 	// (what is loaded together with LLVM's object is of its kind)
-	const usz size = cg_object_finish(&object, !whole && m_engine->getTargetMachine()->getTargetTriple().isOSBinFormatCOFF() ? CG_OBJECT_COFF : CG_OBJECT_ELF);
+	const usz size = cg_object_finish(&object, !whole && jit.get_engine().getTargetMachine()->getTargetTriple().isOSBinFormatCOFF() ? CG_OBJECT_COFF : CG_OBJECT_ELF);
 
 	// Written before LLVM's object: where that one is, this one is too
-	const bool good = size && add_sub_disk_space(0 - size) && pack_append(pack_for(path), name, reinterpret_cast<const char*>(object.obj_file), size);
+	return size && jit.add_sub_disk_space(0 - size) && pack_append(pack, name, reinterpret_cast<const char*>(object.obj_file), size);
+}
 
-	cg_object_free(&object);
-	cg_free(&f);
+bool jit_compiler::compile_plain(llvm::Module& _module, const std::string& path)
+{
+	jit_plain plain;
+	plain.begin(*this);
 
-	if (!good)
+	std::vector<llvm::Function*> done;
+
+	for (llvm::Function& func : _module)
+	{
+		if (!func.isDeclaration() && plain.compile(func))
+		{
+			done.push_back(&func);
+		}
+	}
+
+	if (done.empty() || !plain.finish(*this, _module, path))
 	{
 		// All of it is LLVM's then
 		optimize_left(_module);
@@ -3464,17 +3551,57 @@ bool jit_compiler::compile_plain(llvm::Module& _module, const std::string& path)
 		func->deleteBody();
 	}
 
-	if (!whole)
+	if (plain.left())
 	{
 		optimize_left(_module);
+		return false;
 	}
 
-	return whole;
+	return true;
 }
 #else
 bool jit_compiler::compile_plain(llvm::Module&, const std::string&)
 {
 	return false;
+}
+
+void jit_compiler::optimize_left(llvm::Module&)
+{
+}
+
+struct jit_plain::state
+{
+	u32 left = 0;
+};
+
+jit_plain::jit_plain() noexcept
+	: m_state(std::make_unique<state>())
+{
+}
+
+jit_plain::~jit_plain() noexcept
+{
+}
+
+void jit_plain::begin(const jit_compiler&)
+{
+	m_state->left = 0;
+}
+
+bool jit_plain::compile(llvm::Function&)
+{
+	m_state->left++;
+	return false;
+}
+
+u32 jit_plain::left() const
+{
+	return m_state->left;
+}
+
+bool jit_plain::finish(jit_compiler&, const llvm::Module&, const std::string&)
+{
+	return true;
 }
 
 bool jit_compiler::compile_whole(llvm::Module&, const std::string&)

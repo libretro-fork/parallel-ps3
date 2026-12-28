@@ -4,6 +4,11 @@ What changed in the libretro core of this fork, newest first. Changes that come 
 
 ## Unreleased
 
+- The first start of a game takes less than half of the processor time it did
+  for its PPU code, on x86-64 processors: a function is compiled as soon as it
+  is translated and forgotten after, memory is used again instead of asked
+  for, and what the core's own code generator is given is not checked by LLVM.
+
 - Some multiplications of a game's PPU and SPU code had a wrong number added
   to two of four values, one that was left somewhere in memory, where nothing
   was to be added: on x86-64 processors with AVX2. All of a game's code is

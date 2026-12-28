@@ -53,7 +53,7 @@ int cg_order(struct cg_function *f)
    int same = 1;
    size_t need;
 
-   if (count < 3)
+   if (count < 3 && !f->checked)
       return 1;
    need = count * (sizeof(*blocks) + sizeof(*placed) + sizeof(uint32_t) * 4)
       + (size_t)f->ins_size * (sizeof(uint32_t) + sizeof(*ins)) + 64;
@@ -73,8 +73,6 @@ int cg_order(struct cg_function *f)
    ins_in = stack + count;      /* two for each block */
    news   = ins_in + count * 2;
    memset(blocks, 0, count * sizeof(*blocks));
-   for (v = 0; v < f->ins_size; v++)
-      news[v] = CG_NO;
 
    for (b = 0; b < count; b++)
    {
@@ -231,10 +229,11 @@ int cg_order(struct cg_function *f)
       memmove(stack + best_at, stack + best_at + 1, (--ready - best_at) * sizeof(*stack));
       now = best;
    }
-   if (same && size == count)
+   if (same && size == count && !f->checked)
       return 1;
 
-   /* All of it anew */
+   /* All of it anew, but for what is nothing */
+   memset(news, 0xFF, f->ins_size * sizeof(*news));
    at = 0;
    for (b = 0; b < size; b++)
    {
@@ -242,6 +241,8 @@ int cg_order(struct cg_function *f)
       placed[b].block_first = at;
       for (v = from->block_first; v < from->block_end; v++)
       {
+         if (f->ins[v].ins_op == CG_CONST && f->ins[v].ins_aux == CG_NOTHING)
+            continue;
          news[v]   = at;
          ins[at++] = f->ins[v];
       }
@@ -250,7 +251,7 @@ int cg_order(struct cg_function *f)
    for (v = 0; v < at; v++)
    {
       struct cg_ins *one = &ins[v];
-      const unsigned int values = cg_values(one);
+      const unsigned int values = CG_VALUES(one);
       if (values & 1)
          one->ins_a = news[one->ins_a];
       if (values & 2)
