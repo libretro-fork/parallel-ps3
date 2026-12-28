@@ -429,6 +429,7 @@ target_sources(rpcs3_emu PRIVATE
     CPU/CPUThread.cpp
     CPU/CPUTranslator.cpp
     CPU/cg_ir.c
+    CPU/cg_link.c
     CPU/cg_object.c
     CPU/cg_order.c
     CPU/cg_x64.c

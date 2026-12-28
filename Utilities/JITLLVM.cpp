@@ -418,6 +418,9 @@ struct MemoryManager1 : llvm::RTDyldMemoryManager
 	// May be a memory container internally
 	std::function<u64(const std::string&)> m_symbols_cement;
 
+	// What the engine did not load
+	const cg_linker* m_linker = nullptr;
+
 	MemoryManager1(std::function<u64(const std::string&)> symbols_cement = {}) noexcept
 		: m_symbols_cement(std::move(symbols_cement))
 	{
@@ -445,7 +448,13 @@ struct MemoryManager1 : llvm::RTDyldMemoryManager
 
 	llvm::JITSymbol findSymbol(const std::string& name) override
 	{
-		u64 addr = RTDyldMemoryManager::getSymbolAddress(name);
+		u64 addr = cg_linker_get(m_linker, name.data(), name.size());
+
+		// (a function of the guest is none of this process)
+		if (!addr && !name.starts_with("__0x"))
+		{
+			addr = RTDyldMemoryManager::getSymbolAddress(name);
+		}
 
 		if (!addr && m_symbols_cement)
 		{
@@ -566,6 +575,9 @@ struct MemoryManager2 : llvm::RTDyldMemoryManager
 	// May be a memory container internally
 	std::function<u64(const std::string&)> m_symbols_cement;
 
+	// What the engine did not load
+	const cg_linker* m_linker = nullptr;
+
 	MemoryManager2(std::function<u64(const std::string&)> symbols_cement = {}) noexcept
 		: m_symbols_cement(std::move(symbols_cement))
 	{
@@ -577,7 +589,13 @@ struct MemoryManager2 : llvm::RTDyldMemoryManager
 
 	llvm::JITSymbol findSymbol(const std::string& name) override
 	{
-		u64 addr = RTDyldMemoryManager::getSymbolAddress(name);
+		u64 addr = cg_linker_get(m_linker, name.data(), name.size());
+
+		// (a function of the guest is none of this process)
+		if (!addr && !name.starts_with("__0x"))
+		{
+			addr = RTDyldMemoryManager::getSymbolAddress(name);
+		}
 
 		if (!addr && m_symbols_cement)
 		{
@@ -651,6 +669,20 @@ namespace
 		}
 
 		~lent_object() override { object_pack_image_drop(m_image); }
+
+		BufferKind getBufferKind() const override { return MemoryBuffer_Malloc; }
+	};
+
+	// An object as the code generator made it, which it holds
+	class made_object final : public llvm::MemoryBuffer
+	{
+	public:
+		made_object(u8* start, u64 size)
+		{
+			init(reinterpret_cast<const char*>(start), reinterpret_cast<const char*>(start) + size, false);
+		}
+
+		~made_object() override { std::free(const_cast<char*>(getBufferStart())); }
 
 		BufferKind getBufferKind() const override { return MemoryBuffer_Malloc; }
 	};
@@ -1099,18 +1131,27 @@ jit_compiler::jit_compiler(const std::unordered_map<std::string, u64>& _link, st
 		// Auxiliary JIT (does not use custom memory manager, only writes the objects)
 		if (flags & 0x1)
 		{
-			mem = std::make_unique<MemoryManager1>(std::move(symbols_cement));
+			auto made = std::make_unique<MemoryManager1>(std::move(symbols_cement));
+			made->m_linker = &m_linker;
+			mem = std::move(made);
 		}
 		else
 		{
-			mem = std::make_unique<MemoryManager2>(std::move(symbols_cement));
+			auto made = std::make_unique<MemoryManager2>(std::move(symbols_cement));
+			made->m_linker = &m_linker;
+			mem = std::move(made);
 			null_mod->setTargetTriple(llvm::Triple(jit_compiler::triple2()));
 		}
 	}
 	else
 	{
-		mem = std::make_unique<MemoryManager1>(std::move(symbols_cement));
+		auto made = std::make_unique<MemoryManager1>(std::move(symbols_cement));
+		made->m_linker = &m_linker;
+		mem = std::move(made);
 	}
+
+	m_memory = mem.get();
+	cg_linker_init(&m_linker);
 
 	std::vector<std::string> attributes;
 
@@ -1184,6 +1225,7 @@ jit_compiler::jit_compiler(const std::unordered_map<std::string, u64>& _link, st
 	{
 		m_engine->RegisterJITEventListener(llvm::JITEventListener::createIntelJITEventListener());
 		m_engine->RegisterJITEventListener(new JITAnnouncer);
+		m_announced = true;
 	}
 
 	if (!m_engine)
@@ -1213,6 +1255,7 @@ jit_compiler& jit_compiler::operator=(thread_state s) noexcept
 
 jit_compiler::~jit_compiler() noexcept
 {
+	cg_linker_free(&m_linker);
 }
 
 #ifdef ARCH_X64
@@ -3308,7 +3351,7 @@ bool jit_compiler::compile_whole(llvm::Module& _module, const std::string& path)
 		}
 	}
 
-	const usz size = whole ? cg_object_finish(&object, m_engine->getTargetMachine()->getTargetTriple().isOSBinFormatCOFF() ? CG_OBJECT_COFF : CG_OBJECT_ELF) : 0;
+	const usz size = whole ? cg_object_finish(&object, CG_OBJECT_ELF) : 0;
 
 	cg_free(&f);
 
@@ -3319,18 +3362,9 @@ bool jit_compiler::compile_whole(llvm::Module& _module, const std::string& path)
 			ObjectCache(path, this).notifyObjectCompiled(&_module, llvm::MemoryBufferRef(llvm::StringRef(reinterpret_cast<const char*>(object.obj_file), size), _module.getName()));
 		}
 
-		auto buffer = llvm::MemoryBuffer::getMemBufferCopy(llvm::StringRef(reinterpret_cast<const char*>(object.obj_file), size));
-		auto file = llvm::object::ObjectFile::createObjectFile(*buffer);
-		whole = !!file;
-
-		if (whole)
-		{
-			m_engine->addObjectFile(llvm::object::OwningBinary<llvm::object::ObjectFile>(std::move(*file), std::move(buffer)));
-		}
-		else
-		{
-			llvm::consumeError(file.takeError());
-		}
+		// Loaded from where it was written
+		std::unique_ptr<llvm::MemoryBuffer> file = std::make_unique<made_object>(std::exchange(object.obj_file, nullptr), size);
+		whole = link_object(file);
 	}
 
 	cg_object_free(&object);
@@ -3362,7 +3396,8 @@ bool jit_compiler::compile_plain(llvm::Module& _module, const std::string& path)
 	const bool whole = done.size() == static_cast<usz>(std::count_if(_module.begin(), _module.end(), [](const llvm::Function& func) { return !func.isDeclaration(); }))
 		&& !pack_load(pack_for(path), own + s_plain_suffix);
 	const std::string name = whole ? own : own + s_plain_suffix;
-	const usz size = cg_object_finish(&object, m_engine->getTargetMachine()->getTargetTriple().isOSBinFormatCOFF() ? CG_OBJECT_COFF : CG_OBJECT_ELF);
+	// (what is loaded together with LLVM's object is of its kind)
+	const usz size = cg_object_finish(&object, !whole && m_engine->getTargetMachine()->getTargetTriple().isOSBinFormatCOFF() ? CG_OBJECT_COFF : CG_OBJECT_ELF);
 
 	// Written before LLVM's object: where that one is, this one is too
 	const bool good = size && add_sub_disk_space(0 - size) && pack_append(pack_for(path), name, reinterpret_cast<const char*>(object.obj_file), size);
@@ -3401,6 +3436,7 @@ void jit_compiler::add(std::unique_ptr<llvm::Module> _module, const std::string&
 	m_engine->setObjectCache(&cache);
 
 	const auto ptr = _module.get();
+	m_engine_used = true;
 	m_engine->addModule(std::move(_module));
 	m_engine->generateCodeForModule(ptr);
 	m_engine->setObjectCache(nullptr);
@@ -3418,6 +3454,7 @@ bool jit_compiler::try_add(std::unique_ptr<llvm::Module> _module, const std::str
 	m_engine->setObjectCache(&cache);
 
 	const auto ptr = _module.get();
+	m_engine_used = true;
 	m_engine->addModule(std::move(_module));
 
 	if (!run_recoverable_llvm([&]()
@@ -3442,6 +3479,7 @@ bool jit_compiler::try_add(std::unique_ptr<llvm::Module> _module, const std::str
 void jit_compiler::add(std::unique_ptr<llvm::Module> _module)
 {
 	const auto ptr = _module.get();
+	m_engine_used = true;
 	m_engine->addModule(std::move(_module));
 	m_engine->generateCodeForModule(ptr);
 
@@ -3455,6 +3493,7 @@ void jit_compiler::add(std::unique_ptr<llvm::Module> _module)
 bool jit_compiler::try_add(std::unique_ptr<llvm::Module> _module, std::string& error)
 {
 	const auto ptr = _module.get();
+	m_engine_used = true;
 	m_engine->addModule(std::move(_module));
 
 	if (!run_recoverable_llvm([&]()
@@ -3477,10 +3516,17 @@ bool jit_compiler::try_add(std::unique_ptr<llvm::Module> _module, std::string& e
 bool jit_compiler::add(const std::string& path, bool with_plain)
 {
 	// (there is none when there was nothing in the module that it could do)
-	if (with_plain)
+	std::string dir;
+	std::string_view name;
+	bool has_plain = false;
+
+	if (with_plain && split_object_path(path, dir, name))
 	{
-		if (auto cache = ObjectCache::load(path + s_plain_suffix))
+		if (auto cache = pack_load(pack_for(dir), std::string(name) + s_plain_suffix))
 		{
+			has_plain = true;
+			m_engine_used = true;
+
 			auto object_file = llvm::object::ObjectFile::createObjectFile(*cache);
 
 			if (!object_file)
@@ -3502,6 +3548,15 @@ bool jit_compiler::add(const std::string& path, bool with_plain)
 		return false;
 	}
 
+	// (when there are two they need each other, and are the engine's)
+	if (!has_plain && link_object(cache))
+	{
+		jit_log.trace("Loaded %s", path);
+		return true;
+	}
+
+	m_engine_used = true;
+
 	if (auto object_file = llvm::object::ObjectFile::createObjectFile(*cache))
 	{
 		m_engine->addObjectFile(llvm::object::OwningBinary<llvm::object::ObjectFile>(std::move(*object_file), std::move(cache)));
@@ -3519,6 +3574,13 @@ bool jit_compiler::check(const std::string& path)
 {
 	if (auto cache = ObjectCache::load(path))
 	{
+		cg_link_object own;
+
+		if (cg_link_open(&own, cache->getBufferStart(), cache->getBufferSize()))
+		{
+			return true;
+		}
+
 		if (auto object_file = llvm::object::ObjectFile::createObjectFile(*cache))
 		{
 			return true;
@@ -3540,6 +3602,22 @@ bool jit_compiler::undefined_symbols(const std::string& path, std::vector<std::s
 	if (!cache)
 	{
 		return false;
+	}
+
+	if (cg_link_object own; cg_link_open(&own, cache->getBufferStart(), cache->getBufferSize()))
+	{
+		for (u32 i = 0; i < own.symbols_size; i++)
+		{
+			struct cg_link_symbol symbol;
+			::cg_link_symbol(&own, i, &symbol);
+
+			if (symbol.sym_at == CG_NO)
+			{
+				names.emplace_back(symbol.sym_name, symbol.sym_length);
+			}
+		}
+
+		return true;
 	}
 
 	auto object_file = llvm::object::ObjectFile::createObjectFile(*cache);
@@ -3605,21 +3683,116 @@ void jit_compiler::update_global_mapping(const std::string& name, u64 addr)
 	m_engine->updateGlobalMapping(name, addr);
 }
 
+bool jit_compiler::link_object(std::unique_ptr<llvm::MemoryBuffer>& file)
+{
+	cg_link_object object;
+
+	if (!cg_link_open(&object, file->getBufferStart(), file->getBufferSize()))
+	{
+		return false;
+	}
+
+	if (m_linker.objects_done)
+	{
+		// Those are where they are to be, and nobody is to ask for their names
+		cg_linker_clear(&m_linker);
+		m_linked.clear();
+	}
+
+	u8* const to = m_memory->allocateCodeSection(cg_link_room(&object), 16, 0, ".text");
+
+	if (!to || !cg_linker_add(&m_linker, &object, to))
+	{
+		fmt::throw_exception("Out of memory for code (size=0x%x)", object.code_size);
+	}
+
+	m_linked.emplace_back(std::move(file));
+	return true;
+}
+
+void jit_compiler::link_all()
+{
+	const u32 first = m_linker.objects_done;
+
+	if (first == m_linker.objects_size)
+	{
+		return;
+	}
+
+	const auto find = [](void* user, const char* data, size_t length) -> uint64_t
+	{
+		const auto self = static_cast<jit_compiler*>(user);
+		const std::string name(data, length);
+
+		if (const u64 mapped = self->m_engine->getAddressToGlobalIfAvailable(name))
+		{
+			return mapped;
+		}
+
+		if (self->m_engine_used)
+		{
+			if (const u64 other = self->m_engine->getGlobalValueAddress(name))
+			{
+				return other;
+			}
+		}
+
+		return llvm::cantFail(self->m_memory->findSymbol(name).getAddress());
+	};
+
+	if (!cg_linker_finish(&m_linker, find, this))
+	{
+		fmt::throw_exception("Failed to link %u objects", m_linker.objects_size - first);
+	}
+
+	for (u32 i = first; m_announced && i < m_linker.objects_size; i++)
+	{
+		const cg_link_object& object = m_linker.objects[i];
+
+		for (u32 k = 0; k < object.symbols_size; k++)
+		{
+			struct cg_link_symbol symbol;
+			::cg_link_symbol(&object, k, &symbol);
+
+			if (symbol.sym_at != CG_NO && symbol.sym_size)
+			{
+				jit_announce(reinterpret_cast<uptr>(object.link_to) + symbol.sym_at, symbol.sym_size, {symbol.sym_name, symbol.sym_length});
+			}
+		}
+	}
+}
+
 void jit_compiler::fin()
 {
-	m_engine->finalizeObject();
+	if (m_engine_used)
+	{
+		// (which asks for names of the others too)
+		if (m_linker.objects_size > 1 && !m_linker.table_room && !cg_linker_index(&m_linker))
+		{
+			fmt::throw_exception("Out of memory for the names of %u objects", m_linker.objects_size);
+		}
+
+		m_engine->finalizeObject();
+	}
+
+	link_all();
 }
 
 bool jit_compiler::try_fin(std::string& error)
 {
 	return run_recoverable_llvm([&]()
 	{
-		m_engine->finalizeObject();
+		fin();
 	}, error);
 }
 
 u64 jit_compiler::get(const std::string& name)
 {
+	if (const u64 own = cg_linker_get(&m_linker, name.data(), name.size()))
+	{
+		return own;
+	}
+
 	return m_engine->getGlobalValueAddress(name);
 }
 

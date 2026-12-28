@@ -1941,11 +1941,13 @@ public:
 			m_engine->updateGlobalMapping(symbol, addr);
 		}
 
+#ifdef ARCH_ARM64
 		// An empty module with the object's name: the JIT asks the cache for
 		// its object, finds it, and has nothing to compile
 		std::unique_ptr<llvm::Module> _module = std::make_unique<llvm::Module>(m_note_text, m_context);
 		_module->setTargetTriple(llvm::Triple(jit_compiler::triple2()));
 		_module->setDataLayout(m_jit.get_engine().getTargetMachine()->createDataLayout());
+#endif
 
 #if defined(__APPLE__)
 		pthread_jit_write_protect_np(false);
@@ -1975,13 +1977,16 @@ public:
 			}
 		}
 		else
-#endif
 		{
 			m_jit.add(std::move(_module), dir);
 			m_jit.fin();
 		}
+#else
+		ensure(m_jit.add(dir + m_note_text));
+		m_jit.fin();
+#endif
 
-		const spu_function_t fn = reinterpret_cast<spu_function_t>(ensure(m_jit.get_engine().getFunctionAddress(m_hash)));
+		const spu_function_t fn = reinterpret_cast<spu_function_t>(ensure(m_jit.get(m_hash)));
 		retro_atomic_fetch_add_int(&g_spu_llvm_noted_loads, 1);
 
 		// Install unconditionally, possibly replacing existing one from spu_fast
@@ -4429,7 +4434,7 @@ public:
 			const std::string dir = use_object_cache ? m_spurt->get_cache_path() + "llvm/" : std::string{};
 
 			// (one that is in the cache is only to be loaded)
-			if (!have_object && m_jit.compile_whole(*_module, dir))
+			if (have_object ? m_jit.add(dir + std::string(_module->getName())) : m_jit.compile_whole(*_module, dir))
 			{
 				_module.reset();
 			}
@@ -4463,7 +4468,7 @@ public:
 		}
 
 		// Register function pointer
-		const spu_function_t fn = reinterpret_cast<spu_function_t>(ensure(m_jit.get_engine().getFunctionAddress(m_hash)));
+		const spu_function_t fn = reinterpret_cast<spu_function_t>(ensure(m_jit.get(m_hash)));
 
 		// Install unconditionally, possibly replacing existing one from spu_fast
 		add_loc->set_compiled(fn);

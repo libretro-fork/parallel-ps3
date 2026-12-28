@@ -4,6 +4,10 @@ What changed in the libretro core of this fork, newest first. Changes that come 
 
 ## Unreleased
 
+- A game starts quicker once its code is compiled: on x86-64 processors the
+  core loads the PPU and SPU code its own code generator made with a small
+  loader of its own instead of LLVM's. Code that is compiled already is kept.
+
 - SPU code is compiled by the core's own code generator too, on x86-64
   processors with SSE4.1: a game's SPU functions are there in a fraction of
   the time, on the first start and when new ones come up while playing. On

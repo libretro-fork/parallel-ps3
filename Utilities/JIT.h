@@ -346,11 +346,18 @@ inline FT build_function_asm(std::string_view name, F&& builder, ::jit_runtime* 
 
 #ifdef LLVM_AVAILABLE
 
+#include "Emu/CPU/cg_link.h"
+
+#include <memory>
+#include <vector>
+
 namespace llvm
 {
 	class LLVMContext;
 	class ExecutionEngine;
+	class MemoryBuffer;
 	class Module;
+	class RTDyldMemoryManager;
 	class StringRef;
 }
 
@@ -364,6 +371,20 @@ class jit_compiler final
 
 	// Execution instance
 	std::unique_ptr<llvm::ExecutionEngine> m_engine{};
+
+	// Where code goes and names are looked for: the engine's own
+	llvm::RTDyldMemoryManager* m_memory = nullptr;
+
+	// Loads the objects of the core's own code generator, which the engine
+	// has nothing to do with, and their files while they may be asked for a name
+	cg_linker m_linker{};
+	std::vector<std::unique_ptr<llvm::MemoryBuffer>> m_linked;
+
+	// There is something the engine compiled or loaded
+	bool m_engine_used = false;
+
+	// What is loaded is announced (jit_announce)
+	bool m_announced = false;
 
 	// Arch
 	std::string m_cpu{};
@@ -387,6 +408,15 @@ public:
 		return *m_engine;
 	}
 
+private:
+	// The object of the core's own code generator, placed: fin makes it ready.
+	// False when it is another's; then it is still there
+	bool link_object(std::unique_ptr<llvm::MemoryBuffer>& file);
+
+	// All that was placed since the last time
+	void link_all();
+
+public:
 	// Add module (path to obj cache dir)
 	void add(std::unique_ptr<llvm::Module> _module, const std::string& path);
 
@@ -437,7 +467,8 @@ public:
 	// objects already lent to an engine stay valid.
 	static void close_object_packs();
 
-	// Finalize
+	// Finalize. A name of an object is only sure to be found (get) until the
+	// next one is added after this
 	void fin();
 
 	// Returns false after LLVM fatal recovery. The compiler must be discarded.
