@@ -61,6 +61,24 @@ struct world
 
 static struct world *now;
 
+/* The other 16, which nobody keeps */
+__attribute__((target("avx512f,avx512vl")))
+static void mess_avx512(void)
+{
+   __asm__ volatile ("vpternlogd $255, %%zmm16, %%zmm16, %%zmm16\n vmovdqa64 %%zmm16, %%zmm17\n vmovdqa64 %%zmm16, %%zmm18\n"
+      "vmovdqa64 %%zmm16, %%zmm19\n vmovdqa64 %%zmm16, %%zmm20\n vmovdqa64 %%zmm16, %%zmm21\n vmovdqa64 %%zmm16, %%zmm22\n"
+      "vmovdqa64 %%zmm16, %%zmm23\n vmovdqa64 %%zmm16, %%zmm24\n vmovdqa64 %%zmm16, %%zmm25\n vmovdqa64 %%zmm16, %%zmm26\n"
+      "vmovdqa64 %%zmm16, %%zmm27\n vmovdqa64 %%zmm16, %%zmm28\n vmovdqa64 %%zmm16, %%zmm29\n vmovdqa64 %%zmm16, %%zmm30\n"
+      "vmovdqa64 %%zmm16, %%zmm31" : : : "xmm16", "xmm17", "xmm18", "xmm19", "xmm20", "xmm21", "xmm22", "xmm23", "xmm24", "xmm25",
+      "xmm26", "xmm27", "xmm28", "xmm29", "xmm30", "xmm31");
+}
+
+static void mess_high(void)
+{
+   if (__builtin_cpu_supports("avx512f") && __builtin_cpu_supports("avx512vl"))
+      mess_avx512();
+}
+
 static uint64_t callee(uint64_t a, uint64_t b, uint64_t c)
 {
    if (now->calls < CALLS)
@@ -70,6 +88,7 @@ static uint64_t callee(uint64_t a, uint64_t b, uint64_t c)
       now->called[now->calls][2] = c;
    }
    now->calls++;
+   mess_high();
    now->memory[a % MEMORY] ^= (uint8_t)b;
    return (a ^ (b << 7)) + c;
 }
@@ -167,6 +186,7 @@ static double callee3(double a, double b, double c)
    z.d = c;
    mixed = x.u ^ (y.u << 9) ^ (z.u >> 3);
    x.u = mixed;
+   mess_high();
    return x.d;
 }
 
@@ -1518,7 +1538,7 @@ int main(int argc, char **argv)
    static struct world start, want, got;
    struct cg_function f;
    unsigned int a, b, c, d, has = 0;
-   size_t gate_size, keeps_at[2], bytes = 0;
+   size_t gate_size, keeps_at[3], bytes = 0;
    uint32_t n, tested = 0, less = 0;
 
    if (code == (uint8_t*)MAP_FAILED)
@@ -1554,6 +1574,9 @@ int main(int argc, char **argv)
    keeps_at[1] = gate_size;
    if (has & CG_HAS_AVX)
       gate_size += keeps(&f, code + gate_size, room - gate_size, CG_HAS_SSE41 | CG_HAS_AVX);
+   keeps_at[2] = gate_size;
+   if (has & CG_HAS_AVX512)
+      gate_size += keeps(&f, code + gate_size, room - gate_size, CG_HAS_SSE41 | CG_HAS_AVX | CG_HAS_AVX2 | CG_HAS_AVX512);
 
    for (n = 0; n < rounds && test_failures < 5; n++)
    {
@@ -1624,7 +1647,7 @@ int main(int argc, char **argv)
          while (buf.x64_size < 64)
             x64_byte(&buf, 0xCC);
          /* (it can do with no register but R11) */
-         x64_mov_imm(&buf, X64_R11, (uint64_t)(size_t)(with & CG_HAS_AVX ? code + keeps_at[1] : code + keeps_at[0]));
+         x64_mov_imm(&buf, X64_R11, (uint64_t)(size_t)(code + keeps_at[with & CG_HAS_AVX512 ? 2 : with & CG_HAS_AVX ? 1 : 0]));
          x64_rr(&buf, 0xFF, 0, 4, X64_R11);
          buf.x64_code = code + gate_size;
          buf.x64_room = size;

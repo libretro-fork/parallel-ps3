@@ -4,6 +4,11 @@ What changed in the libretro core of this fork, newest first. Changes that come 
 
 ## Unreleased
 
+- SPU code is faster in its longer loops, on x86-64 processors: with AVX-512
+  what does not fit into 16 vector registers goes to the other 16 and not to
+  memory, and on all of them loops begin where the processor reads them best.
+  SPU code is compiled once more for it.
+
 - The first start of a game takes less than half of the processor time it did
   for its PPU code, on x86-64 processors: a function is compiled as soon as it
   is translated and forgotten after, memory is used again instead of asked

@@ -125,11 +125,11 @@ static void x64_vex(struct x64_buf *buf, uint32_t op, unsigned int width, int re
 
    if (width & X64_EVEX)
    {
-      /* (of the 32 registers the first 16, and nothing left out) */
+      /* (each has a bit more. That of rm is where an index has its own) */
       x64_byte(buf, 0x62);
-      x64_byte(buf, r | i | b | 0x10u | ((op >> 8) & 0x0F));
+      x64_byte(buf, r | i | b | ((reg & 16) ? 0 : 0x10u) | ((op >> 8) & 0x0F));
       x64_byte(buf, ((width & X64_W) ? 0x80u : 0) | ((unsigned int)(~(third < 0 ? 0 : third) & 15) << 3) | 4u | pp);
-      x64_byte(buf, ((width & X64_LL) ? 0x40u : (width & X64_L) ? 0x20u : 0) | 8u);
+      x64_byte(buf, ((width & X64_LL) ? 0x40u : (width & X64_L) ? 0x20u : 0) | (third >= 16 ? 0 : 8u) | ((width & X64_K1) ? 1u : 0));
       x64_byte(buf, op & 0xFF);
       return;
    }
@@ -150,12 +150,17 @@ static void x64_vex(struct x64_buf *buf, uint32_t op, unsigned int width, int re
 
 void x64_vex_rr(struct x64_buf *buf, uint32_t op, unsigned int width, int reg, int third, int rm)
 {
-   x64_vex(buf, op, width, reg, third, 0, rm);
+   x64_vex(buf, op, width, reg, third, (rm & 16) ? 8 : 0, rm);
    x64_byte(buf, 0xC0u | ((unsigned int)(reg & 7) << 3) | (unsigned int)(rm & 7));
 }
 
 void x64_vex_rm(struct x64_buf *buf, uint32_t op, unsigned int width, int reg, int third, const struct x64_mem *mem)
 {
+   if (mem->x64_base == X64_XMM)
+   {
+      x64_vex_rr(buf, op, width, reg, third, (int)mem->x64_disp);
+      return;
+   }
    x64_vex(buf, op, width, reg, third, mem->x64_index, mem->x64_base);
    /* (EVEX counts one byte of distance in vectors) */
    x64_where(buf, reg, mem, (width & X64_EVEX) != 0);

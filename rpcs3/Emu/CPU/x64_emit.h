@@ -13,6 +13,7 @@ extern "C" {
 
 enum x64_reg
 {
+   X64_XMM  = -3,          /* as a base: the vector register x64_disp, no memory */
    X64_RIP  = -2,          /* as a base: what follows the instruction */
    X64_NONE = -1,
    X64_RAX, X64_RCX, X64_RDX, X64_RBX, X64_RSP, X64_RBP, X64_RSI, X64_RDI,
@@ -33,7 +34,9 @@ enum x64_reg
 #define X64_B      4u    /* a register operand is one byte */
 #define X64_L      8u    /* 256 bits: of VEX instructions */
 #define X64_LL     16u   /* 512 bits, */
-#define X64_EVEX   32u   /* and what a VEX instruction is an EVEX one with */
+#define X64_EVEX   32u   /* and what a VEX instruction is an EVEX one with: its
+                          * vector registers can be any of 32 */
+#define X64_K1     64u   /* of that: only where K1 has a bit */
 
 struct x64_buf
 {
@@ -61,7 +64,8 @@ void x64_rr(struct x64_buf *buf, uint32_t op, unsigned int width, int reg, int r
 /* op reg, [mem] */
 void x64_rm(struct x64_buf *buf, uint32_t op, unsigned int width, int reg, const struct x64_mem *mem);
 
-/* A VEX instruction: op reg, third, rm; third can be X64_NONE */
+/* A VEX instruction: op reg, third, rm; third can be X64_NONE, and memory
+ * X64_XMM */
 void x64_vex_rr(struct x64_buf *buf, uint32_t op, unsigned int width, int reg, int third, int rm);
 void x64_vex_rm(struct x64_buf *buf, uint32_t op, unsigned int width, int reg, int third, const struct x64_mem *mem);
 
