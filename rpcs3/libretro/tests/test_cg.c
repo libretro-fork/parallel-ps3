@@ -1054,6 +1054,7 @@ static void some(struct cg_function *f, uint32_t base, int count)
 /* entry -> [left | right] -> join, a loop of a few times around -> end */
 static void make(struct cg_function *f, int convention, int size)
 {
+   uint32_t zero;
    uint32_t base, i, exits, entry_size, cond, l[8], r[8], phi[8], loop[8], next[8], times, count, args[3];
    uint32_t e, left, right, join, end, rare = 0, again = 0, back = 0;
    /* What goes around, and with vectors four of those more */
@@ -1108,6 +1109,7 @@ static void make(struct cg_function *f, int convention, int size)
       cond = cg_add(f, CG_ICMP, CG_I1, v, n, 0);
       f->ins[cond].ins_aux = (uint8_t)(rnd(2) ? CG_EQ : CG_SLT + rnd(4));
    }
+   zero = cg_const(f, CG_I32, rnd(5));
    cg_add(f, CG_CONDBR, CG_VOID, cond, left, right);
    cg_block_finish(f, e);
    entry_size = pool_size;
@@ -1206,15 +1208,10 @@ static void make(struct cg_function *f, int convention, int size)
       cg_phi_set(f, v, 1, right, i < around ? r[i] : 0);
       cg_phi_set(f, v, 2, back ? back : rare ? again : join, i < around ? loop[i] : count);
    }
-   /* (numbers made after the end have no place: the first one there is) */
+   /* (numbers made after the end have no place) */
    f->ins_size = f->blocks[end].block_end;
-   {
-      uint32_t zero;
-      for (zero = 0; f->ins[zero].ins_op != CG_CONST || f->ins[zero].ins_type != CG_I32 || f->ins[zero].ins_a > 4 || f->ins[zero].ins_b; zero++)
-         ;
-      cg_phi_set(f, times, 0, left, zero);
-      cg_phi_set(f, times, 1, right, zero);
-   }
+   cg_phi_set(f, times, 0, left, zero);
+   cg_phi_set(f, times, 1, right, zero);
 }
 
 /* A caller for a function of the other convention: every register a C
@@ -1356,6 +1353,163 @@ static size_t keeps(struct cg_function *f, uint8_t *code, size_t room, unsigned 
 typedef uint64_t (*run_c)(uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t);
 typedef uint64_t (*run_gate)(const void *function, const uint64_t *args);
 
+/* Whether some float is made longer and short again, which one that is no
+ * number is not the same after */
+static int longer_and_short(const struct cg_function *f)
+{
+   uint32_t v;
+   for (v = 0; v < f->ins_size; v++)
+   {
+      const struct cg_ins *ins = &f->ins[v];
+      if (ins->ins_op == CG_V1 && (ins->ins_aux == CG_F64_F32 || ins->ins_aux == CG_4F64_4F32) && f->ins[ins->ins_a].ins_op == CG_V1
+            && f->ins[ins->ins_a].ins_aux == (ins->ins_aux == CG_F64_F32 ? CG_F32_F64 : CG_4F32_4F64))
+         return 1;
+   }
+   return 0;
+}
+
+static uint32_t left_of(const struct cg_function *f, int op)
+{
+   uint32_t v, n = 0;
+   for (v = 0; v < f->ins_size; v++)
+      n += f->ins[v].ins_op == op;
+   return n;
+}
+
+/* What it has to find, and what it has to leave */
+static void finds(struct cg_function *f)
+{
+   uint32_t at, other, block, far_block, v, w, i, loads, stores;
+
+   for (i = 0; i < 7; i++)
+   {
+      cg_reset(f, CG_CALL_C);
+      block = cg_block_new(f);
+      cg_block_begin(f, block);
+      at    = cg_add(f, CG_ARG, CG_I64, 0, 0, 0);
+      other = cg_add(f, CG_ARG, CG_I64, 1, 0, 0);
+      v     = cg_add(f, CG_LOAD, CG_I64, cg_add(f, CG_ADD, CG_I64, at, cg_const(f, CG_I64, 8), 0), 0, 0);
+      switch (i)
+      {
+         case 0: /* nothing in between */
+            loads  = 1;
+            stores = 1;
+            break;
+         case 1: /* written beside it */
+            cg_add(f, CG_STORE, CG_I64, at, v, 0);
+            loads  = 1;
+            stores = 2;
+            break;
+         case 2: /* over a part of it */
+            cg_add(f, CG_STORE, CG_I32, cg_add(f, CG_ADD, CG_I64, at, cg_const(f, CG_I64, 12), 0), cg_const(f, CG_I32, 1), 0);
+            loads  = 2;
+            stores = 2;
+            break;
+         case 3: /* somewhere */
+            cg_add(f, CG_STORE, CG_I64, other, v, 0);
+            loads  = 2;
+            stores = 2;
+            break;
+         case 4: /* somewhere else, for sure */
+            f->ins[v].ins_flags = CG_MEM_KIND_IS(1);
+            w = cg_add(f, CG_STORE, CG_I64, other, v, 0);
+            f->ins[w].ins_flags = CG_MEM_KIND_IS(2);
+            loads  = 1;
+            stores = 2;
+            break;
+         case 5: /* to be read as often as it says */
+            f->ins[v].ins_flags = CG_MEM_VOLATILE;
+            loads  = 2;
+            stores = 1;
+            break;
+         default: /* something is called */
+            cg_call(f, CG_VOID, CG_CALL_C, 0, 0, 0, &other, 1);
+            loads  = 2;
+            stores = 1;
+            break;
+      }
+      w = cg_add(f, CG_LOAD, CG_I64, cg_add(f, CG_ADD, CG_I64, cg_const(f, CG_I64, 8), at, 0), 0, 0);
+      if (i == 4)
+         f->ins[w].ins_flags = CG_MEM_KIND_IS(1);
+      cg_add(f, CG_STORE, CG_I64, cg_add(f, CG_ADD, CG_I64, at, cg_const(f, CG_I64, 64), 0), cg_add(f, CG_ADD, CG_I64, v, w, 0), 0);
+      cg_add(f, CG_RET, CG_VOID, CG_NO, 0, 0);
+      cg_block_finish(f, block);
+      TEST_CHECK(cg_optimize(f));
+      TEST_CHECK(left_of(f, CG_LOAD) == loads);
+      TEST_CHECK(left_of(f, CG_STORE) == stores);
+   }
+
+   /* A write that another is over: not when it is read, or when there is a
+    * way out in between */
+   for (i = 0; i < 3; i++)
+   {
+      cg_reset(f, CG_CALL_C);
+      block     = cg_block_new(f);
+      far_block = cg_block_new(f);
+      other     = cg_block_new(f);
+      cg_block_begin(f, block);
+      at = cg_add(f, CG_ARG, CG_I64, 0, 0, 0);
+      cg_add(f, CG_STORE, CG_I32, cg_add(f, CG_ADD, CG_I64, at, cg_const(f, CG_I64, 4), 0), cg_const(f, CG_I32, 1), 0);
+      v = cg_add(f, CG_LOAD, CG_I32, i == 1 ? cg_add(f, CG_LOAD, CG_I64, at, 0, 0) : at, 0, 0);
+      if (i != 2)
+         cg_add(f, CG_STORE, CG_I64, at, cg_const(f, CG_I64, 2), 0);
+      cg_add(f, CG_CONDBR, CG_VOID, cg_add_aux(f, CG_ICMP, CG_EQ, CG_I1, v, cg_const(f, CG_I32, 0), 0), far_block, other);
+      cg_block_finish(f, block);
+      cg_block_begin(f, far_block);
+      if (i == 2)
+         cg_add(f, CG_STORE, CG_I64, at, cg_const(f, CG_I64, 2), 0);
+      cg_add(f, CG_RET, CG_VOID, CG_NO, 0, 0);
+      cg_block_finish(f, far_block);
+      cg_block_begin(f, other);
+      cg_add(f, CG_RET, CG_VOID, CG_NO, 0, 0);
+      cg_block_finish(f, other);
+      TEST_CHECK(cg_optimize(f));
+      TEST_CHECK(left_of(f, CG_STORE) == (i ? 2u : 1u));
+   }
+
+   /* A float, longer and short again; and a branch that goes one way */
+   cg_reset(f, CG_CALL_C);
+   block     = cg_block_new(f);
+   far_block = cg_block_new(f);
+   other     = cg_block_new(f);
+   cg_block_begin(f, block);
+   at = cg_add(f, CG_ARG, CG_I64, 0, 0, 0);
+   v  = cg_add(f, CG_LOAD, CG_F32, at, 0, 0);
+   w  = cg_add_aux(f, CG_V1, CG_F64_F32, CG_F32, cg_add_aux(f, CG_V1, CG_F32_F64, CG_F64, v, 0, 0), 0, 0);
+   i  = cg_add_aux(f, CG_ICMP, CG_ULT, CG_I1, cg_const(f, CG_I64, 5), cg_const(f, CG_I64, 7), 0);
+   cg_add(f, CG_CONDBR, CG_VOID, cg_add(f, CG_XOR, CG_I1, i, cg_const(f, CG_I1, 1), 0), far_block, other);
+   cg_block_finish(f, block);
+   cg_block_begin(f, far_block);
+   cg_add(f, CG_STORE, CG_F32, at, v, 0);
+   cg_add(f, CG_BR, CG_VOID, other, 0, 0);
+   cg_block_finish(f, far_block);
+   cg_block_begin(f, other);
+   v = cg_phi(f, CG_F32, 2);
+   cg_phi_set(f, v, 0, block, w);
+   cg_phi_set(f, v, 1, far_block, v);
+   cg_add(f, CG_STORE, CG_F32, cg_add(f, CG_ADD, CG_I64, at, cg_const(f, CG_I64, 4), 0), v, 0);
+   cg_add(f, CG_RET, CG_VOID, CG_NO, 0, 0);
+   cg_block_finish(f, other);
+   TEST_CHECK(cg_optimize(f));
+   TEST_CHECK(left_of(f, CG_V1) == 0);
+   TEST_CHECK(left_of(f, CG_CONDBR) == 0);
+   TEST_CHECK(left_of(f, CG_PHI) == 0);
+   TEST_CHECK(left_of(f, CG_STORE) == 1);
+}
+
+/* The same function, for what it does to be worked out from when f is not
+ * what it was */
+static void copy_of(struct cg_function *copy, const struct cg_function *f)
+{
+   *copy        = *f;
+   copy->ins    = (struct cg_ins*)malloc(f->ins_size * sizeof(*f->ins));
+   copy->blocks = (struct cg_block*)malloc(f->blocks_size * sizeof(*f->blocks));
+   copy->lists  = (uint32_t*)malloc((f->lists_size + 1) * sizeof(*f->lists));
+   memcpy(copy->ins, f->ins, f->ins_size * sizeof(*f->ins));
+   memcpy(copy->blocks, f->blocks, f->blocks_size * sizeof(*f->blocks));
+   memcpy(copy->lists, f->lists, f->lists_size * sizeof(*f->lists));
+}
+
 int main(int argc, char **argv)
 {
    const uint32_t rounds = argc > 1 ? (uint32_t)atoi(argv[1]) : 60000;
@@ -1365,7 +1519,7 @@ int main(int argc, char **argv)
    struct cg_function f;
    unsigned int a, b, c, d, has = 0;
    size_t gate_size, keeps_at[2], bytes = 0;
-   uint32_t n, tested = 0;
+   uint32_t n, tested = 0, less = 0;
 
    if (code == (uint8_t*)MAP_FAILED)
       return 0;
@@ -1405,6 +1559,7 @@ int main(int argc, char **argv)
    {
       const int convention = n & 1 ? CG_CALL_GHC : CG_CALL_C;
       unsigned int with = n & 2 ? has : has & (n >> 2);
+      struct cg_function plain;
       uint64_t args[6], r, w;
       size_t size;
       uint32_t i;
@@ -1425,6 +1580,17 @@ int main(int argc, char **argv)
       with_avx     = (with & CG_HAS_AVX) != 0;
       with_vectors = !(with & CG_HAS_SSE41) || n % 3 == 0 ? 0 : 1 + (int)rnd(4);
       make(&f, convention, n % 50 == 0 ? 400 : 4 + (int)rnd(40));
+      copy_of(&plain, &f);
+      if (n % 5 && !longer_and_short(&f))
+      {
+         /* (some of memory only so that it has to be read as it says) */
+         for (i = 0; i < f.ins_size; i++)
+            if ((f.ins[i].ins_op == CG_LOAD || f.ins[i].ins_op == CG_STORE) && !rnd(8))
+               f.ins[i].ins_flags = CG_MEM_VOLATILE;
+         TEST_CHECK(cg_optimize(&f));
+         for (i = 0; i < f.ins_size; i++)
+            less += f.ins[i].ins_op != plain.ins[i].ins_op;
+      }
 
       /* (every other time so small that it does not fit: nothing is written
        * past the end) */
@@ -1434,7 +1600,12 @@ int main(int argc, char **argv)
       TEST_CHECK(size == cg_x64_compile(&f, with, code + gate_size, room - gate_size - 256));
       TEST_CHECK(size > 0);
       if (!size || size > room - gate_size - 256)
+      {
+         free(plain.ins);
+         free(plain.blocks);
+         free(plain.lists);
          continue;
+      }
       bytes += size;
 
       /* What it calls is too far for it: a jump there */
@@ -1472,7 +1643,10 @@ int main(int argc, char **argv)
       /* (the same address for both: what is worked out is, and then moved) */
       got = start;
       now = &got;
-      w   = work_out(&f, args);
+      w   = work_out(&plain, args);
+      free(plain.ins);
+      free(plain.blocks);
+      free(plain.lists);
       want = got;
       got  = start;
       if (convention == CG_CALL_GHC)
@@ -1487,6 +1661,8 @@ int main(int argc, char **argv)
       }
    }
    TEST_CHECK(tested == n);
+   TEST_CHECK(less > tested * 4);
+   finds(&f);
 
    if (has & CG_HAS_SSE41)
       windows_keeps(&f, code, room, CG_HAS_SSE41);

@@ -431,6 +431,7 @@ target_sources(rpcs3_emu PRIVATE
     CPU/cg_ir.c
     CPU/cg_link.c
     CPU/cg_object.c
+    CPU/cg_opt.c
     CPU/cg_order.c
     CPU/cg_x64.c
     CPU/x64_emit.c

@@ -45,17 +45,11 @@
 #pragma GCC diagnostic ignored "-Wstrict-aliasing"
 #endif
 #include <llvm/IR/Verifier.h>
-#include <llvm/Transforms/Utils/BasicBlockUtils.h>
-#include <llvm/Analysis/LoopAnalysisManager.h>
-#include <llvm/Transforms/Scalar/EarlyCSE.h>
 #ifdef _MSC_VER
 #pragma warning(pop)
 #else
 #pragma GCC diagnostic pop
 #endif
-
-// Utilities/JITLLVM.cpp: the analyses the function passes run here ask for
-void jit_register_analyses(llvm::LoopAnalysisManager& lam, llvm::FunctionAnalysisManager& fam, llvm::ModuleAnalysisManager& mam);
 
 #include "PPUTranslator.h"
 #endif
@@ -6325,22 +6319,6 @@ static void ppu_initialize2(jit_compiler& jit, const ppu_module<lv2_obj>& module
 			translator.build_interpreter();
 		}
 
-		// Create the analysis managers.
-		// These must be declared in this order so that they are destroyed in the
-		// correct order due to inter-analysis-manager references.
-		LoopAnalysisManager lam;
-		FunctionAnalysisManager fam;
-		ModuleAnalysisManager mam;
-
-		// The analyses the passes below ask for, and no more. A PassBuilder
-		// registers every analysis LLVM has, and to be able to it brings
-		// every pass LLVM has into the core.
-		jit_register_analyses(lam, fam, mam);
-
-		FunctionPassManager fpm;
-		// Basic optimizations
-		fpm.addPass(EarlyCSEPass());
-
 		u32 guest_code_size = 0;
 		u32 min_addr = umax;
 		u32 max_addr = 0;
@@ -6369,14 +6347,7 @@ static void ppu_initialize2(jit_compiler& jit, const ppu_module<lv2_obj>& module
 				min_addr = std::min<u32>(min_addr, mod_func.addr);
 
 				// Translate
-				if ([[maybe_unused]] const auto func = translator.Translate(mod_func))
-				{
-#ifdef ARCH_X64 // TODO
-					// Run optimization passes
-					fpm.run(*func, fam);
-#endif // ARCH_X64
-				}
-				else
+				if (!translator.Translate(mod_func))
 				{
 					Emu.Pause();
 					return;
@@ -6387,14 +6358,7 @@ static void ppu_initialize2(jit_compiler& jit, const ppu_module<lv2_obj>& module
 		// Run this only in one module for all functions compiled
 		if (module_part.jit_bounds)
 		{
-			if ([[maybe_unused]] const auto func = translator.GetSymbolResolver(module_part))
-			{
-#ifdef ARCH_X64 // TODO
-				// Run optimization passes
-				fpm.run(*func, fam);
-#endif // ARCH_X64
-			}
-			else
+			if (!translator.GetSymbolResolver(module_part))
 			{
 				Emu.Pause();
 				return;

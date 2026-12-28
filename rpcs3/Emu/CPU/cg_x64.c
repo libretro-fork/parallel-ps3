@@ -749,45 +749,6 @@ static int cgx_successors(const struct cgx *x, uint32_t b, uint32_t *to)
    return 0;
 }
 
-/* Each block after the other, with one end each, and to blocks there are */
-static int cgx_blocks(struct cgx *x)
-{
-   const struct cg_function *f = x->f;
-   uint32_t b, v, at = 0;
-
-   if (!f->blocks_size)
-      return 0;
-   for (b = 0; b < f->blocks_size; b++)
-   {
-      const struct cg_block *block = &f->blocks[b];
-      uint32_t to[2];
-      int n, phis = 1;
-
-      if (block->block_first != at || block->block_end <= at || block->block_end > f->ins_size)
-         return 0;
-      at = block->block_end;
-      for (v = block->block_first; v < at; v++)
-      {
-         const struct cg_ins *ins = &f->ins[v];
-         const int op   = ins->ins_op;
-         const int last = op == CG_BR || op == CG_CONDBR || op == CG_RET || (op == CG_CALL && (ins->ins_flags & CG_TAIL));
-         if (last != (v == at - 1))
-            return 0;
-         if (op != CG_PHI)
-            phis = 0;
-         else if (!phis || !b)
-            return 0;
-         if (op == CG_ARG && b)
-            return 0;
-      }
-      n = cgx_successors(x, b, to);
-      while (n--)
-         if (to[n] >= f->blocks_size || !to[n])
-            return 0;
-   }
-   return at == f->ins_size;
-}
-
 static void cgx_extend(struct cgx_value *val, uint32_t at)
 {
    if (val->val_start == CG_NO || at < val->val_start)
@@ -1157,8 +1118,8 @@ static void cgx_visits(struct cgx *x)
       /* What is on its way to a phi */
       n = (uint32_t)cgx_successors(x, b, use);
       while (n--)
-         for (v = f->blocks[use[n]].block_first; f->ins[v].ins_op == CG_PHI; v++)
-            for (i = 0; i < f->ins[v].ins_count && (x->val[v].val_flags & CGX_NEED); i++)
+         for (v = f->blocks[use[n]].block_first; f->ins[v].ins_op == CG_PHI || f->ins[v].ins_op == CG_CONST; v++)
+            for (i = 0; f->ins[v].ins_op == CG_PHI && i < f->ins[v].ins_count && (x->val[v].val_flags & CGX_NEED); i++)
                if (f->lists[f->ins[v].ins_c + i * 2] == b)
                {
                   const uint32_t u = cgx_name(x, f->lists[f->ins[v].ins_c + i * 2 + 1]);
@@ -1566,9 +1527,9 @@ static int cgx_edge(struct cgx *x, uint32_t from, uint32_t to)
    uint32_t v, i;
 
    x->moves_size = 0;
-   for (v = f->blocks[to].block_first; f->ins[v].ins_op == CG_PHI; v++)
+   for (v = f->blocks[to].block_first; f->ins[v].ins_op == CG_PHI || f->ins[v].ins_op == CG_CONST; v++)
    {
-      if (!(x->val[v].val_flags & CGX_NEED))
+      if (f->ins[v].ins_op == CG_CONST || !(x->val[v].val_flags & CGX_NEED))
          continue;
       for (i = 0; i < f->ins[v].ins_count; i++)
          if (f->lists[f->ins[v].ins_c + i * 2] == from)
@@ -3107,7 +3068,7 @@ size_t cg_x64_compile(struct cg_function *f, unsigned int has, uint8_t *code, si
    if (f->failed || !n || n > 0x1000000 || !blocks || blocks > n)
       return 0;
    x.f = f;
-   if (!cgx_blocks(&x) || !cg_order(f))
+   if (!cg_check(f) || !cg_order(f))
       return 0;
    n      = f->ins_size;
    blocks = f->blocks_size;

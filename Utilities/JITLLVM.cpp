@@ -70,6 +70,7 @@ LOG_CHANNEL(jit_log, "JIT");
 #include "llvm/Analysis/TargetLibraryInfo.h"
 #include "llvm/Analysis/TargetTransformInfo.h"
 #include "llvm/Analysis/TypeBasedAliasAnalysis.h"
+#include "llvm/Analysis/ValueTracking.h"
 #include "llvm/ADT/MapVector.h"
 #include "llvm/ADT/PostOrderIterator.h"
 #include "llvm/IR/Dominators.h"
@@ -82,6 +83,7 @@ LOG_CHANNEL(jit_log, "JIT");
 #include "llvm/IR/PassInstrumentation.h"
 #include "llvm/MC/MCSubtargetInfo.h"
 #include "llvm/Target/TargetMachine.h"
+#include "llvm/Transforms/Scalar/EarlyCSE.h"
 #ifdef _MSC_VER
 #pragma warning(pop)
 #else
@@ -2863,6 +2865,22 @@ static bool cg_from_llvm(cg_function& f, llvm::Function& func, cg_object& object
 	for (BasicBlock* const each_block : in_order)
 		blocks[each_block] = cg_block_new(&f);
 
+	// What loads and stores were made of ins, from first on, are to know of it
+	const auto memory_kind = [&](const Instruction* ins, u32 first)
+	{
+		if (!ins || f.failed || (!isa<LoadInst>(ins) && !isa<StoreInst>(ins)))
+			return;
+		const auto load = dyn_cast<LoadInst>(ins);
+		const auto store = dyn_cast<StoreInst>(ins);
+		// Of what an argument has for itself, or of another argument, which cannot be there
+		const auto arg = dyn_cast<Argument>(getUnderlyingObject(load ? load->getPointerOperand() : store->getPointerOperand(), 0));
+		const u32 kind = !arg ? 0 : !arg->hasNoAliasAttr() ? 3 : arg->getArgNo() < 2 ? arg->getArgNo() + 1 : 0;
+		const bool simple = load ? load->isSimple() : store->isSimple();
+		for (u32 i = first; i < f.ins_size; i++)
+			if (f.ins[i].ins_op == CG_LOAD || f.ins[i].ins_op == CG_STORE)
+				f.ins[i].ins_flags = static_cast<u8>((simple ? 0 : CG_MEM_VOLATILE) | CG_MEM_KIND_IS(kind));
+	};
+
 	for (BasicBlock* const each_block : in_order)
 	{
 		BasicBlock& bb = *each_block;
@@ -2906,8 +2924,15 @@ static bool cg_from_llvm(cg_function& f, llvm::Function& func, cg_object& object
 						}
 		}
 
+		u32 ins_first = f.ins_size;
+		const Instruction* ins_before = nullptr;
+
 		for (Instruction& ins : bb)
 		{
+			memory_kind(ins_before, ins_first);
+			ins_first = f.ins_size;
+			ins_before = &ins;
+
 			// (a call to another function, its operands are looked at below)
 			const auto call = dyn_cast<CallInst>(&ins);
 			const bool operand = ins.getNumOperands() && !isa<BranchInst>(ins) && (!call || (call->getCalledFunction() && call->getCalledFunction()->isIntrinsic()))
@@ -3301,7 +3326,7 @@ static u32 cg_features(llvm::ExecutionEngine& engine)
 // func's code into the object. False when there is something in it that cg_from_llvm does not know
 static bool cg_compile(cg_function& f, cg_object& object, llvm::Function& func, u32 has)
 {
-	if (!cg_from_llvm(f, func, object, has))
+	if (!cg_from_llvm(f, func, object, has) || !cg_optimize(&f))
 	{
 		return false;
 	}
@@ -3371,6 +3396,27 @@ bool jit_compiler::compile_whole(llvm::Module& _module, const std::string& path)
 	return size && whole;
 }
 
+// What LLVM compiles after all: what is done twice taken out, as cg_optimize does it for the others
+static void optimize_left(llvm::Module& _module)
+{
+	// (declared in this order so that they are destroyed in the one they need)
+	llvm::LoopAnalysisManager lam;
+	llvm::FunctionAnalysisManager fam;
+	llvm::ModuleAnalysisManager mam;
+	jit_register_analyses(lam, fam, mam);
+
+	llvm::FunctionPassManager fpm;
+	fpm.addPass(llvm::EarlyCSEPass());
+
+	for (llvm::Function& func : _module)
+	{
+		if (!func.isDeclaration())
+		{
+			fpm.run(func, fam);
+		}
+	}
+}
+
 bool jit_compiler::compile_plain(llvm::Module& _module, const std::string& path)
 {
 	const u32 has = cg_features(*m_engine);
@@ -3408,12 +3454,18 @@ bool jit_compiler::compile_plain(llvm::Module& _module, const std::string& path)
 	if (!good)
 	{
 		// All of it is LLVM's then
+		optimize_left(_module);
 		return false;
 	}
 
 	for (llvm::Function* func : done)
 	{
 		func->deleteBody();
+	}
+
+	if (!whole)
+	{
+		optimize_left(_module);
 	}
 
 	return whole;

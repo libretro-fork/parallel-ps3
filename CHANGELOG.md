@@ -4,6 +4,11 @@ What changed in the libretro core of this fork, newest first. Changes that come 
 
 ## Unreleased
 
+- The first start of a game is shorter again, on x86-64 processors with
+  SSE4.1: what is done twice in a game's PPU code is taken out by the core's
+  own code generator now and not by LLVM, in a fraction of the time. SPU code
+  gets smaller by it. Code that is compiled already is kept.
+
 - A game starts quicker once its code is compiled: on x86-64 processors the
   core loads the PPU and SPU code its own code generator made with a small
   loader of its own instead of LLVM's. Code that is compiled already is kept.

@@ -29,33 +29,6 @@ struct cgo_block
    uint8_t  blk_next;        /* which way is to be looked at */
 };
 
-/* What of an instruction are values: bits for a, b and c. Its list, if it
- * has one of values, is not among them */
-static unsigned int cgo_values(const struct cg_ins *ins)
-{
-   switch (ins->ins_op)
-   {
-      case CG_ADD: case CG_SUB: case CG_MUL: case CG_AND: case CG_OR: case CG_XOR:
-      case CG_SHL: case CG_LSHR: case CG_ASHR: case CG_UDIV: case CG_SDIV: case CG_UMULH:
-      case CG_ICMP: case CG_FCMP: case CG_STORE: case CG_ATOMIC_OR: case CG_V2: case CG_VINSERT:
-         return 3;
-      case CG_ZEXT: case CG_SEXT: case CG_TRUNC: case CG_BSWAP: case CG_CTLZ: case CG_LOAD:
-      case CG_CONDBR: case CG_V1: case CG_VSHIFT: case CG_VTEST: case CG_VPART: case CG_VTABLE:
-         return 1;
-      case CG_SELECT: case CG_FMA: case CG_VBLEND:
-         return 7;
-      case CG_VX:
-         return 1u | (ins->ins_b == CG_NO ? 0 : 2u) | (ins->ins_c == CG_NO ? 0 : 4u);
-      case CG_VSHUF:
-         return ins->ins_b == CG_NO ? 1 : 3;
-      case CG_RET:
-         return ins->ins_a == CG_NO ? 0 : 1;
-      case CG_CALL:
-         return ins->ins_a == CG_NO ? 2 : 0;
-   }
-   return 0;
-}
-
 /* Of two that can be next, whether a is the better one */
 static int cgo_better(const struct cgo_block *a, const struct cgo_block *b, int a_follows, int b_follows)
 {
@@ -82,18 +55,6 @@ int cg_order(struct cg_function *f)
 
    if (count < 3)
       return 1;
-   for (v = 0; v < f->ins_size; v++)
-   {
-      const struct cg_ins *one = &f->ins[v];
-      const unsigned int values = cgo_values(one);
-      const uint32_t words = one->ins_op == CG_CALL ? one->ins_count : one->ins_op == CG_PHI ? one->ins_count * 2 : 0;
-      if (((values & 1) && one->ins_a >= f->ins_size) || ((values & 2) && one->ins_b >= f->ins_size)
-            || ((values & 4) && one->ins_c >= f->ins_size))
-         return 0;
-      for (i = 0; i < words; i++)
-         if (f->lists[one->ins_c + i] >= (one->ins_op == CG_PHI && !(i & 1) ? count : f->ins_size))
-            return 0;
-   }
    need = count * (sizeof(*blocks) + sizeof(*placed) + sizeof(uint32_t) * 4)
       + (size_t)f->ins_size * (sizeof(uint32_t) + sizeof(*ins)) + 64;
    if (need > f->work_room)
@@ -289,7 +250,7 @@ int cg_order(struct cg_function *f)
    for (v = 0; v < at; v++)
    {
       struct cg_ins *one = &ins[v];
-      const unsigned int values = cgo_values(one);
+      const unsigned int values = cg_values(one);
       if (values & 1)
          one->ins_a = news[one->ins_a];
       if (values & 2)

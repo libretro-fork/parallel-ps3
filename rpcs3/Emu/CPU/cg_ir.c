@@ -241,3 +241,74 @@ void cg_phi_set(struct cg_function *f, uint32_t phi, uint32_t at, uint32_t block
    f->lists[f->ins[phi].ins_c + at * 2]     = block;
    f->lists[f->ins[phi].ins_c + at * 2 + 1] = value;
 }
+
+unsigned int cg_values(const struct cg_ins *ins)
+{
+   switch (ins->ins_op)
+   {
+      case CG_ADD: case CG_SUB: case CG_MUL: case CG_AND: case CG_OR: case CG_XOR:
+      case CG_SHL: case CG_LSHR: case CG_ASHR: case CG_UDIV: case CG_SDIV: case CG_UMULH:
+      case CG_ICMP: case CG_FCMP: case CG_STORE: case CG_ATOMIC_OR: case CG_V2: case CG_VINSERT:
+         return 3;
+      case CG_ZEXT: case CG_SEXT: case CG_TRUNC: case CG_BSWAP: case CG_CTLZ: case CG_LOAD:
+      case CG_CONDBR: case CG_V1: case CG_VSHIFT: case CG_VTEST: case CG_VPART: case CG_VTABLE:
+         return 1;
+      case CG_SELECT: case CG_FMA: case CG_VBLEND:
+         return 7;
+      case CG_VX:
+         return 1u | (ins->ins_b == CG_NO ? 0 : 2u) | (ins->ins_c == CG_NO ? 0 : 4u);
+      case CG_VSHUF:
+         return ins->ins_b == CG_NO ? 1 : 3;
+      case CG_RET:
+         return ins->ins_a == CG_NO ? 0 : 1;
+      case CG_CALL:
+         return ins->ins_a == CG_NO ? 2 : 0;
+   }
+   return 0;
+}
+
+int cg_check(const struct cg_function *f)
+{
+   uint32_t b, v, i, at = 0;
+
+   if (!f->blocks_size || f->blocks_size > f->ins_size)
+      return 0;
+   for (b = 0; b < f->blocks_size; b++)
+   {
+      const struct cg_block *block = &f->blocks[b];
+      int phis = 1;
+
+      if (block->block_first != at || block->block_end <= at || block->block_end > f->ins_size)
+         return 0;
+      at = block->block_end;
+      for (v = block->block_first; v < at; v++)
+      {
+         const struct cg_ins *ins  = &f->ins[v];
+         const unsigned int values = cg_values(ins);
+         const int      op    = ins->ins_op;
+         const int      last  = op == CG_BR || op == CG_CONDBR || op == CG_RET || (op == CG_CALL && (ins->ins_flags & CG_TAIL));
+         const uint32_t words = op == CG_CALL ? ins->ins_count : op == CG_PHI ? ins->ins_count * 2 : 0;
+
+         if (last != (v == at - 1))
+            return 0;
+         /* (between those numbers can be, where there was one) */
+         if (op != CG_PHI && op != CG_CONST)
+            phis = 0;
+         else if (op == CG_PHI && (!phis || !b))
+            return 0;
+         if (op == CG_ARG && b)
+            return 0;
+         if (((values & 1) && ins->ins_a >= f->ins_size) || ((values & 2) && ins->ins_b >= f->ins_size)
+               || ((values & 4) && ins->ins_c >= f->ins_size))
+            return 0;
+         if (op == CG_BR && (ins->ins_a >= f->blocks_size || !ins->ins_a))
+            return 0;
+         if (op == CG_CONDBR && (ins->ins_b >= f->blocks_size || !ins->ins_b || ins->ins_c >= f->blocks_size || !ins->ins_c))
+            return 0;
+         for (i = 0; i < words; i++)
+            if (f->lists[ins->ins_c + i] >= (op == CG_PHI && !(i & 1) ? f->blocks_size : f->ins_size))
+               return 0;
+      }
+   }
+   return at == f->ins_size;
+}

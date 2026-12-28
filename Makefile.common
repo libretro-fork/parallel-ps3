@@ -547,6 +547,7 @@ SOURCES_RPCS3 := \
 	$(CORE_DIR)/rpcs3/Emu/CPU/cg_ir.c \
 	$(CORE_DIR)/rpcs3/Emu/CPU/cg_link.c \
 	$(CORE_DIR)/rpcs3/Emu/CPU/cg_object.c \
+	$(CORE_DIR)/rpcs3/Emu/CPU/cg_opt.c \
 	$(CORE_DIR)/rpcs3/Emu/CPU/cg_order.c \
 	$(CORE_DIR)/rpcs3/Emu/CPU/cg_x64.c \
 	$(CORE_DIR)/rpcs3/Emu/CPU/x64_emit.c \

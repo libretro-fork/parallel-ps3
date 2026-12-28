@@ -176,6 +176,13 @@ enum cg_convention
 /* of a CG_CONDBR: the way to one of them is seldom taken */
 #define CG_RARE_B 1u
 #define CG_RARE_C 2u
+/* Of a CG_LOAD and a CG_STORE: to be done, as often as it is there and where
+ * it is; */
+#define CG_MEM_VOLATILE 1u
+/* and what kind of memory it is, 1 to 3, two of which are never the same
+ * place, or 0 when that is not known */
+#define CG_MEM_KIND(flags) ((flags) >> 1 & 3u)
+#define CG_MEM_KIND_IS(kind) ((kind) << 1)
 
 struct cg_ins
 {
@@ -276,6 +283,18 @@ uint32_t cg_call(struct cg_function *f, int type, int convention, unsigned int f
 /* With room for count pairs, which cg_phi_set fills */
 uint32_t cg_phi(struct cg_function *f, int type, uint32_t count);
 void     cg_phi_set(struct cg_function *f, uint32_t phi, uint32_t at, uint32_t block, uint32_t value);
+
+/* What of an instruction are values: 1 for ins_a, 2 for ins_b, 4 for ins_c.
+ * Its list, if it has one of values, is not among them */
+unsigned int cg_values(const struct cg_ins *ins);
+
+/* Whether all it says is there: values, blocks and how each of those ends */
+int cg_check(const struct cg_function *f);
+
+/* Takes out what is done twice, or for nothing. Values keep their numbers. A
+ * float made longer and short again is as it was, which one that is no number
+ * would not be. 0: no memory, or it is not good, and is as it was */
+int cg_optimize(struct cg_function *f);
 
 /* Puts the blocks into the order the code is best in, which gives all values
  * new numbers. For a function as cg_x64_compile found it good, which is who
