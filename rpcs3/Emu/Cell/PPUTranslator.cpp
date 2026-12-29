@@ -28,6 +28,169 @@ const ppu_decoder<PPUTranslator> s_ppu_decoder;
 extern const ppu_decoder<ppu_itype> g_ppu_itype;
 extern const ppu_decoder<ppu_iname> g_ppu_iname;
 
+// Whether the code of an instruction has to know of it
+static bool ppu_reloc_matters(const ppu_module<lv2_obj>& info, const ppu_reloc& rel)
+{
+	const auto caddr = info.segs[0].addr;
+	const auto cend = caddr + info.segs[0].size;
+
+	if (rel.addr < caddr || rel.addr >= cend)
+	{
+		return false;
+	}
+
+	// Check relocation type
+	switch (rel.type)
+	{
+	// Ignore relative relocations, they are handled in emitted code
+	// Comment out types we haven't confirmed as used and working
+	case 10:
+	case 11:
+	// case 12:
+	// case 13:
+	// case 26:
+	// case 28:
+	{
+		ppu_log.notice("Ignoring relative relocation at 0x%x (%u)", rel.addr, rel.type);
+		return false;
+	}
+
+	// Ignore 64-bit relocations
+	case 20:
+	case 22:
+	case 38:
+	case 43:
+	case 44:
+	case 45:
+	case 46:
+	case 51:
+	case 68:
+	case 73:
+	case 78:
+	{
+		ppu_log.error("Ignoring 64-bit relocation at 0x%x (%u)", rel.addr, rel.type);
+		return false;
+	}
+	default: return true;
+	}
+}
+
+bool ppu_test_address_may_be_mmio(std::span<const be_t<u32>> insts);
+
+// Whether what is around an instruction looks like it works with a device
+static bool ppu_mmio_around(const ppu_module<lv2_obj>& info, u32 addr)
+{
+	struct instructions_to_test
+	{
+		be_t<u32> insts[128];
+	};
+
+	const auto ptr = info.get_ptr<instructions_to_test>(std::max<u32>(info.segs[0].addr, addr));
+	return ptr && ppu_test_address_may_be_mmio(std::span(ptr->insts));
+}
+
+ppu_cg_source::ppu_cg_source(const ppu_module<lv2_obj>& info, LLVMContext& context, ExecutionEngine& engine)
+	: m_info(info)
+{
+	// What the translator makes of the CPU's name
+	struct known final : cpu_translator
+	{
+		known(LLVMContext& context, ExecutionEngine& engine)
+			: cpu_translator(nullptr, false)
+		{
+			initialize(context, engine);
+		}
+
+		u32 flags() const
+		{
+			return (m_use_fma ? PPU_CG_FMA : 0) | (m_use_avx512 ? PPU_CG_AVX512 : 0) | (m_use_avx512_icl ? PPU_CG_AVX512_ICL : 0);
+		}
+	};
+
+	const auto& cfg = g_cfg.core;
+	const auto& seg = info.segs[0];
+
+	m_input.relocatable = info.is_relocatable;
+	m_input.seg_base = info.is_relocatable ? seg.addr : 0;
+	m_input.seg_first = seg.addr;
+	m_input.seg_last = seg.addr + seg.size - 1;
+	m_input.flags = known(context, engine).flags()
+#ifdef ARCH_X64
+		| (utils::has_fast_vperm2b() ? PPU_CG_FAST_PERMB2 : 0)
+#endif
+		| (cfg.use_accurate_dfma ? PPU_CG_EXACT_DFMA : 0)
+		| (cfg.ppu_128_reservations_loop_max_length ? PPU_CG_RESERVE_LOOP : 0)
+		| (cfg.accurate_cache_line_stores ? PPU_CG_EXACT_DCBZ : 0)
+		| (cfg.ppu_fix_vnan ? PPU_CG_FIX_VNAN : 0)
+		| (cfg.set_daz_and_ftz ? PPU_CG_DAZ_FTZ : 0)
+		| (info.attr & ppu_attr::has_mfvscr ? PPU_CG_SAT : 0);
+	m_input.ctx_state = ::offset32(&ppu_thread::state);
+	m_input.ctx_gpr = ::offset32(&ppu_thread::gpr);
+
+	// (where the others are from there on is part of ppu_cg.c)
+	ensure(::offset32(&ppu_thread::cr) - m_input.ctx_gpr == 1024 && ::offset32(&ppu_thread::lr) - m_input.ctx_gpr == 1088);
+	ensure(::offset32(&ppu_thread::cia) - m_input.ctx_gpr == 1108 && ::offset32(&ppu_thread::jm_mask) - m_input.ctx_gpr == 1136);
+
+	m_input.state_wait = (+cpu_flag::wait).operator u32();
+	m_input.state_leave = static_cast<u32>(cpu_flag::again + cpu_flag::exit);
+	m_input.exec_seg_offset = vm::g_exec_addr_seg_offset;
+	m_input.user = const_cast<ppu_module<lv2_obj>*>(&info);
+
+	m_input.may_be_mmio = [](void* user, u32 addr) -> int
+	{
+		return ppu_mmio_around(*static_cast<const ppu_module<lv2_obj>*>(user), utils::sub_saturate<u32>(addr, 256));
+	};
+
+	m_input.mmio_offset = [](void*, u32 offset, int write) -> int
+	{
+		return spu_thread::test_is_problem_state_register_offset(offset, !write, !!write);
+	};
+
+	m_input.syscall_name = [](void*, u32 number, char* name, usz room) -> usz
+	{
+		const std::string text = fmt::format("%s", ppu_syscall_code(number));
+		std::memcpy(name, text.data(), std::min<usz>(text.size(), room));
+		return text.size();
+	};
+
+	for (const auto& rel : info.get_relocs())
+	{
+		if (ppu_reloc_matters(info, rel))
+		{
+			m_relocs.push_back({rel.addr & ~3, rel.type});
+		}
+	}
+
+	// (of two in one place it is the first)
+	const auto before = [](const ppu_cg_reloc& a, const ppu_cg_reloc& b) { return a.rel_at < b.rel_at; };
+
+	if (!std::is_sorted(m_relocs.begin(), m_relocs.end(), before))
+	{
+		std::stable_sort(m_relocs.begin(), m_relocs.end(), before);
+	}
+
+	m_relocs.erase(std::unique(m_relocs.begin(), m_relocs.end(), [](const ppu_cg_reloc& a, const ppu_cg_reloc& b) { return a.rel_at == b.rel_at; }), m_relocs.end());
+}
+
+ppu_cg_input& ppu_cg_source::get(const ppu_function& func)
+{
+	m_input.code = reinterpret_cast<const u8*>(ensure(m_info.get_ptr<u32>(func.addr, func.size)));
+	m_input.code_size = func.size;
+	m_input.code_after = m_info.get_ptr<u32>(func.addr + func.size, 12) ? 12 : 0;
+	m_input.addr = func.addr - m_input.seg_base;
+
+	m_function_relocs.clear();
+
+	for (auto it = std::lower_bound(m_relocs.begin(), m_relocs.end(), func.addr, [](const ppu_cg_reloc& rel, u32 addr) { return rel.rel_at < addr; }); it != m_relocs.end() && it->rel_at < func.addr + func.size; it++)
+	{
+		m_function_relocs.push_back({it->rel_at - func.addr, it->rel_type});
+	}
+
+	m_input.relocs = m_function_relocs.data();
+	m_input.relocs_count = ::size32(m_function_relocs);
+	return m_input;
+}
+
 PPUTranslator::PPUTranslator(LLVMContext& context, Module* _module, const ppu_module<lv2_obj>& info, ExecutionEngine& engine)
 	: cpu_translator(_module, false)
 	, m_info(info)
@@ -110,54 +273,12 @@ PPUTranslator::PPUTranslator(LLVMContext& context, Module* _module, const ppu_mo
 	m_md_unlikely = MDTuple::get(m_context, {md_name, md_low, md_high});
 
 	// Sort relevant relocations (TODO)
-	const auto caddr = m_info.segs[0].addr;
-	const auto cend = caddr + m_info.segs[0].size;
-
 	for (const auto& rel : m_info.get_relocs())
 	{
-		if (rel.addr >= caddr && rel.addr < cend)
+		// Align relocation address (TODO)
+		if (ppu_reloc_matters(m_info, rel) && !m_relocs.emplace(rel.addr & ~3, &rel).second)
 		{
-			// Check relocation type
-			switch (rel.type)
-			{
-
-			// Ignore relative relocations, they are handled in emitted code
-			// Comment out types we haven't confirmed as used and working
-			case 10:
-			case 11:
-			// case 12:
-			// case 13:
-			// case 26:
-			// case 28:
-			{
-				ppu_log.notice("Ignoring relative relocation at 0x%x (%u)", rel.addr, rel.type);
-				continue;
-			}
-
-			// Ignore 64-bit relocations
-			case 20:
-			case 22:
-			case 38:
-			case 43:
-			case 44:
-			case 45:
-			case 46:
-			case 51:
-			case 68:
-			case 73:
-			case 78:
-			{
-				ppu_log.error("Ignoring 64-bit relocation at 0x%x (%u)", rel.addr, rel.type);
-				continue;
-			}
-			default: break;
-			}
-
-			// Align relocation address (TODO)
-			if (!m_relocs.emplace(rel.addr & ~3, &rel).second)
-			{
-				ppu_log.error("Relocation repeated at 0x%x (%u)", rel.addr, rel.type);
-			}
+			ppu_log.error("Relocation repeated at 0x%x (%u)", rel.addr, rel.type);
 		}
 	}
 
@@ -180,7 +301,6 @@ Type* PPUTranslator::GetContextType()
 }
 
 u32 ppu_get_far_jump(u32 pc);
-bool ppu_test_address_may_be_mmio(std::span<const be_t<u32>> insts);
 
 Function* PPUTranslator::GetFunction(u32 addr, FunctionType* type)
 {
@@ -4234,7 +4354,7 @@ void PPUTranslator::LMW(ppu_opcode_t op)
 
 	for (u32 i = 0; i < 32 - op.rd; i++)
 	{
-		SetGpr(i + op.rd, ReadMemory(op.ra ? m_ir->CreateAdd(m_ir->getInt64(op.simm16 + i * 4), GetGpr(op.ra)) : m_ir->getInt64(op.simm16 + i * 4), GetType<u32>()));
+		SetGpr(i + op.rd, ReadMemory(op.ra ? m_ir->CreateAdd(m_ir->getInt64(op.simm16 + s64{i} * 4), GetGpr(op.ra)) : m_ir->getInt64(op.simm16 + s64{i} * 4), GetType<u32>()));
 	}
 }
 
@@ -4244,7 +4364,7 @@ void PPUTranslator::STMW(ppu_opcode_t op)
 
 	for (u32 i = 0; i < 32 - op.rs; i++)
 	{
-		WriteMemory(op.ra ? m_ir->CreateAdd(m_ir->getInt64(op.simm16 + i * 4), GetGpr(op.ra)) : m_ir->getInt64(op.simm16 + i * 4), GetGpr(i + op.rs, 32));
+		WriteMemory(op.ra ? m_ir->CreateAdd(m_ir->getInt64(op.simm16 + s64{i} * 4), GetGpr(op.ra)) : m_ir->getInt64(op.simm16 + s64{i} * 4), GetGpr(i + op.rs, 32));
 	}
 }
 

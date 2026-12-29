@@ -6282,6 +6282,78 @@ static bool ppu_initialize2(jit_compiler& jit, jit_plain* plain, const ppu_modul
 #ifdef LLVM_AVAILABLE
 	using namespace llvm;
 
+	if (plain)
+	{
+		plain->begin(jit);
+	}
+
+	const auto excluded = [&](const ppu_function& func)
+	{
+		return std::count(module_part.excluded_funcs.begin(), module_part.excluded_funcs.end(), func.addr) != 0;
+	};
+
+	// What has to be made by the translator: with no LLVM in between everything the code generator can take from the
+	// PPU's code itself is done here, which is most of a module and often all
+	std::vector<const ppu_function*> left;
+	bool resolver_left = !!module_part.jit_bounds;
+
+	{
+		const bool direct = plain && !g_cfg.core.llvm_logs && !g_cfg.core.ppu_prof && !g_cfg.core.ppu_debug;
+		std::optional<ppu_cg_source> source;
+
+		if (direct)
+		{
+			source.emplace(module_part, jit.get_context(), jit.get_engine());
+		}
+
+		for (const auto& func : module_part.get_funcs())
+		{
+			if (Emu.IsStopped())
+			{
+				ppu_log.success("LLVM: Translation cancelled");
+				return true;
+			}
+
+			if (func.size && !excluded(func) && !(direct && plain->compile(source->get(func))))
+			{
+				left.push_back(&func);
+			}
+		}
+
+		if (direct && resolver_left)
+		{
+			std::vector<u32> addrs;
+
+			for (const auto& func : module_part.get_funcs(false, true))
+			{
+				if (func.size && !excluded(func))
+				{
+					addrs.push_back(func.addr - source->get().seg_base);
+				}
+			}
+
+			resolver_left = !plain->compile_resolver(source->get(), addrs.data(), ::size32(addrs));
+		}
+	}
+
+	bool finished = false;
+
+	if (plain && left.empty() && !resolver_left)
+	{
+		if (!plain->finish(jit, obj_name, cache_path))
+		{
+			return false;
+		}
+
+		if (!plain->left())
+		{
+			return true;
+		}
+
+		// (an object of LLVM's has to be there all the same, with nothing in it)
+		finished = true;
+	}
+
 	// Names of values are for who reads the logs
 	jit.get_context().setDiscardValueNames(!g_cfg.core.llvm_logs);
 
@@ -6294,11 +6366,6 @@ static bool ppu_initialize2(jit_compiler& jit, jit_plain* plain, const ppu_modul
 
 	// Initialize translator
 	PPUTranslator translator(jit.get_context(), _module.get(), module_part, jit.get_engine());
-
-	if (plain)
-	{
-		plain->begin(jit);
-	}
 
 	// Compiles a function that is ready, and lets go of what it was made from
 	const auto compile = [&](Function* func)
@@ -6328,7 +6395,7 @@ static bool ppu_initialize2(jit_compiler& jit, jit_plain* plain, const ppu_modul
 	{
 		if (func.size)
 		{
-			if (std::count(module_part.excluded_funcs.begin(), module_part.excluded_funcs.end(), func.addr))
+			if (excluded(func))
 			{
 				continue;
 			}
@@ -6353,41 +6420,35 @@ static bool ppu_initialize2(jit_compiler& jit, jit_plain* plain, const ppu_modul
 
 		// Translate functions
 		// Start with the lowest bound of the module, function list is sorted
-		for (const auto& mod_func : module_part.get_funcs())
+		for (const ppu_function* const each_func : left)
 		{
+			const auto& mod_func = *each_func;
+
 			if (Emu.IsStopped())
 			{
 				ppu_log.success("LLVM: Translation cancelled");
 				return true;
 			}
 
-			if (mod_func.size)
+			num_func++;
+			guest_code_size += mod_func.size;
+			max_addr = std::max<u32>(max_addr, mod_func.addr + mod_func.size);
+			min_addr = std::min<u32>(min_addr, mod_func.addr);
+
+			// Translate
+			const auto func = translator.Translate(mod_func);
+
+			if (!func)
 			{
-				if (std::count(module_part.excluded_funcs.begin(), module_part.excluded_funcs.end(), mod_func.addr))
-				{
-					continue;
-				}
-
-				num_func++;
-				guest_code_size += mod_func.size;
-				max_addr = std::max<u32>(max_addr, mod_func.addr + mod_func.size);
-				min_addr = std::min<u32>(min_addr, mod_func.addr);
-
-				// Translate
-				const auto func = translator.Translate(mod_func);
-
-				if (!func)
-				{
-					Emu.Pause();
-					return true;
-				}
-
-				compile(func);
+				Emu.Pause();
+				return true;
 			}
+
+			compile(func);
 		}
 
 		// Run this only in one module for all functions compiled
-		if (module_part.jit_bounds)
+		if (resolver_left)
 		{
 			const auto func = translator.GetSymbolResolver(module_part);
 
@@ -6442,7 +6503,7 @@ static bool ppu_initialize2(jit_compiler& jit, jit_plain* plain, const ppu_modul
 		ppu_log.notice("LLVM: %zu functions generated (code_size=0x%x, num_func=%d, max_addr(-)min_addr=0x%x)", _module->getFunctionList().size(), guest_code_size, num_func, max_addr - min_addr);
 	}
 
-	if (plain && !plain->finish(jit, *_module, cache_path))
+	if (plain && !finished && !plain->finish(jit, obj_name, cache_path))
 	{
 		return false;
 	}

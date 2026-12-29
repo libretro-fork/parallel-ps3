@@ -4,6 +4,15 @@ What changed in the libretro core of this fork, newest first. Changes that come 
 
 ## Unreleased
 
+- The first start of a game takes a third of the processor time it did for its
+  PPU code, on x86-64 processors: nearly all of it is translated straight into
+  what the core's own code generator works with, and LLVM is not asked for
+  anything there. What that does not know yet goes through LLVM as before.
+
+- PPU instructions that load or store many registers in front of an address
+  used memory 4 GiB after it, which is the same memory without its
+  protection, so nobody was told of such an access.
+
 - SPU code is faster in its longer loops, on x86-64 processors: with AVX-512
   what does not fit into 16 vector registers goes to the other 16 and not to
   memory, and on all of them loops begin where the processor reads them best.

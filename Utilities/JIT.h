@@ -370,6 +370,8 @@ class jit_compiler;
 // compile_plain a function at a time, as each is made and before the next is:
 // nothing of one has to be kept for when all are there. What it takes is kept
 // from one module to the next. For one thread
+struct ppu_cg_input;
+
 class jit_plain final
 {
 	struct state;
@@ -385,11 +387,18 @@ public:
 	// False: LLVM has to. True: its code is there, its body is not needed any more
 	bool compile(llvm::Function& func);
 
+	// The same of PPU code itself, no LLVM being asked (Emu/Cell/ppu_cg.h).
+	// False: it has to come as a function above, and counts when it does
+	bool compile(ppu_cg_input& input);
+
+	// And of what tells the PPU where these are, all count of them
+	bool compile_resolver(const ppu_cg_input& input, const u32* addrs, u32 count);
+
 	// How many functions of the module it did not do
 	u32 left() const;
 
 	// Stores the object of what was done. False: that could not be done
-	bool finish(jit_compiler& jit, const llvm::Module& _module, const std::string& path);
+	bool finish(jit_compiler& jit, const std::string& name, const std::string& path);
 };
 
 class jit_compiler final

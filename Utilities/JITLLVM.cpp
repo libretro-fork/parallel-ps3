@@ -12,6 +12,7 @@
 #include "object_pack.h"
 #include "Emu/CPU/cg_ir.h"
 #include "Emu/CPU/cg_object.h"
+#include "Emu/Cell/ppu_cg.h"
 
 #include <retro_atomic.h>
 #include <queues/retro_retire.h>
@@ -3349,10 +3350,10 @@ static u32 cg_features(llvm::ExecutionEngine& engine)
 	return has;
 }
 
-// func's code into the object. False when there is something in it that cg_from_llvm does not know
-static bool cg_compile(cg_function& f, cg_object& object, cg_names& names, llvm::Function& func, u32 has)
+// f's code into the object, as the function of that name
+static bool cg_compile(cg_function& f, cg_object& object, std::string_view name, u32 has)
 {
-	if (!cg_from_llvm(f, func, object, names, has) || !cg_optimize(&f))
+	if (!cg_optimize(&f))
 	{
 		return false;
 	}
@@ -3367,8 +3368,13 @@ static bool cg_compile(cg_function& f, cg_object& object, cg_names& names, llvm:
 		size = code ? cg_x64_compile(&f, has, code, room) : 0;
 	}
 
-	const auto name = func.getName();
 	return code && size && cg_object_function(&object, cg_object_name(&object, name.data(), name.size()), &f, size);
+}
+
+// The same of func. False when there is something in it that cg_from_llvm does not know
+static bool cg_compile(cg_function& f, cg_object& object, cg_names& names, llvm::Function& func, u32 has)
+{
+	return cg_from_llvm(f, func, object, names, has) && cg_compile(f, object, std::string_view(func.getName()), has);
 }
 
 bool jit_compiler::compile_whole(llvm::Module& _module, const std::string& path)
@@ -3489,12 +3495,30 @@ bool jit_plain::compile(llvm::Function& func)
 	return good;
 }
 
+bool jit_plain::compile(ppu_cg_input& input)
+{
+	char name[16] = "__0x";
+	const auto end = std::to_chars(name + 4, std::end(name), input.addr, 16).ptr;
+
+	input.has = m_state->has;
+	const bool good = ppu_cg_translate(&m_state->f, &m_state->object, &input) && cg_compile(m_state->f, m_state->object, std::string_view(name, end - name), m_state->has);
+	m_state->done += good;
+	return good;
+}
+
+bool jit_plain::compile_resolver(const ppu_cg_input& input, const u32* addrs, u32 count)
+{
+	const bool good = ppu_cg_resolver(&m_state->f, &m_state->object, &input, addrs, count) && cg_compile(m_state->f, m_state->object, "__resolve_symbols", m_state->has);
+	m_state->done += good;
+	return good;
+}
+
 u32 jit_plain::left() const
 {
 	return m_state->left;
 }
 
-bool jit_plain::finish(jit_compiler& jit, const llvm::Module& _module, const std::string& path)
+bool jit_plain::finish(jit_compiler& jit, const std::string& own, const std::string& path)
 {
 	if (!m_state->done)
 	{
@@ -3505,7 +3529,6 @@ bool jit_plain::finish(jit_compiler& jit, const llvm::Module& _module, const std
 
 	// All of it: the module's own object, and there is none beside it - but
 	// when one was left there, by a run that ended before LLVM's was made
-	const std::string own{_module.getName()};
 	auto& pack = pack_for(path);
 
 	if (!m_state->left && object_pack_find(&pack, (own + s_plain_suffix).data(), ::size32(own) + 1))
@@ -3539,7 +3562,7 @@ bool jit_compiler::compile_plain(llvm::Module& _module, const std::string& path)
 		}
 	}
 
-	if (done.empty() || !plain.finish(*this, _module, path))
+	if (done.empty() || !plain.finish(*this, std::string(_module.getName()), path))
 	{
 		// All of it is LLVM's then
 		optimize_left(_module);
@@ -3594,12 +3617,22 @@ bool jit_plain::compile(llvm::Function&)
 	return false;
 }
 
+bool jit_plain::compile(ppu_cg_input&)
+{
+	return false;
+}
+
+bool jit_plain::compile_resolver(const ppu_cg_input&, const u32*, u32)
+{
+	return false;
+}
+
 u32 jit_plain::left() const
 {
 	return m_state->left;
 }
 
-bool jit_plain::finish(jit_compiler&, const llvm::Module&, const std::string&)
+bool jit_plain::finish(jit_compiler&, const std::string&, const std::string&)
 {
 	return true;
 }

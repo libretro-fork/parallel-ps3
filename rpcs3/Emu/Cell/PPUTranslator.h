@@ -5,6 +5,7 @@
 #include "Emu/CPU/CPUTranslator.h"
 #include "PPUOpcodes.h"
 #include "PPUAnalyser.h"
+#include "ppu_cg.h"
 
 #include "util/types.hpp"
 
@@ -12,6 +13,32 @@ template <typename T>
 struct ppu_module;
 
 struct lv2_obj;
+
+// A module's functions as ppu_cg_translate takes them
+class ppu_cg_source final
+{
+	const ppu_module<lv2_obj>& m_info;
+
+	// Where instructions are filled in when the module is loaded, in the order of their addresses
+	std::vector<ppu_cg_reloc> m_relocs;
+	std::vector<ppu_cg_reloc> m_function_relocs;
+
+	ppu_cg_input m_input{};
+
+public:
+	ppu_cg_source(const ppu_module<lv2_obj>& info, llvm::LLVMContext& context, llvm::ExecutionEngine& engine);
+	ppu_cg_source(const ppu_cg_source&) = delete;
+	ppu_cg_source& operator=(const ppu_cg_source&) = delete;
+
+	// (it is there until the next one is asked for)
+	ppu_cg_input& get(const ppu_function& func);
+
+	// As the functions are, with no code
+	const ppu_cg_input& get() const
+	{
+		return m_input;
+	}
+};
 
 class PPUTranslator final : public cpu_translator
 {
