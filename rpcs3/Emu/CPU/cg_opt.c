@@ -62,6 +62,7 @@ struct opt_frame
    uint32_t        frame_made;
    uint32_t        frame_memory;
    uint32_t        frame_undo;
+   uint32_t        frame_sure;
    struct opt_last frame_written[OPT_KINDS];
 };
 
@@ -79,12 +80,14 @@ struct opt
    struct opt_memory  *memory;
    uint32_t           *lines;      /* the table for that */
    uint32_t           *undo;
+   uint32_t           *sure;       /* conditions a branch on the way was on: a value * 2, + 1 where it was so */
    uint8_t            *wanted;
    uint32_t            table_mask;
    uint32_t            lines_mask;
    uint32_t            made_size;
    uint32_t            memory_size;
    uint32_t            undo_size;
+   uint32_t            sure_size;
    uint32_t            time;
    uint32_t            block;
    struct opt_last     written[OPT_KINDS];
@@ -158,6 +161,53 @@ static void opt_remove(struct opt *o, uint32_t v)
 }
 
 /* -- blocks -------------------------------------------------------------- */
+
+/* One place to leave the function from is enough where there is nothing left
+ * to be done: all other blocks that do just that are not gone to any more */
+static void opt_returns(struct cg_function *f, uint32_t *to)
+{
+   uint32_t b, k, one = CG_NO, changed = 0;
+
+   for (b = 0; b < f->blocks_size; b++)
+   {
+      const struct cg_block *block = &f->blocks[b];
+      const struct cg_ins *last    = &f->ins[block->block_end - 1];
+
+      to[b] = b;
+      if (!b || last->ins_op != CG_RET || last->ins_a != CG_NO)
+         continue;
+      for (k = block->block_first; k + 1 < block->block_end && f->ins[k].ins_op == CG_CONST; k++)
+         ;
+      if (k + 1 != block->block_end)
+         continue;
+      if (one == CG_NO)
+         one = b;
+      changed |= one != b;
+      to[b]    = one;
+   }
+   /* (and where that is much, giving back all registers, once for all) */
+   if (f->convention == CG_CALL_KEEPS && one != CG_NO)
+      for (b = 0; b < f->blocks_size; b++)
+      {
+         struct cg_ins *last = &f->ins[f->blocks[b].block_end - 1];
+         if (last->ins_op == CG_RET && last->ins_a == CG_NO && to[b] == b && b != one)
+         {
+            last->ins_op = CG_BR;
+            last->ins_a  = one;
+         }
+      }
+   for (b = 0; changed && b < f->blocks_size; b++)
+   {
+      struct cg_ins *last = &f->ins[f->blocks[b].block_end - 1];
+      if (last->ins_op == CG_BR)
+         last->ins_a = to[last->ins_a];
+      else if (last->ins_op == CG_CONDBR)
+      {
+         last->ins_b = to[last->ins_b];
+         last->ins_c = to[last->ins_c];
+      }
+   }
+}
 
 static void opt_ways(struct opt *o)
 {
@@ -590,6 +640,219 @@ static int opt_fold(struct opt *o, uint32_t v)
    return 1;
 }
 
+/* -- vectors that are known ---------------------------------------------- */
+
+static uint32_t opt_lane(const uint32_t *words, uint32_t bits, uint32_t i)
+{
+   const uint32_t at = i * bits;
+   return words[at / 32] >> at % 32 & (bits == 32 ? 0xFFFFFFFFu : (1u << bits) - 1);
+}
+
+static int64_t opt_lane_signed(uint32_t n, uint32_t bits)
+{
+   const int64_t top = (int64_t)1 << (bits - 1);
+   return ((int64_t)n ^ top) - top;
+}
+
+/* One part of a op b, of whole numbers up to 32 bits. 0: not one of those */
+static int opt_lanes(int op, uint32_t bits, uint32_t a, uint32_t b, uint32_t *out)
+{
+   const int64_t s = opt_lane_signed(a, bits), t = opt_lane_signed(b, bits);
+
+   switch (op)
+   {
+      case CG_ADD_8: *out = a + b; return 1;
+      case CG_SUB_8: *out = a - b; return 1;
+      case CG_EQ_8:  *out = a == b ? 0xFFFFFFFFu : 0; return 1;
+      case CG_GT_S8: *out = s > t ? 0xFFFFFFFFu : 0; return 1;
+      case CG_MIN_S8: *out = s < t ? a : b; return 1;
+      case CG_MAX_S8: *out = s > t ? a : b; return 1;
+      case CG_MIN_U8: *out = a < b ? a : b; return 1;
+      case CG_MAX_U8: *out = a > b ? a : b; return 1;
+      default: return 0;
+   }
+}
+
+static int opt_vector(const struct cg_function *f, const struct cg_ins *ins, uint32_t *out)
+{
+   /* The first of each three or four that are the same of other widths */
+   static const uint8_t rows[] = { CG_ADD_8, CG_SUB_8, CG_EQ_8, CG_GT_S8, CG_MIN_S8, CG_MIN_U8, CG_MAX_S8, CG_MAX_U8 };
+   const uint32_t *a = f->lists + f->ins[ins->ins_a].ins_c, *b = NULL, *c = NULL;
+   const int aux = ins->ins_aux;
+   uint32_t bits, i, k;
+
+   if (ins->ins_op == CG_V2 || ins->ins_op == CG_VBLEND)
+      b = f->lists + f->ins[ins->ins_b].ins_c;
+   if (ins->ins_op == CG_VBLEND)
+      c = f->lists + f->ins[ins->ins_c].ins_c;
+   memset(out, 0, 4 * sizeof(*out));
+
+   switch (ins->ins_op)
+   {
+      case CG_VBLEND:
+         if (aux)
+            return 0;
+         for (i = 0; i < 4; i++)
+            out[i] = (a[i] & b[i]) | (~a[i] & c[i]);
+         return 1;
+      case CG_VSHUF:
+         if (ins->ins_b != CG_NO)
+         {
+            if (f->ins[ins->ins_b].ins_op != CG_VCONST || f->ins[ins->ins_b].ins_type != CG_V128)
+               return 0;
+            b = f->lists + f->ins[ins->ins_b].ins_c;
+         }
+         for (i = 0; i < 16; i++)
+         {
+            const uint32_t from = opt_lane(f->lists + ins->ins_c, 8, i);
+            if (from < 16 || (from < 32 && b))
+               out[i / 4] |= opt_lane(from < 16 ? a : b, 8, from & 15) << i % 4 * 8;
+         }
+         return 1;
+      case CG_VSHIFT:
+         if (aux > CG_SHL_32_ALL)
+            return 0;
+         bits = aux < CG_LSHR_32_ALL ? 16 : 32;
+         for (i = 0; i < 128 / bits; i++)
+         {
+            uint32_t n = opt_lane(a, bits, i);
+            n = aux % 3 == 0 ? n >> ins->ins_b : aux % 3 == 2 ? n << ins->ins_b
+               : (uint32_t)(opt_lane_signed(n, bits) >= 0 ? n >> ins->ins_b : ~(~(uint32_t)opt_lane_signed(n, bits) >> ins->ins_b));
+            out[i * bits / 32] |= (bits == 32 ? n : n & 0xFFFF) << i * bits % 32;
+         }
+         return 1;
+      case CG_V2:
+         for (i = 0; i < 4; i++)
+            switch (aux)
+            {
+               case CG_AND_X:    out[i] = a[i] & b[i]; break;
+               case CG_ANDNOT_X: out[i] = ~a[i] & b[i]; break;
+               case CG_OR_X:     out[i] = a[i] | b[i]; break;
+               case CG_XOR_X:    out[i] = a[i] ^ b[i]; break;
+               default: i = 4; break;
+            }
+         if (i == 4)
+            return 1;
+         for (k = 0; k < sizeof(rows); k++)
+            if (aux >= rows[k] && aux < rows[k] + 3)
+            {
+               bits = 8u << (aux - rows[k]);
+               for (i = 0; i < 128 / bits; i++)
+               {
+                  uint32_t n = 0;
+                  if (!opt_lanes(rows[k], bits, opt_lane(a, bits, i), opt_lane(b, bits, i), &n))
+                     return 0;
+                  out[i * bits / 32] |= (bits == 32 ? n : n & ((1u << bits) - 1)) << i * bits % 32;
+               }
+               return 1;
+            }
+         return 0;
+   }
+   return 0;
+}
+
+/* v of what is known is known as well. 0: not that */
+static int opt_vector_fold(struct opt *o, uint32_t v)
+{
+   struct cg_function *f       = o->f;
+   struct cg_ins *ins          = &f->ins[v];
+   const unsigned int values   = CG_VALUES(ins);
+   uint32_t words[4], list, i;
+
+   for (i = 0; i < 3; i++)
+      if (values >> i & 1)
+      {
+         const struct cg_ins *from = &f->ins[i == 0 ? ins->ins_a : i == 1 ? ins->ins_b : ins->ins_c];
+         if (from->ins_op != CG_VCONST || from->ins_type != CG_V128)
+            return 0;
+      }
+   if (ins->ins_op == CG_VTEST)
+   {
+      const uint32_t *a = f->lists + f->ins[ins->ins_a].ins_c, all = ins->ins_aux ? 0xFFFFFFFFu : 0;
+      opt_put(o, v, a[0] == all && a[1] == all && a[2] == all && a[3] == all);
+      return 1;
+   }
+   if (ins->ins_op == CG_VPART)
+   {
+      const uint32_t *a = f->lists + f->ins[ins->ins_a].ins_c, aux = ins->ins_aux;
+      uint64_t n;
+      if (aux < CG_PART_16)
+         n = opt_lane(a, 8, aux);
+      else if (aux < CG_PART_32)
+         n = opt_lane(a, 16, aux - CG_PART_16);
+      else if (aux < CG_PART_64)
+         n = a[aux - CG_PART_32];
+      else
+         n = a[(aux - CG_PART_64) * 2] | (uint64_t)a[(aux - CG_PART_64) * 2 + 1] << 32;
+      opt_put(o, v, n);
+      return 1;
+   }
+   if (ins->ins_type != CG_V128 || !opt_vector(f, ins, words) || (list = cg_list_room(f, 8)) == CG_NO)
+      return 0;
+   memset(f->lists + list, 0, 8 * sizeof(*f->lists));
+   memcpy(f->lists + list, words, sizeof(words));
+   ins->ins_op    = CG_VCONST;
+   ins->ins_aux   = 0;
+   ins->ins_a     = ins->ins_b = 0;
+   ins->ins_c     = list;
+   ins->ins_count = 0;
+   return 1;
+}
+
+/* A shuffle of shuffles, when all it has comes from one place: of that place
+ * itself, or nothing but that when each byte is where it was */
+static uint32_t opt_shuffle(struct opt *o, uint32_t v)
+{
+   struct cg_function *f = o->f;
+   struct cg_ins *ins    = &f->ins[v];
+   uint32_t bytes[16], from = CG_NO, list, i, same = 1;
+
+   for (i = 0; i < 16; i++)
+   {
+      uint32_t byte = opt_lane(f->lists + ins->ins_c, 8, i), of = CG_NO, deep;
+
+      for (deep = 0; byte < 32 && deep < 4; deep++)
+      {
+         const struct cg_ins *at = &f->ins[deep ? of : v];
+         if (deep && (at->ins_op != CG_VSHUF || at->ins_type != CG_V128))
+            break;
+         if (deep)
+            byte = opt_lane(f->lists + at->ins_c, 8, byte);
+         if (byte >= 32)
+            break;
+         of    = opt_same(o, byte < 16 ? at->ins_a : at->ins_b);
+         byte &= 15;
+      }
+      bytes[i] = byte;
+      if (byte >= 32)
+      {
+         same &= byte == CG_ANY;
+         continue;
+      }
+      if (from != CG_NO && from != of)
+         return v;
+      from  = of;
+      same &= byte == i;
+   }
+   if (from == CG_NO || f->ins[from].ins_type != CG_V128)
+      return v;
+   if (same)
+      return from;
+   if ((from == ins->ins_a && ins->ins_b == CG_NO) || (list = cg_list_room(f, 12)) == CG_NO)
+      return v;
+   memset(f->lists + list, 0, 12 * sizeof(*f->lists));
+   for (i = 0; i < 16; i++)
+   {
+      f->lists[list + i / 4]     |= bytes[i] << i % 4 * 8;
+      f->lists[list + 4 + i / 4] |= (bytes[i] < 16 ? bytes[i] : CG_ZERO) << i % 4 * 8;
+      f->lists[list + 8 + i / 4] |= (uint32_t)CG_ZERO << i % 4 * 8;
+   }
+   ins->ins_a = from;
+   ins->ins_b = CG_NO;
+   ins->ins_c = list;
+   return v;
+}
+
 /* v, the operands of which are as good as they get: v or what it is the same as */
 static uint32_t opt_simple(struct opt *o, uint32_t v)
 {
@@ -707,6 +970,8 @@ static uint32_t opt_simple(struct opt *o, uint32_t v)
          if (ins->ins_type == CG_I1 && opt_is_number(o, b) && opt_is_number(o, ins->ins_c) && opt_number(o, b))
             return a;
          break;
+      case CG_VSHUF:
+         return ins->ins_type == CG_V128 ? opt_shuffle(o, v) : v;
       case CG_VBLEND:
          if (b == ins->ins_c || opt_all(o, a, ~(uint32_t)0))
             return b;
@@ -826,6 +1091,60 @@ static void opt_phi(struct opt *o, uint32_t v)
       o->same[v] = one;
 }
 
+/* A phi of itself and one other is that, which around a loop can only be seen
+ * when what comes back has been looked at: before anything else, and until
+ * there is no more to find */
+static int opt_phis(struct opt *o)
+{
+   struct cg_function *f = o->f;
+   uint32_t i, v;
+   int again, found = 0;
+
+   do
+   {
+      again = 0;
+      for (i = 0; i < f->blocks_size && o->order[i] != CG_NO; i++)
+      {
+         const struct cg_block *block = &f->blocks[o->order[i]];
+         o->block = o->order[i];
+         for (v = block->block_first; v < block->block_end; v++)
+         {
+            if (f->ins[v].ins_op != CG_PHI)
+            {
+               if (f->ins[v].ins_op == CG_CONST)
+                  continue;
+               break;
+            }
+            if (o->same[v] != v)
+               continue;
+            opt_phi(o, v);
+            again |= o->same[v] != v;
+         }
+      }
+      found |= again;
+   } while (again);
+   return found;
+}
+
+/* What a condition is where a branch on the way here was on it, or on the same
+ * the other way around: 1, 0, or -1 for not known */
+static int opt_sure(const struct opt *o, uint32_t v)
+{
+   const struct cg_ins *all = o->f->ins, *ins = &all[v];
+   uint32_t i, most = o->sure_size < 32 ? o->sure_size : 32;
+
+   for (i = 0; i < most; i++)
+   {
+      const uint32_t sure = o->sure[o->sure_size - 1 - i], w = sure >> 1;
+      if (w == v)
+         return (int)(sure & 1);
+      if (ins->ins_op == CG_ICMP && all[w].ins_op == CG_ICMP && all[w].ins_a == ins->ins_a && all[w].ins_b == ins->ins_b
+            && all[w].ins_aux == (ins->ins_aux ^ 1))
+         return !(sure & 1);
+   }
+   return -1;
+}
+
 static void opt_block(struct opt *o, uint32_t b)
 {
    struct cg_function *f = o->f;
@@ -836,6 +1155,12 @@ static void opt_block(struct opt *o, uint32_t b)
    if (block->blk_ways != 1)
       opt_note_all(o->written, ++o->time);
    opt_note_all(o->read, ++o->time);
+   if (b && block->blk_ways == 1)
+   {
+      const struct cg_ins *last = &f->ins[f->blocks[o->ways[block->blk_first]].block_end - 1];
+      if (last->ins_op == CG_CONDBR && last->ins_b != last->ins_c)
+         o->sure[o->sure_size++] = last->ins_a * 2 + (last->ins_b == b);
+   }
 
    for (v = f->blocks[b].block_first; v < f->blocks[b].block_end; v++)
    {
@@ -878,6 +1203,7 @@ static void opt_block(struct opt *o, uint32_t b)
          case CG_CONDBR:
          {
             const struct cg_ins *cond = &f->ins[ins->ins_a];
+            int is;
             if (cond->ins_op == CG_XOR && opt_is_number(o, cond->ins_b))
             {
                /* (of one bit: turned around) */
@@ -887,9 +1213,10 @@ static void opt_block(struct opt *o, uint32_t b)
                ins->ins_c        = to;
                ins->ins_flags    = (uint8_t)((ins->ins_flags & CG_RARE_B ? CG_RARE_C : 0) | (ins->ins_flags & CG_RARE_C ? CG_RARE_B : 0));
             }
-            if (opt_is_number(o, ins->ins_a) || ins->ins_b == ins->ins_c)
+            is = opt_is_number(o, ins->ins_a) ? opt_number(o, ins->ins_a) != 0 : ins->ins_b == ins->ins_c ? 1 : opt_sure(o, ins->ins_a);
+            if (is >= 0)
             {
-               const uint32_t to = ins->ins_b == ins->ins_c || opt_number(o, ins->ins_a) ? ins->ins_b : ins->ins_c;
+               const uint32_t to = is ? ins->ins_b : ins->ins_c;
                if (ins->ins_b != ins->ins_c)
                   o->ways_change = 1;
                ins->ins_op    = CG_BR;
@@ -901,7 +1228,11 @@ static void opt_block(struct opt *o, uint32_t b)
          }
          default:
          {
-            const uint32_t good = opt_simple(o, v);
+            uint32_t good;
+            /* (only of vectors is there more to be known than of numbers) */
+            if (values && f->ins[ins->ins_a].ins_op == CG_VCONST && ins->ins_op >= CG_V1)
+               opt_vector_fold(o, v);
+            good = opt_simple(o, v);
             o->same[v] = good == v ? opt_made(o, v) : good;
             break;
          }
@@ -924,6 +1255,7 @@ static void opt_walk(struct opt *o)
          frame->frame_made   = o->made_size;
          frame->frame_memory = o->memory_size;
          frame->frame_undo   = o->undo_size;
+         frame->frame_sure   = o->sure_size;
          opt_block(o, now);
          memcpy(frame->frame_written, o->written, sizeof(o->written));
          o->blocks[now].blk_next = o->blocks[now].blk_below;
@@ -939,6 +1271,7 @@ static void opt_walk(struct opt *o)
       }
 
       /* All that came to be known here is not any more */
+      o->sure_size = frame->frame_sure;
       while (o->undo_size > frame->frame_undo)
          o->memory[o->undo[--o->undo_size]].mem_gone = 0;
       while (o->memory_size > frame->frame_memory)
@@ -1053,8 +1386,8 @@ int cg_optimize(struct cg_function *f)
    while (lines < accesses)
       lines *= 2;
 
-   need = blocks * (sizeof(*o.blocks) + sizeof(*o.frames) + sizeof(uint32_t) * 3) + n * (sizeof(uint32_t) * 3 + 1)
-      + table * sizeof(uint32_t) + accesses * (sizeof(*o.memory) + sizeof(uint32_t)) + lines * sizeof(uint32_t) + 16 * 16;
+   need = blocks * (sizeof(*o.blocks) + sizeof(*o.frames) + sizeof(uint32_t) * 4) + n * (sizeof(uint32_t) * 3 + 1)
+      + table * sizeof(uint32_t) + accesses * (sizeof(*o.memory) + sizeof(uint32_t)) + lines * sizeof(uint32_t) + 16 * 17;
    if (need > f->work_room)
    {
       void *more = realloc(f->work, need * 2);
@@ -1071,6 +1404,7 @@ int cg_optimize(struct cg_function *f)
    o.memory     = (struct opt_memory*)opt_room(&at, accesses * sizeof(*o.memory));
    o.ways       = (uint32_t*)opt_room(&at, blocks * 2 * sizeof(uint32_t));
    o.order      = (uint32_t*)opt_room(&at, blocks * sizeof(uint32_t));
+   o.sure       = (uint32_t*)opt_room(&at, blocks * sizeof(uint32_t));
    o.same       = (uint32_t*)opt_room(&at, n * sizeof(uint32_t));
    o.next       = (uint32_t*)opt_room(&at, n * sizeof(uint32_t));
    o.made       = (uint32_t*)opt_room(&at, n * sizeof(uint32_t));
@@ -1085,12 +1419,15 @@ int cg_optimize(struct cg_function *f)
    for (v = 0; v < n; v++)
       o.same[v] = v;
 
+   opt_returns(f, o.order);
    for (round = 0; round < OPT_ROUNDS; round++)
    {
       o.ways_change = 0;
       opt_ways(&o);
+      opt_phis(&o);
       opt_walk(&o);
-      if (!o.ways_change)
+      /* (what came back around a loop can have turned out to be what it was) */
+      if (!opt_phis(&o) && !o.ways_change)
          break;
    }
    if (o.ways_change)

@@ -1748,7 +1748,7 @@ public:
 	{
 		if (m_object_target.empty())
 		{
-			m_object_target = jit_compiler::cpu(g_cfg.core.llvm_cpu.to_string()) + " " LLVM_VERSION_STRING " v5";
+			m_object_target = jit_compiler::cpu(g_cfg.core.llvm_cpu.to_string()) + " " LLVM_VERSION_STRING " v7";
 		}
 
 		sha1_state ctx;
@@ -4256,7 +4256,7 @@ public:
 
 			if (m_object_target.empty())
 			{
-				m_object_target = jit_compiler::cpu(g_cfg.core.llvm_cpu.to_string()) + " " LLVM_VERSION_STRING " v5";
+				m_object_target = jit_compiler::cpu(g_cfg.core.llvm_cpu.to_string()) + " " LLVM_VERSION_STRING " v7";
 			}
 
 			const std::string& target = m_object_target;
@@ -4276,7 +4276,35 @@ public:
 			note_object = _module->getModuleIdentifier();
 		}
 
+		// Helpers nothing calls, which would be compiled all the same
+		const auto erase_unused = [](llvm::Function*& func)
+		{
+			if (func && func->use_empty())
+			{
+				func->eraseFromParent();
+				func = nullptr;
+			}
+		};
+
+		bool made = false;
+
 		if (!have_object)
+		{
+			for (auto& f : *m_module)
+			{
+				run_transforms(f);
+			}
+
+			erase_unused(m_test_state);
+			erase_unused(m_dispatch);
+
+#ifndef ARCH_ARM64
+			// The core's own code generator has an optimizer of its own, and checks what it is given
+			made = !g_cfg.core.spu_debug && m_jit.compile_whole(*_module, use_object_cache ? m_spurt->get_cache_path() + "llvm/" : std::string{});
+#endif
+		}
+
+		if (!have_object && !made)
 		{
 			// Create the analysis managers.
 			// These must be declared in this order so that they are destroyed in the
@@ -4298,11 +4326,6 @@ public:
 			fpm.addPass(createFunctionToLoopPassAdaptor(LICMPass(LICMOptions()), true));
 			fpm.addPass(ADCEPass());
 
-			for (auto& f : *m_module)
-			{
-				run_transforms(f);
-			}
-
 			for (const auto& func : m_functions)
 			{
 				const auto f = func.second.fn ? func.second.fn : func.second.chunk;
@@ -4310,17 +4333,8 @@ public:
 			}
 		}
 
-		if (m_test_state->use_empty())
-		{
-			m_test_state->eraseFromParent();
-			m_test_state = nullptr;
-		}
-
-		if (m_dispatch->use_empty())
-		{
-			m_dispatch->eraseFromParent();
-			m_dispatch = nullptr;
-		}
+		erase_unused(m_test_state);
+		erase_unused(m_dispatch);
 
 		// Clear context (TODO)
 		m_blocks.clear();
@@ -4347,7 +4361,7 @@ public:
 			print_ir();
 		}
 
-		if (!have_object && verifyModule(*_module, &out))
+		if (!have_object && !made && verifyModule(*_module, &out))
 		{
 			if (!g_cfg.core.spu_debug)
 			{
@@ -4434,7 +4448,7 @@ public:
 			const std::string dir = use_object_cache ? m_spurt->get_cache_path() + "llvm/" : std::string{};
 
 			// (one that is in the cache is only to be loaded)
-			if (have_object ? m_jit.add(dir + std::string(_module->getName())) : m_jit.compile_whole(*_module, dir))
+			if (made || (have_object ? m_jit.add(dir + std::string(_module->getName())) : m_jit.compile_whole(*_module, dir)))
 			{
 				_module.reset();
 			}

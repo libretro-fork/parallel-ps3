@@ -1519,6 +1519,236 @@ static void finds(struct cg_function *f)
 
 /* The same function, for what it does to be worked out from when f is not
  * what it was */
+/* How often op is in the block that is its own way back */
+static uint32_t in_loop(const struct cg_function *f, int op)
+{
+   uint32_t b, v, count = 0;
+   for (b = 0; b < f->blocks_size; b++)
+   {
+      const struct cg_ins *last = &f->ins[f->blocks[b].block_end - 1];
+      if (last->ins_op == CG_CONDBR && (last->ins_b == b || last->ins_c == b))
+         for (v = f->blocks[b].block_first; v < f->blocks[b].block_end; v++)
+            count += f->ins[v].ins_op == op;
+   }
+   return count;
+}
+
+/* What a loop does not have to do each time, on the way in and out of it */
+static void loops(struct cg_function *f)
+{
+   uint32_t i, entry, second, head, done, at, number, count, same, next, v, once, late;
+
+   for (i = 0; i < 5; i++)
+   {
+      cg_reset(f, CG_CALL_C);
+      entry  = cg_block_new(f);
+      second = cg_block_new(f);
+      head   = cg_block_new(f);
+      done   = cg_block_new(f);
+      cg_block_begin(f, entry);
+      at     = cg_add(f, CG_ARG, CG_I64, 0, 0, 0);
+      number = cg_add(f, CG_ARG, CG_I64, 1, 0, 0);
+      /* (3: it is come to from two places) */
+      v = cg_add_aux(f, CG_ICMP, CG_ULT, CG_I1, number, cg_const(f, CG_I64, 9), 0);
+      cg_add(f, CG_CONDBR, CG_VOID, v, second, i == 3 ? head : done);
+      cg_block_finish(f, entry);
+      cg_block_begin(f, second);
+      cg_add(f, CG_STORE, CG_I64, at, number, 0);
+      cg_add(f, CG_BR, CG_VOID, head, 0, 0);
+      cg_block_finish(f, second);
+
+      cg_block_begin(f, head);
+      count = cg_phi(f, CG_I64, i == 3 ? 3 : 2);
+      same  = cg_phi(f, CG_I64, i == 3 ? 3 : 2);
+      once  = cg_add(f, CG_MUL, CG_I64, same, same, 0);
+      v     = cg_add(f, CG_LOAD, CG_I64, cg_add(f, CG_ADD, CG_I64, at, cg_const(f, CG_I64, 8), 0), 0, 0);
+      f->ins[v].ins_flags = CG_MEM_KIND_IS(1);
+      once  = cg_add(f, CG_ADD, CG_I64, once, v, 0);
+      late  = cg_add(f, CG_BSWAP, CG_I64, count, 0, 0);
+      next  = cg_add(f, CG_ADD, CG_I64, count, cg_add(f, CG_OR, CG_I64, once, cg_const(f, CG_I64, 1), 0), 0);
+      v     = cg_add(f, CG_STORE, CG_I64, number, next, 0);
+      /* (1: nobody knows where that is; 4: where what is read can be; 2: the way back needs it) */
+      f->ins[v].ins_flags = (uint8_t)CG_MEM_KIND_IS(i == 1 ? 0 : i == 4 ? 1 : 2);
+      if (i == 2)
+         next = late;
+      cg_phi_set(f, count, 0, head, next);
+      cg_phi_set(f, same, 0, head, cg_add(f, CG_XOR, CG_I64, cg_add(f, CG_XOR, CG_I64, same, cg_const(f, CG_I64, 5), 0), cg_const(f, CG_I64, 5), 0));
+      v = cg_add_aux(f, CG_ICMP, CG_ULT, CG_I1, next, cg_const(f, CG_I64, 1000), 0);
+      cg_add(f, CG_CONDBR, CG_VOID, v, head, done);
+      cg_block_finish(f, head);
+
+      cg_block_begin(f, done);
+      v = i == 3 ? late : cg_phi(f, CG_I64, 2);
+      if (i != 3)
+      {
+         cg_phi_set(f, v, 0, entry, number);
+         cg_phi_set(f, v, 1, head, late);
+         late = CG_NO;
+      }
+      cg_add(f, CG_STORE, CG_I64, at, v, 0);
+      cg_add(f, CG_RET, CG_VOID, CG_NO, 0, 0);
+      cg_block_finish(f, done);
+      cg_phi_set(f, count, 1, second, at);
+      cg_phi_set(f, same, 1, second, number);
+      if (i == 3)
+      {
+         cg_phi_set(f, count, 2, entry, number);
+         cg_phi_set(f, same, 2, entry, number);
+      }
+      TEST_CHECK(cg_optimize(f) && cg_order(f) && cg_check(f));
+      TEST_CHECK(in_loop(f, CG_PHI) == 1);
+      TEST_CHECK(in_loop(f, CG_MUL) == 0);
+      TEST_CHECK(in_loop(f, CG_LOAD) == (i == 1 || i == 4));
+      TEST_CHECK(in_loop(f, CG_BSWAP) == (i != 3));
+      TEST_CHECK(left_of(f, CG_MUL) == 1 && left_of(f, CG_BSWAP) == 1);
+   }
+}
+
+/* What is asked for after a loop only, in a block with two phis, one of which
+ * turns out to be a number: it is made after the other */
+static void after_loop(struct cg_function *f)
+{
+   uint32_t b[6], at, number, count, next, late, v, dead, live, i;
+
+   cg_reset(f, CG_CALL_C);
+   for (i = 0; i < 6; i++)
+      b[i] = cg_block_new(f);
+   cg_block_begin(f, b[0]);
+   at     = cg_add(f, CG_ARG, CG_I64, 0, 0, 0);
+   number = cg_add(f, CG_ARG, CG_I64, 1, 0, 0);
+   cg_add(f, CG_BR, CG_VOID, b[1], 0, 0);
+   cg_block_finish(f, b[0]);
+
+   cg_block_begin(f, b[1]);
+   count = cg_phi(f, CG_I64, 2);
+   next  = cg_add(f, CG_ADD, CG_I64, count, cg_const(f, CG_I64, 3), 0);
+   late  = cg_add(f, CG_BSWAP, CG_I64, count, 0, 0);
+   cg_phi_set(f, count, 0, b[0], number);
+   cg_phi_set(f, count, 1, b[1], next);
+   v = cg_add_aux(f, CG_ICMP, CG_ULT, CG_I1, next, cg_const(f, CG_I64, 1000), 0);
+   cg_add(f, CG_CONDBR, CG_VOID, v, b[1], b[2]);
+   cg_block_finish(f, b[1]);
+
+   cg_block_begin(f, b[2]);
+   v = cg_add_aux(f, CG_ICMP, CG_ULT, CG_I1, number, cg_const(f, CG_I64, 9), 0);
+   cg_add(f, CG_CONDBR, CG_VOID, v, b[3], b[4]);
+   cg_block_finish(f, b[2]);
+   for (i = 3; i < 5; i++)
+   {
+      cg_block_begin(f, b[i]);
+      cg_add(f, CG_STORE, CG_I64, at, i == 3 ? number : next, 0);
+      cg_add(f, CG_BR, CG_VOID, b[5], 0, 0);
+      cg_block_finish(f, b[i]);
+   }
+
+   cg_block_begin(f, b[5]);
+   dead = cg_phi(f, CG_I64, 2);
+   live = cg_phi(f, CG_I64, 2);
+   for (i = 0; i < 2; i++)
+   {
+      cg_phi_set(f, dead, i, b[3 + i], at);
+      cg_phi_set(f, live, i, b[3 + i], i ? next : number);
+   }
+   v = cg_add(f, CG_ADD, CG_I64, cg_add(f, CG_XOR, CG_I64, live, late, 0), dead, 0);
+   cg_add(f, CG_STORE, CG_I64, at, v, 0);
+   cg_add(f, CG_RET, CG_VOID, CG_NO, 0, 0);
+   cg_block_finish(f, b[5]);
+   TEST_CHECK(cg_optimize(f) && cg_order(f) && cg_check(f));
+   TEST_CHECK(in_loop(f, CG_BSWAP) == 0 && left_of(f, CG_BSWAP) == 1);
+}
+
+/* What is known of vectors, of branches and of shuffles */
+static void knows(struct cg_function *f)
+{
+   static const uint32_t words[] = { 1, 0x80000000u, 0xFFFF0003u, 7 }, ones[] = { 1, 1, 1, 1 };
+   static const uint8_t turned[] = { 15, 14, 13, 12, 11, 10, 9, 8, 7, 6, 5, 4, 3, 2, 1, 0 };
+   static const uint8_t low[] = { 0, 1, 2, 3, 0, 1, 2, 3, 0, 1, 2, 3, 0, 1, 2, 3 };
+   uint32_t b[4], at, v, w, i;
+
+   /* 32 bits at 8: (words + 1) >> 1, of which the third is 0x7FFF8002; as a number */
+   cg_reset(f, CG_CALL_C);
+   b[0] = cg_block_new(f);
+   cg_block_begin(f, b[0]);
+   at = cg_add(f, CG_ARG, CG_I64, 0, 0, 0);
+   v  = cg_add_aux(f, CG_V2, CG_ADD_32, CG_V128, cg_vconst(f, CG_V128, words), cg_vconst(f, CG_V128, ones), 0);
+   v  = cg_add_aux(f, CG_VSHIFT, CG_LSHR_32_ALL, CG_V128, v, 1, 0);
+   v  = cg_add_aux(f, CG_VPART, CG_PART_32 + 2, CG_I32, v, 0, 0);
+   cg_add(f, CG_STORE, CG_I32, at, v, 0);
+   cg_add(f, CG_RET, CG_VOID, CG_NO, 0, 0);
+   cg_block_finish(f, b[0]);
+   TEST_CHECK(cg_optimize(f) && f->ins[v].ins_op == CG_CONST && f->ins[v].ins_a == 0x7FFF8002u);
+   TEST_CHECK(left_of(f, CG_VCONST) == 0);
+
+   /* Turned around twice is nothing, and of a copy of a part that part */
+   for (i = 0; i < 2; i++)
+   {
+      cg_reset(f, CG_CALL_C);
+      b[0] = cg_block_new(f);
+      cg_block_begin(f, b[0]);
+      at = cg_add(f, CG_ARG, CG_I64, 0, 0, 0);
+      v  = cg_add(f, CG_LOAD, CG_V128, at, 0, 0);
+      w  = cg_vshuf(f, cg_vshuf(f, v, CG_NO, turned), CG_NO, i ? low : turned);
+      cg_add(f, CG_STORE, CG_V128, cg_add(f, CG_ADD, CG_I64, at, cg_const(f, CG_I64, 16), 0), w, 0);
+      cg_add(f, CG_RET, CG_VOID, CG_NO, 0, 0);
+      cg_block_finish(f, b[0]);
+      TEST_CHECK(cg_optimize(f));
+      TEST_CHECK(left_of(f, CG_VSHUF) == i);
+      if (i)
+         TEST_CHECK(f->ins[w].ins_a == v && f->lists[f->ins[w].ins_c] == 0x0C0D0E0Fu);
+   }
+
+   /* Asked again the other way around, where the answer is known; and where
+    * it is not (1) */
+   for (i = 0; i < 2; i++)
+   {
+      cg_reset(f, CG_CALL_C);
+      b[0] = cg_block_new(f);
+      b[1] = cg_block_new(f);
+      b[2] = cg_block_new(f);
+      b[3] = cg_block_new(f);
+      cg_block_begin(f, b[0]);
+      at = cg_add(f, CG_ARG, CG_I64, 0, 0, 0);
+      v  = cg_add(f, CG_ARG, CG_I64, 1, 0, 0);
+      cg_add(f, CG_CONDBR, CG_VOID, cg_add_aux(f, CG_ICMP, CG_SLT, CG_I1, v, at, 0), b[1], i ? b[1] : b[3]);
+      cg_block_finish(f, b[0]);
+      cg_block_begin(f, b[1]);
+      cg_add(f, CG_CONDBR, CG_VOID, cg_add_aux(f, CG_ICMP, CG_SGE, CG_I1, v, at, 0), b[3], b[2]);
+      cg_block_finish(f, b[1]);
+      cg_block_begin(f, b[2]);
+      cg_add(f, CG_STORE, CG_I64, at, v, 0);
+      cg_add(f, CG_RET, CG_VOID, CG_NO, 0, 0);
+      cg_block_finish(f, b[2]);
+      cg_block_begin(f, b[3]);
+      cg_add(f, CG_RET, CG_VOID, CG_NO, 0, 0);
+      cg_block_finish(f, b[3]);
+      TEST_CHECK(cg_optimize(f));
+      TEST_CHECK(left_of(f, CG_CONDBR) == 1);
+   }
+
+   /* All registers given back in one place */
+   cg_reset(f, CG_CALL_KEEPS);
+   for (i = 0; i < 4; i++)
+      b[i] = cg_block_new(f);
+   cg_block_begin(f, b[0]);
+   at = cg_add(f, CG_ARG, CG_I64, 0, 0, 0);
+   v  = cg_add_aux(f, CG_ICMP, CG_EQ, CG_I1, at, cg_const(f, CG_I64, 0), 0);
+   cg_add(f, CG_CONDBR, CG_VOID, v, b[1], b[2]);
+   cg_block_finish(f, b[0]);
+   cg_block_begin(f, b[1]);
+   cg_add(f, CG_RET, CG_VOID, CG_NO, 0, 0);
+   cg_block_finish(f, b[1]);
+   cg_block_begin(f, b[2]);
+   v = cg_add(f, CG_LOAD, CG_I8, at, 0, 0);
+   cg_add(f, CG_STORE, CG_I8, at, cg_const(f, CG_I8, 1), 0);
+   cg_add(f, CG_CONDBR, CG_VOID, cg_add_aux(f, CG_ICMP, CG_EQ, CG_I1, v, cg_const(f, CG_I8, 0), 0), b[3], b[1]);
+   cg_block_finish(f, b[2]);
+   cg_block_begin(f, b[3]);
+   cg_add(f, CG_STORE, CG_I8, at, cg_const(f, CG_I8, 2), 0);
+   cg_add(f, CG_RET, CG_VOID, CG_NO, 0, 0);
+   cg_block_finish(f, b[3]);
+   TEST_CHECK(cg_optimize(f) && left_of(f, CG_RET) == 1);
+}
+
 static void copy_of(struct cg_function *copy, const struct cg_function *f)
 {
    *copy        = *f;
@@ -1622,6 +1852,7 @@ int main(int argc, char **argv)
       TEST_CHECK(code[gate_size + 64] == 0xCC);
       TEST_CHECK(size == cg_x64_compile(&f, with, code + gate_size, room - gate_size - 256));
       TEST_CHECK(size > 0);
+      TEST_CHECK(cg_check(&f));
       if (!size || size > room - gate_size - 256)
       {
          free(plain.ins);
@@ -1686,6 +1917,9 @@ int main(int argc, char **argv)
    TEST_CHECK(tested == n);
    TEST_CHECK(less > tested * 4);
    finds(&f);
+   loops(&f);
+   after_loop(&f);
+   knows(&f);
 
    if (has & CG_HAS_SSE41)
       windows_keeps(&f, code, room, CG_HAS_SSE41);

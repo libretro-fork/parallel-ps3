@@ -102,7 +102,7 @@ uint32_t cg_const(struct cg_function *f, int type, uint64_t number)
 }
 
 /* count words of the lists, from where */
-static uint32_t cg_list(struct cg_function *f, uint32_t count)
+uint32_t cg_list_room(struct cg_function *f, uint32_t count)
 {
    void *data = f->lists;
    const uint32_t at = f->lists_size;
@@ -124,7 +124,7 @@ uint32_t cg_add_aux(struct cg_function *f, int op, int aux, int type, uint32_t a
 uint32_t cg_vconst(struct cg_function *f, int type, const uint32_t *words)
 {
    const uint32_t count = type == CG_F32 ? 1 : type == CG_F64 ? 2 : type == CG_V256 ? 8 : 4;
-   const uint32_t list  = cg_list(f, 8);
+   const uint32_t list  = cg_list_room(f, 8);
    uint32_t i;
    if (list == CG_NO)
       return 0;
@@ -143,7 +143,7 @@ uint32_t cg_vx(struct cg_function *f, int op, int type, uint32_t a, uint32_t b, 
 
 uint32_t cg_vtable(struct cg_function *f, uint32_t a, const uint32_t *words)
 {
-   const uint32_t list = cg_list(f, 32);
+   const uint32_t list = cg_list_room(f, 32);
    if (list == CG_NO)
       return 0;
    memcpy(f->lists + list, words, 32 * sizeof(*words));
@@ -153,7 +153,7 @@ uint32_t cg_vtable(struct cg_function *f, uint32_t a, const uint32_t *words)
 uint32_t cg_data(struct cg_function *f, const void *bytes, size_t size)
 {
    const uint32_t count = (uint32_t)((size + 15) / 16) * 4;
-   const uint32_t list  = !size || size > 0x1000000 ? CG_NO : cg_list(f, count);
+   const uint32_t list  = !size || size > 0x1000000 ? CG_NO : cg_list_room(f, count);
    uint32_t v;
    if (list == CG_NO)
       return 0;
@@ -167,7 +167,7 @@ uint32_t cg_data(struct cg_function *f, const void *bytes, size_t size)
 
 uint32_t cg_data_symbols(struct cg_function *f, uint32_t count)
 {
-   const uint32_t list = !count || count > 0x200000 ? CG_NO : cg_list(f, count * 2);
+   const uint32_t list = !count || count > 0x200000 ? CG_NO : cg_list_room(f, count * 2);
    uint32_t v;
    if (list == CG_NO)
       return 0;
@@ -187,7 +187,7 @@ void cg_data_symbol(struct cg_function *f, uint32_t data, uint32_t at, uint32_t 
 uint32_t cg_vshuf(struct cg_function *f, uint32_t a, uint32_t b, const uint8_t *bytes)
 {
    /* The bytes; and what of them is of a, and of b, when they come from both */
-   const uint32_t list = cg_list(f, 12);
+   const uint32_t list = cg_list_room(f, 12);
    uint32_t i;
    if (list == CG_NO)
       return 0;
@@ -205,7 +205,7 @@ uint32_t cg_vshuf(struct cg_function *f, uint32_t a, uint32_t b, const uint8_t *
 uint32_t cg_call(struct cg_function *f, int type, int convention, unsigned int flags,
       uint32_t symbol, uint32_t address, const uint32_t *args, uint32_t count)
 {
-   const uint32_t list = cg_list(f, count);
+   const uint32_t list = cg_list_room(f, count);
    uint32_t v;
    if (list == CG_NO)
       return 0;
@@ -223,7 +223,7 @@ uint32_t cg_call(struct cg_function *f, int type, int convention, unsigned int f
 
 uint32_t cg_phi(struct cg_function *f, int type, uint32_t count)
 {
-   const uint32_t list = cg_list(f, count * 2);
+   const uint32_t list = cg_list_room(f, count * 2);
    uint32_t v, i;
    if (list == CG_NO)
       return 0;

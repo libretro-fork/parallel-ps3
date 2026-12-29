@@ -2853,6 +2853,15 @@ static bool cg_from_llvm(cg_function& f, llvm::Function& func, cg_object& object
 		}
 	};
 
+	// The ways to a phi that there are
+	const auto phi_ways = [&](const PHINode& phi) -> u32
+	{
+		u32 count = 0;
+		for (const BasicBlock* from : phi.blocks())
+			count += blocks.count(from);
+		return count;
+	};
+
 	const auto convention = [&](CallingConv::ID cc) -> int
 	{
 		// (which for Windows is the same as C, and what the recompilers say there)
@@ -2866,10 +2875,8 @@ static bool cg_from_llvm(cg_function& f, llvm::Function& func, cg_object& object
 		return false;
 
 	cg_reset(&f, own);
-	// (so that what gives a value comes before what uses it. Blocks nothing leads to have been taken out)
+	// (so that what gives a value comes before what uses it. Blocks nothing leads to are not among them)
 	const ReversePostOrderTraversal<Function*> in_order(&func);
-	if (static_cast<usz>(std::distance(in_order.begin(), in_order.end())) != func.size())
-		return false;
 	for (BasicBlock* const each_block : in_order)
 		blocks[each_block] = cg_block_new(&f);
 
@@ -2970,7 +2977,7 @@ static bool cg_from_llvm(cg_function& f, llvm::Function& func, cg_object& object
 
 			if (const auto phi = dyn_cast<PHINode>(&ins); phi && type < 0)
 			{
-				const u32 parts = large_parts(ins.getType()), count = phi->getNumIncomingValues();
+				const u32 parts = large_parts(ins.getType()), count = phi_ways(*phi);
 				const vector_type t = xtype(ins.getType());
 				if (parts > 1)
 				{
@@ -3154,7 +3161,7 @@ static bool cg_from_llvm(cg_function& f, llvm::Function& func, cg_object& object
 			case Instruction::PHI:
 			{
 				auto& phi = cast<PHINode>(ins);
-				values[&ins] = cg_phi(&f, type, phi.getNumIncomingValues());
+				values[&ins] = cg_phi(&f, type, phi_ways(phi));
 				phis.push_back(&phi);
 				break;
 			}
@@ -3279,9 +3286,13 @@ static bool cg_from_llvm(cg_function& f, llvm::Function& func, cg_object& object
 
 	for (PHINode* phi : phis)
 	{
-		for (u32 i = 0; i < phi->getNumIncomingValues(); i++)
+		for (u32 in = 0, i = 0; in < phi->getNumIncomingValues(); in++)
 		{
-			Value* const v = phi->getIncomingValue(i);
+			const auto from = blocks.find(phi->getIncomingBlock(in));
+			if (from == blocks.end())
+				continue;
+			const u32 way = i++;
+			Value* const v = phi->getIncomingValue(in);
 			const u32 parts = large_parts(phi->getType());
 			if (parts > 1)
 			{
@@ -3289,7 +3300,7 @@ static bool cg_from_llvm(cg_function& f, llvm::Function& func, cg_object& object
 				if (all == fours.end())
 					return false;
 				for (u32 k = 0; k < parts; k++)
-					cg_phi_set(&f, fours[phi][k], i, blocks[phi->getIncomingBlock(i)], all->second[k]);
+					cg_phi_set(&f, fours[phi][k], way, from->second, all->second[k]);
 				continue;
 			}
 			if (const auto apart = pairs.find(phi); apart != pairs.end())
@@ -3297,14 +3308,14 @@ static bool cg_from_llvm(cg_function& f, llvm::Function& func, cg_object& object
 				const auto both = pairs.find(v);
 				if (both == pairs.end())
 					return false;
-				cg_phi_set(&f, apart->second.first, i, blocks[phi->getIncomingBlock(i)], both->second.first);
-				cg_phi_set(&f, apart->second.second, i, blocks[phi->getIncomingBlock(i)], both->second.second);
+				cg_phi_set(&f, apart->second.first, way, from->second, both->second.first);
+				cg_phi_set(&f, apart->second.second, way, from->second, both->second.second);
 				continue;
 			}
 			const auto found = values.find(v);
 			if (found == values.end())
 				return false;
-			cg_phi_set(&f, values[phi], i, blocks[phi->getIncomingBlock(i)], found->second);
+			cg_phi_set(&f, values[phi], way, from->second, found->second);
 		}
 	}
 

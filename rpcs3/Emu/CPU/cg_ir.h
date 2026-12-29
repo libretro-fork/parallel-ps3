@@ -182,7 +182,8 @@ enum cg_convention
  * it is; */
 #define CG_MEM_VOLATILE 1u
 /* and what kind of memory it is, 1 to 3, two of which are never the same
- * place, or 0 when that is not known */
+ * place, or 0 when that is not known. Of 1 and 2 all that is asked for is
+ * there, whether it is to be read or not */
 #define CG_MEM_KIND(flags) ((flags) >> 1 & 3u)
 #define CG_MEM_KIND_IS(kind) ((kind) << 1)
 
@@ -287,6 +288,10 @@ uint32_t cg_call(struct cg_function *f, int type, int convention, unsigned int f
 uint32_t cg_phi(struct cg_function *f, int type, uint32_t count);
 void     cg_phi_set(struct cg_function *f, uint32_t phi, uint32_t at, uint32_t block, uint32_t value);
 
+/* Room for count more words in the lists, from where: CG_NO when there is no
+ * memory */
+uint32_t cg_list_room(struct cg_function *f, uint32_t count);
+
 /* What of an instruction are values: 1 for ins_a, 2 for ins_b, 4 for ins_c.
  * Its list, if it has one of values, is not among them */
 unsigned int cg_values(const struct cg_ins *ins);
@@ -302,10 +307,11 @@ int cg_check(const struct cg_function *f);
  * would not be. 0: no memory, or it is not good, and is as it was */
 int cg_optimize(struct cg_function *f);
 
-/* Leaves out every CG_NOTHING, and puts the blocks into the order the code
- * is best in, which gives all values new numbers. For a function as
- * cg_x64_compile found it good, which is who calls it. 0: no memory, or a
- * value or block there is not */
+/* Leaves out every CG_NOTHING, puts the blocks into the order the code is
+ * best in, and what is the same each time a loop goes around in front of
+ * that. All values get new numbers. For a function as cg_x64_compile found it
+ * good, which is who calls it. 0: no memory, or a value or block there is
+ * not */
 int cg_order(struct cg_function *f);
 
 /* The machine code to code, which has this much room. How many bytes it is

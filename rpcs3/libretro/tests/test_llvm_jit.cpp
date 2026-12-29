@@ -1239,6 +1239,18 @@ define void @zero_added(ptr %p) {
   store <4 x float> %g, ptr %p, align 16
   ret void
 }
+define i32 @dead_way(i32 %a) {
+  %c = icmp ult i32 %a, 9
+  br i1 %c, label %small, label %join
+small:
+  br label %join
+never:
+  %n = add i32 %a, 77
+  br label %join
+join:
+  %r = phi i32 [ %a, %0 ], [ 5, %small ], [ %n, %never ]
+  ret i32 %r
+}
 )", error, jit.get_context());
 	CHECK(mod);
 	if (!mod)
@@ -1255,6 +1267,10 @@ define void @zero_added(ptr %p) {
 	if (zero_added)
 		zero_added(four);
 	CHECK(four[0] == 1 && four[1] == 4 && four[2] == 9 && four[3] == 16);
+
+	// A block nothing leads to, which a value is said to come from
+	const auto dead_way = reinterpret_cast<u32 (*)(u32)>(jit.get("dead_way"));
+	CHECK(dead_way && dead_way(3) == 5 && dead_way(30) == 30);
 #endif
 }
 
