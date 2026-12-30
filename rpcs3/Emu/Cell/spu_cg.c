@@ -396,7 +396,15 @@ static void scg_tail_patched(struct spu_cg *p)
 {
    char name[128], digits[12];
    size_t at = p->in->name_length, i = sizeof(digits);
-   uint32_t n = p->patches++;
+   uint32_t n;
+
+   if (p->in->flags & SPU_CG_UNCHECKED)
+   {
+      /* (what is put there would not find out that it is another) */
+      scg_tail_dispatch(p);
+      return;
+   }
+   n = p->patches++;
 
    if (at > sizeof(name) - 20)
    {
@@ -2998,7 +3006,7 @@ static void scg_write_channel(struct spu_cg *p, uint32_t channel, uint32_t val)
       case 21:
          if (scg_known(p, scg_trunc(p, CG_I8, val), &n))
          {
-            if (scg_dma(p, (uint32_t)n))
+            if (!(p->in->flags & SPU_CG_ASKS_DMA) && scg_dma(p, (uint32_t)n))
                return;
             /* (that is said by who is asked for it) */
             break;
@@ -3600,6 +3608,13 @@ static int scg_other(struct spu_cg *p, uint32_t op)
 #undef T
 #undef S10
 
+/* Which part of the program it is in from here */
+static void scg_say_where(struct spu_cg *p, uint32_t part)
+{
+   if (p->in->flags & SPU_CG_SAYS_WHERE)
+      scg_write_now(p, SPU_CG_AT_WHERE, scg_num(p, CG_I64, (uint64_t)p->in->where[1] << 32 | p->in->where[0] | part));
+}
+
 /* ---- blocks of a chunk ---- */
 
 static void scg_own_block(struct spu_cg *p, uint32_t own)
@@ -3640,6 +3655,9 @@ static void scg_own_block(struct spu_cg *p, uint32_t own)
    }
    if (loop || ((p->in->flags & SPU_CG_WHOLE) && addr == p->chunk))
       scg_check_state(p, addr, 0);
+
+   if (block->blk_info.preds_count >= 2)
+      scg_say_where(p, addr >> 2);
 
    for (; p->pos >= in->lower && p->pos < end && !p->ended && !p->refused && !p->f->failed; p->pos += 4)
    {
@@ -4084,6 +4102,7 @@ static void scg_chunk(struct spu_cg *p, uint32_t addr)
       uint32_t start[SPU_CG_REGS], begins = 0;
       memcpy(start, p->blocks[first].blk_regs, sizeof(start));
       memset(p->blocks[first].blk_regs, 0xFF, sizeof(start));
+      scg_say_where(p, addr >> 2);
       scg_go(p, p->blocks[first].blk_first);
 
       for (b = 0; b < p->blocks_size && !p->refused && !f->failed; b++)
@@ -4313,11 +4332,20 @@ static void scg_begins(struct spu_cg *p)
    p->base = scg_read(p, CG_I32, SPU_CG_AT_PC);
    test    = scg_block_new(p);
    same    = scg_block_new(p);
-   other   = scg_block_new(p);
    stop    = scg_block_new(p);
+   other   = p->in->flags & SPU_CG_UNCHECKED ? stop : scg_block_new(p);
    scg_branch(p, scg_compare_to(p, CG_NE, scg_read(p, CG_I32, SPU_CG_AT_STATE), 0), stop, test, CG_RARE_B);
    scg_begin(p, test);
-   rounds = scg_check_code(p, same, other);
+   if (p->in->flags & SPU_CG_UNCHECKED)
+   {
+      scg_go(p, same);
+      rounds = 0;
+   }
+   else
+   {
+      scg_say_where(p, 0);
+      rounds = scg_check_code(p, same, other);
+   }
    scg_begin(p, same);
    v = scg_field(p, SPU_CG_AT_COUNTER);
    scg_store(p, v, scg_by(p, CG_ADD, scg_load(p, CG_I64, v, SCG_THREAD), rounds), SCG_THREAD);
@@ -4325,6 +4353,11 @@ static void scg_begins(struct spu_cg *p)
    scg_begin(p, stop);
    scg_call(p, CG_VOID, SPU_CG_ESCAPE, p->thread, CG_NO, CG_NO);
    scg_return(p);
+   if (p->in->flags & SPU_CG_UNCHECKED)
+   {
+      scg_in_order(p);
+      return;
+   }
    scg_begin(p, other);
    v = scg_field(p, SPU_CG_AT_FAILURE);
    scg_store(p, v, scg_by(p, CG_ADD, scg_load(p, CG_I64, v, SCG_THREAD), 1), SCG_THREAD);

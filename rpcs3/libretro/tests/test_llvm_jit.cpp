@@ -305,8 +305,7 @@ static u32 spu_analysis(const std::string& cache, spu_block_size_type size, u32&
 		compiled += !!compiler->compile(std::move(found));
 	}
 
-	// (functions that are called as such are only found with the largest)
-	CHECK(size == spu_block_size_type::giga || retro_atomic_load_acquire_int(&g_spu_llvm_asked) == asked);
+	CHECK(retro_atomic_load_acquire_int(&g_spu_llvm_asked) == asked);
 
 	// Analysis alone, timed
 	if (analyse_ms)
@@ -1682,6 +1681,17 @@ int main()
 			u32 branch_crc = 0;
 			const usz branch_count = pack_objects(pack, branch_notes, branch_size, branch_crc);
 			std::printf("test_llvm_jit: the pack now holds %zu objects, %zu bytes, crc32 %08x\n", branch_count, branch_size, branch_crc);
+
+			// Nor is it asked with what is there to look into programs
+			// (which is checked there)
+			for (cfg::_bool* one : {&g_cfg.core.spu_prof, &g_cfg.core.mfc_debug, &g_cfg.core.spu_debug, &g_cfg.core.spu_verification})
+			{
+				u32 made = 0;
+				one->set(!one->get());
+				spu_analysis(dir, spu_block_size_type::giga, made);
+				one->set(!one->get());
+				CHECK(made == 300);
+			}
 		}
 
 		g_fxo->clear();

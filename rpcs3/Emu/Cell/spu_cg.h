@@ -43,6 +43,9 @@ extern "C" {
 #define SPU_CG_LOOSE        0x1000u /* floats as the processor has them */
 #define SPU_CG_RELAXED      0x2000u /* and estimates of its own: with that one */
 #define SPU_CG_ACCURATE     0x4000u /* floats as an SPU has them, with neither of those */
+#define SPU_CG_UNCHECKED    0x8000u /* the code is taken to be what it was */
+#define SPU_CG_SAYS_WHERE   0x10000u /* which block it is in, to SPU_CG_AT_WHERE: for who measures */
+#define SPU_CG_ASKS_DMA     0x20000u /* DMA commands are all somebody else's, who keeps count of them */
 
 /* Fields of spu_thread */
 enum spu_cg_field
@@ -54,7 +57,7 @@ enum spu_cg_field
    SPU_CG_AT_SRR0, SPU_CG_AT_TAG_STAT, SPU_CG_AT_TAG_MASK, SPU_CG_AT_TAG_UPD, SPU_CG_AT_ATOMIC_STAT,
    SPU_CG_AT_STALL_STAT, SPU_CG_AT_STALL_MASK, SPU_CG_AT_SNR1, SPU_CG_AT_SNR2, SPU_CG_AT_IN_MBOX, SPU_CG_AT_OUT_MBOX,
    SPU_CG_AT_OUT_INTR_MBOX, SPU_CG_AT_EVENTS, SPU_CG_AT_INTERRUPTS, SPU_CG_AT_THREAD_TYPE,
-   SPU_CG_AT_DEC_START, SPU_CG_AT_DEC_VALUE, SPU_CG_AT_DEC_FROZEN,
+   SPU_CG_AT_DEC_START, SPU_CG_AT_DEC_VALUE, SPU_CG_AT_DEC_FROZEN, SPU_CG_AT_WHERE,
    SPU_CG_AT_COUNT
 };
 
@@ -109,6 +112,7 @@ struct spu_cg_input
    size_t   name_length;
    const char *chunk_name;        /* and what the names of its chunks end with */
    size_t   chunk_name_length;
+   uint32_t where[2];             /* with SPU_CG_SAYS_WHERE: 64 bits, the lower 32 first, 14 of which are the block's */
 
    unsigned int flags;
    unsigned int has;              /* CG_HAS_, CG_WINDOWS */

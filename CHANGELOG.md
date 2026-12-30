@@ -5,6 +5,13 @@ What changed in the libretro core of this fork, newest first. Changes that come 
 ## Unreleased
 
 - SPU code is compiled without LLVM on x86-64 processors with every SPU
+  Block Size, Giga included, and with SPU Verification off, the SPU
+  profiler and the SPU and MFC debug settings.
+- With an SPU Block Size of Giga, a few functions are no longer called with
+  only what they were taken to need: what they return in other registers
+  than the first is there.
+
+- SPU code is compiled without LLVM on x86-64 processors with every SPU
   XFloat Accuracy: Relaxed, Inaccurate and Accurate too. With Accurate,
   FRDS no longer makes -2.0 of a -0.0.
 - The SPU analyser no longer looks for a kind of loop that nothing was

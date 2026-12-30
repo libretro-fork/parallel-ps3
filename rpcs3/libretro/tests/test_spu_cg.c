@@ -650,6 +650,18 @@ static int same(const uint8_t *start, int ulps)
       }
    if (!good)
       printf("left by %s\n", called < obj.symbols_size ? obj.obj_names + obj.obj_symbols[called].sym_name : "nothing");
+   if (input.flags & SPU_CG_SAYS_WHERE)
+   {
+      /* (one of the pieces that begin as a chunk, or have two ways to them) */
+      uint32_t is[2], part;
+      memcpy(is, ctx.at + input.at[SPU_CG_AT_WHERE], 8);
+      part = (is[0] - input.where[0]) * 4;
+      if (is[1] != input.where[1] || piece_at(part) >= pieces_count)
+      {
+         printf("is in %08x%08x\n", (unsigned)is[1], (unsigned)is[0]);
+         good = 0;
+      }
+   }
    if (memcmp(ls, ref->ls, LS_SIZE))
    {
       printf("local storage\n");
@@ -1218,6 +1230,8 @@ int main(int argc, char **argv)
    input.cmd_size              = 2;
    input.cmd_lsa               = 4;
    input.cmd_eal               = 8;
+   input.where[0]              = 0x56780000u;
+   input.where[1]              = 0x12345678u;
    input.lut_frest             = spu_ref_frest_fraction_lut;
    input.lut_frsqest           = spu_ref_frsqest_fraction_lut;
    input.block                 = at_block;
@@ -1252,6 +1266,10 @@ int main(int argc, char **argv)
       anything();
       whole        = 0;
       input.flags &= ~(unsigned int)SPU_CG_WHOLE;
+      input.flags |= SPU_CG_UNCHECKED | SPU_CG_SAYS_WHERE | SPU_CG_ASKS_DMA;
+      programs(times / 4);
+      anything();
+      input.flags &= ~(unsigned int)(SPU_CG_UNCHECKED | SPU_CG_SAYS_WHERE | SPU_CG_ASKS_DMA);
       reals();
       input.flags |= SPU_CG_LOOSE;
       programs(times / 4);

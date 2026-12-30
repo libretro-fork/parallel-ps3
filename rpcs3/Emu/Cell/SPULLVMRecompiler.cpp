@@ -2138,7 +2138,10 @@ public:
 			| (g_cfg.savestate.compatible_mode ? SPU_CG_SAVE_ANYWHERE : 0)
 			| (g_cfg.core.spu_block_size != spu_block_size_type::safe ? SPU_CG_WHOLE : 0)
 			| (g_cfg.core.spu_xfloat_accuracy == xfloat_accuracy::relaxed ? SPU_CG_LOOSE | SPU_CG_RELAXED : g_cfg.core.spu_xfloat_accuracy == xfloat_accuracy::inaccurate ? SPU_CG_LOOSE :
-				g_cfg.core.spu_xfloat_accuracy == xfloat_accuracy::accurate ? SPU_CG_ACCURATE : 0);
+				g_cfg.core.spu_xfloat_accuracy == xfloat_accuracy::accurate ? SPU_CG_ACCURATE : 0)
+			| (g_cfg.core.spu_verification ? 0 : SPU_CG_UNCHECKED)
+			| (g_cfg.core.spu_prof || g_cfg.core.spu_debug ? SPU_CG_SAYS_WHERE : 0)
+			| (g_cfg.core.mfc_debug ? SPU_CG_ASKS_DMA : 0);
 
 		in.at[SPU_CG_AT_PC] = ::offset32(&spu_thread::pc);
 		in.at[SPU_CG_AT_STATE] = ::offset32(&spu_thread::state);
@@ -2176,6 +2179,7 @@ public:
 		in.at[SPU_CG_AT_DEC_START] = ::offset32(&spu_thread::ch_dec_start_timestamp);
 		in.at[SPU_CG_AT_DEC_VALUE] = ::offset32(&spu_thread::ch_dec_value);
 		in.at[SPU_CG_AT_DEC_FROZEN] = ::offset32(&spu_thread::is_dec_frozen);
+		in.at[SPU_CG_AT_WHERE] = ::offset32(&spu_thread::block_hash);
 		static_assert(spu_channel::off_count == 63);
 
 		in.command_size = sizeof(spu_mfc_cmd);
@@ -2293,17 +2297,6 @@ public:
 	// False: it has to go the other way, and nothing was done
 	bool compile_direct(const spu_program& func, const std::string& dir, const std::string& note)
 	{
-		if (g_cfg.core.spu_debug || g_cfg.core.spu_prof || g_cfg.core.mfc_debug || !g_cfg.core.spu_verification)
-		{
-			return false;
-		}
-
-		if (g_cfg.core.spu_block_size == spu_block_size_type::giga && std::any_of(m_funcs.begin(), m_funcs.end(), [](const auto& f) { return f.second.good; }))
-		{
-			// Functions that are called as such, with registers of their own
-			return false;
-		}
-
 		if (!m_direct)
 		{
 			init_direct();
@@ -2322,6 +2315,8 @@ public:
 		m_direct_input.name_length = m_hash.size();
 		m_direct_input.chunk_name = m_direct_chunk_name.data();
 		m_direct_input.chunk_name_length = m_direct_chunk_name.size();
+		m_direct_input.where[0] = static_cast<u32>(m_hash_start & -65536);
+		m_direct_input.where[1] = static_cast<u32>(m_hash_start >> 32);
 
 		if (!spu_cg_translate(&program, &object, &m_direct_input))
 		{
