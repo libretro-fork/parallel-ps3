@@ -4,6 +4,11 @@ What changed in the libretro core of this fork, newest first. Changes that come 
 
 ## Unreleased
 
+- SPU code takes half the processor time again to get ready, on all
+  processors: what is known of the registers where a block of it begins is
+  found by numbers for the values and not by copying the values, and not at
+  all where nobody asks for it. What comes out is the same.
+
 - SPU code takes a quarter of the processor time to compile it did, on x86-64
   processors: it is translated straight into what the core's own code
   generator works with, and LLVM is not asked for anything there. The code is

@@ -253,6 +253,12 @@ public:
 	static spu_function_t g_interpreter;
 };
 
+extern "C"
+{
+	struct spu_flow;
+	void spu_flow_free(struct spu_flow* flow);
+}
+
 // SPU Recompiler instance base class
 class spu_recompiler_base
 {
@@ -343,9 +349,6 @@ public:
 		// Connect two register states between different blocks
 		reg_state_t merge(const reg_state_t& rhs, u32 current_pc) const;
 
-		// Override value with newer value if needed
-		reg_state_t build_on_top_of(const reg_state_t& rhs) const;
-
 		// Get known zeroes mask
 		u32 get_known_zeroes() const;
 
@@ -384,6 +387,8 @@ public:
 
 		static reg_state_t from_value(u32 value) noexcept;
 		static u32 alloc_tag(bool reset = false) noexcept;
+		static u32 alloc_tags(u32 count) noexcept; // The first of so many in a row
+		static u32& last_tag() noexcept;
 	};
 
 	struct reduced_loop_t
@@ -940,6 +945,10 @@ private:
 
 	// For private use
 	std::vector<u32> workload;
+
+	// The registers where each block starts, for the analyser
+	std::unique_ptr<spu_flow, decltype([](spu_flow* flow) { spu_flow_free(flow); })> m_flow;
+	std::array<reg_state_t, s_reg_max> m_walkby_state;
 
 public:
 	spu_recompiler_base();

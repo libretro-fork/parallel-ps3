@@ -23,6 +23,7 @@ const char* const g_spu_recompiler_base_built = __DATE__ " " __TIME__;
 
 #include "SPUThread.h"
 #include "SPUAnalyser.h"
+#include "spu_flow.h"
 #include "SPUInterpreter.h"
 #include "SPUDisAsm.h"
 #include <algorithm>
@@ -2852,23 +2853,6 @@ reg_state_t reg_state_t::merge(const reg_state_t& rhs, u32 current_pc) const
 	return make_unknown(current_pc);
 }
 
-reg_state_t reg_state_t::build_on_top_of(const reg_state_t& rhs) const
-{
-	if (flag & vf::is_null)
-	{
-		// Value unmodified
-		return rhs;
-	}
-
-	if (rhs == *this)
-	{
-		// Perfect state: no conflicts
-		return rhs;
-	}
-
-	return *this;
-}
-
 u32 reg_state_t::get_known_zeroes() const
 {
 	if (flag & vf::is_const)
@@ -2898,10 +2882,15 @@ reg_state_t reg_state_t::from_value(u32 value) noexcept
 	return v;
 }
 
+static thread_local u32 g_tls_tag = 0;
+
+u32& reg_state_t::last_tag() noexcept
+{
+	return g_tls_tag;
+}
+
 u32 reg_state_t::alloc_tag(bool reset) noexcept
 {
-	static thread_local u32 g_tls_tag = 0;
-
 	if (reset)
 	{
 		g_tls_tag = 0;
@@ -2909,6 +2898,13 @@ u32 reg_state_t::alloc_tag(bool reset) noexcept
 	}
 
 	return ++g_tls_tag;
+}
+
+u32 reg_state_t::alloc_tags(u32 count) noexcept
+{
+	u32& tag = g_tls_tag;
+	tag += count;
+	return tag - count + 1;
 }
 
 void reg_state_t::invalidate_if_created(u32 current_pc)
@@ -2919,68 +2915,40 @@ void reg_state_t::invalidate_if_created(u32 current_pc)
 	}
 }
 
-// Converge 2 register states to the same flow in execution
-template <usz N>
-static void merge(std::array<reg_state_t, N>& result, const std::array<reg_state_t, N>& lhs, const std::array<reg_state_t, N>& rhs, u32 current_pc)
-{
-	usz index = umax;
-
-	for (reg_state_t& state : result)
-	{
-		index++;
-
-		state = lhs[index].merge(rhs[index], current_pc);
-	}
-}
-
-// Override RHS state with the newer LHS state
-template <usz N>
-static void build_on_top_of(std::array<reg_state_t, N>& result, const std::array<reg_state_t, N>& lhs, const std::array<reg_state_t, N>& rhs)
-{
-	usz index = umax;
-
-	for (reg_state_t& state : result)
-	{
-		index++;
-
-		state = lhs[index].build_on_top_of(rhs[index]);
-	}
-}
+// What spu_flow.h knows them as
+static_assert(sizeof(reg_state_t) == sizeof(spu_flow_value) && std::is_trivially_copyable_v<reg_state_t> && s_reg_max == SPU_FLOW_REGS);
+static_assert(offsetof(reg_state_t, flag) == offsetof(spu_flow_value, flow_flags) && offsetof(reg_state_t, value) == offsetof(spu_flow_value, flow_value)
+	&& offsetof(reg_state_t, tag) == offsetof(spu_flow_value, flow_tag) && offsetof(reg_state_t, known_ones) == offsetof(spu_flow_value, flow_ones)
+	&& offsetof(reg_state_t, known_zeroes) == offsetof(spu_flow_value, flow_zeroes) && offsetof(reg_state_t, origin) == offsetof(spu_flow_value, flow_origin)
+	&& offsetof(reg_state_t, is_instruction) == offsetof(spu_flow_value, flow_instruction));
+static_assert(static_cast<u32>(vf::is_const) == 0 && static_cast<u32>(vf::is_mask) == 1 && static_cast<u32>(vf::is_rel) == 2 && static_cast<u32>(vf::is_null) == 3);
 
 struct block_reg_info
 {
 	u32 pc = SPU_LS_SIZE; // Address
-	std::array<reg_state_t, s_reg_max> local_state{};
-	bool has_true_state = false;
-	std::array<reg_state_t, s_reg_max> start_reg_state{};
-	std::array<reg_state_t, s_reg_max> end_reg_state{};
-	std::array<reg_state_t, s_reg_max> addend_reg_state{};
-	std::array<reg_state_t, s_reg_max> walkby_state{}; // State that is made by merging state_predecessor and iterating over instructions for final instrucion walk
+	u32 first_tag = 0; // Of the unknown values it starts with, one after the other
+	bool has_external_origin = false; // Nothing known of the registers where it starts
+	std::array<reg_state_t, s_reg_max> local_state; // What the block does to the registers (is_null: nothing)
+	std::vector<u32> prev_nodes; // Blocks that lead here
 
-	usz next_nodes_count = 0;
-
-	struct node_t
+	static std::unique_ptr<block_reg_info> create(u32 pc)
 	{
-		u32 prev_pc = umax;
-	};
+		auto ptr = std::make_unique_for_overwrite<block_reg_info>();
+		ptr->pc = pc;
+		ptr->first_tag = reg_state_t::alloc_tags(s_reg_max);
 
-	std::vector<node_t> prev_nodes;
-
-	static std::unique_ptr<block_reg_info> create(u32 pc) noexcept
-	{
-		auto ptr = new block_reg_info{ pc, reg_state_t::make_unknown<s_reg_max>(pc) };
+		reg_state_t state{+vf::is_null};
+		state.tag = ptr->first_tag;
+		state.origin = pc;
 
 		for (reg_state_t& f : ptr->local_state)
 		{
-			f.flag += vf::is_null;
+			f = state;
+			state.tag++;
 		}
 
-		ptr->start_reg_state = ptr->local_state;
-		return std::unique_ptr<block_reg_info>(ptr);
+		return ptr;
 	}
-
-	// Evaluate registers state
-	std::array<reg_state_t, s_reg_max>& evaluate_start_state(const pc_map<std::unique_ptr<block_reg_info>>& map, bool extensive_evaluation);
 
 	// This function creates new node if not found and links the proceeding node to the old node
 	// In a manner in which no duplicate paths are formed
@@ -2989,14 +2957,14 @@ struct block_reg_info
 		//ensure(parent_node != pc_rhs);
 		ensure(map[parent_pc]);
 
-		if (!map[pc_rhs])
+		auto& node = map[pc_rhs];
+
+		if (!node)
 		{
-			map[pc_rhs] = create(pc_rhs);
+			node = create(pc_rhs);
 		}
 
-		node_t prev_node{parent_pc};
-		map[parent_pc]->next_nodes_count++;
-		map[pc_rhs]->prev_nodes.emplace_back(prev_node);
+		node->prev_nodes.emplace_back(parent_pc);
 	}
 };
 
@@ -5292,7 +5260,7 @@ spu_program spu_recompiler_base::analyse(const be_t<u32>* ls, u32 entry_point, s
 	pc_bits run_on_block;
 	pc_bits logged_block;
 
-	std::array<reg_state_t, s_reg_max>* true_state_walkby = nullptr;
+	bool has_flow = false;
 
 	atomic16_t dummy16{};
 	rchcnt_loop_t dummy_loop{};
@@ -5561,18 +5529,35 @@ spu_program spu_recompiler_base::analyse(const be_t<u32>* ls, u32 entry_point, s
 
 		if (!is_form_block && wa == bpc)
 		{
-			if (wi == 0)
-			{
-				for (auto& [addr, block] : infos)
-				{
-					// Evaluate state for all blocks
-					block->evaluate_start_state(infos, should_search_patterns);
-				}
-			}
-
 			if (!should_search_patterns)
 			{
+				// Nobody asks for the state of the blocks then
 				break;
+			}
+
+			if (!has_flow)
+			{
+				// Evaluate state for all blocks
+				if (!m_flow)
+				{
+					m_flow.reset(ensure(spu_flow_new()));
+				}
+
+				spu_flow_reset(m_flow.get());
+
+				for (auto& [addr, block] : infos)
+				{
+					const u32 index = spu_flow_block(m_flow.get(), addr, reinterpret_cast<const spu_flow_value*>(block->local_state.data()), block->first_tag, block->has_external_origin);
+					ensure(index != SPU_FLOW_NO);
+
+					for (u32 prev : block->prev_nodes)
+					{
+						ensure(spu_flow_lead(m_flow.get(), index, prev));
+					}
+				}
+
+				ensure(spu_flow_solve(m_flow.get(), &reg_state_t::last_tag()));
+				has_flow = true;
 			}
 
 			if (!infos[bpc])
@@ -5604,19 +5589,12 @@ spu_program spu_recompiler_base::analyse(const be_t<u32>* ls, u32 entry_point, s
 				spu_log.fatal("%s", out);
 			}
 
-			true_state_walkby = &ensure(infos[bpc])->evaluate_start_state(infos, should_search_patterns);
-
-			for (reg_state_t& f : *true_state_walkby)
-			{
-				if (f.flag & vf::is_null)
-				{
-					// Evaluate locally
-					f.flag -= vf::is_null;
-				}
-			}
+			const u32 index = spu_flow_find(m_flow.get(), bpc);
+			ensure(index != SPU_FLOW_NO);
+			spu_flow_begin(m_flow.get(), index, reinterpret_cast<spu_flow_value*>(m_walkby_state.data()));
 		}
 
-		auto& vregs = is_form_block ? infos[bpc]->local_state : *true_state_walkby;
+		auto& vregs = is_form_block ? infos[bpc]->local_state : m_walkby_state;
 		const auto atomic16 = is_pattern_match ? &::at32(reg_state_it, wi).atomic16 : &dummy16;
 		const auto rchcnt_loop = is_pattern_match ? &::at32(reg_state_it, wi).rchcnt_loop : &dummy_loop;
 		const auto reduced_loop = &::at32(reg_state_it, wi).reduced_loop;
@@ -5844,22 +5822,14 @@ spu_program spu_recompiler_base::analyse(const be_t<u32>* ls, u32 entry_point, s
 				if (bpc == entry_point || (g_cfg.core.spu_block_size != spu_block_size_type::safe && (m_ret_info[bpc / 4] || m_entry_info[bpc / 4])))
 				{
 					// Do not allow value passthrough
-					for (reg_state_t& f : block->start_reg_state)
-					{
-						f.flag -= vf::is_null;
-					}
-
 					for (reg_state_t& f : block->local_state)
 					{
 						f.flag -= vf::is_null;
 					}
 
 					// Block has an external origin, discard all previous information
-					block->end_reg_state = block->local_state;
-					block->has_true_state = true;
+					block->has_external_origin = true;
 				}
-
-				block->addend_reg_state = block->local_state;
 			}
 			else
 			{
@@ -8780,15 +8750,13 @@ spu_program spu_recompiler_base::analyse(const be_t<u32>* ls, u32 entry_point, s
 
 		for (auto it = infos.lower_bound(utils::sub_saturate<u32>(pattern.put_pc, 512)); it != infos.end() && it->first < pattern.put_pc + 512; it++)
 		{
-			for (auto& state : it->second->end_reg_state)
+			const u32 index = spu_flow_find(m_flow.get(), it->first);
+
+			if (index != SPU_FLOW_NO && spu_flow_leaves(m_flow.get(), index, static_cast<u32>(CELL_SYNC_ERROR_ALIGN), -0x20))
 			{
-				if (state.is_const() && (state.value & -0x20) == (CELL_SYNC_ERROR_ALIGN & -0x20))
-				{
-					// Do not notify if it is a cellSync function
-					value.no_notify = 1;
-					spu_log.success("Detected cellSync function at 0x%x, disabling reservation notification.", pattern.put_pc);
-					break;
-				}
+				// Do not notify if it is a cellSync function
+				value.no_notify = 1;
+				spu_log.success("Detected cellSync function at 0x%x, disabling reservation notification.", pattern.put_pc);
 			}
 
 			if (value.no_notify)
@@ -9792,254 +9760,6 @@ struct spu_fast : public spu_recompiler_base
 std::unique_ptr<spu_recompiler_base> spu_recompiler_base::make_fast_llvm_recompiler()
 {
 	return std::make_unique<spu_fast>();
-}
-
-std::array<reg_state_t, s_reg_max>& block_reg_info::evaluate_start_state(const pc_map<std::unique_ptr<block_reg_info>>& map, bool extensive_evaluation)
-{
-	if (!has_true_state)
-	{
-		std::array<reg_state_t, s_reg_max> temp;
-		std::vector<u32> been_there;
-
-		struct iterator_info
-		{
-			u32 block_pc = SPU_LS_SIZE;
-
-			struct state_t
-			{
-				u32 block_pc = SPU_LS_SIZE;
-				std::array<reg_state_t, s_reg_max> reg_state;
-				bool disconnected = false;
-				bool state_written = false;
-			};
-
-			std::vector<state_t> state_prev;
-			usz completed = 0;
-			usz parent_iterator_index = umax;
-			usz parent_state_index = umax;
-		};
-
-		std::vector<iterator_info> info_queue;
-
-		iterator_info first_entry{pc, {}, 0, umax, umax};
-		info_queue.emplace_back(std::move(first_entry));
-
-		// info_queue may grow
-		for (usz qi = 0; qi < info_queue.size();)
-		{
-			const auto it = std::addressof(info_queue[qi]);
-			ensure(qi == info_queue.size() - 1);
-
-			auto& cur_node = ::at32(map, it->block_pc);
-
-			ensure(it->parent_iterator_index == qi - 1);
-
-			if (cur_node->has_true_state)
-			{
-				// Evaluted somewhen before
-				if (qi != 0)
-				{
-					ensure(!been_there.empty());
-					been_there.pop_back();
-					info_queue.pop_back();
-					qi--;
-					continue;
-				}
-				else
-				{
-					break;
-				}
-			}
-
-			if (it->state_prev.empty())
-			{
-				// Build the list here to avoid code duplication
-				const usz real_size = cur_node->prev_nodes.size();
-
-				if (real_size)
-				{
-					it->state_prev.resize(real_size);
-
-					for (usz i = 0; i < real_size; i++)
-					{
-						it->state_prev[i].block_pc = cur_node->prev_nodes[i].prev_pc;
-					}
-				}
-			}
-
-			const usz next_entry_idx = it->completed;
-
-			if (next_entry_idx == it->state_prev.size())
-			{
-				// Result merge from all predecessors
-
-				// Flag to mark the state as resolved
-				bool is_all_resolved = true;
-				bool has_past_state = false;
-
-				for (usz bi = 0; bi < it->state_prev.size(); bi++)
-				{
-					if (it->state_prev[bi].disconnected)
-					{
-						is_all_resolved = false;
-						continue;
-					}
-
-					has_past_state = true;
-
-					const u32 node_pc = it->state_prev[bi].block_pc;
-					const auto& node = ::at32(map, node_pc);
-
-					// Check if the node is resolved
-					if (!node->has_true_state)
-					{
-						// Assume this block cannot be resolved at the moment
-						is_all_resolved = false;
-						break;
-					}
-				}
-
-				if (qi == 0)
-				{
-					// TODO: First block is always resolved here, but this logic can be improved to detect more cases of opportunistic resolving
-					is_all_resolved = true;
-				}
-
-				auto& res_state = is_all_resolved ? cur_node->start_reg_state : temp;
-
-				for (usz bi = 0, is_first = 1; bi < it->state_prev.size(); bi++)
-				{
-					if (it->state_prev[bi].disconnected)
-					{
-						// Loop state, even if not ignored for a million times the result would still be the same
-						// So ignore it
-						continue;
-					}
-
-					std::array<reg_state_t, s_reg_max>* arg_state{};
-					const auto& node = ::at32(map, it->state_prev[bi].block_pc);
-
-					if (node->has_true_state)
-					{
-						// State is resolved, use the entry's state
-						arg_state = std::addressof(node->end_reg_state);
-					}
-					else
-					{
-						// Use accumulated state from one path of code history
-						arg_state = std::addressof(it->state_prev[bi].reg_state);
-						ensure(it->state_prev[bi].state_written);
-					}
-
-					if (is_first)
-					{
-						res_state = *arg_state;
-					}
-					else
-					{
-						merge(res_state, res_state, *arg_state, it->block_pc);
-					}
-
-					is_first = 0;
-				}
-
-				std::array<reg_state_t, s_reg_max>* result_storage{};
-
-				if (is_all_resolved)
-				{
-					// Complete state of this block
-					result_storage = std::addressof(cur_node->end_reg_state);
-					cur_node->has_true_state = true;
-				}
-				else
-				{
-					// Patch incomplete state into saved state entry of parent block
-					ensure(it->parent_iterator_index != qi);
-					ensure(it->parent_iterator_index != umax);
-
-					auto& state_vec = ::at32(info_queue, it->parent_iterator_index).state_prev;
-					auto& state = ::at32(state_vec, it->parent_state_index);
-
-					ensure(state.block_pc == it->block_pc);
-
-					result_storage = std::addressof(state.reg_state);
-
-					ensure(!state.state_written);
-					state.state_written = true;
-				}
-
-				// Stack the newer state on top of the old (if exists)
-				if (has_past_state)
-				{
-					build_on_top_of(*result_storage, cur_node->addend_reg_state, res_state);
-				}
-				else
-				{
-					*result_storage = cur_node->addend_reg_state;
-				}
-
-				if (qi != 0)
-				{
-					ensure(!been_there.empty());
-					been_there.pop_back();
-					info_queue.pop_back();
-					qi--;
-				}
-				else
-				{
-					ensure(cur_node->has_true_state);
-					break;
-				}
-			}
-			else
-			{
-				const u32 prev_pc = cur_node->prev_nodes[it->completed++].prev_pc;
-				const auto& prev_node = ::at32(map, prev_pc);
-
-				// Queue for resolving if needed
-				if (!prev_node->has_true_state)
-				{
-					// TODO: The true maximum occurence count need to depend on the amount of branching-outs passed through
-					// Currently allow 2 for short-term code and 1 for long-term code
-					// Ignore large jumptables as well
-					const bool loop_terminator_detected = std::count(been_there.begin(), been_there.end(), prev_pc) >= (qi < 20 ? 2u : 1u);
-					const bool avoid_extensive_analysis = qi >= (extensive_evaluation ? 22 : 16) || it->state_prev.size() >= 8;
-
-					if (!loop_terminator_detected && !avoid_extensive_analysis)
-					{
-						info_queue.emplace_back(iterator_info{prev_pc, {}, 0, qi, it->completed - 1});
-						been_there.push_back(prev_pc);
-						qi++;
-					}
-					else
-					{
-						auto& state = ::at32(it->state_prev, it->completed - 1);
-
-						// Loop state, even if not ignored for a million times the result would be the same
-						// This is similar to multiplying zero a million times
-						// This is true at least for now, that any register difference is considered an unknown state change
-						// So ignore it
-						ensure(state.block_pc == prev_pc);
-						ensure(!state.disconnected);
-						state.disconnected = true;
-
-						// Repeat
-						// qi += 0;
-					}
-				}
-				else
-				{
-					// Repeat
-					// qi += 0;
-				}
-			}
-		}
-
-		ensure(has_true_state);
-	}
-
-	walkby_state = start_reg_state;
-	return walkby_state;
 }
 
 void spu_recompiler_base::add_pattern(inst_attr attr, u32 start, u64 info, std::shared_ptr<void> info_ptr)
