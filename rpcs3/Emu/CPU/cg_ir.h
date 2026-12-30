@@ -89,7 +89,7 @@ enum cg_v1
    CG_NEAR_INV_4F32, CG_NEAR_INV_SQRT_4F32, /* 1 / it and 1 / its root, as near as this processor's are */
    CG_NEAR_4F32, CG_FLOOR_4F32, CG_CEIL_4F32, CG_TRUNC_4F32,
    CG_NEAR_F64, CG_FLOOR_F64, CG_CEIL_F64, CG_TRUNC_F64, CG_NEG_4F64,
-   CG_I8_I16, CG_I16_I32, CG_I32_I64,      /* of the lower half, with their sign */
+   CG_I8_I16, CG_I16_I32, CG_I32_I64,      /* of the lower half, with their sign; CG_V256: of all of it */
    CG_2F32_2F64, CG_2F64_2F32,             /* the lower half, from and to; the upper is 0 */
    CG_LOWER_V256, CG_UPPER_V256,           /* a half of 256 bits */
    /* From and to other registers */
@@ -119,6 +119,7 @@ enum cg_v2
    CG_FADD_2F64, CG_FSUB_2F64, CG_FMUL_2F64, CG_FDIV_2F64,
    CG_FADD_F32, CG_FSUB_F32, CG_FMUL_F32, CG_FDIV_F32,
    CG_FADD_F64, CG_FSUB_F64, CG_FMUL_F64, CG_FDIV_F64,
+   CG_FMIN_2F64,                           /* (also for CG_V256) b when one is not a number */
    /* CG_FCMP's conditions, and the four that are those turned around */
    CG_OGT_4F32, CG_OGE_4F32, CG_ULT_4F32, CG_ULE_4F32, CG_UNO_4F32, CG_ORD_4F32,
    CG_ONE_4F32, CG_UEQ_4F32, CG_OEQ_4F32, CG_UNE_4F32,

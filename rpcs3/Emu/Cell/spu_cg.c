@@ -23,6 +23,8 @@ enum scg_note_kind
    SCG_IS_FREST = 1, SCG_IS_FRSQEST, SCG_IS_RE, SCG_IS_RSQRTE, SCG_IS_FM, SCG_IS_FNMS, SCG_IS_ORX,
    SCG_IS_PLACE,                 /* a shuffle that puts one part: a is how far into a table of them, b their size */
    SCG_IS_NEAR,                  /* 1 / a, b being 1 or the one next to it */
+   SCG_IS_AROUND,                /* a phi of block a and register b; c: room for two more after it */
+   SCG_IS_WIDE,                  /* the same as doubles: a, and b when a is not all of it */
    SCG_IS_ROTQBYBI, SCG_IS_MPYH, SCG_IS_MPYU, SCG_IS_MPYH_BOTH
 };
 
@@ -67,6 +69,14 @@ struct scg_exit
    uint32_t exit_stack;          /* where the stack is, when it can be a return; or CG_NO */
 };
 
+/* What a phi of a block that is come back to is as doubles, made where they
+ * are asked for. When what comes in is there as doubles they are a phi too */
+struct scg_around
+{
+   uint32_t ar_value[2];         /* the doubles: these are what is to be changed, or CG_NO */
+   uint32_t ar_phi;
+};
+
 struct scg_made
 {
    struct cg_function made_code;
@@ -93,6 +103,7 @@ struct spu_cg
    struct scg_event *events;    uint32_t events_size, events_room;
    struct scg_exit  *exits;     uint32_t exits_size, exits_room;
    struct scg_way_on *ways;     uint32_t ways_size, ways_room;
+   struct scg_around *arounds;  uint32_t arounds_size, arounds_room;
    uint32_t         *chunks;    uint32_t chunks_size, chunks_room;
    uint32_t         *work;      uint32_t work_room;
    struct scg_live  *live;      uint32_t live_room;
@@ -1918,7 +1929,7 @@ static uint32_t scg_fi(struct spu_cg *p, uint32_t a, uint32_t b)
    for (root = 0; root < 2; root++)
    {
       const struct scg_note *is = scg_is(p, b, root ? SCG_IS_FRSQEST : SCG_IS_FREST);
-      if (is && is->note_a == a && (p->in->flags & (SPU_CG_LOOSE | SPU_CG_RELAXED)) != SPU_CG_LOOSE)
+      if (is && is->note_a == a && !(p->in->flags & SPU_CG_ACCURATE) && (p->in->flags & (SPU_CG_LOOSE | SPU_CG_RELAXED)) != SPU_CG_LOOSE)
       {
          uint32_t rest, v;
          if (p->in->flags & SPU_CG_RELAXED)
@@ -1933,6 +1944,205 @@ static uint32_t scg_fi(struct spu_cg *p, uint32_t a, uint32_t b)
       }
    }
    return scg_interpolate(p, a, b, scg_and_each(p, b, 32, 0xFF800000u), 1);
+}
+
+/* ---- single precision as an SPU has it ----
+ * Its numbers go on where a processor's end: with the largest exponent they
+ * are twice as large, and there is neither an end nor something that is no
+ * number. Such ones are worked with as doubles, in which all of them are,
+ * and what comes out is one again: cut off after its 24 bits, no larger than
+ * the largest, and 0 when it is too small. (An SPU's thread rounds towards 0
+ * and has no denormals: a conversion does most of that) */
+
+struct scg_wide
+{
+   uint32_t wide_part[2];        /* two and two, or all four and nothing */
+};
+
+#define SCG_WIDE_TYPE(p) ((p)->in->has & CG_HAS_AVX2 ? CG_V256 : CG_V128)
+
+/* The same 64 bits in each part */
+static uint32_t scg_wide_each(struct spu_cg *p, uint32_t high, uint32_t low)
+{
+   uint32_t words[8], i;
+   for (i = 0; i < 8; i++)
+      words[i] = i & 1 ? high : low;
+   return cg_vconst(p->f, SCG_WIDE_TYPE(p), words);
+}
+
+static uint32_t scg_wide_v2(struct spu_cg *p, int op, uint32_t a, uint32_t b)
+{
+   return cg_add_aux(p->f, CG_V2, op, SCG_WIDE_TYPE(p), a, b, 0);
+}
+
+static struct scg_wide scg_widen(struct spu_cg *p, uint32_t v)
+{
+   static const uint8_t uppers[4] = { 2, 3, 4, 4 }, raise[2][4] = { { 4, 0, 4, 1 }, { 4, 2, 4, 3 } };
+   const struct scg_note *wide = scg_is(p, v, SCG_IS_WIDE);
+   const int all     = SCG_WIDE_TYPE(p) == CG_V256;
+   const uint32_t *w = scg_words(p, v);
+   struct scg_wide to;
+   uint32_t i, large, less;
+
+   to.wide_part[1] = CG_NO;
+   if (wide)
+   {
+      to.wide_part[0] = wide->note_a;
+      to.wide_part[1] = wide->note_b;
+      return to;
+   }
+   if (w)
+   {
+      uint32_t words[8];
+      for (i = 0; i < 4; i++)
+      {
+         const uint32_t size  = w[i] & 0x7FFFFFFFu;
+         words[i * 2]     = size < 0x800000u ? 0 : size << 29;
+         words[i * 2 + 1] = (w[i] & 0x80000000u) | (size < 0x800000u ? 0 : (size >> 3) + 0x38000000u);
+      }
+      to.wide_part[0] = cg_vconst(p->f, all ? CG_V256 : CG_V128, words);
+      if (!all)
+         to.wide_part[1] = cg_vconst(p->f, CG_V128, words + 4);
+      return to;
+   }
+   /* Those from 2 on as half of what they are, and then twice that */
+   large = scg_and_each(p, scg_shift(p, CG_LSHR_32_ALL, v, 7), 32, 0x800000u);
+   less  = scg_v2(p, CG_SUB_32, v, large);
+   if (all)
+   {
+      large           = cg_add_aux(p->f, CG_V1, CG_I32_I64, CG_V256, large, 0, 0);
+      large           = cg_add_aux(p->f, CG_VSHIFT, CG_SHL_64_ALL, CG_V256, large, 29, 0);
+      to.wide_part[0] = scg_wide_v2(p, CG_ADD_64, cg_add_aux(p->f, CG_V1, CG_4F32_4F64, CG_V256, less, 0, 0), large);
+   }
+   else
+   {
+      large = scg_shift(p, CG_LSHR_32_ALL, large, 3);
+      for (i = 0; i < 2; i++)
+         to.wide_part[i] = scg_v2(p, CG_ADD_64, scg_v1(p, CG_2F32_2F64, i ? scg_parts(p, less, CG_NO, 4, uppers) : less),
+               scg_parts(p, large, CG_NO, 4, raise[i]));
+   }
+   if (scg_is(p, v, SCG_IS_AROUND))
+   {
+      void *data = p->arounds;
+      struct scg_around *around;
+      if (!scg_room(p, &data, &p->arounds_room, p->arounds_size + 1, sizeof(*p->arounds)))
+         return to;
+      p->arounds      = (struct scg_around*)data;
+      around          = &p->arounds[p->arounds_size++];
+      around->ar_phi  = v;
+      /* (one of two that are the same: that one) */
+      for (i = 0; i < 2; i++)
+      {
+         if (to.wide_part[i] != CG_NO)
+            to.wide_part[i] = cg_add(p->f, CG_VBLEND, SCG_WIDE_TYPE(p), to.wide_part[i], to.wide_part[i], to.wide_part[i]);
+         around->ar_value[i] = to.wide_part[i];
+      }
+   }
+   return to;
+}
+
+static uint32_t scg_narrow(struct spu_cg *p, const struct scg_wide *from)
+{
+   static const uint8_t high[4] = { 1, 3, 5, 7 }, both[4] = { 0, 1, 4, 5 }, twice[2][4] = { { 0, 0, 1, 1 }, { 2, 2, 3, 3 } };
+   const int all        = SCG_WIDE_TYPE(p) == CG_V256;
+   const uint32_t parts = all ? 1 : 2;
+   const uint32_t most  = scg_wide_each(p, 0x47FFFFFFu, 0xE0000000u), least = scg_wide_each(p, 0x380FFFFFu, 0xFFFFFFFFu);
+   uint32_t large[2], half[2], fine[2], i, v;
+
+   for (i = 0; i < parts; i++)
+   {
+      const uint32_t d = from->wide_part[i];
+      large[i] = cg_add_aux(p->f, CG_VSHIFT, CG_LSHR_64_ALL, SCG_WIDE_TYPE(p), scg_wide_v2(p, CG_AND_X, d, scg_wide_each(p, 0x40000000u, 0)), 10, 0);
+      half[i]  = scg_wide_v2(p, CG_SUB_64, d, large[i]);
+      half[i]  = all ? cg_add_aux(p->f, CG_V1, CG_4F64_4F32, CG_V128, half[i], 0, 0) : scg_v1(p, CG_2F64_2F32, half[i]);
+   }
+   if (all)
+   {
+      large[1] = scg_v1(p, CG_UPPER_V256, large[0]);
+      large[0] = scg_v1(p, CG_LOWER_V256, large[0]);
+      v        = half[0];
+   }
+   else
+      v = scg_parts(p, half[0], half[1], 4, both);
+   v = scg_v2(p, CG_ADD_32, v, scg_shift(p, CG_SHL_32_ALL, scg_parts(p, large[0], large[1], 4, high), 3));
+   v = scg_and(p, v, scg_not_none(p, v));
+
+   /* And the same as doubles, for who goes on with it (nobody else has it made) */
+   fine[1] = CG_NO;
+   for (i = 0; i < parts; i++)
+   {
+      const uint32_t d    = from->wide_part[i];
+      const uint32_t size = scg_wide_v2(p, CG_AND_X, d, scg_wide_each(p, 0x7FFFFFFFu, 0xE0000000u));
+      const uint32_t sign = scg_wide_v2(p, CG_AND_X, d, scg_wide_each(p, 0x80000000u, 0));
+      uint32_t enough;
+      if (all)
+         enough = scg_wide_v2(p, CG_GT_S64, size, least);
+      else
+         enough = scg_parts(p, scg_not_none(p, v), CG_NO, 4, twice[i]);
+      fine[i] = scg_wide_v2(p, CG_AND_X, scg_wide_v2(p, CG_OR_X, scg_wide_v2(p, CG_FMIN_2F64, size, most), sign), enough);
+   }
+   scg_note(p, v, SCG_IS_WIDE, fine[0], fine[1], 0);
+   return v;
+}
+
+/* op: a CG_FADD_2F64 and such */
+static uint32_t scg_wide_two(struct spu_cg *p, int op, uint32_t a, uint32_t b)
+{
+   const struct scg_wide x = scg_widen(p, a), y = scg_widen(p, b);
+   struct scg_wide to;
+   uint32_t i;
+   to.wide_part[1] = CG_NO;
+   for (i = 0; i < 2 && x.wide_part[i] != CG_NO; i++)
+      to.wide_part[i] = scg_wide_v2(p, op, x.wide_part[i], y.wide_part[i]);
+   return scg_narrow(p, &to);
+}
+
+/* a * b + c, and with minus_ab -(a * b) + c, with minus_c a * b - c. (Nothing
+ * of the product is lost in a double, so it is rounded once each way) */
+static uint32_t scg_wide_fma(struct spu_cg *p, uint32_t a, uint32_t b, uint32_t c, int minus_ab, int minus_c)
+{
+   const struct scg_wide x = scg_widen(p, a), y = scg_widen(p, b), z = scg_widen(p, c);
+   const int fused      = (p->in->flags & SPU_CG_FMA) != 0;
+   struct scg_wide to;
+   uint32_t i;
+   to.wide_part[1] = CG_NO;
+   for (i = 0; i < 2 && x.wide_part[i] != CG_NO; i++)
+   {
+      const uint32_t minus = scg_wide_each(p, 0x80000000u, 0);
+      uint32_t of = x.wide_part[i], more = z.wide_part[i];
+      if (fused)
+      {
+         if (minus_ab)
+            of = scg_wide_v2(p, CG_XOR_X, of, minus);
+         if (minus_c)
+            more = scg_wide_v2(p, CG_XOR_X, more, minus);
+         to.wide_part[i] = cg_add_aux(p->f, CG_FMA, 0, SCG_WIDE_TYPE(p), of, y.wide_part[i], more);
+         continue;
+      }
+      of = scg_wide_v2(p, CG_FMUL_2F64, of, y.wide_part[i]);
+      to.wide_part[i] = minus_ab ? scg_wide_v2(p, CG_FSUB_2F64, more, of) : scg_wide_v2(p, minus_c ? CG_FSUB_2F64 : CG_FADD_2F64, of, more);
+   }
+   return scg_narrow(p, &to);
+}
+
+/* FESD: what has the largest exponent is no end or no number here too */
+static uint32_t scg_wide_fesd(struct spu_cg *p, uint32_t a)
+{
+   static const uint8_t odds[4] = { 1, 1, 3, 3 }, from[4] = { 1, 3, 4, 4 };
+   static const uint32_t none[4] = { 0, 0x7FF80000u, 0, 0x7FF80000u };
+   const uint32_t is = scg_parts(p, scg_v2(p, CG_UNO_4F32, a, a), CG_NO, 4, odds);
+   return scg_blend(p, is, scg_vector(p, none), scg_v1(p, CG_2F32_2F64, scg_parts(p, a, CG_NO, 4, from)));
+}
+
+/* FRDS: cut off, and without an end from 2 to the 128 on */
+static uint32_t scg_wide_frds(struct spu_cg *p, uint32_t a)
+{
+   static const uint8_t apart[4] = { 4, 0, 4, 1 }, high[4] = { 4, 1, 4, 3 };
+   const uint32_t v    = scg_parts(p, scg_v1(p, CG_2F64_2F32, a), CG_NO, 4, apart);
+   const uint32_t size = scg_and_each(p, scg_parts(p, a, CG_NO, 4, high), 32, 0x7FFFFFFFu);
+   const uint32_t end  = scg_or(p, scg_and_each(p, v, 32, 0x80000000u), scg_each(p, 32, 0x7F800000u));
+   const uint32_t to   = scg_blend(p, scg_more(p, 32, size, scg_each(p, 32, 0x47EFFFFFu)), end, v);
+   return scg_blend(p, scg_v2(p, CG_UNO_4F32, v, v), scg_each(p, 32, 0x7FC00000u), to);
 }
 
 static uint32_t scg_to_unsigned(struct spu_cg *p, uint32_t a)
@@ -2850,6 +3060,13 @@ static int scg_four(struct spu_cg *p, uint32_t op)
    const uint32_t c = SCG_RT(op);
    uint32_t v, x, y;
 
+   if ((p->in->flags & SPU_CG_ACCURATE) && op >> 28 >= 0xD)
+   {
+      x = A;
+      y = B;
+      scg_set(p, SCG_RT4(op), scg_wide_fma(p, x, y, scg_get(p, c), op >> 28 == 0xD, op >> 28 == 0xF));
+      return 1;
+   }
    switch (op >> 28)
    {
       case 0x8: v = scg_selb(p, A, B, scg_get(p, c)); break;
@@ -2999,7 +3216,13 @@ static void scg_scaled(struct spu_cg *p, uint32_t op)
    else
    {
       v = kind == 2 ? scg_v1(p, CG_4I32_4F32, v) : scg_from_unsigned(p, v);
-      if (n != 155)
+      if (n == 28 && (p->in->flags & SPU_CG_ACCURATE))
+      {
+         /* (a number that small is none by itself) */
+         v = scg_v2(p, CG_FMUL_4F32, scg_v2(p, CG_FMUL_4F32, v, scg_power(p, -100)), scg_power(p, -27));
+         v = scg_and(p, v, scg_not_none(p, v));
+      }
+      else if (n != 155)
          v = scg_v2(p, CG_FMUL_4F32, v, scg_power(p, n - 155));
    }
    SET(v);
@@ -3321,15 +3544,28 @@ static int scg_other(struct spu_cg *p, uint32_t op)
       case 0x2CA: SET(scg_fcmgt(p, A, B)); return 1;
       case 0x3C2: SET(scg_fceq(p, A, B, 0)); return 1;
       case 0x3CA: SET(scg_fceq(p, A, B, 1)); return 1;
-      case 0x2C4: SET(scg_v2(p, CG_FADD_4F32, A, B)); return 1;
+      case 0x2C4:
+         x = A;
+         y = B;
+         SET(p->in->flags & SPU_CG_ACCURATE ? scg_wide_two(p, CG_FADD_2F64, x, y) : scg_v2(p, CG_FADD_4F32, x, y));
+         return 1;
       case 0x2C5:
          x = A;
          y = B;
+         if (p->in->flags & SPU_CG_ACCURATE)
+         {
+            SET(scg_wide_two(p, CG_FSUB_2F64, x, y));
+            return 1;
+         }
          if (!(p->in->flags & SPU_CG_LOOSE))
             y = scg_clamp(p, y, scg_can(p, y, 0));
          SET(scg_v2(p, CG_FSUB_4F32, x, y));
          return 1;
-      case 0x2C6: SET(scg_fm(p, A, B)); return 1;
+      case 0x2C6:
+         x = A;
+         y = B;
+         SET(p->in->flags & SPU_CG_ACCURATE ? scg_wide_two(p, CG_FMUL_2F64, x, y) : scg_fm(p, x, y));
+         return 1;
       case 0x3D4: SET(scg_fi(p, A, B)); return 1;
       case 0x3B0: case 0x3B1: case 0x3B2: case 0x3B3: case 0x3B4: case 0x3B5: case 0x3B6: case 0x3B7: scg_scaled(p, op); return 1;
 
@@ -3340,8 +3576,20 @@ static int scg_other(struct spu_cg *p, uint32_t op)
       case 0x35D: SET(scg_double(p, A, B, T, 2)); return 1;
       case 0x35E: SET(scg_double(p, A, B, T, 1)); return 1;
       case 0x35F: SET(scg_double(p, A, B, T, 4)); return 1;
-      case 0x3B8: SET(scg_v1(p, CG_2F32_2F64, scg_parts(p, A, CG_NO, 4, odds))); return 1;
-      case 0x3B9: SET(scg_parts(p, scg_v1(p, CG_2F64_2F32, A), CG_NO, 4, apart)); return 1;
+      case 0x3B8:
+         if (p->in->flags & SPU_CG_ACCURATE)
+         {
+            SET(scg_wide_fesd(p, A));
+            return 1;
+         }
+         SET(scg_v1(p, CG_2F32_2F64, scg_parts(p, A, CG_NO, 4, odds))); return 1;
+      case 0x3B9:
+         if (p->in->flags & SPU_CG_ACCURATE)
+         {
+            SET(scg_wide_frds(p, A));
+            return 1;
+         }
+         SET(scg_parts(p, scg_v1(p, CG_2F64_2F32, A), CG_NO, 4, apart)); return 1;
       default: return 0;
    }
 }
@@ -3366,6 +3614,8 @@ static void scg_own_block(struct spu_cg *p, uint32_t own)
    p->ended = 0;
    p->pos   = addr;
    scg_begin(p, block->blk_first);
+   for (i = 0; i < block->blk_info.preds_count; i++)
+      loop |= block->blk_info.inf_preds[i] >= addr;
    for (i = 0; block->blk_info.preds_count && i < SPU_CG_REGS; i++)
    {
       const uint32_t from = block->blk_info.inf_origin[i];
@@ -3381,9 +3631,13 @@ static void scg_own_block(struct spu_cg *p, uint32_t own)
          }
          block->blk_regs[i] = p->blocks[other].blk_regs[i];
       }
+      if (from > SPU_CG_BEFORE && loop && (p->in->flags & SPU_CG_ACCURATE) && scg_reg_type(i) == CG_V128)
+      {
+         const uint32_t room = cg_add_aux(p->f, CG_CONST, CG_NOTHING, CG_I64, 0, 0, 0);
+         cg_add_aux(p->f, CG_CONST, CG_NOTHING, CG_I64, 0, 0, 0);
+         scg_note(p, block->blk_phis[i], SCG_IS_AROUND, own, i, room);
+      }
    }
-   for (i = 0; i < block->blk_info.preds_count; i++)
-      loop |= block->blk_info.inf_preds[i] >= addr;
    if (loop || ((p->in->flags & SPU_CG_WHOLE) && addr == p->chunk))
       scg_check_state(p, addr, 0);
 
@@ -3637,10 +3891,165 @@ static struct scg_made *scg_function(struct spu_cg *p, uint32_t symbol, int insi
    made->made_inside = inside;
    p->f              = &made->made_code;
    cg_reset(p->f, convention);
-   p->blocks_size = p->notes_size = p->events_size = p->exits_size = p->ways_size = 0;
+   p->blocks_size = p->notes_size = p->events_size = p->exits_size = p->ways_size = p->arounds_size = 0;
    scg_begin(p, scg_block_new(p));
    p->thread = cg_add(p->f, CG_ARG, CG_I64, 0, 0, 0);
    return made;
+}
+
+/* Where a way comes from: to there by way of a new block, which begins now.
+ * 0: it does not go there once */
+static int scg_detour(struct spu_cg *p, uint32_t from, uint32_t to)
+{
+   struct cg_ins *ins = &p->f->ins[p->f->blocks[from].block_end - 1];
+   uint32_t *place, block;
+
+   if (ins->ins_op == CG_BR && ins->ins_a == to)
+      place = &ins->ins_a;
+   else if (ins->ins_op == CG_CONDBR && ins->ins_b != ins->ins_c && (ins->ins_b == to || ins->ins_c == to))
+      place = ins->ins_b == to ? &ins->ins_b : &ins->ins_c;
+   else
+      return 0;
+   block = p->f->blocks_size;
+   *place = block;
+   if (scg_block_new(p) != block)
+      return 0;
+   scg_begin(p, block);
+   return 1;
+}
+
+/* The next way to block b, but for the one from where the function begins:
+ * NULL when there are no more */
+static struct scg_way_on *scg_way_at(struct spu_cg *p, uint32_t b, uint32_t *at)
+{
+   for (; *at < p->ways_size; ++*at)
+      if (p->ways[*at].way_to == b)
+         return &p->ways[(*at)++];
+   return NULL;
+}
+
+/* Phis of doubles, for those of p->arounds that can be: where one that comes
+ * around is there as doubles. The others that come in are made that on their
+ * way. start: what the first block has from where the function begins, which
+ * is the block *begins now */
+static void scg_go_around(struct spu_cg *p, uint32_t first, const uint32_t *start, uint32_t *begins)
+{
+   struct cg_function *f = p->f;
+   const uint32_t parts  = SCG_WIDE_TYPE(p) == CG_V256 ? 1 : 2;
+   uint32_t n, i, k;
+
+   for (n = 0; n < p->arounds_size && !p->refused && !f->failed; n++)
+   {
+      const uint32_t phi = p->arounds[n].ar_phi;
+      const struct scg_note *note = scg_is(p, phi, SCG_IS_AROUND);
+      const uint32_t b = note->note_a, reg = note->note_b, room = note->note_c, to = p->blocks[b].blk_first;
+      struct scg_way_on *way;
+      uint32_t at = 0, count = b == first, good = 1, list;
+
+      if (!f->ins[room].ins_a)
+      {
+         /* Not looked at yet: 1 is no, 2 is yes */
+         while (good && (way = scg_way_at(p, b, &at)) != NULL)
+         {
+            const struct scg_block *from = &p->blocks[way->way_own];
+            const uint32_t v = from->blk_regs[reg];
+            const struct cg_ins *ins = &f->ins[f->blocks[way->way_from != CG_NO ? way->way_from : from->blk_end].block_end - 1];
+            count++;
+            good = v != CG_NO && ((ins->ins_op == CG_BR && ins->ins_a == to)
+                  || (ins->ins_op == CG_CONDBR && ins->ins_b != ins->ins_c && (ins->ins_b == to || ins->ins_c == to)));
+            if (good && from->blk_addr >= p->blocks[b].blk_addr)
+               good = v == phi || scg_is(p, v, SCG_IS_WIDE) || scg_is(p, v, SCG_IS_AROUND);
+         }
+         f->ins[room].ins_a = 1;
+         list = good ? cg_list_room(f, count * 2 * parts) : CG_NO;
+         if (list != CG_NO)
+         {
+            for (k = 0; k < parts; k++)
+            {
+               f->ins[room + k].ins_op    = CG_PHI;
+               f->ins[room + k].ins_type  = (uint8_t)SCG_WIDE_TYPE(p);
+               f->ins[room + k].ins_aux   = 0;
+               f->ins[room + k].ins_a     = 2;
+               f->ins[room + k].ins_c     = list + count * 2 * k;
+               f->ins[room + k].ins_count = count;
+            }
+            at = i = 0;
+            if (b == first)
+            {
+               struct scg_wide wide;
+               if (!scg_detour(p, *begins, to))
+               {
+                  p->refused = 1;
+                  return;
+               }
+               *begins = p->block;
+               wide    = scg_widen(p, start[reg]);
+               scg_go(p, to);
+               for (k = 0; k < parts; k++)
+                  f->lists[list + count * 2 * k + 1] = wide.wide_part[k];
+               i = 1;
+            }
+            while (!p->refused && !f->failed && (way = scg_way_at(p, b, &at)) != NULL)
+            {
+               const struct scg_block *from = &p->blocks[way->way_own];
+               const uint32_t v = from->blk_regs[reg];
+               struct scg_wide wide;
+               if (v == phi)
+               {
+                  wide.wide_part[0] = room;
+                  wide.wide_part[1] = room + 1;
+               }
+               else if (scg_is(p, v, SCG_IS_WIDE))
+                  wide = scg_widen(p, v);
+               else
+               {
+                  if (!scg_detour(p, way->way_from != CG_NO ? way->way_from : from->blk_end, to))
+                  {
+                     p->refused = 1;
+                     return;
+                  }
+                  way->way_from = p->block;
+                  wide          = scg_widen(p, v);
+                  scg_go(p, to);
+               }
+               for (k = 0; k < parts; k++)
+                  f->lists[list + count * 2 * k + i * 2 + 1] = wide.wide_part[k];
+               i++;
+            }
+         }
+      }
+      if (f->ins[room].ins_op == CG_PHI)
+         for (k = 0; k < parts; k++)
+         {
+            struct cg_ins *ins = &f->ins[p->arounds[n].ar_value[k]];
+            ins->ins_a = ins->ins_b = ins->ins_c = room + k;
+         }
+   }
+   /* Which blocks those are from: nothing more comes in between */
+   for (n = 0; n < p->arounds_size && !p->refused && !f->failed; n++)
+   {
+      const struct scg_note *note = scg_is(p, p->arounds[n].ar_phi, SCG_IS_AROUND);
+      const uint32_t b = note->note_a, room = note->note_c;
+      const struct scg_way_on *way;
+      uint32_t at = 0;
+      if (f->ins[room].ins_op != CG_PHI || !f->ins[room].ins_a)
+      {
+         f->ins[room].ins_a = 0;
+         continue;
+      }
+      i = 0;
+      if (b == first)
+      {
+         for (k = 0; k < parts; k++)
+            f->lists[f->ins[room + k].ins_c] = *begins;
+         i = 1;
+      }
+      for (; (way = scg_way_at(p, b, &at)) != NULL; i++)
+         for (k = 0; k < parts; k++)
+            f->lists[f->ins[room + k].ins_c + i * 2] = way->way_from != CG_NO ? way->way_from : p->blocks[way->way_own].blk_end;
+      for (k = 0; k < parts; k++)
+         f->ins[room + k].ins_a = 0;
+   }
 }
 
 static void scg_chunk(struct spu_cg *p, uint32_t addr)
@@ -3672,7 +4081,7 @@ static void scg_chunk(struct spu_cg *p, uint32_t addr)
       if (p->blocks[first].blk_info.preds_count && p->blocks[first].blk_info.inf_origin[i] > SPU_CG_BEFORE)
          p->blocks[first].blk_regs[i] = scg_reg_load(p, i);
    {
-      uint32_t start[SPU_CG_REGS];
+      uint32_t start[SPU_CG_REGS], begins = 0;
       memcpy(start, p->blocks[first].blk_regs, sizeof(start));
       memset(p->blocks[first].blk_regs, 0xFF, sizeof(start));
       scg_go(p, p->blocks[first].blk_first);
@@ -3683,9 +4092,13 @@ static void scg_chunk(struct spu_cg *p, uint32_t addr)
          return;
 
       /* All there is to come from where is known now */
+      if (p->arounds_size)
+         scg_go_around(p, first, start, &begins);
+      if (p->refused || f->failed)
+         return;
       for (i = 0; i < SPU_CG_REGS; i++)
          if (p->blocks[first].blk_phis[i] != CG_NO)
-            cg_phi_set(f, p->blocks[first].blk_phis[i], 0, 0, start[i]);
+            cg_phi_set(f, p->blocks[first].blk_phis[i], 0, begins, start[i]);
       p->blocks[first].blk_ways = 1;
    }
    for (b = 0; b < p->ways_size; b++)
@@ -3936,6 +4349,7 @@ void spu_cg_free(struct spu_cg *p)
    free(p->notes);
    free(p->events);
    free(p->ways);
+   free(p->arounds);
    free(p->exits);
    free(p->chunks);
    free(p->work);

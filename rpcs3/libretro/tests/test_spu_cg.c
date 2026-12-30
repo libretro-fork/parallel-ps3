@@ -56,6 +56,8 @@ static struct spu_cg *spu;
 static struct cg_object obj;
 static struct spu_cg_input input;
 static uint32_t called;
+static int floats;                      /* half of them are of floats */
+static uint32_t around;                 /* and phis of doubles there were */
 static int waits;                       /* a pattern: what the RCHCNTs are */
 static struct spu_cg_writes put;        /* and where there is one, the WRCHs */
 
@@ -148,6 +150,16 @@ static void plain(struct piece *at)
 {
    uint32_t word, op;
 
+   if (floats && below(2))
+   {
+      static const uint32_t ops[7] = { 0x2C4, 0x2C5, 0x2C6, 0x2C2, 0x2CA, 0x3C2, 0x3CA };
+      const uint32_t to = reg(), which = below(12);
+      if (which < 6)
+         emit(at, (0xDu + which % 3) << 28 | to << 21 | reg() << 14 | reg() << 7 | reg(), to);
+      else
+         emit(at, ops[which < 11 ? which % 3 : below(7)] << 21 | reg() << 14 | reg() << 7 | to, to);
+      return;
+   }
    if (!below(12))
    {
       /* stqd, stqx where the program is not */
@@ -535,6 +547,8 @@ static uint8_t *place(void)
          if (!k)
          {
             const int good = cg_check(f) && cg_optimize(f);
+            for (n = 0; n < f->ins_size; n++)
+               around += f->ins[n].ins_op == CG_PHI && f->ins[n].ins_type == CG_V256;
             TEST_CHECK(good);
             size = good ? cg_x64_compile(f, input.has, to, (size_t)(code + ROOM - to)) : 0;
             TEST_CHECK(size && size <= (size_t)(code + ROOM - to));
@@ -827,6 +841,144 @@ static void doubles(void)
    TEST_CHECK(!bad);
 }
 
+/* All that an SPU's numbers can be: at the ends, near each other, anywhere */
+static uint32_t whole_real(uint32_t before)
+{
+   static const uint32_t some[] = { 0, 1, 0x007FFFFFu, 0x00800000u, 0x3F800000u, 0x7F7FFFFFu, 0x7F800000u, 0x7F800001u, 0x7FFFFFFFu, 0x7FC00000u, 0x3FFFFFFFu, 0x40000000u };
+   const uint32_t sign = any() & 0x80000000u;
+   switch (below(6))
+   {
+      case 0:  return some[below(sizeof(some) / sizeof(some[0]))] | sign;
+      case 1:  return (before ^ below(8)) ^ sign;
+      case 2:  return ((before & 0x7FFFFFFFu) + (below(5) << 23)) ^ sign;
+      case 3:  return 0x3F000000u + below(0x2000000u) + sign;
+      default: return any();
+   }
+}
+
+/* The accurate ones, one after another so that each goes on with what others
+ * gave: d = a op b, e = d op c with a, f = e op d; and one conversion */
+static void exact(void)
+{
+   static const uint32_t two[] = { 0x2C4, 0x2C5, 0x2C6 };
+   static const uint32_t more[] = { 0x3B8, 0x3B9, 0x2C2, 0x2CA, 0x3C2, 0x3CA, 0x3B0, 0x3B2, 0x3B4, 0x3B6 };
+   const uint32_t a = FLOATS, b = FLOATS + 1, c = FLOATS + 2, d = FIRST + 1, e = FIRST + 2, f = FIRST + 3, g = FIRST + 4;
+   uint32_t way, k, i, bad = 0;
+
+   for (way = 0; way < 90 && !bad; way++)
+   {
+      const uint32_t first = way % 3, second = way / 3 % 3, last = way / 9, scale = below(128);
+      const uint8_t *start;
+      memset(pieces, 0, sizeof(pieces));
+      pieces_count = 1;
+      words_count  = 0;
+      emit(&pieces[0], two[first] << 21 | b << 14 | a << 7 | d, d);
+      emit(&pieces[0], (0xDu + second) << 28 | e << 21 | c << 14 | d << 7 | a, e);
+      emit(&pieces[0], two[(first + second) % 3] << 21 | d << 14 | e << 7 | f, f);
+      if (last > 5)
+         emit(&pieces[0], more[last] << 21 | (last < 8 ? 173 - scale : 155 - (way & 1 ? 127 : scale)) << 14 | (last < 8 ? f : a) << 7 | g, g);
+      else
+         emit(&pieces[0], more[last] << 21 | (last > 1 ? b << 14 : 0) | (last == 1 || last > 3 ? a : f) << 7 | g, g);
+      pieces[0].count = words_count;
+      lead(0, MOST_BLOCKS);
+      origins();
+      start = place();
+      TEST_CHECK(start != NULL);
+      memcpy(ls + PROGRAM, swapped, words_count * 4);
+      for (k = 0; start && k < 3000 && !bad; k++)
+      {
+         uint64_t args[3];
+         void (*enter)(const uint64_t *args, const uint8_t *to);
+         const uint32_t at = PROGRAM;
+         uint32_t of[3][4], is[4][4], want[4][4], before = any();
+         memset(&ctx, 0, sizeof(ctx));
+         memcpy(ctx.at + input.at[SPU_CG_AT_PC], &at, 4);
+         for (i = 0; i < 12; i++)
+            before = of[i % 3][i / 3] = whole_real(before);
+         if (last == 1 && below(2))
+            for (i = 0; i < 2; i++)
+            {
+               /* near what a double has to be cut off at */
+               const uint64_t near_end = ((uint64_t)(below(2) ? 1023 + 128 : 1023 - 126) << 52) + (uint64_t)below(5) - 2 + ((uint64_t)any() << 63);
+               memcpy(of[0] + i * 2, &near_end, 8);
+            }
+         memcpy(ctx.at + AT_GPR + a * 16, of[0], 48);
+         for (i = 0; i < 4; i++)
+         {
+            const double x = spu_ref_wide(of[0][i]), y = spu_ref_wide(of[1][i]), z = spu_ref_wide(of[2][i]);
+            double u, v, w;
+            want[0][i] = spu_ref_narrow(first == 0 ? x + y : first == 1 ? x - y : x * y);
+            u = spu_ref_wide(want[0][i]);
+            v = u * z;
+            want[1][i] = spu_ref_narrow(second == 0 ? x - v : second == 1 ? v + x : v - x);
+            w = spu_ref_wide(want[1][i]);
+            want[2][i] = spu_ref_narrow((first + second) % 3 == 0 ? w + u : (first + second) % 3 == 1 ? w - u : w * u);
+            v = spu_ref_wide(want[2][i]);
+            if (last == 2 || last == 3)
+            {
+               const uint32_t ends = last == 2 ? 0 : 0x7FFFFFFFu;
+               want[3][i] = (last == 2 ? v > y : spu_ref_wide(want[2][i] & ends) > spu_ref_wide(of[1][i] & ends)) ? 0xFFFFFFFFu : 0;
+            }
+            else if (last == 4 || last == 5)
+               want[3][i] = (last == 4 ? x == y : spu_ref_wide(of[0][i] & 0x7FFFFFFFu) == spu_ref_wide(of[1][i] & 0x7FFFFFFFu)) ? 0xFFFFFFFFu : 0;
+            else if (last == 6 || last == 7)
+            {
+               uint32_t twice;
+               for (u = v, twice = 0; twice < scale; twice++)
+                  u *= 2.0;
+               want[3][i] = last == 6 ? u >= 2147483648.0 ? 0x7FFFFFFFu : u <= -2147483648.0 ? 0x80000000u : (uint32_t)(int32_t)u
+                     : u >= 4294967296.0 ? 0xFFFFFFFFu : u <= 0.0 ? 0 : (uint32_t)u;
+            }
+            else if (last > 7)
+            {
+               uint32_t half;
+               u = last == 8 ? (double)(int32_t)of[0][i] : (double)of[0][i];
+               for (half = way & 1 ? 127 : scale; half; half--)
+                  u *= 0.5;
+               want[3][i] = spu_ref_narrow(u);
+            }
+            else if (i & 1 && !last)
+            {
+               /* FESD */
+               uint64_t bits;
+               const uint32_t size = want[2][i] & 0x7FFFFFFFu;
+               memcpy(&bits, &v, 8);
+               if (size == 0x7F800000u)
+                  bits = (bits & (uint64_t)1 << 63) | (uint64_t)0x7FF << 52;
+               else if (size > 0x7F800000u)
+                  bits = (uint64_t)0x7FF8 << 48;
+               memcpy(want[3] + i - 1, &bits, 8);
+            }
+            else if (i & 1)
+            {
+               /* FRDS */
+               uint64_t bits, size;
+               memcpy(&bits, of[0] + i - 1, 8);
+               size = bits << 1 >> 1;
+               want[3][i - 1] = 0;
+               want[3][i]     = size > (uint64_t)0x7FF << 52 ? 0x7FC00000u : (uint32_t)(bits >> 63) << 31
+                     | (size >= (uint64_t)(1023 + 128) << 52 ? 0x7F800000u : size < (uint64_t)(1023 - 126) << 52 ? 0
+                           : (uint32_t)((size - ((uint64_t)(1023 - 127) << 52)) >> 29));
+            }
+         }
+         args[0] = (uint64_t)(size_t)ctx.at;
+         args[1] = (uint64_t)(size_t)ls;
+         args[2] = PROGRAM;
+         memcpy(&enter, &code, sizeof(enter));
+         enter(args, start);
+         memcpy(is, ctx.at + AT_GPR + d * 16, sizeof(is));
+         for (i = 0; i < 16 && !bad; i++)
+            if (is[i / 4][i % 4] != want[i / 4][i % 4])
+            {
+               printf("way %u, result %u of %08x %08x %08x (scale %u): %08x, and is %08x\n", (unsigned)way, (unsigned)i / 4, (unsigned)of[0][i % 4],
+                     (unsigned)of[1][i % 4], (unsigned)of[2][i % 4], (unsigned)scale, (unsigned)is[i / 4][i % 4], (unsigned)want[i / 4][i % 4]);
+               bad++;
+            }
+      }
+   }
+   TEST_CHECK(!bad);
+}
+
 /* Where a program divides or takes a root by an estimate and one step from
  * there, with the processor's own estimates: 0 the estimate of 1 / d, 1 that
  * of 1 / its root, 2 and 3 a quotient the two ways there are */
@@ -1109,6 +1261,19 @@ int main(int argc, char **argv)
       reals();
       estimates();
       input.flags &= ~(unsigned int)(SPU_CG_LOOSE | SPU_CG_RELAXED);
+      input.flags |= SPU_CG_ACCURATE;
+      programs(times / 4);
+      reals();
+      exact();
+      floats = ref->exact = 1;
+      programs(times);
+      whole        = 1;
+      input.flags |= SPU_CG_WHOLE;
+      programs(times / 2);
+      whole        = floats = ref->exact = 0;
+      TEST_CHECK(around > times / 50 || !(input.has & CG_HAS_AVX2));
+      input.flags &= ~(unsigned int)SPU_CG_WHOLE;
+      input.flags &= ~(unsigned int)SPU_CG_ACCURATE;
       again();
       doubles();
       others();

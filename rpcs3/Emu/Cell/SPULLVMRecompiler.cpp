@@ -2137,7 +2137,8 @@ public:
 			| (g_cfg.core.spu_accurate_dma ? SPU_CG_EXACT_DMA : 0)
 			| (g_cfg.savestate.compatible_mode ? SPU_CG_SAVE_ANYWHERE : 0)
 			| (g_cfg.core.spu_block_size != spu_block_size_type::safe ? SPU_CG_WHOLE : 0)
-			| (g_cfg.core.spu_xfloat_accuracy == xfloat_accuracy::relaxed ? SPU_CG_LOOSE | SPU_CG_RELAXED : g_cfg.core.spu_xfloat_accuracy == xfloat_accuracy::inaccurate ? SPU_CG_LOOSE : 0);
+			| (g_cfg.core.spu_xfloat_accuracy == xfloat_accuracy::relaxed ? SPU_CG_LOOSE | SPU_CG_RELAXED : g_cfg.core.spu_xfloat_accuracy == xfloat_accuracy::inaccurate ? SPU_CG_LOOSE :
+				g_cfg.core.spu_xfloat_accuracy == xfloat_accuracy::accurate ? SPU_CG_ACCURATE : 0);
 
 		in.at[SPU_CG_AT_PC] = ::offset32(&spu_thread::pc);
 		in.at[SPU_CG_AT_STATE] = ::offset32(&spu_thread::state);
@@ -2292,8 +2293,7 @@ public:
 	// False: it has to go the other way, and nothing was done
 	bool compile_direct(const spu_program& func, const std::string& dir, const std::string& note)
 	{
-		if (g_cfg.core.spu_debug || g_cfg.core.spu_prof || g_cfg.core.mfc_debug || !g_cfg.core.spu_verification ||
-			g_cfg.core.spu_xfloat_accuracy == xfloat_accuracy::accurate)
+		if (g_cfg.core.spu_debug || g_cfg.core.spu_prof || g_cfg.core.mfc_debug || !g_cfg.core.spu_verification)
 		{
 			return false;
 		}

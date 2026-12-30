@@ -338,6 +338,9 @@ static void work_v2(int op, const union vec *a, const union vec *b, union vec *r
       op32(op - CG_FADD_F32, &a->f32[0], &b->f32[0], &r->f32[0]);
    else if (op >= CG_FADD_F64 && op <= CG_FDIV_F64)
       r->f64[0] = op64(op - CG_FADD_F64, a->f64[0], b->f64[0]);
+   else if (op == CG_FMIN_2F64)
+      for (i = 0; i < 2; i++)
+         r->f64[i] = a->f64[i] < b->f64[i] ? a->f64[i] : b->f64[i];
    else if (op >= CG_OGT_4F32)
       for (i = 0; i < 4; i++)
          r->u32[i] = fholds(op - CG_OGT_4F32, (double)a->f32[i], (double)b->f32[i]) ? 0xFFFFFFFFu : 0;

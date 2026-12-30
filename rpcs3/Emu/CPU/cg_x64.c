@@ -2342,6 +2342,7 @@ static const struct cgx_v2_row cgx_v2_rows[CG_V2_COUNT] =
    { X64_PF3 | X64_0F | 0x59, 0, 0xFF, 0 }, { X64_PF3 | X64_0F | 0x5E, 0, 0xFF, 0 },
    { X64_PF2 | X64_0F | 0x58, 0, 0xFF, 0 }, { X64_PF2 | X64_0F | 0x5C, 0, 0xFF, 0 },          /* CG_FADD_F64 */
    { X64_PF2 | X64_0F | 0x59, 0, 0xFF, 0 }, { X64_PF2 | X64_0F | 0x5E, 0, 0xFF, 0 },
+   { X64_P66 | X64_0F | 0x5D, 0, 0xFF, 0 },                                                   /* CG_FMIN_2F64 */
    CGX_CMP(0x1E, 0), CGX_CMP(0x1D, 0), CGX_CMP(0x19, 0), CGX_CMP(0x1A, 0), CGX_CMP(3, 1),     /* CG_OGT_4F32 */
    CGX_CMP(7, 1), CGX_CMP(12, 1), CGX_CMP(8, 1), CGX_CMP(0, 1), CGX_CMP(4, 1),
    CGX_CMP(0x11, 0), CGX_CMP(0x12, 0), CGX_CMP(0x16, 0), CGX_CMP(0x15, 0)                     /* CG_OLT_4F32 */
@@ -2593,9 +2594,9 @@ static void cgx_v1(struct cgx *x, const struct cg_ins *ins, int to)
       cgx_vrr(x, row->v1_op, row->v1_width, to, r, r);
    }
    else if (cgx_x_zero(x, cgx_name(x, ins->ins_a)))
-      cgx_vrr(x, row->v1_op, row->v1_width, to, X64_NONE, cgx_x_reg(x, ins->ins_a, CGX_X0));
+      cgx_vrr(x, row->v1_op, row->v1_width | (ins->ins_type == CG_V256 ? X64_L : 0), to, X64_NONE, cgx_x_reg(x, ins->ins_a, CGX_X0));
    else
-      cgx_x_op(x, row->v1_op, row->v1_width, to, X64_NONE, ins->ins_a, tail);
+      cgx_x_op(x, row->v1_op, row->v1_width | (ins->ins_type == CG_V256 ? X64_L : 0), to, X64_NONE, ins->ins_a, tail);
    if (tail)
       x64_byte(&x->buf, row->v1_imm);
 }

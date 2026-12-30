@@ -42,6 +42,7 @@ extern "C" {
 #define SPU_CG_WHOLE        0x800u /* programs of more than one function: block sizes from mega */
 #define SPU_CG_LOOSE        0x1000u /* floats as the processor has them */
 #define SPU_CG_RELAXED      0x2000u /* and estimates of its own: with that one */
+#define SPU_CG_ACCURATE     0x4000u /* floats as an SPU has them, with neither of those */
 
 /* Fields of spu_thread */
 enum spu_cg_field

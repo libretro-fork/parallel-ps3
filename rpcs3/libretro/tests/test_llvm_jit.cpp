@@ -472,7 +472,7 @@ static double spu_functions(const std::string& cache, bool backwards)
 	}
 	const double b = stopwatch();
 	CHECK(made == count);
-	CHECK(retro_atomic_load_acquire_int(&g_spu_llvm_asked) == asked || g_cfg.core.spu_xfloat_accuracy == xfloat_accuracy::accurate);
+	CHECK(retro_atomic_load_acquire_int(&g_spu_llvm_asked) == asked);
 	return b - a;
 }
 

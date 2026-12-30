@@ -110,6 +110,53 @@ extern float fmaf(float x, float y, float z);
 
 typedef spu_ref_reg_t reg_t;
 
+/* A number of an SPU's as a double, and back: cut off, no larger than the
+ * largest, and 0 when too small */
+double spu_ref_wide(uint32_t v)
+{
+   const uint32_t size = v & 0x7FFFFFFFu;
+   uint64_t bits = (uint64_t)(v >> 31) << 63;
+   double to;
+   if (size >= 0x800000u)
+      bits |= ((uint64_t)size << 29) + ((uint64_t)(1023 - 127) << 52);
+   memcpy(&to, &bits, 8);
+   return to;
+}
+
+uint32_t spu_ref_narrow(double from)
+{
+   uint64_t bits, size;
+   memcpy(&bits, &from, 8);
+   size = bits << 1 >> 1;
+   if (size < (uint64_t)(1023 - 126) << 52)
+      return 0;
+   if (size >= (uint64_t)(1023 + 129) << 52)
+      return 0x7FFFFFFFu | (uint32_t)(bits >> 63) << 31;
+   return (uint32_t)((size - ((uint64_t)(1023 - 127) << 52)) >> 29) | (uint32_t)(bits >> 63) << 31;
+}
+
+/* With exact set: all numbers are numbers, for who has the host round
+ * towards 0. 0: not one of those */
+static int exact(uint32_t op, uint32_t a, uint32_t b, uint32_t c, uint32_t *to)
+{
+   const double x = spu_ref_wide(a), y = spu_ref_wide(b), z = spu_ref_wide(c);
+   double times   = x * y;
+   switch (op)
+   {
+      case SPU_OP_FA:    *to = spu_ref_narrow(x + y); return 1;
+      case SPU_OP_FS:    *to = spu_ref_narrow(x - y); return 1;
+      case SPU_OP_FM:    *to = spu_ref_narrow(times); return 1;
+      case SPU_OP_FMA:   *to = spu_ref_narrow(times + z); return 1;
+      case SPU_OP_FMS:   *to = spu_ref_narrow(times - z); return 1;
+      case SPU_OP_FNMS:  *to = spu_ref_narrow(z - times); return 1;
+      case SPU_OP_FCGT:  *to = x > y ? 0xffffffffu : 0; return 1;
+      case SPU_OP_FCEQ:  *to = x == y ? 0xffffffffu : 0; return 1;
+      case SPU_OP_FCMGT: *to = spu_ref_wide(a & 0x7fffffffu) > spu_ref_wide(b & 0x7fffffffu) ? 0xffffffffu : 0; return 1;
+      case SPU_OP_FCMEQ: *to = spu_ref_wide(a & 0x7fffffffu) == spu_ref_wide(b & 0x7fffffffu) ? 0xffffffffu : 0; return 1;
+      default: return 0;
+   }
+}
+
 static uint32_t ld32(const uint8_t *p)
 {
    return ((uint32_t)p[0] << 24) | ((uint32_t)p[1] << 16) | ((uint32_t)p[2] << 8) | p[3];
@@ -306,6 +353,14 @@ int spu_ref_run(spu_ref_t *spu, uint32_t until, uint64_t max_steps)
 #define B16(expr) do { to_bytes(&a, ba); to_bytes(&b, bb); for (i = 0; i < 16; i++) { const uint32_t x = ba[i], y = bb[i]; (void)x; (void)y; bt[i] = (uint8_t)(expr); } from_bytes(&g[rt], bt); } while (0)
 #define F4(expr) do { for (i = 0; i < 4; i++) { const float x = f_of(a.w[i]), y = f_of(b.w[i]), z = f_of(g[rc].w[i]); (void)x; (void)y; (void)z; t.w[i] = u_of((float)(expr)); } } while (0)
 
+      if (spu->exact && exact(spu_ref_op[op >> 21], a.w[0], b.w[0], g[rc].w[0], &t.w[0]))
+      {
+         for (i = 1; i < 4; i++)
+            exact(spu_ref_op[op >> 21], a.w[i], b.w[i], g[rc].w[i], &t.w[i]);
+         g[op >> 31 && op >> 28 >= 13 ? rt4 : rt] = t;
+         spu->pc = next;
+         continue;
+      }
       switch (spu_ref_op[op >> 21])
       {
          /* Nothing to do here */

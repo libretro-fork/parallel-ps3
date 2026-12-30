@@ -38,8 +38,14 @@ typedef struct spu_ref
    spu_ref_rdch_t rdch;
    spu_ref_wrch_t wrch;
    void          *user;
+   int            exact;         /* single precision is as an SPU has it, not as the core's
+                                  * usual setting: for a host that rounds towards 0 */
    uint8_t        ls[SPU_REF_LS_SIZE];
 } spu_ref_t;
+
+/* A number of an SPU's as a double, and back */
+double   spu_ref_wide(uint32_t v);
+uint32_t spu_ref_narrow(double from);
 
 enum
 {

@@ -4,9 +4,9 @@ What changed in the libretro core of this fork, newest first. Changes that come 
 
 ## Unreleased
 
-- With an SPU XFloat Accuracy of Relaxed or Inaccurate, SPU code is
-  compiled without LLVM too on x86-64 processors. Accurate still uses
-  LLVM.
+- SPU code is compiled without LLVM on x86-64 processors with every SPU
+  XFloat Accuracy: Relaxed, Inaccurate and Accurate too. With Accurate,
+  FRDS no longer makes -2.0 of a -0.0.
 - The SPU analyser no longer looks for a kind of loop that nothing was
   done with.
 
