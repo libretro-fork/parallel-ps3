@@ -63,6 +63,7 @@ struct scg_way_on
 struct scg_exit
 {
    uint32_t exit_block, exit_kind, exit_to, exit_op;
+   uint32_t exit_stack;          /* where the stack is, when it can be a return; or CG_NO */
 };
 
 struct scg_made
@@ -107,7 +108,8 @@ struct spu_cg
    int      refused;
    uint32_t patches;
    uint32_t hosts;                       /* by bits */
-   uint32_t uses_check;
+   uint32_t uses_check, uses_table;
+   uint32_t symbol_table;                /* goes to the function of this program that is at pc */
    uint32_t symbol_check;
    uint32_t place[SPU_CG_REGS];          /* registers' addresses, made where the function begins */
 };
@@ -118,7 +120,8 @@ const char *const spu_cg_host_names[SPU_CG_HOST_COUNT] =
    "spu_read_channel", "spu_read_in_mbox", "spu_read_decrementer", "spu_read_decrementer_delay", "spu_read_events",
    "spu_read_channel_count", "spu_get_events", "spu_write_channel", "spu_list_unstall", "spu_exec_mfc_cmd",
    "spu_exec_mfc_cmd_saveable", "spu_memcpy", "get_timebased_time", "spu_check_interrupts",
-   "wait_on_spu_channel", "wait_spu_inbox", "spu_putllc16", "fma"
+   "wait_on_spu_channel", "wait_spu_inbox", "spu_putllc16", "fma",
+   "spu_segment_base"
 };
 
 /* Room for one more, or count of them */
@@ -361,6 +364,16 @@ static void scg_tail(struct spu_cg *p, uint32_t symbol, uint32_t third)
    scg_finish(p);
 }
 
+static void scg_tail_to(struct spu_cg *p, uint32_t address, uint32_t third)
+{
+   uint32_t args[3];
+   args[0] = p->thread;
+   args[1] = p->ls;
+   args[2] = third;
+   cg_call(p->f, CG_VOID, CG_CALL_GHC, CG_TAIL, CG_NO, address, args, 3);
+   scg_finish(p);
+}
+
 /* On to what is there as it runs, by the pc in the thread */
 static void scg_tail_dispatch(struct spu_cg *p)
 {
@@ -385,6 +398,15 @@ static void scg_tail_patched(struct spu_cg *p)
    while (n /= 10);
    memcpy(name + at + 4, digits + i, sizeof(digits) - i);
    scg_tail(p, scg_symbol(p, name, at + 4 + sizeof(digits) - i), scg_num(p, CG_I32, 0));
+}
+
+/* Where an address is that is a symbol's */
+static uint32_t scg_symbol_address(struct spu_cg *p, uint32_t symbol)
+{
+   const uint32_t v = cg_data_symbols(p->f, 1);
+   if (!p->f->failed)
+      cg_data_symbol(p->f, v, 0, symbol);
+   return v;
 }
 
 static uint32_t scg_chunk_symbol(struct spu_cg *p, uint32_t addr)
@@ -1993,7 +2015,62 @@ static uint32_t scg_exit(struct spu_cg *p, enum scg_exit_kind kind, uint32_t to,
    way->exit_kind  = (uint32_t)kind;
    way->exit_to    = to;
    way->exit_op    = op;
+   way->exit_stack = CG_NO;
    return way->exit_block;
+}
+
+/* To an address that is only known then, maybe back from a call */
+static uint32_t scg_exit_back(struct spu_cg *p, uint32_t to, uint32_t op)
+{
+   uint32_t stack = CG_NO, block;
+   uint64_t n;
+
+   if ((p->in->flags & SPU_CG_WHOLE) && !scg_known(p, to, &n))
+      stack = scg_by(p, CG_AND, scg_word(p, 1), 0x3FFF0);
+   block = scg_exit(p, SCG_TO_VALUE, to, op);
+   if (p->exits_size)
+      p->exits[p->exits_size - 1].exit_stack = stack;
+   return block;
+}
+
+/* What the thread keeps for a place of the stack: which code a call from
+ * there comes back to, and whether that is what is still there */
+static uint32_t scg_mirror(struct spu_cg *p, uint32_t stack)
+{
+   return scg_two(p, CG_ADD, scg_field(p, SPU_CG_AT_MIRROR), scg_zext(p, CG_I64, stack));
+}
+
+/* A way out of a program of more than one function: back to where the call
+ * was, or to another function, without looking for it outside */
+static void scg_leave_whole(struct spu_cg *p, uint32_t to, uint32_t stack)
+{
+   const uint32_t inside = scg_block_new(p), outside = scg_block_new(p);
+
+   if (stack != CG_NO)
+   {
+      const uint32_t place = scg_mirror(p, stack), next = scg_block_new(p), back = scg_block_new(p), fail = scg_block_new(p);
+      const uint32_t what  = scg_load(p, CG_I64, place, SCG_THREAD);
+      const uint32_t link  = scg_load(p, CG_I64, scg_by(p, CG_ADD, place, 8), SCG_THREAD);
+      const uint32_t none[4] = { 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu };
+      uint32_t v;
+
+      scg_branch(p, scg_compare(p, CG_EQ, to, scg_trunc(p, CG_I32, link)), next, fail, CG_RARE_C);
+      scg_begin(p, next);
+      v = scg_load(p, CG_I32, scg_two(p, CG_ADD, p->ls, scg_zext(p, CG_I64, to)), SCG_LOCAL);
+      scg_branch(p, scg_compare(p, CG_EQ, v, scg_trunc(p, CG_I32, what)), back, fail, CG_RARE_C);
+      scg_begin(p, back);
+      scg_store(p, place, scg_vector(p, none), SCG_THREAD);
+      v = scg_load(p, CG_I64, scg_symbol_address(p, scg_host(p, SPU_CG_CODE_BASE)), 0);
+      v = scg_two(p, CG_ADD, v, scg_by(p, CG_LSHR, what, 32));
+      scg_tail_to(p, v, scg_trunc(p, CG_I32, scg_by(p, CG_LSHR, link, 32)));
+      scg_begin(p, fail);
+   }
+   scg_branch(p, scg_compare_to(p, CG_ULT, scg_two(p, CG_SUB, to, p->base), p->in->code_count * 4), inside, outside, CG_RARE_C);
+   scg_begin(p, inside);
+   p->uses_table = 1;
+   scg_tail(p, p->symbol_table, p->base);
+   scg_begin(p, outside);
+   scg_tail_patched(p);
 }
 
 /* The ways out of the block that is done now */
@@ -2036,7 +2113,10 @@ static void scg_exits(struct spu_cg *p)
             if (SCG_D(way.exit_op))
                scg_write(p, SPU_CG_AT_INTERRUPTS, scg_num(p, CG_I8, 0));
             scg_write(p, SPU_CG_AT_PC, to);
-            scg_tail_patched(p);
+            if (p->in->flags & SPU_CG_WHOLE)
+               scg_leave_whole(p, to, way.exit_stack);
+            else
+               scg_tail_patched(p);
             break;
       }
    }
@@ -2177,7 +2257,7 @@ static uint32_t scg_target(struct spu_cg *p)
 static void scg_branch_to_if(struct spu_cg *p, int half, int not)
 {
    const uint32_t cond = scg_is_zero(p, SCG_RT(p->op), half, not);
-   const uint32_t yes  = scg_exit(p, SCG_TO_VALUE, scg_target(p), p->op);
+   const uint32_t yes  = scg_exit_back(p, scg_target(p), p->op);
    scg_leave(p, cond, yes, scg_way(p, p->pos + 4, 0));
 }
 
@@ -2245,9 +2325,27 @@ static int scg_branch_table(struct spu_cg *p, uint32_t to, const uint32_t *place
    return 1;
 }
 
+static uint32_t scg_code_word(const struct spu_cg_input *in, uint32_t addr)
+{
+   return addr < in->lower || addr >= in->lower + in->code_count * 4 ? 0 : in->code[(addr - in->lower) / 4];
+}
+
 static void scg_link(struct spu_cg *p)
 {
-   scg_set(p, SCG_RT(p->op), scg_only(p, scg_by(p, CG_AND, scg_pc(p, p->pos + 4), 0x3FFFC)));
+   const uint32_t next = p->pos + 4;
+
+   scg_set(p, SCG_RT(p->op), scg_only(p, scg_by(p, CG_AND, scg_pc(p, next), 0x3FFFC)));
+   if ((p->in->flags & SPU_CG_WHOLE) && p->in->begins(p->in->user, next) == 3)
+   {
+      /* Where to come back to, for who returns: scg_leave_whole */
+      const uint32_t place = scg_mirror(p, scg_by(p, CG_AND, scg_word(p, 1), 0x3FFF0));
+      const uint32_t code  = scg_load(p, CG_I64, scg_symbol_address(p, scg_chunk_symbol(p, next)), 0);
+      const uint32_t start = scg_load(p, CG_I64, scg_symbol_address(p, scg_host(p, SPU_CG_CODE_BASE)), 0);
+      uint32_t v = scg_by(p, CG_SHL, scg_two(p, CG_SUB, code, start), 32);
+      scg_store(p, place, scg_by(p, CG_OR, v, scg_code_word(p->in, next)), SCG_THREAD);
+      v = scg_by(p, CG_SHL, scg_zext(p, CG_I64, p->base), 32);
+      scg_store(p, scg_by(p, CG_ADD, place, 8), scg_by(p, CG_OR, v, next), SCG_THREAD);
+   }
 }
 
 static void scg_go_address(struct spu_cg *p)
@@ -2927,10 +3025,15 @@ static int scg_other(struct spu_cg *p, uint32_t op)
          scg_put_pc(p, p->pos);
          scg_seen(p);
          scg_call(p, CG_VOID, SPU_CG_SYSCALL, p->thread, scg_num(p, CG_I32, kind ? 0x3FFF : op & 0x3FFF), CG_NO);
-         scg_stop_here(p);
+         if (!(p->in->flags & SPU_CG_WHOLE))
+            scg_stop_here(p);
          return 1;
       case 0x001: case 0x201: case 0x10C: case 0x1AC: case 0x3BA: return 1;
-      case 0x002: cg_add(p->f, CG_FENCE, CG_VOID, 0, 0, 0); scg_stop_here(p); return 1;
+      case 0x002:
+         cg_add(p->f, CG_FENCE, CG_VOID, 0, 0, 0);
+         if (!(p->in->flags & SPU_CG_WHOLE))
+            scg_stop_here(p);
+         return 1;
       case 0x003: cg_add(p->f, CG_FENCE, CG_VOID, 0, 0, 0); return 1;
       case 0x00C: case 0x398: SET(scg_each(p, 32, 0)); return 1;
       case 0x00D: SET(scg_only(p, scg_read_channel(p, SCG_RA(op)))); return 1;
@@ -3013,7 +3116,7 @@ static int scg_other(struct spu_cg *p, uint32_t op)
          }
          if (!SCG_D(op) && !SCG_E(op) && count > 1 && scg_branch_table(p, v, places, count))
             return 1;
-         scg_leave(p, CG_NO, scg_exit(p, SCG_TO_VALUE, v, op), 0);
+         scg_leave(p, CG_NO, scg_exit_back(p, v, op), 0);
          return 1;
       }
       case 0x1A9:
@@ -3023,14 +3126,14 @@ static int scg_other(struct spu_cg *p, uint32_t op)
          return 1;
       case 0x1AA:
          v = scg_read(p, CG_I32, SPU_CG_AT_SRR0);
-         scg_leave(p, CG_NO, scg_exit(p, SCG_TO_VALUE, v, op), 0);
+         scg_leave(p, CG_NO, scg_exit_back(p, v, op), 0);
          return 1;
       case 0x1AB:
          v = scg_target(p);
          scg_link(p);
          x = scg_trunc(p, CG_I32, scg_by(p, CG_LSHR, scg_read_now(p, CG_I64, SPU_CG_AT_EVENTS), 32));
          x = scg_compare_to(p, CG_NE, scg_call(p, CG_I32, SPU_CG_GET_EVENTS, p->thread, x, CG_NO), 0);
-         v = scg_exit(p, SCG_TO_VALUE, v, op);
+         v = scg_exit_back(p, v, op);
          scg_leave(p, x, v, scg_way(p, p->pos + 4, 0));
          return 1;
 
@@ -3231,7 +3334,7 @@ static void scg_own_block(struct spu_cg *p, uint32_t own)
    }
    for (i = 0; i < block->blk_info.preds_count; i++)
       loop |= block->blk_info.inf_preds[i] >= addr;
-   if (loop)
+   if (loop || ((p->in->flags & SPU_CG_WHOLE) && addr == p->chunk))
       scg_check_state(p, addr, 0);
 
    for (; p->pos >= in->lower && p->pos < end && !p->ended && !p->refused && !p->f->failed; p->pos += 4)
@@ -3560,6 +3663,35 @@ static void scg_chunk(struct spu_cg *p, uint32_t addr)
    scg_in_order(p);
 }
 
+/* To the function at pc, all of them being known: what is no function's
+ * beginning is looked for outside */
+static void scg_whole_table(struct spu_cg *p)
+{
+   const uint32_t count = p->in->code_count, null = scg_symbol(p, "__spu-null", 10);
+   uint32_t table, at, i;
+
+   cg_object_inside(p->object, null);
+   if (!scg_function(p, null, 1, CG_CALL_GHC))
+      return;
+   p->ls = cg_add(p->f, CG_ARG, CG_I64, 1, 0, 0);
+   scg_tail_dispatch(p);
+
+   if (!scg_function(p, p->symbol_table, 1, CG_CALL_GHC))
+      return;
+   p->ls   = cg_add(p->f, CG_ARG, CG_I64, 1, 0, 0);
+   p->base = cg_add(p->f, CG_ARG, CG_I32, 2, 0, 0);
+   table   = cg_data_symbols(p->f, count);
+   if (p->f->failed)
+      return;
+   for (i = 0; i < count; i++)
+      cg_data_symbol(p->f, table, i, null);
+   for (i = 0; i < p->chunks_size; i++)
+      cg_data_symbol(p->f, table, (p->chunks[i] - p->in->lower) / 4, scg_chunk_symbol(p, p->chunks[i]));
+   at = scg_two(p, CG_SUB, scg_read(p, CG_I32, SPU_CG_AT_PC), p->base);
+   at = scg_by(p, CG_SHL, scg_zext(p, CG_I64, at), 1);
+   scg_tail_to(p, scg_load(p, CG_I64, scg_two(p, CG_ADD, table, at), 0), p->base);
+}
+
 /* Looks at the state, and does not come back when the thread is to stop */
 static void scg_test_state(struct spu_cg *p)
 {
@@ -3580,11 +3712,6 @@ static void scg_test_state(struct spu_cg *p)
 static uint32_t scg_wide(struct spu_cg *p, int op, int type, uint32_t a, uint32_t b)
 {
    return cg_add_aux(p->f, CG_V2, op, type, a, b, 0);
-}
-
-static uint32_t scg_code_word(const struct spu_cg_input *in, uint32_t addr)
-{
-   return addr < in->lower || addr >= in->lower + in->code_count * 4 ? 0 : in->code[(addr - in->lower) / 4];
 }
 
 /* Whether the code is still what this was made of: goes to one or the other */
@@ -3778,6 +3905,7 @@ int spu_cg_translate(struct spu_cg *p, struct cg_object *object, const struct sp
    p->patches     = 0;
    p->hosts       = 0;
    p->uses_check  = 0;
+   p->uses_table  = 0;
    if (!in->code_count || !(in->has & CG_HAS_SSE41)
          || ((in->flags & SPU_CG_FMA) && !(in->has & CG_HAS_FMA)) || ((in->flags & SPU_CG_AVX512) && !(in->has & CG_HAS_AVX512))
          || ((in->flags & SPU_CG_AVX512_ICL) && !(in->has & CG_HAS_VBMI)) || ((in->flags & SPU_CG_GFNI) && !(in->has & CG_HAS_GFNI))
@@ -3785,11 +3913,18 @@ int spu_cg_translate(struct spu_cg *p, struct cg_object *object, const struct sp
       return 0;
    p->symbol_check = scg_symbol(p, "spu_test_state", 14);
    cg_object_inside(object, p->symbol_check);
+   if (in->flags & SPU_CG_WHOLE)
+   {
+      p->symbol_table = scg_symbol(p, "__spu-table", 11);
+      cg_object_inside(object, p->symbol_table);
+   }
    scg_begins(p);
    for (i = 0; i < p->chunks_size && !p->refused && !p->f->failed; i++)
       scg_chunk(p, p->chunks[i]);
    if (!p->refused && !p->f->failed && p->uses_check)
       scg_test_state(p);
+   if (!p->refused && !p->f->failed && p->uses_table)
+      scg_whole_table(p);
    for (i = 0; i < p->made_size; i++)
       p->refused |= p->made[i].made_code.failed;
    return !p->refused;

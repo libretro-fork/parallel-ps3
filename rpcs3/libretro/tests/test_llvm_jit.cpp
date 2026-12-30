@@ -180,8 +180,6 @@ static spu_program spu_function(u32 index, u32 length)
 	return prog;
 }
 
-extern retro_atomic_int_t g_spu_llvm_asked;
-
 // What the analyser has patterns for: a wait for the inbox, and a quadword
 // added to with a reservation (GETLLAR, PUTLLC, again until it is done)
 static spu_program spu_pattern_function(u32 which)
@@ -233,6 +231,8 @@ static spu_program spu_pattern_function(u32 which)
 }
 
 static double stopwatch();
+
+extern retro_atomic_int_t g_spu_llvm_asked;
 
 // A program with branches in it: conditional and plain branches forwards
 // and backwards within it, calls within it and returns in the middle, so
@@ -288,6 +288,7 @@ static u32 spu_analysis(const std::string& cache, spu_block_size_type size, u32&
 	const auto compiler = spu_recompiler_base::make_llvm_recompiler();
 	compiler->init();
 
+	const int asked = retro_atomic_load_acquire_int(&g_spu_llvm_asked);
 	u32 crc = 0;
 	compiled = 0;
 	std::string text;
@@ -303,6 +304,9 @@ static u32 spu_analysis(const std::string& cache, spu_block_size_type size, u32&
 		crc = encoding_crc32(crc, reinterpret_cast<const u8*>(text.data()), text.size());
 		compiled += !!compiler->compile(std::move(found));
 	}
+
+	// (functions that are called as such are only found with the largest)
+	CHECK(size == spu_block_size_type::giga || retro_atomic_load_acquire_int(&g_spu_llvm_asked) == asked);
 
 	// Analysis alone, timed
 	if (analyse_ms)

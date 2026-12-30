@@ -2155,11 +2155,13 @@ public:
 			| (g_cfg.core.use_accurate_dfma ? SPU_CG_EXACT_DFMA : 0)
 			| (g_cfg.core.precise_spu_verification ? SPU_CG_EXACT_CHECK : 0)
 			| (g_cfg.core.spu_accurate_dma ? SPU_CG_EXACT_DMA : 0)
-			| (g_cfg.savestate.compatible_mode ? SPU_CG_SAVE_ANYWHERE : 0);
+			| (g_cfg.savestate.compatible_mode ? SPU_CG_SAVE_ANYWHERE : 0)
+			| (g_cfg.core.spu_block_size != spu_block_size_type::safe ? SPU_CG_WHOLE : 0);
 
 		in.at[SPU_CG_AT_PC] = ::offset32(&spu_thread::pc);
 		in.at[SPU_CG_AT_STATE] = ::offset32(&spu_thread::state);
 		in.at[SPU_CG_AT_COUNTER] = ::offset32(&spu_thread::block_counter);
+		in.at[SPU_CG_AT_MIRROR] = ::offset32(&spu_thread::stack_mirror);
 		in.at[SPU_CG_AT_FAILURE] = ::offset32(&spu_thread::block_failure);
 		in.at[SPU_CG_AT_GPR] = ::offset32(&spu_thread::gpr);
 		in.at[SPU_CG_AT_UNSAVABLE] = ::offset32(&spu_thread::unsavable);
@@ -2301,6 +2303,7 @@ public:
 		case SPU_CG_WAIT_IN_MBOX: return reinterpret_cast<u64>(&exec_wait_in_mbox);
 		case SPU_CG_PUTLLC16: return reinterpret_cast<u64>(&exec_putllc16);
 		case SPU_CG_FMA_F64: return reinterpret_cast<u64>(static_cast<double (*)(double, double, double)>(&::fma));
+		case SPU_CG_CODE_BASE: return reinterpret_cast<u64>(jit_runtime::alloc(0, 0));
 		default: fmt::throw_exception("Unknown function (%u)", host);
 		}
 	}
@@ -2309,8 +2312,14 @@ public:
 	bool compile_direct(const spu_program& func, const std::string& dir, const std::string& note)
 	{
 		if (g_cfg.core.spu_debug || g_cfg.core.spu_prof || g_cfg.core.mfc_debug || !g_cfg.core.spu_verification ||
-			g_cfg.core.spu_block_size != spu_block_size_type::safe || g_cfg.core.spu_xfloat_accuracy != xfloat_accuracy::approximate)
+			g_cfg.core.spu_xfloat_accuracy != xfloat_accuracy::approximate)
 		{
+			return false;
+		}
+
+		if (g_cfg.core.spu_block_size == spu_block_size_type::giga && std::any_of(m_funcs.begin(), m_funcs.end(), [](const auto& f) { return f.second.good; }))
+		{
+			// Functions that are called as such, with registers of their own
 			return false;
 		}
 

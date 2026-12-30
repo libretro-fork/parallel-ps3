@@ -4,6 +4,10 @@ What changed in the libretro core of this fork, newest first. Changes that come 
 
 ## Unreleased
 
+- With an SPU Block Size of Mega, SPU code is compiled without LLVM too on
+  x86-64 processors, and with Giga where a program has no function that is
+  called with registers of its own.
+
 - More SPU code is compiled without LLVM on x86-64 processors: waits for a
   mailbox or a signal, the small atomic writes that are done as one of 16
   bytes when Accurate SPU Reservations is off, double precision with one

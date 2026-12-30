@@ -39,11 +39,12 @@ extern "C" {
 #define SPU_CG_EXACT_CHECK  0x100u  /* the code is compared, not its sum */
 #define SPU_CG_EXACT_DMA    0x200u
 #define SPU_CG_SAVE_ANYWHERE 0x400u /* the registers have to be in memory wherever it can wait */
+#define SPU_CG_WHOLE        0x800u /* programs of more than one function: block sizes from mega */
 
 /* Fields of spu_thread */
 enum spu_cg_field
 {
-   SPU_CG_AT_PC, SPU_CG_AT_STATE, SPU_CG_AT_COUNTER, SPU_CG_AT_FAILURE, SPU_CG_AT_GPR, SPU_CG_AT_UNSAVABLE,
+   SPU_CG_AT_PC, SPU_CG_AT_MIRROR, SPU_CG_AT_STATE, SPU_CG_AT_COUNTER, SPU_CG_AT_FAILURE, SPU_CG_AT_GPR, SPU_CG_AT_UNSAVABLE,
    SPU_CG_AT_MEMORY,
    SPU_CG_AT_MFC_CMD, SPU_CG_AT_MFC_TAG, SPU_CG_AT_MFC_SIZE, SPU_CG_AT_MFC_LSA, SPU_CG_AT_MFC_EAL,
    SPU_CG_AT_QUEUED, SPU_CG_AT_QUEUE, SPU_CG_AT_FENCE, SPU_CG_AT_BARRIER, SPU_CG_AT_LAST_FADDR,
@@ -62,6 +63,7 @@ enum spu_cg_host
    SPU_CG_READ_COUNT, SPU_CG_GET_EVENTS, SPU_CG_WRITE_CHANNEL, SPU_CG_LIST_UNSTALL, SPU_CG_MFC_CMD,
    SPU_CG_MFC_CMD_SAVEABLE, SPU_CG_MEMCPY, SPU_CG_TIME, SPU_CG_CHECK_INTERRUPTS,
    SPU_CG_WAIT_CHANNEL, SPU_CG_WAIT_IN_MBOX, SPU_CG_PUTLLC16, SPU_CG_FMA_F64,
+   SPU_CG_CODE_BASE,              /* (not one to call: where all code is counted from) */
    SPU_CG_HOST_COUNT
 };
 extern const char *const spu_cg_host_names[SPU_CG_HOST_COUNT];

@@ -24,7 +24,7 @@
 #define MOST_WORDS 256
 #define MOST_BLOCKS 8
 
-enum { AT_GPR = 256, CTX_SIZE = 8192 };
+enum { AT_GPR = 256, AT_MIRROR = 8192, CTX_SIZE = 8192 + 0x40010 };
 
 /* Registers: these are worked with, these are in the way of nothing */
 enum { FIRST = 2, COUNT = 10, LOOPS = 40, NEAR_BY = 41, STEP = 42, MORE = 43, TABLE = 44, FLOATS = 50 };
@@ -38,9 +38,12 @@ struct piece
    uint32_t table[MOST_BLOCKS * 2], table_count; /* and by a jump table: addresses */
    uint32_t preds[MOST_BLOCKS * 2], preds_count;
    uint32_t origin[SPU_CG_REGS];
+   int      begins;                    /* a function */
+   uint32_t of;                        /* of which one it is a piece */
 };
 
 static struct piece pieces[MOST_BLOCKS];
+static int whole;                       /* programs have functions, which are called */
 static uint32_t table_at;               /* which has a jump table: one of them, or none */
 static uint32_t pieces_count;
 static uint32_t words[MOST_WORDS], swapped[MOST_WORDS], words_count;
@@ -206,7 +209,7 @@ static void origins(void)
          for (r = 0; r < SPU_CG_REGS; r++)
          {
             const uint32_t here = PROGRAM + pieces[i].from * 4;
-            uint32_t in = i ? 0 : SPU_CG_BEFORE, end;
+            uint32_t in = i && !(whole && pieces[i].begins) ? 0 : SPU_CG_BEFORE, end;
             for (k = 0; k < pieces[i].preds_count; k++)
             {
                const uint32_t is = out[pieces[i].preds[k]][r];
@@ -228,27 +231,90 @@ static void origins(void)
          pieces[i].preds[k] = PROGRAM + pieces[pieces[i].preds[k]].from * 4;
 }
 
+/* Which pieces are a function's: what is called, what a call comes back to,
+ * and what is come to from two of them. Nothing leads to one of those as to
+ * a block */
+static void functions(void)
+{
+   uint32_t i, k, n, again;
+
+   do
+      for (again = 0, i = 0; i < pieces_count; i++)
+      {
+         uint32_t of = MOST_BLOCKS;
+         int more = 0;
+         if (!pieces[i].begins)
+            for (n = 0; n < pieces_count; n++)
+               for (k = 0; k < pieces[n].to_count; k++)
+                  if (pieces[n].to[k] == i && pieces[n].of < MOST_BLOCKS)
+                  {
+                     more |= of < MOST_BLOCKS && of != pieces[n].of;
+                     of    = pieces[n].of;
+                  }
+         if (more)
+            pieces[i].begins = 1;
+         if (pieces[i].begins)
+            of = i;
+         again       |= more || of != pieces[i].of;
+         pieces[i].of = of;
+      }
+   while (again);
+   for (i = 0; i < pieces_count; i++)
+      if (pieces[i].begins)
+         pieces[i].preds_count = 0;
+}
+
 /* Pieces one after the other, each with a branch at its end: on with a later
  * one, or back a few times */
 static void make(uint32_t count, uint32_t each)
 {
    static uint32_t branches[MOST_BLOCKS][2];
-   uint32_t i, k;
+   uint32_t i, k, main_count;
 
    memset(pieces, 0, sizeof(pieces));
    pieces_count = count;
    table_at     = MOST_BLOCKS;
    words_count  = 0;
+   main_count = whole && count > 3 ? count - 1 - below(count / 2) : count;
    for (i = 0; i < count; i++)
    {
       struct piece *const p = &pieces[i];
-      const uint32_t back   = i > 1 && !below(3) ? 1 + below(i - 1) : 0;
+      const uint32_t back   = i < main_count && i > 1 && !below(3) ? 1 + below(i - 1) : 0;
       p->from = words_count;
       for (k = 1 + below(each); k; k--)
          plain(p);
       branches[i][0] = words_count;
       branches[i][1] = MOST_BLOCKS;
-      if (back)
+      if (i >= main_count)
+      {
+         /* bi lr, or biz and on, which is one too */
+         branches[i][1] = MOST_BLOCKS + 2;
+         if (i + 1 < count && below(2))
+         {
+            emit(p, 0x25000000u | reg(), SPU_CG_REGS);
+            branches[i][1] = MOST_BLOCKS;
+         }
+         else
+            emit(p, 0x35000000u, SPU_CG_REGS);
+      }
+      else if (main_count < count && (i + 1 == main_count || !below(3)))
+      {
+         if (i + 1 == main_count)
+         {
+            /* br, out of it */
+            branches[i][1] = MOST_BLOCKS + 3;
+            emit(p, 0x32000000u, SPU_CG_REGS);
+         }
+         else
+         {
+            /* brsl lr */
+            branches[i][1] = MOST_BLOCKS + 4 + main_count + below(count - main_count);
+            pieces[branches[i][1] - MOST_BLOCKS - 4].begins = 1;
+            pieces[i + 1].begins = 1;
+            emit(p, 0x33000000u, 0);
+         }
+      }
+      else if (back)
       {
          /* ai loops, loops, -1; cgti more, loops, 0; brnz more, back */
          emit(p, 0x1C000000u | 0x3FFu << 14 | LOOPS << 7 | LOOPS, LOOPS);
@@ -257,27 +323,44 @@ static void make(uint32_t count, uint32_t each)
          branches[i][1] = back;
          emit(p, 0x21000000u | MORE, SPU_CG_REGS);
       }
-      else if (i + 2 < count && table_at == MOST_BLOCKS && !below(4))
+      else if (i + 2 < main_count && table_at == MOST_BLOCKS && !below(4))
       {
          /* bi table: to one of a few of the later ones, said in no order and twice */
-         uint32_t n = 2 + below(count - i - 1);
+         uint32_t n = 2 + below(main_count - i - 1);
          table_at = i;
          branches[i][0] = words_count;
          branches[i][1] = MOST_BLOCKS + 1;
          emit(p, 0x35000000u | TABLE << 7, SPU_CG_REGS);
          while (n--)
-            p->table[p->table_count++] = i + 1 + below(count - i - 1);
+            p->table[p->table_count++] = i + 1 + below(main_count - i - 1);
       }
-      else if (i + 1 < count && below(4))
+      else if (i + 1 < main_count && below(4))
       {
          static const uint32_t ops[4] = { 0x20000000u, 0x21000000u, 0x22000000u, 0x23000000u };
-         branches[i][1] = i + 1 + below(count - i - 1);
+         branches[i][1] = i + 1 + below(main_count - i - 1);
          emit(p, ops[below(4)] | reg(), SPU_CG_REGS);
       }
       p->count = words_count - p->from;
    }
+   pieces[0].begins = 1;
+   for (i = 0; i < count; i++)
+      pieces[i].of = MOST_BLOCKS;
    for (i = 0; i < count; i++)
    {
+      if (branches[i][1] >= MOST_BLOCKS + 4)
+      {
+         const uint32_t to = branches[i][1] - MOST_BLOCKS - 4;
+         words[branches[i][0]] |= ((pieces[to].from - branches[i][0]) & 0xFFFFu) << 7;
+         lead(i, to);
+         continue;
+      }
+      if (branches[i][1] == MOST_BLOCKS + 3)
+         words[branches[i][0]] |= ((words_count - branches[i][0]) & 0xFFFFu) << 7;
+      if (branches[i][1] >= MOST_BLOCKS + 2)
+      {
+         lead(i, MOST_BLOCKS);
+         continue;
+      }
       if (branches[i][1] > MOST_BLOCKS)
       {
          for (k = 0; k < pieces[i].table_count; k++)
@@ -300,6 +383,8 @@ static void make(uint32_t count, uint32_t each)
       if (branches[i][1] != i + 1)
          lead(i, i + 1 < count ? i + 1 : MOST_BLOCKS);
    }
+   if (whole)
+      functions();
    origins();
 }
 
@@ -325,8 +410,9 @@ static int at_block(void *user, uint32_t addr, struct spu_cg_info *info)
 
 static int at_begins(void *user, uint32_t addr)
 {
+   const uint32_t i = piece_at(addr);
    (void)user;
-   return piece_at(addr) < pieces_count ? addr == PROGRAM ? 3 : 1 : 0;
+   return i < pieces_count ? !i || (whole && pieces[i].begins) ? 3 : 1 : 0;
 }
 
 static int at_leads(void *user, uint32_t addr, uint32_t pos)
@@ -335,6 +421,8 @@ static int at_leads(void *user, uint32_t addr, uint32_t pos)
    uint32_t i, k;
 
    (void)user;
+   if (whole && to < pieces_count && pieces[to].begins)
+      return 0;
    for (i = 0; i < pieces_count; i++)
       if (pos == PROGRAM + (pieces[i].from + pieces[i].count - 1) * 4)
          for (k = 0; k < pieces[i].to_count; k++)
@@ -421,8 +509,8 @@ static uint8_t *place(void)
 {
    uint32_t i, k, count, symbol;
    uint8_t *to = code + TO, *start = NULL;
-   uint8_t *where[16];
-   uint32_t whose[16];
+   uint8_t *where[24];
+   uint32_t whose[24];
    int inside;
 
    for (i = 0; i < words_count; i++)
@@ -433,8 +521,8 @@ static uint8_t *place(void)
    if (!spu_cg_translate(spu, &obj, &input))
       return NULL;
    count = spu_cg_count(spu);
-   TEST_CHECK(count && count <= 16);
-   if (!count || count > 16)
+   TEST_CHECK(count && count <= 24);
+   if (!count || count > 24)
       return NULL;
    for (k = 0; k < 2; k++)
       for (i = 0; i < count; i++)
@@ -466,6 +554,8 @@ static uint8_t *place(void)
                ;
             if (m < count)
                at = where[m];
+            else if (!strcmp(obj.obj_names + obj.obj_symbols[f->relocs[n].reloc_symbol].sym_name, "spu_segment_base"))
+               at = code;
             else if (!strcmp(obj.obj_names + obj.obj_symbols[f->relocs[n].reloc_symbol].sym_name, "fma"))
                stub_fma(at);
             else
@@ -890,6 +980,7 @@ int main(int argc, char **argv)
    input.at[SPU_CG_AT_STATE]   = 20;
    input.at[SPU_CG_AT_GPR]     = AT_GPR;
    input.at[SPU_CG_AT_QUEUE]   = 5000;
+   input.at[SPU_CG_AT_MIRROR]  = AT_MIRROR;
    input.lower                 = PROGRAM;
    input.entry                 = PROGRAM;
    input.name                  = "spu-test";
@@ -928,6 +1019,12 @@ int main(int argc, char **argv)
       programs(times);
       input.flags ^= SPU_CG_FAST_PERMB2;
       programs(times / 4);
+      whole        = 1;
+      input.flags |= SPU_CG_WHOLE;
+      programs(times);
+      anything();
+      whole        = 0;
+      input.flags &= ~(unsigned int)SPU_CG_WHOLE;
       reals();
       again();
       doubles();
