@@ -15,6 +15,7 @@
 #include "SPUThread.h"
 #include "SPUAnalyser.h"
 #include "SPUInterpreter.h"
+#include "spu_cg.h"
 #include "spu_delay_loop.h"
 #include <algorithm>
 #include <span>
@@ -1748,7 +1749,7 @@ public:
 	{
 		if (m_object_target.empty())
 		{
-			m_object_target = jit_compiler::cpu(g_cfg.core.llvm_cpu.to_string()) + " " LLVM_VERSION_STRING " v7";
+			m_object_target = jit_compiler::cpu(g_cfg.core.llvm_cpu.to_string()) + " " LLVM_VERSION_STRING " v8";
 		}
 
 		sha1_state ctx;
@@ -1986,8 +1987,14 @@ public:
 		m_jit.fin();
 #endif
 
-		const spu_function_t fn = reinterpret_cast<spu_function_t>(ensure(m_jit.get(m_hash)));
 		retro_atomic_fetch_add_int(&g_spu_llvm_noted_loads, 1);
+		return put_in_place(func, add_loc, add_to_file, func_size);
+	}
+
+	// What is loaded is the program's from here on
+	spu_function_t put_in_place(const spu_program& func, auto add_loc, bool add_to_file, usz func_size)
+	{
+		const spu_function_t fn = reinterpret_cast<spu_function_t>(ensure(m_jit.get(m_hash)));
 
 		// Install unconditionally, possibly replacing existing one from spu_fast
 		add_loc->set_compiled(fn);
@@ -2025,6 +2032,278 @@ public:
 
 		return fn;
 	}
+
+	// Leaves a note of the object, which is in the cache now, for the next boot
+	void put_note(const std::string& dir, const std::string& note, const std::string& object)
+	{
+		make_note(dir, object);
+
+		// Not a second time when it is there and only could not be gone
+		// by yet (a name the table had not seen)
+		std::string had;
+
+		if (!m_note_text.empty() && (!jit_compiler::note_get(dir, note, had) || had != m_note_text))
+		{
+			jit_compiler::note_put(dir, note, m_note_text);
+		}
+	}
+
+#ifndef ARCH_ARM64
+	// The program without LLVM (spu_cg.h), as far as that knows it. Its
+	// memory is kept from one to the next
+	std::unique_ptr<spu_cg, decltype(&spu_cg_free)> m_direct{nullptr, &spu_cg_free};
+	std::unique_ptr<cg_object, decltype([](cg_object* object) { cg_object_free(object); delete object; })> m_direct_object;
+	spu_cg_input m_direct_input{};
+	std::string m_direct_chunk_name;
+
+	void init_direct()
+	{
+		m_direct.reset(ensure(spu_cg_new()));
+		m_direct_object.reset(new cg_object);
+		cg_object_init(m_direct_object.get());
+
+		spu_cg_input& in = m_direct_input;
+		in.has = m_jit.code_features();
+		in.flags = (m_use_fma ? SPU_CG_FMA : 0) | (m_use_avx ? SPU_CG_AVX : 0) | (m_use_avx512 ? SPU_CG_AVX512 : 0) | (m_use_avx512_icl ? SPU_CG_AVX512_ICL : 0)
+			| (m_use_gfni ? SPU_CG_GFNI : 0) | (m_use_vnni ? SPU_CG_VNNI : 0)
+#ifdef ARCH_X64
+			| (utils::has_fast_vperm2b() ? SPU_CG_FAST_PERMB2 : 0)
+#endif
+			| (g_cfg.core.use_accurate_dfma ? SPU_CG_EXACT_DFMA : 0)
+			| (g_cfg.core.precise_spu_verification ? SPU_CG_EXACT_CHECK : 0)
+			| (g_cfg.core.spu_accurate_dma ? SPU_CG_EXACT_DMA : 0)
+			| (g_cfg.savestate.compatible_mode ? SPU_CG_SAVE_ANYWHERE : 0);
+
+		in.at[SPU_CG_AT_PC] = ::offset32(&spu_thread::pc);
+		in.at[SPU_CG_AT_STATE] = ::offset32(&spu_thread::state);
+		in.at[SPU_CG_AT_COUNTER] = ::offset32(&spu_thread::block_counter);
+		in.at[SPU_CG_AT_FAILURE] = ::offset32(&spu_thread::block_failure);
+		in.at[SPU_CG_AT_GPR] = ::offset32(&spu_thread::gpr);
+		in.at[SPU_CG_AT_UNSAVABLE] = ::offset32(&spu_thread::unsavable);
+		in.at[SPU_CG_AT_MEMORY] = ::offset32(&spu_thread::memory_base_addr);
+		in.at[SPU_CG_AT_MFC_CMD] = ::offset32(&spu_thread::ch_mfc_cmd, &spu_mfc_cmd::cmd);
+		in.at[SPU_CG_AT_MFC_TAG] = ::offset32(&spu_thread::ch_mfc_cmd, &spu_mfc_cmd::tag);
+		in.at[SPU_CG_AT_MFC_SIZE] = ::offset32(&spu_thread::ch_mfc_cmd, &spu_mfc_cmd::size);
+		in.at[SPU_CG_AT_MFC_LSA] = ::offset32(&spu_thread::ch_mfc_cmd, &spu_mfc_cmd::lsa);
+		in.at[SPU_CG_AT_MFC_EAL] = ::offset32(&spu_thread::ch_mfc_cmd, &spu_mfc_cmd::eal);
+		in.at[SPU_CG_AT_QUEUED] = ::offset32(&spu_thread::mfc_size);
+		in.at[SPU_CG_AT_QUEUE] = ::offset32(&spu_thread::mfc_queue);
+		in.at[SPU_CG_AT_FENCE] = ::offset32(&spu_thread::mfc_fence);
+		in.at[SPU_CG_AT_BARRIER] = ::offset32(&spu_thread::mfc_barrier);
+		in.at[SPU_CG_AT_LAST_FADDR] = ::offset32(&spu_thread::last_faddr);
+		in.at[SPU_CG_AT_SRR0] = ::offset32(&spu_thread::srr0);
+		in.at[SPU_CG_AT_TAG_STAT] = ::offset32(&spu_thread::ch_tag_stat);
+		in.at[SPU_CG_AT_TAG_MASK] = ::offset32(&spu_thread::ch_tag_mask);
+		in.at[SPU_CG_AT_TAG_UPD] = ::offset32(&spu_thread::ch_tag_upd);
+		in.at[SPU_CG_AT_ATOMIC_STAT] = ::offset32(&spu_thread::ch_atomic_stat);
+		in.at[SPU_CG_AT_STALL_STAT] = ::offset32(&spu_thread::ch_stall_stat);
+		in.at[SPU_CG_AT_STALL_MASK] = ::offset32(&spu_thread::ch_stall_mask);
+		in.at[SPU_CG_AT_SNR1] = ::offset32(&spu_thread::ch_snr1);
+		in.at[SPU_CG_AT_SNR2] = ::offset32(&spu_thread::ch_snr2);
+		in.at[SPU_CG_AT_IN_MBOX] = ::offset32(&spu_thread::ch_in_mbox);
+		in.at[SPU_CG_AT_OUT_MBOX] = ::offset32(&spu_thread::ch_out_mbox);
+		in.at[SPU_CG_AT_OUT_INTR_MBOX] = ::offset32(&spu_thread::ch_out_intr_mbox);
+		in.at[SPU_CG_AT_EVENTS] = ::offset32(&spu_thread::ch_events);
+		in.at[SPU_CG_AT_INTERRUPTS] = ::offset32(&spu_thread::interrupts_enabled);
+		in.at[SPU_CG_AT_THREAD_TYPE] = ::offset32(&spu_thread::thread_type);
+		in.at[SPU_CG_AT_DEC_START] = ::offset32(&spu_thread::ch_dec_start_timestamp);
+		in.at[SPU_CG_AT_DEC_VALUE] = ::offset32(&spu_thread::ch_dec_value);
+		in.at[SPU_CG_AT_DEC_FROZEN] = ::offset32(&spu_thread::is_dec_frozen);
+		static_assert(spu_channel::off_count == 63);
+
+		in.command_size = sizeof(spu_mfc_cmd);
+		in.cmd_tag = ::offset32(&spu_mfc_cmd::tag);
+		in.cmd_size = ::offset32(&spu_mfc_cmd::size);
+		in.cmd_lsa = ::offset32(&spu_mfc_cmd::lsa);
+		in.cmd_eal = ::offset32(&spu_mfc_cmd::eal);
+		in.lut_frest = spu_frest_fraction_lut;
+		in.lut_frsqest = spu_frsqest_fraction_lut;
+
+		// What the analyser found, as it has it
+		in.user = this;
+		in.block = [](void* user, u32 addr, spu_cg_info* info) -> int
+		{
+			const auto self = static_cast<spu_llvm_recompiler*>(user);
+			const auto found = self->m_bbs.find(addr);
+
+			if (found == self->m_bbs.end())
+			{
+				return 0;
+			}
+
+			const auto& bb = found->second;
+			static_assert(s_reg_max == SPU_CG_REGS && s_reg_mfc_eal == SPU_CG_EAL && s_reg_mfc_lsa == SPU_CG_LSA && s_reg_mfc_tag == SPU_CG_TAG && s_reg_mfc_size == SPU_CG_SIZE);
+			info->inf_preds = bb.preds.data();
+			info->preds_count = ::size32(bb.preds);
+			info->inf_origin = bb.reg_origin.data();
+			return 1;
+		};
+		in.begins = [](void* user, u32 addr) -> int
+		{
+			const auto self = static_cast<spu_llvm_recompiler*>(user);
+			return addr < SPU_LS_SIZE ? (self->m_block_info[addr / 4] ? 1 : 0) | (self->m_entry_info[addr / 4] ? 2 : 0) : 0;
+		};
+		in.leads = [](void* user, u32 addr, u32 pos) -> int
+		{
+			const auto self = static_cast<spu_llvm_recompiler*>(user);
+			const auto found = self->m_preds.find(addr);
+			return found != self->m_preds.end() && std::find(found->second.begin(), found->second.end(), pos) != found->second.end();
+		};
+		in.targets = [](void* user, u32 pos, u32* first) -> u32
+		{
+			const auto self = static_cast<spu_llvm_recompiler*>(user);
+			const auto found = self->m_targets.find(pos);
+
+			if (found == self->m_targets.end() || found->second.empty())
+			{
+				return 0;
+			}
+
+			*first = found->second[0];
+			return ::size32(found->second);
+		};
+		in.pattern = [](void* user, u32 pos) -> int
+		{
+			const auto self = static_cast<spu_llvm_recompiler*>(user);
+			return static_cast<int>(self->m_inst_attrs[(pos - self->m_direct_input.lower) / 4]);
+		};
+	}
+
+	// Where what it calls is
+	static u64 direct_host(u32 host)
+	{
+		switch (host)
+		{
+		case SPU_CG_ESCAPE: return reinterpret_cast<u64>(spu_runtime::g_escape);
+		case SPU_CG_DISPATCH: return reinterpret_cast<u64>(spu_runtime::tr_dispatch);
+		case SPU_CG_DISPATCHER: return reinterpret_cast<u64>(spu_runtime::tr_all);
+		case SPU_CG_CHECK_STATE: return reinterpret_cast<u64>(&exec_check_state);
+		case SPU_CG_SYSCALL: return reinterpret_cast<u64>(&exec_stop);
+		case SPU_CG_UNKNOWN: return reinterpret_cast<u64>(&exec_unk);
+		case SPU_CG_READ_CHANNEL: return reinterpret_cast<u64>(&exec_rdch);
+		case SPU_CG_READ_IN_MBOX: return reinterpret_cast<u64>(&exec_read_in_mbox);
+		case SPU_CG_READ_DEC: return reinterpret_cast<u64>(&exec_read_dec);
+		case SPU_CG_READ_DEC_DELAY: return reinterpret_cast<u64>(&exec_read_dec_delay);
+		case SPU_CG_READ_EVENTS: return reinterpret_cast<u64>(&exec_read_events);
+		case SPU_CG_READ_COUNT: return reinterpret_cast<u64>(&exec_rchcnt);
+		case SPU_CG_GET_EVENTS: return reinterpret_cast<u64>(&exec_get_events);
+		case SPU_CG_WRITE_CHANNEL: return reinterpret_cast<u64>(&exec_wrch);
+		case SPU_CG_LIST_UNSTALL: return reinterpret_cast<u64>(&exec_list_unstall);
+		case SPU_CG_MFC_CMD: return reinterpret_cast<u64>(&exec_mfc_cmd<false>);
+		case SPU_CG_MFC_CMD_SAVEABLE: return reinterpret_cast<u64>(&exec_mfc_cmd<true>);
+		case SPU_CG_MEMCPY: return reinterpret_cast<u64>(&exec_memcpy);
+		case SPU_CG_TIME: return reinterpret_cast<u64>(&get_timebased_time);
+		case SPU_CG_CHECK_INTERRUPTS: return reinterpret_cast<u64>(&exec_check_interrupts);
+		default: fmt::throw_exception("Unknown function (%u)", host);
+		}
+	}
+
+	// False: it has to go the other way, and nothing was done
+	bool compile_direct(const spu_program& func, const std::string& dir, const std::string& note)
+	{
+		if (g_cfg.core.spu_debug || g_cfg.core.spu_prof || g_cfg.core.mfc_debug || !g_cfg.core.spu_verification ||
+			g_cfg.core.spu_block_size != spu_block_size_type::safe || g_cfg.core.spu_xfloat_accuracy != xfloat_accuracy::approximate)
+		{
+			return false;
+		}
+
+		if (!m_direct)
+		{
+			init_direct();
+		}
+
+		spu_cg& program = *m_direct;
+		cg_object& object = *m_direct_object;
+		cg_object_reset(&object);
+
+		m_direct_chunk_name = fmt::format("%s", fmt::base57(be_t<u64>{m_hash_start}));
+		m_direct_input.code = func.data.data();
+		m_direct_input.code_count = ::size32(func.data);
+		m_direct_input.lower = func.lower_bound;
+		m_direct_input.entry = func.entry_point;
+		m_direct_input.name = m_hash.data();
+		m_direct_input.name_length = m_hash.size();
+		m_direct_input.chunk_name = m_direct_chunk_name.data();
+		m_direct_input.chunk_name_length = m_direct_chunk_name.size();
+
+		if (!spu_cg_translate(&program, &object, &m_direct_input))
+		{
+			return false;
+		}
+
+		// Named by what it is made of: another build finds it as long as that is the same
+		std::string name;
+
+		if (!dir.empty())
+		{
+			sha1_state ctx;
+			u8 output[20];
+			sha1_stream_init(&ctx);
+
+			const auto put = [&](const void* data, usz size)
+			{
+				sha1_stream_update(&ctx, static_cast<const u8*>(data), size);
+			};
+
+			for (u32 i = 0; i < spu_cg_count(&program); i++)
+			{
+				u32 symbol = 0;
+				int inside = 0;
+				const cg_function& f = *spu_cg_function(&program, i, &symbol, &inside);
+				const u32 sizes[]{symbol, static_cast<u32>(inside), f.ins_size, f.blocks_size, f.lists_size, static_cast<u32>(f.convention)};
+				put(sizes, sizeof(sizes));
+				put(f.ins, f.ins_size * sizeof(*f.ins));
+				put(f.blocks, f.blocks_size * sizeof(*f.blocks));
+				put(f.lists, f.lists_size * sizeof(*f.lists));
+			}
+
+			// (the names begin with room for the object's own, which is written last)
+			put(object.obj_names + 4, object.names_size - 4);
+			put(&m_direct_input.has, sizeof(m_direct_input.has));
+			put(m_object_target.data(), m_object_target.size());
+			sha1_stream_final(&ctx, output);
+			name = fmt::format("spu-%s.obj", fmt::base57(output));
+		}
+
+		m_engine->clearAllGlobalMappings();
+
+		for (u32 i = 0; i < SPU_CG_HOST_COUNT; i++)
+		{
+			if (spu_cg_calls(&program, i))
+			{
+				const std::string_view host = spu_cg_host_names[i];
+				const u64 where = direct_host(i);
+				m_engine->updateGlobalMapping(llvm::StringRef(host.data(), host.size()), where);
+				jit_host_symbol_note(host.data(), host.size(), where);
+			}
+		}
+
+		for (u32 i = 0; i < spu_cg_patchpoints(&program); i++)
+		{
+			m_engine->updateGlobalMapping(fmt::format("%s-pp-%u", m_hash, i), reinterpret_cast<u64>(m_spurt->make_branch_patchpoint()));
+		}
+
+		if (!name.empty() && jit_compiler::check(dir + name))
+		{
+			ensure(m_jit.add(dir + name));
+		}
+		else if (!m_jit.compile_spu(program, object, dir, name))
+		{
+			// (what is translated is to compile: LLVM makes up for it, and it is not to go unseen)
+			spu_log.error("%s was not compiled as it was translated", m_hash);
+			return false;
+		}
+
+		m_jit.fin();
+
+		if (!name.empty())
+		{
+			put_note(dir, note, name);
+		}
+
+		return true;
+	}
+#endif
 
 	virtual spu_function_t compile(spu_program&& _func) override
 	{
@@ -2156,6 +2435,13 @@ public:
 				return noted;
 			}
 		}
+
+#ifndef ARCH_ARM64
+		if (compile_direct(func, use_notes ? m_spurt->get_cache_path() + "llvm/" : std::string(), note))
+		{
+			return put_in_place(func, add_loc, add_to_file, func_size);
+		}
+#endif
 
 		std::string note_object;
 
@@ -4256,7 +4542,7 @@ public:
 
 			if (m_object_target.empty())
 			{
-				m_object_target = jit_compiler::cpu(g_cfg.core.llvm_cpu.to_string()) + " " LLVM_VERSION_STRING " v7";
+				m_object_target = jit_compiler::cpu(g_cfg.core.llvm_cpu.to_string()) + " " LLVM_VERSION_STRING " v8";
 			}
 
 			const std::string& target = m_object_target;
@@ -4468,17 +4754,7 @@ public:
 		// The object is in the cache now, made or found: its note with it
 		if (!note_object.empty())
 		{
-			const std::string dir = m_spurt->get_cache_path() + "llvm/";
-			make_note(dir, note_object);
-
-			// Not a second time when it is there and only could not be gone
-			// by yet (a name the table had not seen)
-			std::string had;
-
-			if (!m_note_text.empty() && (!jit_compiler::note_get(dir, note, had) || had != m_note_text))
-			{
-				jit_compiler::note_put(dir, note, m_note_text);
-			}
+			put_note(m_spurt->get_cache_path() + "llvm/", note, note_object);
 		}
 
 		// Register function pointer
@@ -5600,6 +5876,11 @@ public:
 		}
 	}
 
+	static void exec_memcpy(u8* dst, const u8* src, u32 size)
+	{
+		std::memcpy(dst, src, size);
+	}
+
 	void WRCH(spu_opcode_t op) //
 	{
 		const auto val = eval(extract(get_vr(op.rt), 3));
@@ -5947,11 +6228,7 @@ public:
 					else if (csize)
 					{
 						// TODO
-						auto spu_memcpy = [](u8* dst, const u8* src, u32 size)
-						{
-							std::memcpy(dst, src, size);
-						};
-						call("spu_memcpy", +spu_memcpy, dst, src, zext<u32>(size).eval(m_ir));
+						call("spu_memcpy", &exec_memcpy, dst, src, zext<u32>(size).eval(m_ir));
 					}
 
 					// Disable certain thing

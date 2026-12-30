@@ -299,6 +299,10 @@ unsigned int cg_values(const struct cg_ins *ins);
 extern const uint8_t cg_value_rows[256];
 #define CG_VALUES(ins) (cg_value_rows[(ins)->ins_op] & 8u ? cg_values(ins) : cg_value_rows[(ins)->ins_op])
 
+/* What an instruction, which need not be one of f's, gives of 128 bits: four
+ * words. 0: that is not known, or not worked out here */
+int cg_fold_vector(const struct cg_function *f, const struct cg_ins *ins, uint32_t *words);
+
 /* Whether all it says is there: values, blocks and how each of those ends */
 int cg_check(const struct cg_function *f);
 

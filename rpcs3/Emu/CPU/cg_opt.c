@@ -751,6 +751,23 @@ static int opt_vector(const struct cg_function *f, const struct cg_ins *ins, uin
    return 0;
 }
 
+int cg_fold_vector(const struct cg_function *f, const struct cg_ins *ins, uint32_t *words)
+{
+   const unsigned int values = CG_VALUES(ins);
+   uint32_t i;
+
+   if (ins->ins_type != CG_V128)
+      return 0;
+   for (i = 0; i < 3; i++)
+      if (values >> i & 1)
+      {
+         const struct cg_ins *from = &f->ins[i == 0 ? ins->ins_a : i == 1 ? ins->ins_b : ins->ins_c];
+         if (from->ins_op != CG_VCONST || from->ins_type != CG_V128)
+            return 0;
+      }
+   return opt_vector(f, ins, words);
+}
+
 /* v of what is known is known as well. 0: not that */
 static int opt_vector_fold(struct opt *o, uint32_t v)
 {

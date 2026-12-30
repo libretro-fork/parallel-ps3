@@ -4,6 +4,13 @@ What changed in the libretro core of this fork, newest first. Changes that come 
 
 ## Unreleased
 
+- SPU code takes a quarter of the processor time to compile it did, on x86-64
+  processors: it is translated straight into what the core's own code
+  generator works with, and LLVM is not asked for anything there. The code is
+  as fast as before. What the new translator does not know yet (some loops,
+  jump tables, other accuracy settings and block sizes) goes through LLVM as
+  before. SPU code is compiled anew once.
+
 - SPU code takes half the processor time to compile it did, on x86-64
   processors: five of LLVM's passes over it are done by the core's own code
   generator, which now takes what does not change out of loops, knows more

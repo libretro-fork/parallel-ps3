@@ -11,7 +11,7 @@
 
 /* The estimate instructions' tables, as the core has them
  * (Emu/Cell/SPUThread.cpp) */
-static const uint32_t ref_frest_fraction_lut[32] =
+const uint32_t spu_ref_frest_fraction_lut[32] =
 {
    0x7FFBE0, 0x7F87A6, 0x70EF72, 0x708B40, 0x638B12, 0x633AEA, 0x5792C4, 0x574AA0,
    0x4CCA7E, 0x4C9262, 0x430A44, 0x42D62A, 0x3A2E12, 0x39FDFA, 0x3215E4, 0x31F1D2,
@@ -55,7 +55,7 @@ static const uint32_t ref_frest_exponent_lut[256] =
    0x02800000, 0x02000000, 0x01800000, 0x01000000, 0x00800000, 0x00000000, 0x00000000, 0x00000000
 };
 
-static const uint32_t ref_frsqest_fraction_lut[64] =
+const uint32_t spu_ref_frsqest_fraction_lut[64] =
 {
    0x350160, 0x34E954, 0x2F993D, 0x2F993D, 0x2AA523, 0x2AA523, 0x26190D, 0x26190D,
    0x21E4F9, 0x21E4F9, 0x1E00E9, 0x1E00E9, 0x1A5CD9, 0x1A5CD9, 0x16F8CB, 0x16F8CB,
@@ -590,12 +590,12 @@ int spu_ref_run(spu_ref_t *spu, uint32_t until, uint64_t max_steps)
          case SPU_OP_FCMEQ: for (i = 0; i < 4; i++) t.w[i] = f_of(a.w[i] & 0x7fffffffu) == f_of(b.w[i] & 0x7fffffffu) ? 0xffffffffu : 0; g[rt] = t; break;
          case SPU_OP_FREST:
             for (i = 0; i < 4; i++)
-               t.w[i] = ref_frest_fraction_lut[(a.w[i] >> 18) & 0x1f] | ref_frest_exponent_lut[(a.w[i] >> 23) & 0xff] | (a.w[i] & 0x80000000u);
+               t.w[i] = spu_ref_frest_fraction_lut[(a.w[i] >> 18) & 0x1f] | ref_frest_exponent_lut[(a.w[i] >> 23) & 0xff] | (a.w[i] & 0x80000000u);
             g[rt] = t;
             break;
          case SPU_OP_FRSQEST:
             for (i = 0; i < 4; i++)
-               t.w[i] = ref_frsqest_fraction_lut[(a.w[i] >> 18) & 0x3f] | ref_frsqest_exponent_lut[(a.w[i] >> 23) & 0xff];
+               t.w[i] = spu_ref_frsqest_fraction_lut[(a.w[i] >> 18) & 0x3f] | ref_frsqest_exponent_lut[(a.w[i] >> 23) & 0xff];
             g[rt] = t;
             break;
          case SPU_OP_FI:

@@ -13,6 +13,7 @@
 #include "Emu/CPU/cg_ir.h"
 #include "Emu/CPU/cg_object.h"
 #include "Emu/Cell/ppu_cg.h"
+#include "Emu/Cell/spu_cg.h"
 
 #include <retro_atomic.h>
 #include <queues/retro_retire.h>
@@ -3361,8 +3362,8 @@ static u32 cg_features(llvm::ExecutionEngine& engine)
 	return has;
 }
 
-// f's code into the object, as the function of that name
-static bool cg_compile(cg_function& f, cg_object& object, std::string_view name, u32 has)
+// f's code into the object, as symbol's function
+static bool cg_compile(cg_function& f, cg_object& object, u32 symbol, u32 has)
 {
 	if (!cg_optimize(&f))
 	{
@@ -3379,7 +3380,13 @@ static bool cg_compile(cg_function& f, cg_object& object, std::string_view name,
 		size = code ? cg_x64_compile(&f, has, code, room) : 0;
 	}
 
-	return code && size && cg_object_function(&object, cg_object_name(&object, name.data(), name.size()), &f, size);
+	return code && size && cg_object_function(&object, symbol, &f, size);
+}
+
+// The same by its name
+static bool cg_compile(cg_function& f, cg_object& object, std::string_view name, u32 has)
+{
+	return cg_compile(f, object, cg_object_name(&object, name.data(), name.size()), has);
 }
 
 // The same of func. False when there is something in it that cg_from_llvm does not know
@@ -3438,6 +3445,48 @@ bool jit_compiler::compile_whole(llvm::Module& _module, const std::string& path)
 
 	cg_object_free(&object);
 	return size && whole;
+}
+
+u32 jit_compiler::code_features() const
+{
+	return cg_features(*m_engine);
+}
+
+bool jit_compiler::compile_spu(spu_cg& program, cg_object& object, const std::string& path, const std::string& name)
+{
+	const u32 has = cg_features(*m_engine);
+
+	for (u32 i = 0; i < spu_cg_count(&program); i++)
+	{
+		u32 symbol = 0;
+		int inside = 0;
+
+		cg_function& f = *spu_cg_function(&program, i, &symbol, &inside);
+
+		// (the names are the object's already, and who is not to be seen by others is known there)
+		if (!cg_compile(f, object, symbol, has))
+		{
+			return false;
+		}
+	}
+
+	const usz size = cg_object_finish(&object, CG_OBJECT_ELF);
+
+	if (!size)
+	{
+		return false;
+	}
+
+	if (!path.empty() && add_sub_disk_space(0 - size))
+	{
+		auto& pack = pack_for(path);
+		pack_append(pack, name, reinterpret_cast<const char*>(object.obj_file), size);
+	}
+
+	// Loaded from where it was written
+	std::unique_ptr<llvm::MemoryBuffer> file = std::make_unique<made_object>(std::exchange(object.obj_file, nullptr), size);
+	object.file_size = object.file_room = 0;
+	return link_object(file);
 }
 
 // What LLVM compiles after all: what is done twice taken out, as cg_optimize does it for the others
@@ -3649,6 +3698,16 @@ bool jit_plain::finish(jit_compiler&, const std::string&, const std::string&)
 }
 
 bool jit_compiler::compile_whole(llvm::Module&, const std::string&)
+{
+	return false;
+}
+
+u32 jit_compiler::code_features() const
+{
+	return 0;
+}
+
+bool jit_compiler::compile_spu(spu_cg&, cg_object&, const std::string&, const std::string&)
 {
 	return false;
 }

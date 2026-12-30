@@ -371,6 +371,8 @@ class jit_compiler;
 // nothing of one has to be kept for when all are there. What it takes is kept
 // from one module to the next. For one thread
 struct ppu_cg_input;
+struct spu_cg;
+struct cg_object;
 
 class jit_plain final
 {
@@ -479,6 +481,14 @@ public:
 	// after add, and stored when there is a path. The module is not needed
 	// any more. False: nothing was done
 	bool compile_whole(llvm::Module& _module, const std::string& path);
+
+	// What the code generator is told the processor has: CG_HAS_, CG_WINDOWS
+	u32 code_features() const;
+
+	// The functions of an SPU program (Emu/Cell/spu_cg.h) whose names are in
+	// object, which is then loaded, and stored by that name when there is a
+	// path. False: nothing was done
+	bool compile_spu(spu_cg& program, cg_object& object, const std::string& path, const std::string& name);
 
 	// Add object (path to obj file), and the one compile_plain made beside it
 	bool add(const std::string& path, bool with_plain = false);

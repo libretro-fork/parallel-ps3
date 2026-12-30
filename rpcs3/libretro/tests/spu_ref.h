@@ -56,6 +56,10 @@ enum
  * @max_steps instructions. One of the above. */
 int spu_ref_run(spu_ref_t *spu, uint32_t until, uint64_t max_steps);
 
+/* The estimate instructions' tables: of the fraction */
+extern const uint32_t spu_ref_frest_fraction_lut[32];
+extern const uint32_t spu_ref_frsqest_fraction_lut[64];
+
 /* A word of local storage */
 uint32_t spu_ref_ls32(const spu_ref_t *spu, uint32_t addr);
 void spu_ref_set_ls32(spu_ref_t *spu, uint32_t addr, uint32_t value);
