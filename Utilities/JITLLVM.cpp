@@ -3454,7 +3454,7 @@ u32 jit_compiler::code_features() const
 	return cg_features(*m_engine);
 }
 
-bool jit_compiler::compile_spu(spu_cg& program, cg_object& object, const std::string& path, const std::string& name)
+bool jit_compiler::compile_spu(spu_cg& program, cg_object& object)
 {
 	const u32 has = cg_features(*m_engine);
 
@@ -3479,13 +3479,7 @@ bool jit_compiler::compile_spu(spu_cg& program, cg_object& object, const std::st
 		return false;
 	}
 
-	if (!path.empty() && add_sub_disk_space(0 - size))
-	{
-		auto& pack = pack_for(path);
-		pack_append(pack, name, reinterpret_cast<const char*>(object.obj_file), size);
-	}
-
-	// Loaded from where it was written
+	// Loaded from where it was made
 	std::unique_ptr<llvm::MemoryBuffer> file = std::make_unique<made_object>(std::exchange(object.obj_file, nullptr), size);
 	object.file_size = object.file_room = 0;
 	return link_object(file);
@@ -3709,7 +3703,7 @@ u32 jit_compiler::code_features() const
 	return 0;
 }
 
-bool jit_compiler::compile_spu(spu_cg&, cg_object&, const std::string&, const std::string&)
+bool jit_compiler::compile_spu(spu_cg&, cg_object&)
 {
 	return false;
 }

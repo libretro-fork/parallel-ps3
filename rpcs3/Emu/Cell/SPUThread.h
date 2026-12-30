@@ -1319,7 +1319,6 @@ public:
 
 	static retro_atomic_int_t g_raw_spu_ctr; // u32
 	static retro_atomic_int_t g_raw_spu_id[5]; // u32 ids, 1 while being taken, 0 when free
-	static retro_atomic_int_t g_spu_work_count; // u32
 
 	// Raised by one if below @limit, as atomic_t's try_inc did
 	static bool try_inc_below(retro_atomic_int_t* word, u32 limit)

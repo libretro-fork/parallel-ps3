@@ -4,6 +4,12 @@ What changed in the libretro core of this fork, newest first. Changes that come 
 
 ## Unreleased
 
+- New SPU code is compiled where it runs on x86-64 processors: it no longer
+  runs by an interpreter at first, while other threads compile it.
+- What SPU code is compiled to is no longer kept on disk on x86-64
+  processors: it is made again at each start. The files there are of it,
+  which only ever grew, are removed.
+
 - SPU code is compiled without LLVM on x86-64 processors with every SPU
   Block Size, Giga included, and with SPU Verification off, the SPU
   profiler and the SPU and MFC debug settings.

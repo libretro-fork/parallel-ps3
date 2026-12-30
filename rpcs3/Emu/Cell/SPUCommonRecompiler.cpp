@@ -611,8 +611,6 @@ DECLARE(spu_runtime::g_tail_escape) = build_function_asm<void(*)(spu_thread*, sp
 #endif
 });
 
-DECLARE(spu_runtime::g_interpreter_table) = {};
-
 DECLARE(spu_runtime::g_interpreter) = nullptr;
 
 spu_cache::spu_cache(const std::string& loc)
@@ -908,7 +906,7 @@ void spu_cache::initialize(bool build_existing_cache)
 
 	retro_atomic_size_t data_indexer{0};
 
-	if (g_cfg.core.spu_decoder == spu_decoder_type::dynamic || g_cfg.core.spu_decoder == spu_decoder_type::llvm)
+	if (g_cfg.core.spu_decoder == spu_decoder_type::dynamic)
 	{
 		if (auto compiler = spu_recompiler_base::make_llvm_recompiler(11))
 		{
@@ -917,11 +915,7 @@ void spu_cache::initialize(bool build_existing_cache)
 			if (compiler->compile({}) && spu_runtime::g_interpreter)
 			{
 				spu_log.success("SPU Runtime: Built the interpreter.");
-
-				if (g_cfg.core.spu_decoder != spu_decoder_type::llvm)
-				{
-					return;
-				}
+				return;
 			}
 			else
 			{
@@ -1295,6 +1289,14 @@ void spu_cache::initialize(bool build_existing_cache)
 			progr_add(g_progr_pdone, static_cast<u32>(retro_atomic_exchange_int(&pending_progress, 0)));
 		}
 
+#if defined(ARCH_X64)
+		if (g_cfg.core.spu_decoder == spu_decoder_type::llvm)
+		{
+			// For what the SPUs come to later
+			g_fxo->get<spu_runtime>().give_compiler(std::move(compiler));
+		}
+#endif
+
 		return result;
 	});
 
@@ -1380,18 +1382,36 @@ spu_runtime::spu_runtime()
 		return;
 	}
 
-	// Where the LLVM recompiler keeps the objects it compiles (one pack file)
-	const bool had_objects = !fs::create_dir(m_cache_path + "llvm/");
+	const bool compiles = g_cfg.core.spu_decoder != spu_decoder_type::dynamic && g_cfg.core.spu_decoder != spu_decoder_type::_static;
+	const std::string objects = m_cache_path + "llvm/";
 
-	if (g_cfg.core.spu_debug && g_cfg.core.spu_decoder != spu_decoder_type::dynamic && g_cfg.core.spu_decoder != spu_decoder_type::_static)
+#if defined(ARCH_X64)
+	if (compiles && fs::is_dir(objects))
 	{
-		if (had_objects)
-		{
-			fs::remove_all(m_cache_path + "llvm/", false);
-		}
+		// What programs were compiled to was kept here, by every version of
+		// the core that made something else of them
+		fs::remove_all(objects);
+	}
+#else
+	// Where the LLVM recompiler keeps the objects it compiles (one pack file)
+	if (!fs::create_dir(objects) && g_cfg.core.spu_debug && compiles)
+	{
+		fs::remove_all(objects, false);
+	}
+#endif
 
+	if (g_cfg.core.spu_debug && compiles)
+	{
 		fs::write_file(m_cache_path + "spu.log", fs::rewrite);
 		fs::write_file(m_cache_path + "spu-ir.log", fs::rewrite);
+	}
+}
+
+spu_runtime::~spu_runtime()
+{
+	for (auto& spare : m_spares)
+	{
+		delete static_cast<spu_recompiler_base*>(retro_atomic_exchange_ptr(&spare, nullptr));
 	}
 }
 
@@ -2148,6 +2168,100 @@ spu_recompiler_base::~spu_recompiler_base()
 {
 }
 
+#if defined(ARCH_X64)
+// Programs that were compiled where they ran, put into the SPU cache's file:
+// an SPU's thread has no file to wait for
+struct spu_cache_writer
+{
+	// (its own copies: the runtime can be gone before it is)
+	lf_queue<spu_program> registered;
+
+	spu_cache_writer()
+	{
+		// Dependency
+		g_fxo->init<spu_cache>();
+	}
+
+	void operator()()
+	{
+		while (true)
+		{
+			// Read before the queue: what is there by then is written too
+			const bool last = thread_ctrl::state() == thread_state::aborting;
+
+			for (const auto& program : registered.pop_all())
+			{
+				g_fxo->get<spu_cache>().add(program);
+			}
+
+			if (last)
+			{
+				return;
+			}
+
+			thread_ctrl::wait_on_custom<1>([&](retro_waitaddr_t* list) { list[0] = {registered.wait_word(), static_cast<u32>(0)}; });
+		}
+	}
+
+	static constexpr auto thread_name = "SPU Cache"sv;
+};
+
+using spu_cache_writer_thread = named_thread<spu_cache_writer>;
+
+void spu_recompiler_base::write_later(const spu_program& program)
+{
+	g_fxo->get<spu_cache_writer_thread>().registered.push(program);
+}
+
+std::unique_ptr<spu_recompiler_base> spu_runtime::take_compiler()
+{
+	for (auto& spare : m_spares)
+	{
+		if (retro_atomic_load_relaxed_ptr(&spare))
+		{
+			if (const auto compiler = static_cast<spu_recompiler_base*>(retro_atomic_exchange_ptr(&spare, nullptr)))
+			{
+				return std::unique_ptr<spu_recompiler_base>(compiler);
+			}
+		}
+	}
+
+	auto compiler = spu_recompiler_base::make_llvm_recompiler();
+	compiler->init();
+	return compiler;
+}
+
+void spu_runtime::give_compiler(std::unique_ptr<spu_recompiler_base> compiler)
+{
+	for (auto& spare : m_spares)
+	{
+		if (!retro_atomic_load_relaxed_ptr(&spare) && retro_atomic_cas_ptr(&spare, nullptr, compiler.get()))
+		{
+			static_cast<void>(compiler.release());
+			return;
+		}
+	}
+}
+
+// Compiles what an SPU goes on with on its own thread, by a compiler that is
+// lent for that: a program takes less time than it takes to hand it to
+// somebody else and wait, or to do without in the meantime
+static spu_function_t compile_where_it_runs(spu_thread& spu)
+{
+	// (an SPU's thread has the processor round and drop as an SPU does)
+	const u32 mode = _mm_getcsr();
+	_mm_setcsr(0x1f80);
+
+	auto& runtime = g_fxo->get<spu_runtime>();
+	auto compiler = runtime.take_compiler();
+	const auto result = compiler->compile_at_once(compiler->analyse(spu._ptr<u32>(0), spu.pc));
+	runtime.give_compiler(std::move(compiler));
+
+	_mm_setcsr(mode);
+	return result;
+}
+#endif
+
 void spu_recompiler_base::dispatch(spu_thread& spu, void*, u8* rip)
 {
 	// If code verification failed from a patched patchpoint, clear it with a dispatcher jump
@@ -2213,8 +2327,6 @@ void spu_recompiler_base::dispatch(spu_thread& spu, void*, u8* rip)
 		return;
 	}
 
-	spu.jit->init();
-
 	// Compile
 	if (spu._ref<u32>(spu.pc) == 0u)
 	{
@@ -2225,11 +2337,22 @@ void spu_recompiler_base::dispatch(spu_thread& spu, void*, u8* rip)
 #if defined(__APPLE__)
 	pthread_jit_write_protect_np(false);
 #endif
-	auto program = spu.jit->analyse(spu._ptr<u32>(0), spu.pc);
 #ifdef ARCH_ARM64
+	spu.jit->init();
+	auto program = spu.jit->analyse(spu._ptr<u32>(0), spu.pc);
 	const auto func = compile_spu_llvm_with_retry(spu.jit, program);
 #else
-	const auto func = spu.jit->compile(std::move(program));
+	spu_function_t func = nullptr;
+
+	if (spu.jit)
+	{
+		spu.jit->init();
+		func = spu.jit->compile(spu.jit->analyse(spu._ptr<u32>(0), spu.pc));
+	}
+	else
+	{
+		func = compile_where_it_runs(spu);
+	}
 #endif
 
 	if (!func)
@@ -2274,7 +2397,7 @@ void spu_recompiler_base::branch(spu_thread& spu, void*, u8* rip)
 	}
 
 	// Find function
-	const auto func = spu.jit->get_runtime().find(static_cast<u32*>(spu._ptr<void>(0)), spu.pc);
+	const auto func = g_fxo->get<spu_runtime>().find(static_cast<u32*>(spu._ptr<void>(0)), spu.pc);
 
 	if (!func)
 	{
@@ -7708,708 +7831,6 @@ void spu_recompiler_base::dump(const spu_program& result, std::string& out, u32 
 	}
 
 	out += '\n';
-}
-
-struct spu_llvm_worker
-{
-	lf_queue<std::pair<u64, const spu_program*>> registered;
-
-	void operator()()
-	{
-		// SPU LLVM Recompiler instance
-		std::unique_ptr<spu_recompiler_base> compiler;
-
-		// Fake LS
-		std::vector<be_t<u32>> ls;
-
-		bool set_relax_flag = false;
-
-		for (auto slice = registered.pop_all();; [&]
-		{
-			if (slice)
-			{
-				slice.pop_front();
-			}
-
-			if (slice || thread_ctrl::state() == thread_state::aborting)
-			{
-				return;
-			}
-
-			if (set_relax_flag)
-			{
-				retro_atomic_fetch_sub_int(&spu_thread::g_spu_work_count, 1);
-				set_relax_flag = false;
-			}
-
-			thread_ctrl::wait_on_custom<1>([&](retro_waitaddr_t* list) { list[0] = {registered.wait_word(), static_cast<u32>(0)}; });
-			slice = registered.pop_all();
-		}())
-		{
-			auto* prog = slice.get();
-
-			if (thread_ctrl::state() == thread_state::aborting)
-			{
-				break;
-			}
-
-			if (!prog)
-			{
-				continue;
-			}
-
-			if (!prog->second)
-			{
-				break;
-			}
-
-			if (!compiler)
-			{
-				// Postponed initialization
-				compiler = spu_recompiler_base::make_llvm_recompiler();
-				compiler->init();
-
-				ls.resize(SPU_LS_SIZE / sizeof(be_t<u32>));
-			}
-
-			if (!set_relax_flag)
-			{
-				retro_atomic_fetch_add_int(&spu_thread::g_spu_work_count, 1);
-				set_relax_flag = true;
-			}
-
-			const auto& func = *prog->second;
-
-			// Get data start
-			const u32 start = func.lower_bound;
-			const u32 size0 = ::size32(func.data);
-
-			// Initialize LS with function data only
-			for (u32 i = 0, pos = start; i < size0; i++, pos += 4)
-			{
-				ls[pos / 4] = std::bit_cast<be_t<u32>>(func.data[i]);
-			}
-
-			// Call analyser
-			spu_program func2 = compiler->analyse(ls.data(), func.entry_point);
-
-			if (func2 != func)
-			{
-				spu_log.error("[0x%05x] SPU Analyser failed, %u vs %u", func2.entry_point, func2.data.size(), size0);
-			}
-			else
-			{
-#ifdef ARCH_ARM64
-				const auto target = compile_spu_llvm_with_retry(compiler, func2);
-#else
-				const auto target = compiler->compile(std::move(func2));
-#endif
-
-				if (!target)
-				{
-					spu_log.fatal("[0x%05x] Compilation failed.", func.entry_point);
-					break;
-				}
-
-				// Redirect old function (TODO: patch in multiple places)
-				const s64 rel = reinterpret_cast<u64>(target) - prog->first - 5;
-
-				union
-				{
-					u8 bytes[8];
-					u64 result;
-				};
-
-				bytes[0] = 0xe9; // jmp rel32
-				std::memcpy(bytes + 1, &rel, 4);
-				bytes[5] = 0x90;
-				bytes[6] = 0x90;
-				bytes[7] = 0x90;
-
-				spu_patch_store_64(reinterpret_cast<void*>(prog->first), result);
-			}
-
-			// Clear fake LS
-			std::memset(ls.data() + start / 4, 0, 4 * (size0 - 1));
-		}
-
-		if (set_relax_flag)
-		{
-			retro_atomic_fetch_sub_int(&spu_thread::g_spu_work_count, 1);
-			set_relax_flag = false;
-		}
-	}
-};
-
-// SPU LLVM recompiler thread context
-struct spu_llvm
-{
-	// Workload
-	lf_queue<std::pair<const u64, spu_item*>> registered;
-	atomic_ptr<named_thread_group<spu_llvm_worker>> m_workers;
-
-	spu_llvm()
-	{
-		// Dependency
-		g_fxo->init<spu_cache>();
-	}
-
-	void operator()()
-	{
-		if (g_cfg.core.spu_decoder != spu_decoder_type::llvm)
-		{
-			return;
-		}
-
-		while (!registered && thread_ctrl::state() != thread_state::aborting)
-		{
-			// Wait for the first SPU block before launching any thread
-			thread_ctrl::wait_on_custom<1>([&](retro_waitaddr_t* list) { list[0] = {registered.wait_word(), static_cast<u32>(0)}; });
-		}
-
-		if (thread_ctrl::state() == thread_state::aborting)
-		{
-			return;
-		}
-
-		// To compile (hash -> item)
-		std::unordered_multimap<u64, spu_item*, value_hash<u64>> enqueued;
-
-		// Mini-profiler (hash -> number of occurrences): which of the blocks
-		// waiting the SPUs are running, looked at each time one is picked
-		// from more than one. A profiler thread sampled them every 20 us of
-		// the host's time before, but every block waiting is handed to the
-		// workers as soon as it comes, so between a batch's arrival and its
-		// blocks' being handed out it had next to nothing to tell
-		// Only this thread touches it (idm::select runs here)
-		std::unordered_map<u64, u64, value_hash<u64>> samples;
-
-		u32 worker_count = 1;
-
-		if (uint hc = utils::get_thread_count(); hc >= 12)
-		{
-			worker_count = hc - 12 + 3;
-		}
-		else if (hc >= 6)
-		{
-			worker_count = 2;
-		}
-
-		u32 worker_index = 0;
-		u32 notify_compile_count = 0;
-		u32 compile_pending = 0;
-		std::vector<u8> notify_compile(worker_count);
-
-		m_workers = make_single<named_thread_group<spu_llvm_worker>>("SPUW.", worker_count);
-		auto workers_ptr = m_workers.load();
-		auto& workers = *workers_ptr;
-
-		while (thread_ctrl::state() != thread_state::aborting)
-		{
-			for (const auto& pair : registered.pop_all())
-			{
-				enqueued.emplace(pair);
-
-				// Register new blocks to collect samples
-				samples.emplace(pair.first, 0);
-			}
-
-			// With more than one to choose from, the ones the SPUs are
-			// running now first
-			if (enqueued.size() > 1)
-			{
-				idm::select<named_thread<spu_thread>>([&](u32 /*id*/, spu_thread& spu)
-				{
-					const u64 name = static_cast<u64>(retro_atomic_load_acquire_64(static_cast<const retro_atomic_64_t*>(static_cast<const void*>(&spu.block_hash))));
-
-					if (auto state = +spu.state; !::is_paused(state) && !::is_stopped(state) && cpu_flag::wait - state)
-					{
-						if (const auto found = samples.find(name); found != samples.end())
-						{
-							found->second++;
-						}
-					}
-				});
-			}
-
-			if (enqueued.empty())
-			{
-				// Send pending notifications
-				if (notify_compile_count)
-				{
-					for (usz i = 0; i < worker_count; i++)
-					{
-						if (notify_compile[i])
-						{
-							(workers.begin() + i)->registered.notify();
-						}
-					}
-				}
-
-				thread_ctrl::wait_on_custom<1>([&](retro_waitaddr_t* list) { list[0] = {registered.wait_word(), static_cast<u32>(0)}; });
-				std::fill(notify_compile.begin(), notify_compile.end(), 0); // Reset notification flags
-				notify_compile_count = 0;
-				compile_pending = 0;
-				continue;
-			}
-
-			// Find the most used enqueued item
-			u64 sample_max = 0;
-			auto found_it  = enqueued.begin();
-
-			for (auto it = enqueued.begin(), end = enqueued.end(); it != end; ++it)
-			{
-				const u64 cur = ::at32(std::as_const(samples), it->first);
-
-				if (cur > sample_max)
-				{
-					sample_max = cur;
-					found_it = it;
-				}
-			}
-
-			// Start compiling
-			const spu_program& func = found_it->second->data;
-
-			// Old function pointer (pre-recompiled)
-			const spu_function_t _old = found_it->second->get_compiled();
-
-			// Remove item from the queue
-			enqueued.erase(found_it);
-
-			// Prefer using an inactive thread
-			for (usz i = 0; i < worker_count && !!(workers.begin() + (worker_index % worker_count))->registered; i++)
-			{
-				worker_index++;
-			}
-
-			// Push the workload
-			const bool notify = (workers.begin() + (worker_index % worker_count))->registered.template push<false>(reinterpret_cast<u64>(_old), &func);
-
-			if (notify && !notify_compile[worker_index % worker_count])
-			{
-				notify_compile[worker_index % worker_count] = 1;
-				notify_compile_count++;
-			}
-
-			compile_pending++;
-
-			// Notify all before queue runs out if there is considerable excess
-			// Optimized that: if there are many workers, it acts soon
-			// If there are only a few workers, it postpones notifications until there is some more workload
-			if (notify_compile_count && std::min<u32>(7, utils::aligned_div<u32>(worker_count * 2, 3) + 2) <= compile_pending)
-			{
-				for (usz i = 0; i < worker_count; i++)
-				{
-					if (notify_compile[i])
-					{
-						(workers.begin() + i)->registered.notify();
-					}
-				}
-
-				std::fill(notify_compile.begin(), notify_compile.end(), 0); // Reset notification flags
-				notify_compile_count = 0;
-				compile_pending = 0;
-			}
-
-			worker_index++;
-		}
-
-		samples.clear();
-
-		m_workers.reset();
-
-		for (u32 i = 0; i < worker_count; i++)
-		{
-			(workers.begin() + i)->operator=(thread_state::aborting);
-		}
-	}
-
-	spu_llvm& operator=(thread_state)
-	{
-		if (const auto workers = m_workers.load())
-		{
-			for (u32 i = 0; i < workers->size(); i++)
-			{
-				(workers->begin() + i)->operator=(thread_state::aborting);
-			}
-		}
-
-		return *this;
-	}
-
-	static constexpr auto thread_name = "SPU LLVM"sv;
-};
-
-using spu_llvm_thread = named_thread<spu_llvm>;
-
-struct spu_fast : public spu_recompiler_base
-{
-	virtual void init() override
-	{
-		if (!m_spurt)
-		{
-			m_spurt = &g_fxo->get<spu_runtime>();
-		}
-	}
-
-	virtual spu_function_t compile(spu_program&& _func) override
-	{
-#ifndef ARCH_X64
-		fmt::throw_exception("Fast LLVM recompiler is unimplemented for architectures other than X86-64");
-#endif
-
-		const auto add_loc = m_spurt->add_empty(std::move(_func));
-
-		if (!add_loc)
-		{
-			return nullptr;
-		}
-
-		if (const auto fn = add_loc->get_compiled())
-		{
-			return fn;
-		}
-
-		const spu_program& func = add_loc->data;
-
-		if (g_cfg.core.spu_debug && spu_item::take_once(add_loc->logged))
-		{
-			std::string log;
-			this->dump(func, log);
-			fs::write_file(m_spurt->get_cache_path() + "spu.log", fs::create + fs::write + fs::append, log);
-		}
-
-		// Allocate executable area with necessary size
-		const auto result = jit_runtime::alloc(22 + 1 + 9 + ::size32(func.data) * (16 + 16) + 36 + 47, 16);
-
-		if (!result)
-		{
-			return nullptr;
-		}
-
-		m_pos = func.lower_bound;
-		m_size = ::size32(func.data) * 4;
-
-		{
-			sha1_state ctx;
-			u8 output[20];
-
-			sha1_stream_init(&ctx);
-			sha1_stream_update(&ctx, reinterpret_cast<const u8*>(func.data.data()), func.data.size() * 4);
-			sha1_stream_final(&ctx, output);
-
-			be_t<u64> hash_start;
-			std::memcpy(&hash_start, output, sizeof(hash_start));
-			m_hash_start = hash_start;
-		}
-
-		u8* raw = result;
-
-		// 8-byte intruction for patching (long NOP)
-		*raw++ = 0x0f;
-		*raw++ = 0x1f;
-		*raw++ = 0x84;
-		*raw++ = 0;
-		*raw++ = 0;
-		*raw++ = 0;
-		*raw++ = 0;
-		*raw++ = 0;
-
-		// mov rax, m_hash_start
-		*raw++ = 0x48;
-		*raw++ = 0xb8;
-		std::memcpy(raw, &m_hash_start, sizeof(m_hash_start));
-		raw += 8;
-
-		// Update block_hash: mov [r13 + spu_thread::m_block_hash], rax
-		*raw++ = 0x49;
-		*raw++ = 0x89;
-		*raw++ = 0x45;
-		*raw++ = ::narrow<s8>(::offset32(&spu_thread::block_hash));
-
-		// Load PC: mov eax, [r13 + spu_thread::pc]
-		*raw++ = 0x41;
-		*raw++ = 0x8b;
-		*raw++ = 0x45;
-		*raw++ = ::narrow<s8>(::offset32(&spu_thread::pc));
-
-		// Get LS address starting from PC: lea rcx, [rbp + rax]
-		*raw++ = 0x48;
-		*raw++ = 0x8d;
-		*raw++ = 0x4c;
-		*raw++ = 0x05;
-		*raw++ = 0x00;
-
-		// Verification (slow)
-		for (u32 i = 0; i < func.data.size(); i++)
-		{
-			if (!func.data[i])
-			{
-				continue;
-			}
-
-			// cmp dword ptr [rcx + off], opc
-			*raw++ = 0x81;
-			*raw++ = 0xb9;
-			const u32 off = i * 4;
-			const u32 opc = func.data[i];
-			std::memcpy(raw + 0, &off, 4);
-			std::memcpy(raw + 4, &opc, 4);
-			raw += 8;
-
-			// jne tr_dispatch
-			const s64 rel = reinterpret_cast<u64>(spu_runtime::tr_dispatch) - reinterpret_cast<u64>(raw) - 6;
-			*raw++ = 0x0f;
-			*raw++ = 0x85;
-			std::memcpy(raw + 0, &rel, 4);
-			raw += 4;
-		}
-
-		// trap
-		//*raw++ = 0xcc;
-
-		// Secondary prologue: sub rsp,0x28
-		*raw++ = 0x48;
-		*raw++ = 0x83;
-		*raw++ = 0xec;
-		*raw++ = 0x28;
-
-		// Fix args: xchg r13,rbp
-		*raw++ = 0x49;
-		*raw++ = 0x87;
-		*raw++ = 0xed;
-
-		// mov r12d, eax
-		*raw++ = 0x41;
-		*raw++ = 0x89;
-		*raw++ = 0xc4;
-
-		// mov esi, 0x7f0
-		*raw++ = 0xbe;
-		*raw++ = 0xf0;
-		*raw++ = 0x07;
-		*raw++ = 0x00;
-		*raw++ = 0x00;
-
-		// lea rdi, [rbp + spu_thread::gpr]
-		*raw++ = 0x48;
-		*raw++ = 0x8d;
-		*raw++ = 0x7d;
-		*raw++ = ::narrow<s8>(::offset32(&spu_thread::gpr));
-
-		// Save base pc: mov [rbp + spu_thread::base_pc], eax
-		*raw++ = 0x89;
-		*raw++ = 0x45;
-		*raw++ = ::narrow<s8>(::offset32(&spu_thread::base_pc));
-
-		// inc block_counter
-		*raw++ = 0x48;
-		*raw++ = 0xff;
-		*raw++ = 0x85;
-		const u32 blc_off = ::offset32(&spu_thread::block_counter);
-		std::memcpy(raw, &blc_off, 4);
-		raw += 4;
-
-		// lea r14, [local epilogue]
-		*raw++ = 0x4c;
-		*raw++ = 0x8d;
-		*raw++ = 0x35;
-		const u32 epi_off = ::size32(func.data) * 16;
-		std::memcpy(raw, &epi_off, 4);
-		raw += 4;
-
-		// Instructions (each instruction occupies fixed number of bytes)
-		for (u32 i = 0; i < func.data.size(); i++)
-		{
-			const u32 pos = m_pos + i * 4;
-
-			if (!func.data[i])
-			{
-				// Save pc: mov [rbp + spu_thread::pc], r12d
-				*raw++ = 0x44;
-				*raw++ = 0x89;
-				*raw++ = 0x65;
-				*raw++ = ::narrow<s8>(::offset32(&spu_thread::pc));
-
-				// Epilogue: add rsp,0x28
-				*raw++ = 0x48;
-				*raw++ = 0x83;
-				*raw++ = 0xc4;
-				*raw++ = 0x28;
-
-				// ret (TODO)
-				*raw++ = 0xc3;
-				std::memset(raw, 0xcc, 16 - 9);
-				raw += 16 - 9;
-				continue;
-			}
-
-			// Fix endianness
-			const spu_opcode_t op{std::bit_cast<be_t<u32>>(func.data[i])};
-
-			switch (auto type = g_spu_itype.decode(op.opcode))
-			{
-			case spu_itype::BRZ:
-			case spu_itype::BRHZ:
-			case spu_itype::BRNZ:
-			case spu_itype::BRHNZ:
-			{
-				const u32 target = spu_branch_target(pos, op.i16);
-
-				if (0 && target >= m_pos && target < m_pos + m_size)
-				{
-					*raw++ = type == spu_itype::BRHZ || type == spu_itype::BRHNZ ? 0x66 : 0x90;
-					*raw++ = 0x83;
-					*raw++ = 0xbd;
-					const u32 off = ::offset32(&spu_thread::gpr, op.rt) + 12;
-					std::memcpy(raw, &off, 4);
-					raw += 4;
-					*raw++ = 0x00;
-
-					*raw++ = 0x0f;
-					*raw++ = type == spu_itype::BRZ || type == spu_itype::BRHZ ? 0x84 : 0x85;
-					const u32 dif = (target - (pos + 4)) / 4 * 16 + 2;
-					std::memcpy(raw, &dif, 4);
-					raw += 4;
-
-					*raw++ = 0x66;
-					*raw++ = 0x90;
-					break;
-				}
-
-				[[fallthrough]];
-			}
-			default:
-			{
-				// Ballast: mov r15d, pos
-				*raw++ = 0x41;
-				*raw++ = 0xbf;
-				std::memcpy(raw, &pos, 4);
-				raw += 4;
-
-				// mov ebx, opc
-				*raw++ = 0xbb;
-				std::memcpy(raw, &op, 4);
-				raw += 4;
-
-				// call spu_* (specially built interpreter function)
-				const s64 rel = spu_runtime::g_interpreter_table[static_cast<usz>(type)] - reinterpret_cast<u64>(raw) - 5;
-				*raw++ = 0xe8;
-				std::memcpy(raw, &rel, 4);
-				raw += 4;
-				break;
-			}
-			}
-		}
-
-		// Local dispatcher/epilogue: fix stack after branch instruction, then dispatch or return
-
-		// add rsp, 8
-		*raw++ = 0x48;
-		*raw++ = 0x83;
-		*raw++ = 0xc4;
-		*raw++ = 0x08;
-
-		// and rsp, -16
-		*raw++ = 0x48;
-		*raw++ = 0x83;
-		*raw++ = 0xe4;
-		*raw++ = 0xf0;
-
-		// lea rax, [r12 - size]
-		*raw++ = 0x49;
-		*raw++ = 0x8d;
-		*raw++ = 0x84;
-		*raw++ = 0x24;
-		const u32 msz = 0u - m_size;
-		std::memcpy(raw, &msz, 4);
-		raw += 4;
-
-		// sub eax, [rbp + spu_thread::base_pc]
-		*raw++ = 0x2b;
-		*raw++ = 0x45;
-		*raw++ = ::narrow<s8>(::offset32(&spu_thread::base_pc));
-
-		// cmp eax, (0 - size)
-		*raw++ = 0x3d;
-		std::memcpy(raw, &msz, 4);
-		raw += 4;
-
-		// jb epilogue
-		*raw++ = 0x72;
-		*raw++ = +12;
-
-		// movsxd rax, eax
-		*raw++ = 0x48;
-		*raw++ = 0x63;
-		*raw++ = 0xc0;
-
-		// shl rax, 2
-		*raw++ = 0x48;
-		*raw++ = 0xc1;
-		*raw++ = 0xe0;
-		*raw++ = 0x02;
-
-		// add rax, r14
-		*raw++ = 0x4c;
-		*raw++ = 0x01;
-		*raw++ = 0xf0;
-
-		// jmp rax
-		*raw++ = 0xff;
-		*raw++ = 0xe0;
-
-		// Save pc: mov [rbp + spu_thread::pc], r12d
-		*raw++ = 0x44;
-		*raw++ = 0x89;
-		*raw++ = 0x65;
-		*raw++ = ::narrow<s8>(::offset32(&spu_thread::pc));
-
-		// Epilogue: add rsp,0x28 ; ret
-		*raw++ = 0x48;
-		*raw++ = 0x83;
-		*raw++ = 0xc4;
-		*raw++ = 0x28;
-		*raw++ = 0xc3;
-
-		const auto fn = reinterpret_cast<spu_function_t>(result);
-
-		// Install pointer carefully
-		const bool added = add_loc->install_compiled(fn);
-
-		// Check hash against allowed bounds
-		const bool inverse_bounds = g_cfg.core.spu_llvm_lower_bound > g_cfg.core.spu_llvm_upper_bound;
-
-		if ((!inverse_bounds && (m_hash_start < g_cfg.core.spu_llvm_lower_bound || m_hash_start > g_cfg.core.spu_llvm_upper_bound)) ||
-			(inverse_bounds && (m_hash_start < g_cfg.core.spu_llvm_lower_bound && m_hash_start > g_cfg.core.spu_llvm_upper_bound)))
-		{
-			spu_log.error("[Debug] Skipped function %s", fmt::base57(be_t<u64>{m_hash_start}));
-		}
-		else if (added)
-		{
-			// Send work to LLVM compiler thread
-			g_fxo->get<spu_llvm_thread>().registered.push(m_hash_start, add_loc);
-		}
-
-		// Rebuild trampoline if necessary
-		if (!m_spurt->rebuild_ubertrampoline(func.data[0]))
-		{
-			return nullptr;
-		}
-
-		if (added)
-		{
-			add_loc->notify_compiled();
-		}
-
-		return fn;
-	}
-};
-
-std::unique_ptr<spu_recompiler_base> spu_recompiler_base::make_fast_llvm_recompiler()
-{
-	return std::make_unique<spu_fast>();
 }
 
 void spu_recompiler_base::add_pattern(inst_attr attr, u32 start, u64 info)

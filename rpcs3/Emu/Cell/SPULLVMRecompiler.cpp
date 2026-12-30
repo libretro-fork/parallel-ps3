@@ -1786,6 +1786,10 @@ public:
 		m_spu_frsqest_fraction_lut = new llvm::GlobalVariable(*m_module, llvm::ArrayType::get(GetType<u32>(), 64), true, llvm::GlobalValue::PrivateLinkage, llvm::ConstantDataArray::get(m_context, spu_frsqest_fraction_lut));
 	}
 
+#ifdef ARCH_ARM64
+	// (On x86-64 a program is compiled in less time than there is to gain from
+	// keeping what it is compiled to: nothing is.)
+	//
 	// A function's object is kept under a name made from its module, which
 	// has to be built to find it: on a boot with everything in the cache
 	// that was most of the time spent on each function. So a note is kept
@@ -2054,6 +2058,20 @@ public:
 		return put_in_place(func, add_loc, add_to_file, func_size);
 	}
 
+#endif
+
+	void put_in_file(spu_cache& cache, const spu_program& func)
+	{
+#ifndef ARCH_ARM64
+		if (m_at_once)
+		{
+			write_later(func);
+			return;
+		}
+#endif
+		cache.add(func);
+	}
+
 	// What is loaded is the program's from here on
 	spu_function_t put_in_place(const spu_program& func, auto add_loc, bool add_to_file, usz func_size)
 	{
@@ -2070,7 +2088,7 @@ public:
 			{
 				if (add_to_file)
 				{
-					cache.add(func);
+					put_in_file(cache, func);
 				}
 			}
 
@@ -2087,7 +2105,7 @@ public:
 		{
 			if (add_to_file)
 			{
-				cache.add(func);
+				put_in_file(cache, func);
 			}
 
 			spu_log.success("New SPU block compiled successfully (size=%u)", func_size);
@@ -2096,6 +2114,7 @@ public:
 		return fn;
 	}
 
+#ifdef ARCH_ARM64
 	// Leaves a note of the object, which is in the cache now, for the next boot
 	void put_note(const std::string& dir, const std::string& note, const std::string& object)
 	{
@@ -2110,8 +2129,7 @@ public:
 			jit_compiler::note_put(dir, note, m_note_text);
 		}
 	}
-
-#ifndef ARCH_ARM64
+#else
 	// The program without LLVM (spu_cg.h), as far as that knows it. Its
 	// memory is kept from one to the next
 	std::unique_ptr<spu_cg, decltype(&spu_cg_free)> m_direct{nullptr, &spu_cg_free};
@@ -2295,7 +2313,7 @@ public:
 	}
 
 	// False: it has to go the other way, and nothing was done
-	bool compile_direct(const spu_program& func, const std::string& dir, const std::string& note)
+	bool compile_direct(const spu_program& func)
 	{
 		if (!m_direct)
 		{
@@ -2323,40 +2341,6 @@ public:
 			return false;
 		}
 
-		// Named by what it is made of: another build finds it as long as that is the same
-		std::string name;
-
-		if (!dir.empty())
-		{
-			sha1_state ctx;
-			u8 output[20];
-			sha1_stream_init(&ctx);
-
-			const auto put = [&](const void* data, usz size)
-			{
-				sha1_stream_update(&ctx, static_cast<const u8*>(data), size);
-			};
-
-			for (u32 i = 0; i < spu_cg_count(&program); i++)
-			{
-				u32 symbol = 0;
-				int inside = 0;
-				const cg_function& f = *spu_cg_function(&program, i, &symbol, &inside);
-				const u32 sizes[]{symbol, static_cast<u32>(inside), f.ins_size, f.blocks_size, f.lists_size, static_cast<u32>(f.convention)};
-				put(sizes, sizeof(sizes));
-				put(f.ins, f.ins_size * sizeof(*f.ins));
-				put(f.blocks, f.blocks_size * sizeof(*f.blocks));
-				put(f.lists, f.lists_size * sizeof(*f.lists));
-			}
-
-			// (the names begin with room for the object's own, which is written last)
-			put(object.obj_names + 4, object.names_size - 4);
-			put(&m_direct_input.has, sizeof(m_direct_input.has));
-			put(m_object_target.data(), m_object_target.size());
-			sha1_stream_final(&ctx, output);
-			name = fmt::format("spu-%s.obj", fmt::base57(output));
-		}
-
 		m_engine->clearAllGlobalMappings();
 
 		for (u32 i = 0; i < SPU_CG_HOST_COUNT; i++)
@@ -2364,9 +2348,7 @@ public:
 			if (spu_cg_calls(&program, i))
 			{
 				const std::string_view host = spu_cg_host_names[i];
-				const u64 where = direct_host(i);
-				m_engine->updateGlobalMapping(llvm::StringRef(host.data(), host.size()), where);
-				jit_host_symbol_note(host.data(), host.size(), where);
+				m_engine->updateGlobalMapping(llvm::StringRef(host.data(), host.size()), direct_host(i));
 			}
 		}
 
@@ -2375,11 +2357,7 @@ public:
 			m_engine->updateGlobalMapping(fmt::format("%s-pp-%u", m_hash, i), reinterpret_cast<u64>(m_spurt->make_branch_patchpoint()));
 		}
 
-		if (!name.empty() && jit_compiler::check(dir + name))
-		{
-			ensure(m_jit.add(dir + name));
-		}
-		else if (!m_jit.compile_spu(program, object, dir, name))
+		if (!m_jit.compile_spu(program, object))
 		{
 			// (what is translated is to compile: LLVM makes up for it, and it is not to go unseen)
 			spu_log.error("%s was not compiled as it was translated", m_hash);
@@ -2387,12 +2365,6 @@ public:
 		}
 
 		m_jit.fin();
-
-		if (!name.empty())
-		{
-			put_note(dir, note, name);
-		}
-
 		return true;
 	}
 #endif
@@ -2421,6 +2393,19 @@ public:
 			// Wait for the duplicate
 			return add_loc->wait_compiled();
 		}
+
+#ifndef ARCH_ARM64
+		// Six SPUs can come to the same program at once
+		if (const spu_function_t fn = add_loc->get_compiled())
+		{
+			return fn;
+		}
+
+		if (!spu_item::take_once(add_loc->claimed))
+		{
+			return add_loc->wait_compiled();
+		}
+#endif
 
 		bool add_to_file = false;
 
@@ -2514,6 +2499,7 @@ public:
 
 		// With a note of the function's object, the object is all there is
 		// to load (see note_name)
+#ifdef ARCH_ARM64
 		const bool use_notes = !g_cfg.core.spu_debug && g_cfg.core.spu_cache && !m_spurt->get_cache_path().empty();
 		const std::string note = use_notes ? note_name(func) : std::string();
 
@@ -2527,9 +2513,8 @@ public:
 				return noted;
 			}
 		}
-
-#ifndef ARCH_ARM64
-		if (compile_direct(func, use_notes ? m_spurt->get_cache_path() + "llvm/" : std::string(), note))
+#else
+		if (compile_direct(func))
 		{
 			return put_in_place(func, add_loc, add_to_file, func_size);
 		}
@@ -2537,7 +2522,9 @@ public:
 
 		retro_atomic_fetch_add_int(&g_spu_llvm_asked, 1);
 
+#ifdef ARCH_ARM64
 		std::string note_object;
+#endif
 
 		m_engine->clearAllGlobalMappings();
 
@@ -4093,7 +4080,11 @@ public:
 		// name used to be the SPU code's hash alone, which is why upstream
 		// keeps the cache for testing.) When the object is there, the passes
 		// and the verifier are not run on a module nothing will be made of.
+#ifdef ARCH_ARM64
 		const bool use_object_cache = !g_cfg.core.spu_debug && g_cfg.core.spu_cache && !m_spurt->get_cache_path().empty();
+#else
+		constexpr bool use_object_cache = false;
+#endif
 		bool have_object = false;
 
 		if (use_object_cache)
@@ -4129,7 +4120,9 @@ public:
 			have_object = jit_compiler::check(m_spurt->get_cache_path() + "llvm/" + _module->getModuleIdentifier());
 
 			// What the next boot loads the object by, once it is in the cache
+#ifdef ARCH_ARM64
 			note_object = _module->getModuleIdentifier();
+#endif
 		}
 
 		// Helpers nothing calls, which would be compiled all the same
@@ -4321,11 +4314,13 @@ public:
 #endif
 		}
 
+#ifdef ARCH_ARM64
 		// The object is in the cache now, made or found: its note with it
 		if (!note_object.empty())
 		{
 			put_note(m_spurt->get_cache_path() + "llvm/", note, note_object);
 		}
+#endif
 
 		// Register function pointer
 		const spu_function_t fn = reinterpret_cast<spu_function_t>(ensure(m_jit.get(m_hash)));
@@ -4494,7 +4489,6 @@ public:
 		}
 
 		// Fill interpreter table
-		std::array<llvm::Function*, 256> ifuncs{};
 		std::vector<llvm::Constant*> iptrs;
 		iptrs.reserve(1ull << m_interp_magn);
 
@@ -4532,7 +4526,6 @@ public:
 			{
 				if (last_itype != itype)
 				{
-					ifuncs[static_cast<usz>(itype)] = f;
 				}
 
 				f->setCallingConv(CallingConv::GHC);
@@ -4781,12 +4774,6 @@ public:
 
 		// Register interpreter entry point
 		spu_runtime::g_interpreter = reinterpret_cast<spu_function_t>(m_jit.get_engine().getPointerToFunction(main_func));
-
-		for (u32 i = 0; i < spu_runtime::g_interpreter_table.size(); i++)
-		{
-			// Fill exported interpreter table
-			spu_runtime::g_interpreter_table[i] = ifuncs[i] ? reinterpret_cast<u64>(m_jit.get_engine().getPointerToFunction(ifuncs[i])) : 0;
-		}
 
 		if (!spu_runtime::g_interpreter)
 		{

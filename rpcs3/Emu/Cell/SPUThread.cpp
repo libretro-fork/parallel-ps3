@@ -1545,7 +1545,7 @@ void spu_thread::cpu_task()
 		}
 	}
 
-	if (jit)
+	if (jit || g_cfg.core.spu_decoder == spu_decoder_type::llvm)
 	{
 		while (true)
 		{
@@ -1799,10 +1799,10 @@ void spu_thread::init_spu_decoder()
 #endif
 	if (spu_decoder == spu_decoder_type::llvm)
 	{
-#if defined(ARCH_X64)
-		jit = spu_recompiler_base::make_fast_llvm_recompiler();
-#elif defined(ARCH_ARM64)
+#if defined(ARCH_ARM64)
 		jit = spu_recompiler_base::make_llvm_recompiler();
+#else
+		// Lent when there is something to compile (spu_runtime::take_compiler)
 #endif
 	}
 	else if (spu_decoder == spu_decoder_type::_static || spu_decoder == spu_decoder_type::dynamic)
@@ -6189,35 +6189,6 @@ s64 spu_thread::get_ch_value(u32 ch)
 
 				if (true)
 				{
-					if (u32 work_count = static_cast<u32>(retro_atomic_load_acquire_int(&g_spu_work_count)))
-					{
-						const u32 true_free = utils::sub_saturate<u32>(utils::get_thread_count(), 10);
-
-						if (work_count > true_free)
-						{
-							// SPU thread count estimation
-							const u32 raw_count = static_cast<u32>(retro_atomic_load_acquire_int(&g_raw_spu_ctr));
-							const u32 thread_count = (group ? raw_count + group->max_num : raw_count + 3);
-
-							if (thread_count && seed % thread_count < work_count - true_free)
-							{
-								// Make the SPU wait longer for other threads to do the work: until its reservation is
-								// touched, at most 200 us (it slept the 200 us)
-								if (auto [wait_var, flag_val] = vm::reservation_notifier_begin_wait(raddr, rtime); wait_var)
-								{
-									if (cmp_rdata(rdata, *resrv_mem))
-									{
-										vm::reservation_notifier_wait(wait_var, flag_val, 200);
-									}
-
-									vm::reservation_notifier_end_wait(*wait_var);
-								}
-
-								continue;
-							}
-						}
-					}
-
 					// Check other reservations in other threads
 					lv2_obj::notify_all();
 
@@ -8124,5 +8095,4 @@ void fmt_class_string<spu_channel_4_t>::format(std::string& out, u64 arg)
 
 DECLARE(spu_thread::g_raw_spu_ctr){0};
 DECLARE(spu_thread::g_raw_spu_id){};
-DECLARE(spu_thread::g_spu_work_count){0};
 DECLARE(spu_thread::g_spu_waiters_by_value){};

@@ -441,9 +441,9 @@ static double stopwatch()
 	return t.tv_sec * 1e3 + t.tv_nsec / 1e6;
 }
 
-// Compiles the SPU functions, last first if asked, with a recompiler and a
-// runtime of their own as a boot has; returns the time taken
-static double spu_functions(const std::string& cache, bool backwards)
+// Compiles the SPU functions with a recompiler and a runtime of their own as
+// a boot has; returns the time taken
+static double spu_functions(const std::string& cache)
 {
 	g_fxo->reset();
 	g_fxo->init<main_ppu_module<lv2_obj>>();
@@ -458,11 +458,10 @@ static double spu_functions(const std::string& cache, bool backwards)
 	const int asked = retro_atomic_load_acquire_int(&g_spu_llvm_asked);
 	const double a = stopwatch();
 	u32 made = 0;
-	for (u32 n = 0; n < count; n++)
+	for (u32 i = 0; i < count; i++)
 	{
 		// As an SPU thread does it: the program in local storage, analysed
 		// there, then compiled
-		const u32 i = backwards ? count - 1 - n : n;
 		static std::vector<be_t<u32>> ls(SPU_LS_SIZE / 4);
 		std::fill(ls.begin(), ls.end(), be_t<u32>{0});
 		const spu_program prog = spu_function(i, 40 + i % 7 * 60);
@@ -474,6 +473,57 @@ static double spu_functions(const std::string& cache, bool backwards)
 	CHECK(retro_atomic_load_acquire_int(&g_spu_llvm_asked) == asked);
 	return b - a;
 }
+
+// The same by threads that come to each of them together, as SPUs do, with
+// what recompilers there are: one compiles it and all have that
+static double spu_at_once(const std::string& cache)
+{
+	g_fxo->reset();
+	g_fxo->init<main_ppu_module<lv2_obj>>();
+	g_fxo->get<main_ppu_module<lv2_obj>>().cache = cache;
+	g_fxo->init<spu_cache>();
+	g_fxo->init<spu_runtime>();
+
+	constexpr u32 count = 200, threads = 6;
+	static spu_function_t made[threads][count];
+	std::memset(made, 0, sizeof(made));
+	const double a = stopwatch();
+	{
+		named_thread_group group("SPU at once ", threads, [&](u32 = 0) -> uint
+		{
+			static retro_atomic_int_t s_next{0};
+			const u32 who = static_cast<u32>(retro_atomic_fetch_add_int(&s_next, 1)) % threads;
+			std::vector<be_t<u32>> ls(SPU_LS_SIZE / 4);
+			auto& runtime = g_fxo->get<spu_runtime>();
+			for (u32 i = 0; i < count; i++)
+			{
+				const spu_program prog = spu_function(i, 40 + i % 7 * 60);
+				std::fill(ls.begin(), ls.end(), be_t<u32>{0});
+				std::memcpy(&ls[prog.entry_point / 4], prog.data.data(), prog.data.size() * 4);
+				auto compiler = runtime.take_compiler();
+				made[who][i] = compiler->compile_at_once(compiler->analyse(ls.data(), prog.entry_point));
+				runtime.give_compiler(std::move(compiler));
+			}
+			return 0;
+		});
+	}
+	const double b = stopwatch();
+	for (u32 i = 0; i < count; i++)
+	{
+		for (u32 who = 0; who < threads; who++)
+			CHECK(made[who][i] && made[who][i] == made[0][i]);
+	}
+	return b - a;
+}
+
+// What the analyser found in the last program
+struct spu_found : spu_recompiler_base
+{
+	static bool patterns(spu_recompiler_base& compiler)
+	{
+		return !(compiler.*(&spu_found::m_patterns)).empty();
+	}
+};
 
 // Patterns are found, and done without LLVM
 static void spu_patterns()
@@ -497,44 +547,12 @@ static void spu_patterns()
 		const spu_program prog = spu_pattern_function(which);
 		std::memcpy(&ls[prog.entry_point / 4], prog.data.data(), prog.data.size() * 4);
 		CHECK(!!compiler->compile(compiler->analyse(ls.data(), prog.entry_point)));
-		CHECK(jit_host_symbol_find(which ? "spu_putllc16" : "wait_spu_inbox", which ? 12 : 14) != 0);
+		CHECK(spu_found::patterns(*compiler) != 0);
 	}
 
 	g_cfg.core.spu_accurate_reservations.set(accurate);
 	CHECK(retro_atomic_load_acquire_int(&g_spu_llvm_asked) == asked);
 }
-
-// The objects in a directory's pack - how many, their bytes and a checksum
-// of them - and how many notes are kept beside them
-static usz pack_objects(const std::string& pack, usz& notes, usz& size, u32& crc)
-{
-	std::vector<u8> image;
-	if (fs::file f{pack, fs::read})
-		image = f.to_vector<u8>();
-	static object_pack_entry entries[4096];
-	usz count = 0;
-	object_pack_scan(image.data(), image.size(), entries, 4096, &count);
-	CHECK(count <= 4096);
-	usz objects = 0;
-	notes = 0;
-	size = 0;
-	crc = 0;
-	for (usz i = 0; i < count && i < 4096; i++)
-	{
-		const std::string_view name(entries[i].name, entries[i].name_len);
-		if (name.ends_with(".key"))
-		{
-			notes++;
-			continue;
-		}
-		objects++;
-		size += entries[i].size;
-		crc = encoding_crc32(crc, image.data() + entries[i].offset, entries[i].size);
-	}
-	return objects;
-}
-
-extern retro_atomic_int_t g_spu_llvm_noted_loads;
 
 // How many objects a directory's pack holds
 static usz pack_records(const std::string& pack)
@@ -1574,90 +1592,31 @@ int main()
 		std::filesystem::remove_all(dir);
 	}
 
-	// The SPU recompiler's objects are kept too, each under a name made from
-	// the module it was compiled from: a later boot loads every one of them
-	// and compiles nothing, in whatever order the functions come; a setting
-	// that changes what a function compiles to makes it another object, and
-	// the old one is not taken for it.
+	// SPU programs are compiled where they run, by recompilers that are lent:
+	// nothing of that is kept in a file, nor is what was kept before
 	{
 		const std::string dir = fmt::format("%s/test_spu_jit_%u/", std::filesystem::temp_directory_path().string(), static_cast<u32>(getpid()));
-		const std::string pack = dir + "llvm/objects.pack";
-		std::filesystem::create_directories(dir);
+		std::filesystem::create_directories(dir + "llvm");
+		fs::write_file(dir + "llvm/objects.pack", fs::rewrite, std::string("what was"));
 		g_cfg.core.spu_cache.set(true);
 		g_cfg.core.spu_debug.set(false);
 
-		const double first = spu_functions(dir, false);
-		jit_compiler::close_object_packs();
-		const usz made = pack_records(pack);
-		usz notes = 0, object_bytes = 0;
-		u32 object_crc = 0;
-		// Each with its note: what a later boot loads it by, without
-		// building its module (SPULLVMRecompiler.cpp, note_name)
-		CHECK(pack_objects(pack, notes, object_bytes, object_crc) == 200);
-		CHECK(notes == 200 && made == 400);
-		CHECK(jit_host_symbols_ambiguous() == 0);
-		CHECK(retro_atomic_load_acquire_int(&g_spu_llvm_noted_loads) == 0);
-		// The names the compiled objects were left without, if any: an
-		// object loaded by its note is linked to the same places, so no
-		// name is added to them
-		const u32 unplaced = jit_compiler::null_functions();
-
-		// What was compiled, as one number: the same on the same machine
-		// from run to run, and a change of it between two builds says the
-		// emitted code changed (it is for this CPU, so it is not held to a
-		// value here)
-		std::printf("test_llvm_jit: the 200 SPU objects are %zu bytes, crc32 %08x\n", object_bytes, object_crc);
-
-		// A later boot: the process knows none of the host functions the
-		// objects call until a module that calls one has been built. The
-		// first function to need each is built and finds its object by its
-		// module, as before the notes; every other is loaded by its note.
-		// Nothing is compiled and nothing is added to the pack.
-		jit_host_symbols_reset();
-		const double second = spu_functions(dir, true);
-		jit_compiler::close_object_packs();
-		CHECK(pack_records(pack) == made);
-		const int noted_cold = retro_atomic_load_acquire_int(&g_spu_llvm_noted_loads);
-		CHECK(noted_cold >= 150 && noted_cold < 200);
-		CHECK(jit_host_symbols_ambiguous() == 0);
-
-		// And with them known, all 200 by their notes
-		const double third = spu_functions(dir, false);
-		jit_compiler::close_object_packs();
-		CHECK(pack_records(pack) == made);
-		CHECK(retro_atomic_load_acquire_int(&g_spu_llvm_noted_loads) == noted_cold + 200);
-		CHECK(jit_compiler::null_functions() == unplaced);
-		// Loading is many times faster than compiling; twice, to leave a
-		// loaded machine room
-		CHECK(second * 2 < first);
-
+		const double first = spu_functions(dir);
+		CHECK(!fs::is_dir(dir + "llvm"));
+		const double at_once = spu_at_once(dir);
 		spu_patterns();
 
 		const auto accuracy = g_cfg.core.spu_xfloat_accuracy.get();
-		g_cfg.core.spu_xfloat_accuracy.set(accuracy == xfloat_accuracy::accurate ? xfloat_accuracy::approximate : xfloat_accuracy::accurate);
-		const int noted_before = retro_atomic_load_acquire_int(&g_spu_llvm_noted_loads);
-		spu_functions(dir, false);
-		jit_compiler::close_object_packs();
-		const usz other = pack_records(pack);
-		CHECK(other > made + 100);
-		// No note of the other setting's was gone by
-		CHECK(retro_atomic_load_acquire_int(&g_spu_llvm_noted_loads) == noted_before);
-		spu_functions(dir, false);
-		jit_compiler::close_object_packs();
-		CHECK(pack_records(pack) == other);
-		CHECK(retro_atomic_load_acquire_int(&g_spu_llvm_noted_loads) == noted_before + 200);
-		// Nor do the others need LLVM (which is checked there), or take what is not theirs
-		for (const auto loose : {xfloat_accuracy::relaxed, xfloat_accuracy::inaccurate})
+		for (const auto other : {xfloat_accuracy::accurate, xfloat_accuracy::approximate, xfloat_accuracy::relaxed, xfloat_accuracy::inaccurate})
 		{
-			g_cfg.core.spu_xfloat_accuracy.set(loose);
-			spu_functions(dir, false);
-			jit_compiler::close_object_packs();
-			CHECK(retro_atomic_load_acquire_int(&g_spu_llvm_noted_loads) == noted_before + 200);
+			// None of them needs LLVM (which is checked there)
+			g_cfg.core.spu_xfloat_accuracy.set(other);
+			spu_functions(dir);
 		}
 		g_cfg.core.spu_xfloat_accuracy.set(accuracy);
 
-		std::printf("test_llvm_jit: 200 SPU functions compiled in %.0f ms, loaded from their objects in %.0f ms (%d by their notes), all by their notes in %.0f ms\n", first, second, noted_cold, third);
-		// Nor were the objects loaded from the pack
+		std::printf("test_llvm_jit: 200 SPU functions compiled in %.0f ms, and by 6 threads that all want each of them in %.0f ms\n", first, at_once);
+		// Nor does a debugger hear of them
 		CHECK(!&__jit_debug_descriptor || __jit_debug_descriptor.first_entry == nullptr);
 
 		// The analyser's tables by address (blocks, functions, targets,
@@ -1672,15 +1631,6 @@ int main()
 			std::printf("test_llvm_jit: 300 branching SPU programs analysed: crc32 %08x safe, %08x mega, %08x giga; compiled %u, %u, %u; 3000 analyses by function in %.0f ms\n", safe, mega, giga, made_safe, made_mega, made_giga, giga_ms);
 			CHECK(safe == 0x137a08bfu && mega == 0x52de2a20u && giga == 0x232d31ebu);
 			CHECK(made_safe == 300 && made_mega == 300 && made_giga == 300);
-
-			// What they compiled to (it differs by host CPU, so it is shown,
-			// not checked): the same before and after a change to the
-			// analyser that is not meant to change its findings
-			jit_compiler::close_object_packs();
-			usz branch_notes = 0, branch_size = 0;
-			u32 branch_crc = 0;
-			const usz branch_count = pack_objects(pack, branch_notes, branch_size, branch_crc);
-			std::printf("test_llvm_jit: the pack now holds %zu objects, %zu bytes, crc32 %08x\n", branch_count, branch_size, branch_crc);
 
 			// Nor is it asked with what is there to look into programs
 			// (which is checked there)

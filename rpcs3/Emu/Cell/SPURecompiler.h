@@ -100,6 +100,9 @@ public:
 	retro_atomic_int_t cached{0};
 	retro_atomic_int_t logged{0};
 
+	// Being compiled, or that was done (taken once): the others wait for it
+	retro_atomic_int_t claimed{0};
+
 	spu_function_t get_compiled() const
 	{
 		return reinterpret_cast<spu_function_t>(retro_atomic_load_acquire_ptr(&compiled));
@@ -201,8 +204,13 @@ public:
 	// Detect and call any recompiled function
 	static const spu_function_t tr_all;
 
+	// Recompilers nobody has at the moment, for the threads of SPUs (see take_compiler)
+	std::array<retro_atomic_ptr_t, 8> m_spares{};
+
 public:
 	spu_runtime();
+
+	~spu_runtime();
 
 	spu_runtime(const spu_runtime&) = delete;
 
@@ -226,6 +234,11 @@ public:
 	// Find existing function
 	spu_function_t find(const u32* ls, u32 addr) const;
 
+	// A recompiler that is ready: one that was given back, or a new one. Who
+	// has it is the only one that does
+	std::unique_ptr<class spu_recompiler_base> take_compiler();
+	void give_compiler(std::unique_ptr<class spu_recompiler_base> compiler);
+
 	// Generate a patchable trampoline to spu_recompiler_base::branch
 	spu_function_t make_branch_patchpoint(u16 data = 0) const;
 
@@ -245,9 +258,6 @@ public:
 
 	// Similar to g_escape, but doing tail call to the new function.
 	static void(*const g_tail_escape)(spu_thread*, spu_function_t, u8*);
-
-	// Interpreter table (spu_itype -> ptr)
-	static std::array<u64, 256> g_interpreter_table;
 
 	// Interpreter entry point
 	static spu_function_t g_interpreter;
@@ -507,6 +517,9 @@ protected:
 
 	void add_pattern(inst_attr attr, u32 start, u64 info);
 
+	// See compile_at_once
+	bool m_at_once = false;
+
 private:
 	// For private use
 	bit_set<0x10000> m_bits;
@@ -528,6 +541,19 @@ public:
 
 	// Compile function
 	virtual spu_function_t compile(spu_program&&) = 0;
+
+	// The same on the thread of an SPU that is to run it now: no file is read
+	// or written
+	spu_function_t compile_at_once(spu_program&& program)
+	{
+		m_at_once = true;
+		const spu_function_t result = compile(std::move(program));
+		m_at_once = false;
+		return result;
+	}
+
+	// Has it put into the SPU cache's file by somebody else
+	static void write_later(const spu_program& program);
 
 	// Default dispatch function fallback (second arg is unused)
 	static void dispatch(spu_thread&, void*, u8* rip);
@@ -560,7 +586,4 @@ public:
 
 	// Create recompiler instance (LLVM)
 	static std::unique_ptr<spu_recompiler_base> make_llvm_recompiler(u8 magn = 0);
-
-	// Create recompiler instance (interpreter-based LLVM)
-	static std::unique_ptr<spu_recompiler_base> make_fast_llvm_recompiler();
 };

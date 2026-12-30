@@ -486,9 +486,8 @@ public:
 	u32 code_features() const;
 
 	// The functions of an SPU program (Emu/Cell/spu_cg.h) whose names are in
-	// object, which is then loaded, and stored by that name when there is a
-	// path. False: nothing was done
-	bool compile_spu(spu_cg& program, cg_object& object, const std::string& path, const std::string& name);
+	// object, which is then loaded. False: nothing was done
+	bool compile_spu(spu_cg& program, cg_object& object);
 
 	// Add object (path to obj file), and the one compile_plain made beside it
 	bool add(const std::string& path, bool with_plain = false);
