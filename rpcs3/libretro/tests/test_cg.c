@@ -364,6 +364,8 @@ static void work_v1(int op, const union vec *a, uint64_t number, union vec *r, u
       case CG_SQRT_F32:  v = _mm_castps_si128(_mm_sqrt_ss(f)); break;
       case CG_SQRT_F64:  v = _mm_castpd_si128(_mm_sqrt_sd(d, d)); break;
       case CG_SQRT_4F32: v = _mm_castps_si128(_mm_sqrt_ps(f)); break;
+      case CG_NEAR_INV_4F32:      v = _mm_castps_si128(_mm_rcp_ps(f)); break;
+      case CG_NEAR_INV_SQRT_4F32: v = _mm_castps_si128(_mm_rsqrt_ps(f)); break;
       case CG_NEAR_4F32:  v = _mm_castps_si128(_mm_round_ps(f, 8)); break;
       case CG_FLOOR_4F32: v = _mm_castps_si128(_mm_round_ps(f, 9)); break;
       case CG_CEIL_4F32:  v = _mm_castps_si128(_mm_round_ps(f, 10)); break;

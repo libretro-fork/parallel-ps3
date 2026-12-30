@@ -2262,6 +2262,8 @@ static const struct cgx_v1_row cgx_v1_rows[CG_V1_COUNT] =
    { X64_PF3 | X64_0F | 0x51, 0, CGX_XX, 0xFF, 1 },              /* CG_SQRT_F32 */
    { X64_PF2 | X64_0F | 0x51, 0, CGX_XX, 0xFF, 1 },
    { X64_0F | 0x51, 0, CGX_XX, 0xFF, 0 },
+   { X64_0F | 0x53, 0, CGX_XX, 0xFF, 0 },                        /* CG_NEAR_INV_4F32 */
+   { X64_0F | 0x52, 0, CGX_XX, 0xFF, 0 },
    { X64_P66 | X64_0F3A | 0x08, 0, CGX_XX, 8, 0 },               /* CG_NEAR_4F32 */
    { X64_P66 | X64_0F3A | 0x08, 0, CGX_XX, 9, 0 },
    { X64_P66 | X64_0F3A | 0x08, 0, CGX_XX, 10, 0 },

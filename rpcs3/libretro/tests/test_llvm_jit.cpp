@@ -472,7 +472,7 @@ static double spu_functions(const std::string& cache, bool backwards)
 	}
 	const double b = stopwatch();
 	CHECK(made == count);
-	CHECK(retro_atomic_load_acquire_int(&g_spu_llvm_asked) == asked || g_cfg.core.spu_xfloat_accuracy != xfloat_accuracy::approximate);
+	CHECK(retro_atomic_load_acquire_int(&g_spu_llvm_asked) == asked || g_cfg.core.spu_xfloat_accuracy == xfloat_accuracy::accurate);
 	return b - a;
 }
 
@@ -1647,6 +1647,14 @@ int main()
 		jit_compiler::close_object_packs();
 		CHECK(pack_records(pack) == other);
 		CHECK(retro_atomic_load_acquire_int(&g_spu_llvm_noted_loads) == noted_before + 200);
+		// Nor do the others need LLVM (which is checked there), or take what is not theirs
+		for (const auto loose : {xfloat_accuracy::relaxed, xfloat_accuracy::inaccurate})
+		{
+			g_cfg.core.spu_xfloat_accuracy.set(loose);
+			spu_functions(dir, false);
+			jit_compiler::close_object_packs();
+			CHECK(retro_atomic_load_acquire_int(&g_spu_llvm_noted_loads) == noted_before + 200);
+		}
 		g_cfg.core.spu_xfloat_accuracy.set(accuracy);
 
 		std::printf("test_llvm_jit: 200 SPU functions compiled in %.0f ms, loaded from their objects in %.0f ms (%d by their notes), all by their notes in %.0f ms\n", first, second, noted_cold, third);

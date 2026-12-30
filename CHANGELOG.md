@@ -4,6 +4,12 @@ What changed in the libretro core of this fork, newest first. Changes that come 
 
 ## Unreleased
 
+- With an SPU XFloat Accuracy of Relaxed or Inaccurate, SPU code is
+  compiled without LLVM too on x86-64 processors. Accurate still uses
+  LLVM.
+- The SPU analyser no longer looks for a kind of loop that nothing was
+  done with.
+
 - With an SPU Block Size of Mega, SPU code is compiled without LLVM too on
   x86-64 processors, and with Giga where a program has no function that is
   called with registers of its own.

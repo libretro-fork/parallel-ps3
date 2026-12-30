@@ -40,6 +40,8 @@ extern "C" {
 #define SPU_CG_EXACT_DMA    0x200u
 #define SPU_CG_SAVE_ANYWHERE 0x400u /* the registers have to be in memory wherever it can wait */
 #define SPU_CG_WHOLE        0x800u /* programs of more than one function: block sizes from mega */
+#define SPU_CG_LOOSE        0x1000u /* floats as the processor has them */
+#define SPU_CG_RELAXED      0x2000u /* and estimates of its own: with that one */
 
 /* Fields of spu_thread */
 enum spu_cg_field

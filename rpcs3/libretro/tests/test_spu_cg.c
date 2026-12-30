@@ -15,6 +15,7 @@
 
 #if defined(__x86_64__) && !defined(_WIN32)
 #include <sys/mman.h>
+#include <xmmintrin.h>
 
 #define ROOM       0x100000
 #define STUBS      0x1000
@@ -826,6 +827,78 @@ static void doubles(void)
    TEST_CHECK(!bad);
 }
 
+/* Where a program divides or takes a root by an estimate and one step from
+ * there, with the processor's own estimates: 0 the estimate of 1 / d, 1 that
+ * of 1 / its root, 2 and 3 a quotient the two ways there are */
+static void estimates(void)
+{
+   uint32_t way, k, i, bad = 0;
+   const uint32_t n = FLOATS, d = FLOATS + 1, one = FIRST + 1, r = FIRST + 2, x = FIRST + 3, q = FIRST + 4;
+
+   for (way = 0; way < 4; way++)
+   {
+      const uint8_t *start;
+      memset(pieces, 0, sizeof(pieces));
+      pieces_count = 1;
+      words_count  = 0;
+      emit(&pieces[0], 0x082u << 23 | 0x3F80u << 7 | one, one);
+      emit(&pieces[0], (way == 1 ? 0x1B9u : 0x1B8u) << 21 | d << 7 | x, x);
+      emit(&pieces[0], 0x3D4u << 21 | x << 14 | d << 7 | (way < 2 ? FIRST : r), way < 2 ? FIRST : r);
+      if (way == 2)
+      {
+         emit(&pieces[0], 0x2C6u << 21 | r << 14 | n << 7 | q, q);
+         emit(&pieces[0], 0xD0000000u | x << 21 | d << 14 | q << 7 | n, x);
+         emit(&pieces[0], 0xE0000000u | FIRST << 21 | r << 14 | x << 7 | q, FIRST);
+      }
+      else if (way == 3)
+      {
+         emit(&pieces[0], 0xD0000000u | x << 21 | d << 14 | r << 7 | one, x);
+         emit(&pieces[0], 0xE0000000u | q << 21 | r << 14 | x << 7 | r, q);
+         emit(&pieces[0], 0x2C6u << 21 | q << 14 | n << 7 | FIRST, FIRST);
+      }
+      pieces[0].count = words_count;
+      lead(0, MOST_BLOCKS);
+      origins();
+      start = place();
+      TEST_CHECK(start != NULL);
+      memcpy(ls + PROGRAM, swapped, words_count * 4);
+      for (k = 0; start && k < 200 && !bad; k++)
+      {
+         uint64_t args[3];
+         void (*enter)(const uint64_t *args, const uint8_t *to);
+         const uint32_t at = PROGRAM;
+         float of[2][4], is[4];
+         memset(&ctx, 0, sizeof(ctx));
+         memcpy(ctx.at + input.at[SPU_CG_AT_PC], &at, 4);
+         for (i = 0; i < 4; i++)
+         {
+            of[0][i] = (float)((int)below(4097) - 2048) / (float)(1 << below(8));
+            of[1][i] = (float)(1 + below(4096)) / (float)(1 << below(12));
+         }
+         memcpy(ctx.at + AT_GPR + n * 16, of[0], 16);
+         memcpy(ctx.at + AT_GPR + d * 16, of[1], 16);
+         args[0] = (uint64_t)(size_t)ctx.at;
+         args[1] = (uint64_t)(size_t)ls;
+         args[2] = PROGRAM;
+         memcpy(&enter, &code, sizeof(enter));
+         enter(args, start);
+         memcpy(is, ctx.at + AT_GPR + FIRST * 16, 16);
+         for (i = 0; i < 4; i++)
+         {
+            const double v = (double)is[i], by = (double)of[1][i];
+            const double off = way == 0 ? v * by - 1.0 : way == 1 ? v * v * by - 1.0 : 0.0;
+            volatile float exact = of[0][i] / of[1][i];
+            if (way < 2 ? off > 0.001 || off < -0.001 : is[i] != exact)
+            {
+               printf("way %u: %g and %g give %g\n", (unsigned)way, (double)of[0][i], by, v);
+               bad++;
+            }
+         }
+      }
+   }
+   TEST_CHECK(!bad);
+}
+
 /* What is asked of somebody else: that it is, and with what */
 static void others(void)
 {
@@ -961,6 +1034,8 @@ int main(int argc, char **argv)
    uint32_t count = 0, i;
    const uint32_t times = argc > 1 ? (uint32_t)strtoul(argv[1], NULL, 0) : 1500;
 
+   /* As the threads that run these have it: towards 0, and no denormals */
+   _mm_setcsr(0xFFC0);
    if (argc > 2)
       seed = (uint32_t)strtoul(argv[2], NULL, 0) | 1;
    code = (uint8_t*)mmap(NULL, ROOM, PROT_READ | PROT_WRITE | PROT_EXEC, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
@@ -1026,6 +1101,14 @@ int main(int argc, char **argv)
       whole        = 0;
       input.flags &= ~(unsigned int)SPU_CG_WHOLE;
       reals();
+      input.flags |= SPU_CG_LOOSE;
+      programs(times / 4);
+      reals();
+      input.flags |= SPU_CG_RELAXED;
+      programs(times / 4);
+      reals();
+      estimates();
+      input.flags &= ~(unsigned int)(SPU_CG_LOOSE | SPU_CG_RELAXED);
       again();
       doubles();
       others();

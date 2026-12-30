@@ -22,6 +22,7 @@ enum scg_note_kind
 {
    SCG_IS_FREST = 1, SCG_IS_FRSQEST, SCG_IS_RE, SCG_IS_RSQRTE, SCG_IS_FM, SCG_IS_FNMS, SCG_IS_ORX,
    SCG_IS_PLACE,                 /* a shuffle that puts one part: a is how far into a table of them, b their size */
+   SCG_IS_NEAR,                  /* 1 / a, b being 1 or the one next to it */
    SCG_IS_ROTQBYBI, SCG_IS_MPYH, SCG_IS_MPYU, SCG_IS_MPYH_BOTH
 };
 
@@ -1737,6 +1738,8 @@ static uint32_t scg_fcmgt(struct spu_cg *p, uint32_t a, uint32_t b)
    }
    if (whole)
       return scg_more(p, 32, ma, mb);
+   if (p->in->flags & SPU_CG_LOOSE)
+      return scg_v2(p, CG_OGT_4F32, ma, mb);
    return scg_and(p, scg_v2(p, CG_UGT_4F32, ma, mb), scg_more(p, 32, ma, mb));
 }
 
@@ -1753,6 +1756,8 @@ static uint32_t scg_fceq(struct spu_cg *p, uint32_t a, uint32_t b, int magnitude
       return scg_v2(p, CG_OEQ_4F32, a, b);
    if (!(can & SCG_NONE))
       return scg_equal(p, 32, a, b);
+   if (p->in->flags & SPU_CG_LOOSE)
+      return scg_v2(p, CG_OEQ_4F32, a, b);
    return scg_or(p, scg_v2(p, CG_OEQ_4F32, a, b), scg_equal(p, 32, a, b));
 }
 
@@ -1762,13 +1767,31 @@ static uint32_t scg_not_none(struct spu_cg *p, uint32_t v)
    return scg_v2(p, CG_UNE_4F32, v, scg_each(p, 32, 0));
 }
 
+/* A quotient, where what is no number is 0 and what has no end is none */
+static uint32_t scg_quotient(struct spu_cg *p, uint32_t a, uint32_t b)
+{
+   const uint32_t v = scg_v2(p, CG_FDIV_4F32, a, b), most = scg_each(p, 32, 0x7F800000u);
+   const uint32_t size = scg_and_each(p, v, 32, 0x7FFFFFFFu);
+   return scg_or(p, scg_and(p, v, scg_not_above(p, 32, size, most)), scg_and_each(p, scg_equal(p, 32, size, most), 32, 0x0FFFFFFFu));
+}
+
 static uint32_t scg_fm(struct spu_cg *p, uint32_t a, uint32_t b)
 {
    /* What is not a number here is one of the SPU's: times 0 it is 0 */
    const int sure_a = !(scg_can(p, a, 2) & SCG_NAN), sure_b = !(scg_can(p, b, 2) & SCG_NAN);
-   uint32_t v = scg_v2(p, CG_FMUL_4F32, a, b);
+   uint32_t v;
 
-   if (a != b && !(sure_a && sure_b))
+   if (p->in->flags & SPU_CG_RELAXED && a != b)
+   {
+      /* times 1 / b is by b at once, where 1 / b alone has no number */
+      const struct scg_note *near_b = scg_is(p, b, SCG_IS_NEAR), *near_a = scg_is(p, a, SCG_IS_NEAR);
+      if (near_b)
+         return scg_quotient(p, a, near_b->note_a);
+      if (near_a)
+         return scg_quotient(p, b, near_a->note_a);
+   }
+   v = scg_v2(p, CG_FMUL_4F32, a, b);
+   if (a != b && !(sure_a && sure_b) && !(p->in->flags & SPU_CG_LOOSE))
    {
       if (sure_a)
          v = scg_and(p, v, scg_not_none(p, a));
@@ -1834,15 +1857,29 @@ static uint32_t scg_better(struct spu_cg *p, uint32_t a, uint32_t b, uint32_t c)
          if (!step || !re || r != c || !scg_is_each(p, step->note_c, 0x3F800000u + i)
                || !((step->note_b == r && step->note_a == re->note_a) || (step->note_a == r && step->note_b == re->note_a)))
             continue;
-         v = re->note_a;
-         v = scg_v2(p, CG_FDIV_4F32, scg_each(p, 32, 0x3F800000u + i), v);
+         half = re->note_a;
          if (p->in->flags & SPU_CG_AVX512)
-            return cg_vx(p->f, CG_VX_FIXUP_4F32, CG_V128, v, v, scg_each(p, 32, 0x00220088u), 0);
-         /* What is no number is 0, and what has no end is none */
-         half = scg_and_each(p, v, 32, 0x7FFFFFFFu);
-         return scg_or(p, scg_and(p, v, scg_not_above(p, 32, half, scg_each(p, 32, 0x7F800000u))),
-               scg_and_each(p, scg_equal(p, 32, half, scg_each(p, 32, 0x7F800000u)), 32, 0x0FFFFFFFu));
+         {
+            v = scg_v2(p, CG_FDIV_4F32, scg_each(p, 32, 0x3F800000u + i), half);
+            v = cg_vx(p->f, CG_VX_FIXUP_4F32, CG_V128, v, v, scg_each(p, 32, 0x00220088u), 0);
+         }
+         else
+            v = scg_quotient(p, scg_each(p, 32, 0x3F800000u + i), half);
+         scg_note(p, v, SCG_IS_NEAR, half, 0, 0);
+         return v;
       }
+   for (k = 0; k < 2 && (p->in->flags & SPU_CG_RELAXED); k++)
+   {
+      /* r * (n - q * d) + q, where r is RE of d and q is n * r */
+      const uint32_t r = k ? a : b;
+      const struct scg_note *step = scg_is(p, k ? b : a, SCG_IS_FNMS), *re = scg_is(p, r, SCG_IS_RE), *fm = scg_is(p, c, SCG_IS_FM);
+      uint32_t d;
+      if (!step || !re || !fm || (step->note_a != c && step->note_b != c))
+         continue;
+      d = step->note_a == c ? step->note_b : step->note_a;
+      if (d == re->note_a && ((fm->note_a == step->note_c && fm->note_b == r) || (fm->note_a == r && fm->note_b == step->note_c)))
+         return scg_v2(p, CG_FDIV_4F32, step->note_c, d);
+   }
    return CG_NO;
 }
 
@@ -1856,7 +1893,7 @@ static uint32_t scg_fma_of(struct spu_cg *p, uint32_t a, uint32_t b, uint32_t c)
       return better;
    can_a = scg_can(p, a, 2);
    can_b = scg_can(p, b, 2);
-   if (a == b || !((can_a | can_b) & SCG_NAN))
+   if (a == b || !((can_a | can_b) & SCG_NAN) || (p->in->flags & SPU_CG_LOOSE))
       return scg_fma(p, a, b, c, can_a, can_b);
    if (!(can_a & SCG_NAN) || !(can_b & SCG_NAN))
    {
@@ -1881,11 +1918,16 @@ static uint32_t scg_fi(struct spu_cg *p, uint32_t a, uint32_t b)
    for (root = 0; root < 2; root++)
    {
       const struct scg_note *is = scg_is(p, b, root ? SCG_IS_FRSQEST : SCG_IS_FREST);
-      if (is && is->note_a == a)
+      if (is && is->note_a == a && (p->in->flags & (SPU_CG_LOOSE | SPU_CG_RELAXED)) != SPU_CG_LOOSE)
       {
          uint32_t rest, v;
-         v = scg_estimate(p, a, root, &rest);
-         v = scg_interpolate(p, a, v, rest, !root);
+         if (p->in->flags & SPU_CG_RELAXED)
+            v = scg_v1(p, root ? CG_NEAR_INV_SQRT_4F32 : CG_NEAR_INV_4F32, a);
+         else
+         {
+            v = scg_estimate(p, a, root, &rest);
+            v = scg_interpolate(p, a, v, rest, !root);
+         }
          scg_note(p, v, root ? SCG_IS_RSQRTE : SCG_IS_RE, a, 0, 0);
          return v;
       }
@@ -1921,8 +1963,7 @@ static uint32_t scg_leading(struct spu_cg *p, uint32_t a)
    uint32_t v;
    if (p->in->flags & SPU_CG_AVX512)
       return cg_vx(p->f, CG_VX_LZCNT_32, CG_V128, a, CG_NO, CG_NO, 0);
-   /* (without what could round it up to the next; with a sign it is as large as can be) */
-   a = scg_v2(p, CG_ANDNOT_X, scg_shift(p, CG_LSHR_32_ALL, a, 1), a);
+   /* (an SPU's thread rounds towards 0, never up to the next; with a sign it is as large as can be) */
    v = scg_shift(p, CG_LSHR_32_ALL, scg_v1(p, CG_4I32_4F32, a), 23);
    return scg_v2(p, CG_SUBS_U16, scg_blend(p, scg_equal(p, 32, a, scg_each(p, 32, 0)), scg_each(p, 32, 32), scg_each(p, 32, 158)), v);
 }
@@ -2829,6 +2870,9 @@ static int scg_four(struct spu_cg *p, uint32_t op)
          x = A;
          y = B;
          v = scg_xor(p, scg_get(p, c), scg_each(p, 32, 0x80000000u));
+         if (p->in->flags & SPU_CG_LOOSE)
+            v = scg_fma(p, x, y, v, scg_can(p, x, 2), scg_can(p, y, 2));
+         else
          {
             const unsigned int can_x = scg_can(p, x, 0), can_y = scg_can(p, y, 0);
             x = scg_clamp(p, x, can_x);
@@ -3278,7 +3322,13 @@ static int scg_other(struct spu_cg *p, uint32_t op)
       case 0x3C2: SET(scg_fceq(p, A, B, 0)); return 1;
       case 0x3CA: SET(scg_fceq(p, A, B, 1)); return 1;
       case 0x2C4: SET(scg_v2(p, CG_FADD_4F32, A, B)); return 1;
-      case 0x2C5: x = A; y = B; SET(scg_v2(p, CG_FSUB_4F32, x, scg_clamp(p, y, scg_can(p, y, 0)))); return 1;
+      case 0x2C5:
+         x = A;
+         y = B;
+         if (!(p->in->flags & SPU_CG_LOOSE))
+            y = scg_clamp(p, y, scg_can(p, y, 0));
+         SET(scg_v2(p, CG_FSUB_4F32, x, y));
+         return 1;
       case 0x2C6: SET(scg_fm(p, A, B)); return 1;
       case 0x3D4: SET(scg_fi(p, A, B)); return 1;
       case 0x3B0: case 0x3B1: case 0x3B2: case 0x3B3: case 0x3B4: case 0x3B5: case 0x3B6: case 0x3B7: scg_scaled(p, op); return 1;

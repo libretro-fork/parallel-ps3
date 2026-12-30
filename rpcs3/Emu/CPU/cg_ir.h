@@ -86,6 +86,7 @@ enum cg_v1
    CG_F32_F64, CG_F64_F32, CG_4F32_4F64, CG_4F64_4F32,
    CG_4I32_4F32, CG_4F32_4I32,             /* towards 0; 0x80000000 for what does not fit */
    CG_SQRT_F32, CG_SQRT_F64, CG_SQRT_4F32,
+   CG_NEAR_INV_4F32, CG_NEAR_INV_SQRT_4F32, /* 1 / it and 1 / its root, as near as this processor's are */
    CG_NEAR_4F32, CG_FLOOR_4F32, CG_CEIL_4F32, CG_TRUNC_4F32,
    CG_NEAR_F64, CG_FLOOR_F64, CG_CEIL_F64, CG_TRUNC_F64, CG_NEG_4F64,
    CG_I8_I16, CG_I16_I32, CG_I32_I64,      /* of the lower half, with their sign */

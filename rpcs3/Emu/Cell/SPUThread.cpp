@@ -704,54 +704,6 @@ std::array<u32, 2> op_branch_targets(u32 pc, spu_opcode_t op)
 	return res;
 }
 
-std::tuple<u32, std::array<u32, 3>, u32> op_register_targets(u32 /*pc*/, spu_opcode_t op)
-{
-	std::tuple<u32, std::array<u32, 3>, u32> result{u32{umax}, std::array<u32, 3>{128, 128, 128}, op.opcode};
-
-	const auto type = g_spu_itype.decode(op.opcode);
-
-	if (type & spu_itype::zregmod)
-	{
-		std::get<2>(result) = 0;
-		return result;
-	}
-
-	std::get<0>(result) = type & spu_itype::_quadrop ? op.rt4 : op.rt;
-
-	spu_opcode_t op_masked = op;
-
-	if (type & spu_itype::_quadrop)
-	{
-		op_masked.rt4 = 0;
-	}
-	else
-	{
-		op_masked.rt = 0;
-	}
-
-	std::get<2>(result) = op_masked.opcode;
-
-	if (auto iflags = g_spu_iflag.decode(op.opcode))
-	{
-		if (+iflags & +spu_iflag::use_ra)
-		{
-			std::get<1>(result)[0] = op.ra;
-		}
-
-		if (+iflags & +spu_iflag::use_rb)
-		{
-			std::get<1>(result)[1] = op.rb;
-		}
-
-		if (+iflags & +spu_iflag::use_rc)
-		{
-			std::get<1>(result)[2] = op.rc;
-		}
-	}
-
-	return result;
-}
-
 void spu_int_ctrl_t::set(u64 ints)
 {
 	// leave only enabled interrupts

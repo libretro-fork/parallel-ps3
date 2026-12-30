@@ -2758,6 +2758,8 @@ static bool cg_from_llvm(cg_function& f, llvm::Function& func, cg_object& object
 				if (t.type < 0 || t.type == CG_V256)
 					return false;
 				return put(cg_add_aux(&f, CG_V2, CG_AND_X, t.type, xget(ins.getOperand(0)), xsplat(t.bits, ~(u64{1} << (t.bits - 1))), 0));
+			case Intrinsic::x86_sse_rcp_ps: return put(v1(CG_NEAR_INV_4F32, CG_V128, xget(ins.getOperand(0))));
+			case Intrinsic::x86_sse_rsqrt_ps: return put(v1(CG_NEAR_INV_SQRT_4F32, CG_V128, xget(ins.getOperand(0))));
 			case Intrinsic::x86_sse2_cvttsd2si: return put(v1(CG_F64_I32, CG_I32, xget(ins.getOperand(0))));
 			case Intrinsic::x86_sse2_cvttsd2si64: return put(v1(CG_F64_I64, CG_I64, xget(ins.getOperand(0))));
 			case Intrinsic::x86_ssse3_pshuf_b_128: return by_two(CG_BYTES);
