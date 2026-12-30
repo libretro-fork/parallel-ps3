@@ -180,6 +180,58 @@ static spu_program spu_function(u32 index, u32 length)
 	return prog;
 }
 
+extern retro_atomic_int_t g_spu_llvm_asked;
+
+// What the analyser has patterns for: a wait for the inbox, and a quadword
+// added to with a reservation (GETLLAR, PUTLLC, again until it is done)
+static spu_program spu_pattern_function(u32 which)
+{
+	spu_program prog{};
+	prog.entry_point = 0x1000;
+	prog.lower_bound = prog.entry_point;
+
+	const auto put = [&](u32 op) { prog.data.push_back(std::bit_cast<u32>(be_t<u32>{op})); };
+	const auto il = [&](u32 rt, u32 n) { put(0x81u << 23 | n << 7 | rt); };
+	const auto wrch = [&](u32 ch, u32 rt) { put(0x10du << 21 | ch << 7 | rt); };
+
+	if (which == 0)
+	{
+		put(0x00fu << 21 | 29u << 7 | 2); // rchcnt r2, $SPU_RdInMbox
+		put(0x20000000u | 0xffffu << 7 | 2); // brz r2, back
+		put(0x00du << 21 | 29u << 7 | 3); // rdch r3, $SPU_RdInMbox
+	}
+	else
+	{
+		put(0x21u << 25 | 0x2000u << 7 | 10); // ila r10, 0x2000
+		const u32 loop = ::size32(prog.data);
+
+		for (u32 cmd : {0xd0u, 0xb4u})
+		{
+			il(11, 128);
+			il(12, 0);
+			il(13, cmd);
+			wrch(16, 10);
+			wrch(18, 3);
+			wrch(19, 11);
+			wrch(20, 12);
+			wrch(21, 13);
+			put(0x00du << 21 | 27u << 7 | 14); // rdch r14, $MFC_RdAtomicStat
+
+			if (cmd == 0xd0)
+			{
+				put(0x34u << 24 | 10u << 7 | 5); // lqd r5, 0(r10)
+				put(0x1cu << 24 | 1u << 14 | 5u << 7 | 5); // ai r5, r5, 1
+				put(0x24u << 24 | 10u << 7 | 5); // stqd r5, 0(r10)
+			}
+		}
+
+		put(0x21000000u | ((loop - ::size32(prog.data)) & 0xffff) << 7 | 14); // brnz r14, loop
+	}
+
+	put(0x1a8u << 21); // bi $lr
+	return prog;
+}
+
 static double stopwatch();
 
 // A program with branches in it: conditional and plain branches forwards
@@ -400,6 +452,7 @@ static double spu_functions(const std::string& cache, bool backwards)
 	compiler->init();
 
 	constexpr u32 count = 200;
+	const int asked = retro_atomic_load_acquire_int(&g_spu_llvm_asked);
 	const double a = stopwatch();
 	u32 made = 0;
 	for (u32 n = 0; n < count; n++)
@@ -415,7 +468,37 @@ static double spu_functions(const std::string& cache, bool backwards)
 	}
 	const double b = stopwatch();
 	CHECK(made == count);
+	CHECK(retro_atomic_load_acquire_int(&g_spu_llvm_asked) == asked || g_cfg.core.spu_xfloat_accuracy != xfloat_accuracy::approximate);
 	return b - a;
+}
+
+// Patterns are found, and done without LLVM
+static void spu_patterns()
+{
+	g_fxo->reset();
+	g_fxo->init<main_ppu_module<lv2_obj>>();
+	g_fxo->init<spu_cache>();
+	g_fxo->init<spu_runtime>();
+
+	const auto compiler = spu_recompiler_base::make_llvm_recompiler();
+	compiler->init();
+	const int asked = retro_atomic_load_acquire_int(&g_spu_llvm_asked);
+
+	// (of 16 bytes only where the rest of a reservation is not looked at)
+	const bool accurate = g_cfg.core.spu_accurate_reservations.get();
+	g_cfg.core.spu_accurate_reservations.set(false);
+
+	for (u32 which = 0; which < 2; which++)
+	{
+		std::vector<be_t<u32>> ls(SPU_LS_SIZE / 4);
+		const spu_program prog = spu_pattern_function(which);
+		std::memcpy(&ls[prog.entry_point / 4], prog.data.data(), prog.data.size() * 4);
+		CHECK(!!compiler->compile(compiler->analyse(ls.data(), prog.entry_point)));
+		CHECK(jit_host_symbol_find(which ? "spu_putllc16" : "wait_spu_inbox", which ? 12 : 14) != 0);
+	}
+
+	g_cfg.core.spu_accurate_reservations.set(accurate);
+	CHECK(retro_atomic_load_acquire_int(&g_spu_llvm_asked) == asked);
 }
 
 // The objects in a directory's pack - how many, their bytes and a checksum
@@ -1544,6 +1627,8 @@ int main()
 		// Loading is many times faster than compiling; twice, to leave a
 		// loaded machine room
 		CHECK(second * 2 < first);
+
+		spu_patterns();
 
 		const auto accuracy = g_cfg.core.spu_xfloat_accuracy.get();
 		g_cfg.core.spu_xfloat_accuracy.set(accuracy == xfloat_accuracy::accurate ? xfloat_accuracy::approximate : xfloat_accuracy::accurate);

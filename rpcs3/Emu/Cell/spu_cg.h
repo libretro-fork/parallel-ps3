@@ -61,9 +61,30 @@ enum spu_cg_host
    SPU_CG_READ_CHANNEL, SPU_CG_READ_IN_MBOX, SPU_CG_READ_DEC, SPU_CG_READ_DEC_DELAY, SPU_CG_READ_EVENTS,
    SPU_CG_READ_COUNT, SPU_CG_GET_EVENTS, SPU_CG_WRITE_CHANNEL, SPU_CG_LIST_UNSTALL, SPU_CG_MFC_CMD,
    SPU_CG_MFC_CMD_SAVEABLE, SPU_CG_MEMCPY, SPU_CG_TIME, SPU_CG_CHECK_INTERRUPTS,
+   SPU_CG_WAIT_CHANNEL, SPU_CG_WAIT_IN_MBOX, SPU_CG_PUTLLC16, SPU_CG_FMA_F64,
    SPU_CG_HOST_COUNT
 };
 extern const char *const spu_cg_host_names[SPU_CG_HOST_COUNT];
+
+/* What the analyser can have found at an instruction */
+enum spu_cg_pattern
+{
+   SPU_CG_NOTHING,
+   SPU_CG_WAITS,                  /* a channel's count, in a loop that waits for one */
+   SPU_CG_WRITES_16,              /* a PUTLLC that changes 16 bytes at most: struct spu_cg_writes */
+   SPU_CG_NOT_HERE                /* what this does not do */
+};
+
+/* Where those 16 bytes are in local storage */
+enum spu_cg_where { SPU_CG_THERE, SPU_CG_FROM_PC, SPU_CG_FROM_REG, SPU_CG_FROM_REGS };
+struct spu_cg_writes
+{
+   uint32_t wr_where;             /* enum spu_cg_where */
+   uint32_t wr_offset;
+   uint32_t wr_reg, wr_reg2;
+   uint32_t wr_only_at;           /* only for a program that is there; 0: for any */
+   uint32_t wr_info;              /* for who is called */
+};
 
 /* What the analyser knows of a block. All of it is lent */
 struct spu_cg_info
@@ -99,10 +120,10 @@ struct spu_cg_input
    int (*begins)(void *user, uint32_t addr);
    /* Whether the instruction at pos leads to the block at addr */
    int (*leads)(void *user, uint32_t addr, uint32_t pos);
-   /* How many places the one at pos leads to, and the first */
-   uint32_t (*targets)(void *user, uint32_t pos, uint32_t *first);
-   /* 0, or what of a pattern the analyser found is at pos */
-   int (*pattern)(void *user, uint32_t pos);
+   /* How many places the one at pos leads to, and they, which are lent */
+   uint32_t (*targets)(void *user, uint32_t pos, const uint32_t **to);
+   /* enum spu_cg_pattern, and writes for that */
+   int (*pattern)(void *user, uint32_t pos, struct spu_cg_writes *writes);
 };
 
 struct spu_cg;

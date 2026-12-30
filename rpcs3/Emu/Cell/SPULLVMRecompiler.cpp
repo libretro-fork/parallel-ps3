@@ -92,6 +92,9 @@ extern const char* const g_spu_recompiler_base_built;
 // Functions loaded by their note, with no module built (the tests read it)
 retro_atomic_int_t g_spu_llvm_noted_loads{};
 
+// SPU programs LLVM was asked for: what spu_cg.h does not do (for the tests)
+retro_atomic_int_t g_spu_llvm_asked{};
+
 class spu_llvm_recompiler : public spu_recompiler_base, public cpu_translator
 {
 	// JIT Instance
@@ -1247,6 +1250,189 @@ class spu_llvm_recompiler : public spu_recompiler_base, public cpu_translator
 		m_ir->SetInsertPoint(_body);
 	}
 
+	union putllc16_or_0_info
+	{
+		enum where : u32
+		{
+			v_const = 0,
+			v_relative = 1,
+			v_reg_offs = 2,
+			v_reg2 = 3,
+		};
+
+		u64 data;
+		bf_t<u64, 32, 18> required_pc;
+		bf_t<u64, 30, 2> type;
+		bf_t<u64, 29, 1> runtime16_select;
+		bf_t<u64, 28, 1> no_notify;
+		bf_t<u64, 18, 8> reg;
+		bf_t<u64, 0, 18> off18;
+		bf_t<u64, 0, 8> reg2;
+	};
+
+	static void exec_putllc_failed(spu_thread* _spu, u32 addr)
+	{
+	if (const u32 raddr = _spu->raddr)
+	{
+		// Last check for event before we clear the reservation
+		if (~_spu->load_events().events & SPU_EVENT_LR)
+		{
+			if (raddr == addr)
+			{
+				_spu->set_events(SPU_EVENT_LR);
+			}
+			else
+			{
+				_spu->get_events(SPU_EVENT_LR);
+			}
+		}
+
+		_spu->raddr = 0;
+	}
+	}
+
+	// PUTLLC of 16 bytes for rsx_accurate_res_access. False: not done
+	static bool exec_putllc16_rsx(spu_thread* _spu, u32 ls_dst, u32 lsa, u32 eal, u32 notify)
+	{
+		const u32 raddr = eal;
+
+		const v128 rdata = read_from_ptr<v128>(_spu->rdata, ls_dst % 0x80);
+		const v128 to_write = _spu->_ref<const nse_t<v128>>(ls_dst);
+
+		const auto dest = raddr | (ls_dst & 127);
+		nse_t<v128>* const _dest = vm::get_super_ptr<nse_t<v128>>(dest);
+
+		if (rdata == to_write || ((lsa ^ ls_dst) & (SPU_LS_SIZE - 128)))
+		{
+			vm::reservation_update(raddr);
+			_spu->ch_atomic_stat.set_value(MFC_PUTLLC_SUCCESS);
+			_spu->raddr = 0;
+			return true;
+		}
+
+		const auto res = vm::reservation_word(eal);
+
+		if (vm::reservation_load(res) % 128)
+		{
+			return false;
+		}
+
+		{
+			rsx::reservation_lock rsx_lock(raddr, 128, rsx_shared_memory_locks(g_cfg.core.rsx_accurate_res_access.get(), raddr));
+
+			// Touch memory
+			utils::trigger_write_page_fault(vm::base(dest ^ (4096 / 2)));
+
+			auto [old_res, ok] = vm::reservation_fetch_op(res, [&](u64& rval)
+			{
+				if (rval % 128)
+				{
+					return false;
+				}
+
+				rval |= 127;
+				return true;
+			});
+
+			if (!ok)
+			{
+				return false;
+			}
+
+			if (!vm::guest_cas(*_dest, rdata, to_write))
+			{
+				vm::reservation_release(res, old_res);
+				return false;
+			}
+
+			// Success
+			vm::reservation_release(res, old_res + 128);
+		}
+
+		_spu->ch_atomic_stat.set_value(MFC_PUTLLC_SUCCESS);
+		_spu->raddr = 0;
+
+		if (notify)
+		{
+			retro_waitaddr_notify_all(res);
+		}
+
+		return true;
+	}
+
+	enum : u32
+	{
+		putllc16_silent = 1, // Nobody waits for it
+		putllc16_or_0 = 2, // Maybe what is written is somewhere else, and nothing of the reservation changes
+	};
+
+	// A PUTLLC that changes 16 bytes at most, those that are at ls_dst: what putllc16_pattern makes, as a function
+	static void exec_putllc16(spu_thread* _spu, u32 ls_dst, u32 how)
+	{
+		const u32 eal = _spu->ch_mfc_cmd.eal & -128;
+		const u32 lsa = _spu->ch_mfc_cmd.lsa & 0x3ff80;
+
+		const auto done = [&]()
+		{
+			if (!eal || _spu->raddr != eal)
+			{
+				return false;
+			}
+
+			if (g_cfg.core.rsx_accurate_res_access)
+			{
+				return exec_putllc16_rsx(_spu, ls_dst, lsa, eal, !(how & putllc16_silent));
+			}
+
+			const auto res = vm::reservation_word(eal);
+			const u64 rtime = _spu->rtime;
+			const u32 diff = ls_dst - lsa;
+
+			if (how & putllc16_or_0 && diff >= 128)
+			{
+				return vm::reservation_cas(res, rtime, rtime + 128);
+			}
+
+			const v128 rdata = read_from_ptr<v128>(_spu->rdata, diff & 0x70);
+			const v128 to_write = _spu->_ref<const nse_t<v128>>(ls_dst);
+
+			// Touch memory (on the opposite side of the page)
+			utils::trigger_write_page_fault(vm::base(eal ^ (4096 / 2)));
+
+			// Lock reservation
+			if (!vm::reservation_cas(res, rtime, rtime | 127))
+			{
+				return false;
+			}
+
+			if (!vm::guest_cas(*vm::get_super_ptr<nse_t<v128>>(eal + diff), rdata, to_write))
+			{
+				vm::reservation_release(res, rtime);
+				return false;
+			}
+
+			vm::reservation_release(res, rtime + 128);
+
+			if (!(how & putllc16_silent) && rdata != to_write)
+			{
+				retro_waitaddr_notify_all(res);
+			}
+
+			return true;
+		}();
+
+		if (done)
+		{
+			_spu->ch_atomic_stat.set_value(MFC_PUTLLC_SUCCESS);
+			_spu->raddr = 0;
+		}
+		else
+		{
+			exec_putllc_failed(_spu, eal);
+			_spu->ch_atomic_stat.set_value(MFC_PUTLLC_FAILURE);
+		}
+	}
+
 	void putllc16_pattern(const spu_program& /*prog*/, u64 pattern_info)
 	{
 		// Prevent store elimination
@@ -1255,46 +1441,9 @@ class spu_llvm_recompiler : public spu_recompiler_base, public cpu_translator
 		m_block->store_context_ctr[s_reg_mfc_tag]++;
 		m_block->store_context_ctr[s_reg_mfc_size]++;
 
-		static const auto on_fail = [](spu_thread* _spu, u32 addr)
-		{
-			if (const u32 raddr = _spu->raddr)
-			{
-				// Last check for event before we clear the reservation
-				if (~_spu->load_events().events & SPU_EVENT_LR)
-				{
-					if (raddr == addr)
-					{
-						_spu->set_events(SPU_EVENT_LR);
-					}
-					else
-					{
-						_spu->get_events(SPU_EVENT_LR);
-					}
-				}
+		const auto info = std::bit_cast<putllc16_or_0_info>(pattern_info);
 
-				_spu->raddr = 0;
-			}
-		};
-
-		const union putllc16_or_0_info
-		{
-			u64 data;
-			bf_t<u64, 32, 18> required_pc;
-			bf_t<u64, 30, 2> type;
-			bf_t<u64, 29, 1> runtime16_select;
-			bf_t<u64, 28, 1> no_notify;
-			bf_t<u64, 18, 8> reg;
-			bf_t<u64, 0, 18> off18;
-			bf_t<u64, 0, 8> reg2;
-		} info = std::bit_cast<putllc16_or_0_info>(pattern_info);
-
-		enum : u32
-		{
-			v_const = 0,
-			v_relative = 1,
-			v_reg_offs = 2,
-			v_reg2 = 3,
-		};
+		using enum putllc16_or_0_info::where;
 
 		const auto _raddr_match = llvm::BasicBlock::Create(m_context, "__raddr_match", m_function);
 		const auto _lock_success = llvm::BasicBlock::Create(m_context, "__putllc16_lock", m_function);
@@ -1366,79 +1515,13 @@ class spu_llvm_recompiler : public spu_recompiler_base, public cpu_translator
 
 		if (g_cfg.core.rsx_accurate_res_access)
 		{
-			const auto success = call("spu_putllc16_rsx_res", +[](spu_thread* _spu, u32 ls_dst, u32 lsa, u32 eal, u32 notify) -> bool
-			{
-				const u32 raddr = eal;
-
-				const v128 rdata = read_from_ptr<v128>(_spu->rdata, ls_dst % 0x80);
-				const v128 to_write = _spu->_ref<const nse_t<v128>>(ls_dst);
-
-				const auto dest = raddr | (ls_dst & 127);
-				nse_t<v128>* const _dest = vm::get_super_ptr<nse_t<v128>>(dest);
-
-				if (rdata == to_write || ((lsa ^ ls_dst) & (SPU_LS_SIZE - 128)))
-				{
-					vm::reservation_update(raddr);
-					_spu->ch_atomic_stat.set_value(MFC_PUTLLC_SUCCESS);
-					_spu->raddr = 0;
-					return true;
-				}
-
-				const auto res = vm::reservation_word(eal);
-
-				if (vm::reservation_load(res) % 128)
-				{
-					return false;
-				}
-
-				{
-					rsx::reservation_lock rsx_lock(raddr, 128, rsx_shared_memory_locks(g_cfg.core.rsx_accurate_res_access.get(), raddr));
-
-					// Touch memory
-					utils::trigger_write_page_fault(vm::base(dest ^ (4096 / 2)));
-
-					auto [old_res, ok] = vm::reservation_fetch_op(res, [&](u64& rval)
-					{
-						if (rval % 128)
-						{
-							return false;
-						}
-
-						rval |= 127;
-						return true;
-					});
-
-					if (!ok)
-					{
-						return false;
-					}
-
-					if (!vm::guest_cas(*_dest, rdata, to_write))
-					{
-						vm::reservation_release(res, old_res);
-						return false;
-					}
-
-					// Success
-					vm::reservation_release(res, old_res + 128);
-				}
-
-				_spu->ch_atomic_stat.set_value(MFC_PUTLLC_SUCCESS);
-				_spu->raddr = 0;
-
-				if (notify)
-				{
-					retro_waitaddr_notify_all(res);
-				}
-
-				return true;
-			}, m_thread, dest, _lsa, _eal, m_ir->getInt32(!info.no_notify));
+			const auto success = call("spu_putllc16_rsx_res", &exec_putllc16_rsx, m_thread, dest, _lsa, _eal, m_ir->getInt32(!info.no_notify));
 
 
 			m_ir->CreateCondBr(success, _final, _fail);
 
 			m_ir->SetInsertPoint(_fail);
-			call("PUTLLC16_fail", +on_fail, m_thread, _eal);
+			call("PUTLLC16_fail", &exec_putllc_failed, m_thread, _eal);
 			m_ir->CreateStore(m_ir->getInt64(spu_channel::bit_count | MFC_PUTLLC_FAILURE), spu_ptr(&spu_thread::ch_atomic_stat));
 			m_ir->CreateBr(_final);
 
@@ -1557,7 +1640,7 @@ class spu_llvm_recompiler : public spu_recompiler_base, public cpu_translator
 		m_ir->CreateBr(_fail);
 
 		m_ir->SetInsertPoint(_fail);
-		call("PUTLLC16_fail", +on_fail, m_thread, _eal);
+		call("PUTLLC16_fail", &exec_putllc_failed, m_thread, _eal);
 		m_ir->CreateStore(m_ir->getInt64(spu_channel::bit_count | MFC_PUTLLC_FAILURE), spu_ptr(&spu_thread::ch_atomic_stat));
 		m_ir->CreateBr(_final);
 
@@ -2149,7 +2232,7 @@ public:
 			const auto found = self->m_preds.find(addr);
 			return found != self->m_preds.end() && std::find(found->second.begin(), found->second.end(), pos) != found->second.end();
 		};
-		in.targets = [](void* user, u32 pos, u32* first) -> u32
+		in.targets = [](void* user, u32 pos, const u32** to) -> u32
 		{
 			const auto self = static_cast<spu_llvm_recompiler*>(user);
 			const auto found = self->m_targets.find(pos);
@@ -2159,13 +2242,33 @@ public:
 				return 0;
 			}
 
-			*first = found->second[0];
+			*to = &found->second[0];
 			return ::size32(found->second);
 		};
-		in.pattern = [](void* user, u32 pos) -> int
+		in.pattern = [](void* user, u32 pos, spu_cg_writes* writes) -> int
 		{
 			const auto self = static_cast<spu_llvm_recompiler*>(user);
-			return static_cast<int>(self->m_inst_attrs[(pos - self->m_direct_input.lower) / 4]);
+			const u32 at = pos - self->m_direct_input.lower;
+
+			switch (self->m_inst_attrs[at / 4])
+			{
+			case inst_attr::none: return SPU_CG_NOTHING;
+			case inst_attr::rchcnt_loop: return SPU_CG_WAITS;
+			case inst_attr::putllc16:
+			{
+				const auto info = std::bit_cast<putllc16_or_0_info>(self->m_patterns.at(at).info);
+
+				static_assert(putllc16_or_0_info::v_const == +SPU_CG_THERE && putllc16_or_0_info::v_relative == +SPU_CG_FROM_PC && putllc16_or_0_info::v_reg_offs == +SPU_CG_FROM_REG);
+				writes->wr_where = static_cast<u32>(info.type);
+				writes->wr_offset = static_cast<u32>(info.off18);
+				writes->wr_reg = static_cast<u32>(info.reg);
+				writes->wr_reg2 = static_cast<u32>(info.reg2);
+				writes->wr_only_at = info.type == putllc16_or_0_info::v_relative && info.required_pc != SPU_LS_SIZE ? static_cast<u32>(info.required_pc) : 0;
+				writes->wr_info = (info.no_notify ? putllc16_silent : 0) | (info.runtime16_select ? putllc16_or_0 : 0);
+				return SPU_CG_WRITES_16;
+			}
+			default: return SPU_CG_NOT_HERE;
+			}
 		};
 	}
 
@@ -2194,6 +2297,10 @@ public:
 		case SPU_CG_MEMCPY: return reinterpret_cast<u64>(&exec_memcpy);
 		case SPU_CG_TIME: return reinterpret_cast<u64>(&get_timebased_time);
 		case SPU_CG_CHECK_INTERRUPTS: return reinterpret_cast<u64>(&exec_check_interrupts);
+		case SPU_CG_WAIT_CHANNEL: return reinterpret_cast<u64>(&exec_wait_channel);
+		case SPU_CG_WAIT_IN_MBOX: return reinterpret_cast<u64>(&exec_wait_in_mbox);
+		case SPU_CG_PUTLLC16: return reinterpret_cast<u64>(&exec_putllc16);
+		case SPU_CG_FMA_F64: return reinterpret_cast<u64>(static_cast<double (*)(double, double, double)>(&::fma));
 		default: fmt::throw_exception("Unknown function (%u)", host);
 		}
 	}
@@ -2442,6 +2549,8 @@ public:
 			return put_in_place(func, add_loc, add_to_file, func_size);
 		}
 #endif
+
+		retro_atomic_fetch_add_int(&g_spu_llvm_asked, 1);
 
 		std::string note_object;
 
@@ -5625,23 +5734,28 @@ public:
 		return m_ir->CreateTrunc(m_ir->CreateXor(shv, inv), get_type<u32>());
 	}
 
+	static u32 exec_wait_channel(spu_thread* _spu, spu_channel* ch, u32 is_read)
+	{
+		if (is_read)
+		{
+			ch->pop_wait(*_spu, false);
+		}
+		else
+		{
+			ch->push_wait(*_spu, 0, false);
+		}
+
+		return ch->get_count();
+	}
+
+	static u32 exec_wait_in_mbox(spu_thread* _spu, spu_channel_4_t* ch)
+	{
+		return ch->pop_wait(*_spu, false), ch->get_count();
+	}
+
 	llvm::Value* wait_rchcnt(u32 off, u32 inv = 0)
 	{
-		auto wait_on_channel = [](spu_thread* _spu, spu_channel* ch, u32 is_read) -> u32
-		{
-			if (is_read)
-			{
-				ch->pop_wait(*_spu, false);
-			}
-			else
-			{
-				ch->push_wait(*_spu, 0, false);
-			}
-
-			return ch->get_count();
-		};
-
-		return m_ir->CreateXor(call("wait_on_spu_channel", +wait_on_channel, m_thread, _ptr(m_thread, off), m_ir->getInt32(inv == 0u)), m_ir->getInt32(inv));
+		return m_ir->CreateXor(call("wait_on_spu_channel", &exec_wait_channel, m_thread, _ptr(m_thread, off), m_ir->getInt32(inv == 0u)), m_ir->getInt32(inv));
 	}
 
 	void RCHCNT(spu_opcode_t op) //
@@ -5715,12 +5829,7 @@ public:
 			}
 			case SPU_RdInMbox:
 			{
-				auto wait_inbox = [](spu_thread* _spu, spu_channel_4_t* ch) -> u32
-				{
-					return ch->pop_wait(*_spu, false), ch->get_count();
-				};
-
-				res.value = call("wait_spu_inbox", +wait_inbox, m_thread, spu_ptr(&spu_thread::ch_in_mbox));
+				res.value = call("wait_spu_inbox", &exec_wait_in_mbox, m_thread, spu_ptr(&spu_thread::ch_in_mbox));
 				break;
 			}
 			default: break;

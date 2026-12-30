@@ -27,19 +27,21 @@
 enum { AT_GPR = 256, CTX_SIZE = 8192 };
 
 /* Registers: these are worked with, these are in the way of nothing */
-enum { FIRST = 2, COUNT = 10, LOOPS = 40, NEAR_BY = 41, STEP = 42, MORE = 43, FLOATS = 50 };
+enum { FIRST = 2, COUNT = 10, LOOPS = 40, NEAR_BY = 41, STEP = 42, MORE = 43, TABLE = 44, FLOATS = 50 };
 
 struct piece
 {
    uint32_t from, count;               /* words */
-   uint32_t to[2];                     /* pieces it goes on with; MOST_BLOCKS: out of it */
+   uint32_t to[MOST_BLOCKS + 1];       /* pieces it goes on with; MOST_BLOCKS: out of it */
    uint32_t to_count;
    uint8_t  writes[SPU_CG_REGS];
+   uint32_t table[MOST_BLOCKS * 2], table_count; /* and by a jump table: addresses */
    uint32_t preds[MOST_BLOCKS * 2], preds_count;
    uint32_t origin[SPU_CG_REGS];
 };
 
 static struct piece pieces[MOST_BLOCKS];
+static uint32_t table_at;               /* which has a jump table: one of them, or none */
 static uint32_t pieces_count;
 static uint32_t words[MOST_WORDS], swapped[MOST_WORDS], words_count;
 
@@ -50,6 +52,11 @@ static struct spu_cg *spu;
 static struct cg_object obj;
 static struct spu_cg_input input;
 static uint32_t called;
+static int waits;                       /* a pattern: what the RCHCNTs are */
+static struct spu_cg_writes put;        /* and where there is one, the WRCHs */
+
+/* (not in C89's own) */
+extern double fma(double, double, double);
 static uint32_t seed = 1;
 
 static uint32_t any(void)
@@ -230,6 +237,7 @@ static void make(uint32_t count, uint32_t each)
 
    memset(pieces, 0, sizeof(pieces));
    pieces_count = count;
+   table_at     = MOST_BLOCKS;
    words_count  = 0;
    for (i = 0; i < count; i++)
    {
@@ -249,6 +257,17 @@ static void make(uint32_t count, uint32_t each)
          branches[i][1] = back;
          emit(p, 0x21000000u | MORE, SPU_CG_REGS);
       }
+      else if (i + 2 < count && table_at == MOST_BLOCKS && !below(4))
+      {
+         /* bi table: to one of a few of the later ones, said in no order and twice */
+         uint32_t n = 2 + below(count - i - 1);
+         table_at = i;
+         branches[i][0] = words_count;
+         branches[i][1] = MOST_BLOCKS + 1;
+         emit(p, 0x35000000u | TABLE << 7, SPU_CG_REGS);
+         while (n--)
+            p->table[p->table_count++] = i + 1 + below(count - i - 1);
+      }
       else if (i + 1 < count && below(4))
       {
          static const uint32_t ops[4] = { 0x20000000u, 0x21000000u, 0x22000000u, 0x23000000u };
@@ -259,6 +278,20 @@ static void make(uint32_t count, uint32_t each)
    }
    for (i = 0; i < count; i++)
    {
+      if (branches[i][1] > MOST_BLOCKS)
+      {
+         for (k = 0; k < pieces[i].table_count; k++)
+         {
+            uint32_t j;
+            for (j = 0; j < pieces[i].to_count && pieces[i].to[j] != pieces[i].table[k]; j++)
+               ;
+            if (j == pieces[i].to_count)
+               lead(i, pieces[i].table[k]);
+         }
+         for (k = 0; k < pieces[i].table_count; k++)
+            pieces[i].table[k] = PROGRAM + pieces[pieces[i].table[k]].from * 4;
+         continue;
+      }
       if (branches[i][1] < count)
       {
          words[branches[i][0]] |= ((pieces[branches[i][1]].from - branches[i][0]) & 0xFFFFu) << 7;
@@ -310,19 +343,31 @@ static int at_leads(void *user, uint32_t addr, uint32_t pos)
    return 0;
 }
 
-static uint32_t at_targets(void *user, uint32_t pos, uint32_t *first)
+static uint32_t at_targets(void *user, uint32_t pos, const uint32_t **to)
 {
+   uint32_t i;
    (void)user;
-   (void)pos;
-   (void)first;
+   for (i = 0; i < pieces_count; i++)
+      if (pieces[i].table_count && pos == PROGRAM + (pieces[i].from + pieces[i].count - 1) * 4)
+      {
+         *to = pieces[i].table;
+         return pieces[i].table_count;
+      }
    return 0;
 }
 
-static int at_pattern(void *user, uint32_t pos)
+static int at_pattern(void *user, uint32_t pos, struct spu_cg_writes *writes)
 {
+   const uint32_t kind = words[(pos - PROGRAM) / 4] >> 21;
    (void)user;
-   (void)pos;
-   return 0;
+   if (waits && kind == 0x00F)
+      return SPU_CG_WAITS;
+   if (waits && kind == 0x10D)
+   {
+      *writes = put;
+      return SPU_CG_WRITES_16;
+   }
+   return SPU_CG_NOTHING;
 }
 
 /* mov rax, &called; mov dword [rax], id; mov eax, id; ret */
@@ -353,6 +398,18 @@ static const uint8_t enter_code[] =
    0xFF, 0xD0,
    0x48, 0x83, 0xC4, 0x08, 0x41, 0x5F, 0x41, 0x5E, 0x41, 0x5D, 0x41, 0x5C, 0x5D, 0x5B, 0xC3
 };
+
+/* mov rax, fma; jmp rax */
+static void stub_fma(uint8_t *to)
+{
+   double (*const where)(double, double, double) = fma;
+
+   to[0] = 0x48;
+   to[1] = 0xB8;
+   memcpy(to + 2, &where, 8);
+   to[10] = 0xFF;
+   to[11] = 0xE0;
+}
 
 static uint32_t swap(uint32_t v)
 {
@@ -409,6 +466,8 @@ static uint8_t *place(void)
                ;
             if (m < count)
                at = where[m];
+            else if (!strcmp(obj.obj_names + obj.obj_symbols[f->relocs[n].reloc_symbol].sym_name, "fma"))
+               stub_fma(at);
             else
                stub(at, f->relocs[n].reloc_symbol);
             if (f->relocs[n].reloc_whole)
@@ -432,6 +491,10 @@ static void set(uint32_t r, uint32_t a, uint32_t b, uint32_t c, uint32_t d)
    ref->gpr[r].w[3] = d;
 }
 
+/* What is in FIRST after, when the reference cannot tell */
+static uint32_t expected[4];
+static int expects;
+
 /* Of one and of the other: the same after */
 static int same(const uint8_t *start, int ulps)
 {
@@ -450,6 +513,11 @@ static int same(const uint8_t *start, int ulps)
       for (k = 0; k < 4; k++)
          memcpy(ctx.at + AT_GPR + i * 16 + (3 - k) * 4, &ref->gpr[i].w[k], 4);
    ref->pc = PROGRAM;
+   if (expects)
+   {
+      memcpy(ref->gpr[FIRST].w, expected, sizeof(expected));
+      ref->pc = PROGRAM + words_count * 4;
+   }
    ended   = spu_ref_run(ref, PROGRAM + words_count * 4, 100000);
    if (ended != SPU_REF_RETURNED)
    {
@@ -506,6 +574,11 @@ static void values(void)
          set(i, ref->gpr[i].w[0], ref->gpr[i].w[0], ref->gpr[i].w[0], ref->gpr[i].w[0]);
    set(LOOPS, 1 + below(6), 0, 0, 0);
    set(NEAR_BY, 0x9000 + below(0x1000), 1, 2, 3);
+   {
+      /* one of those of the table, or past the program's end */
+      const uint32_t some = table_at < pieces_count && pieces[table_at].table_count && below(4) ? pieces[table_at].table[below(pieces[table_at].table_count)] : PROGRAM + words_count * 4;
+      set(TABLE, some, 1, 2, 3);
+   }
    set(STEP, below(2) ? below(256) : 0u - below(256), 1, 2, 3);
    for (i = 0; i < 64; i++)
       spu_ref_set_ls32(ref, below(LS_SIZE / 4) * 4, value());
@@ -589,6 +662,106 @@ static void reals(void)
       }
    }
    TEST_CHECK(!bad);
+}
+
+static double double_of(const spu_ref_reg_t *v, int i)
+{
+   const uint64_t bits = (uint64_t)v->w[i * 2] << 32 | v->w[i * 2 + 1];
+   double d;
+   memcpy(&d, &bits, 8);
+   return d;
+}
+
+/* Double precision, which the reference has not */
+static void doubles(void)
+{
+   static const uint32_t ops[7] = { 0x2CC, 0x2CD, 0x2CE, 0x35C, 0x35D, 0x35E, 0x35F };
+   uint32_t n, k, i, bad = 0;
+
+   for (n = 0; n < 7; n++)
+   {
+      const uint8_t *start;
+      memset(pieces, 0, sizeof(pieces));
+      pieces_count = 1;
+      words_count  = 0;
+      emit(&pieces[0], ops[n] << 21 | (FLOATS + 1) << 14 | FLOATS << 7 | FIRST, FIRST);
+      pieces[0].count = 1;
+      lead(0, MOST_BLOCKS);
+      origins();
+      start = place();
+      TEST_CHECK(start != NULL);
+      for (k = 0; start && k < 200; k++)
+      {
+         spu_ref_reg_t r;
+         for (i = 0; i < 6; i++)
+         {
+            const double d = ((double)(int32_t)any() * 1048576.0 + (double)below(1048576)) / (double)(1 << below(20));
+            uint64_t bits;
+            spu_ref_reg_t *const v = &ref->gpr[i < 4 ? FLOATS + i / 2 : FIRST];
+            memcpy(&bits, &d, 8);
+            v->w[i % 2 * 2]     = (uint32_t)(bits >> 32);
+            v->w[i % 2 * 2 + 1] = (uint32_t)bits;
+         }
+         r = ref->gpr[FIRST];
+         for (i = 0; i < 2; i++)
+         {
+            const double a = double_of(&ref->gpr[FLOATS], (int)i), b = double_of(&ref->gpr[FLOATS + 1], (int)i), t = double_of(&r, (int)i);
+            const int once = (input.flags & SPU_CG_EXACT_DFMA) != 0;
+            double d;
+            uint64_t bits;
+            switch (ops[n])
+            {
+               case 0x2CC: d = a + b; break;
+               case 0x2CD: d = a - b; break;
+               case 0x2CE: d = a * b; break;
+               case 0x35C: d = once ? fma(a, b, t) : a * b + t; break;
+               case 0x35D: d = once ? fma(a, b, -t) : a * b - t; break;
+               case 0x35E: d = once ? fma(-a, b, t) : t - a * b; break;
+               default:    d = once ? -fma(a, b, t) : -(a * b + t); break;
+            }
+            memcpy(&bits, &d, 8);
+            expected[i * 2]     = (uint32_t)(bits >> 32);
+            expected[i * 2 + 1] = (uint32_t)bits;
+         }
+         expects = 1;
+         if (!same(start, 0))
+         {
+            show();
+            bad++;
+            break;
+         }
+      }
+      expects = 0;
+   }
+   TEST_CHECK(!bad);
+}
+
+/* What is asked of somebody else: that it is, and with what */
+static void others(void)
+{
+   uint32_t n;
+
+   for (n = 0; n < 6; n++)
+   {
+      static const uint32_t channels[5] = { 28, 30, 3, 4, 29 };
+      memset(pieces, 0, sizeof(pieces));
+      memset(&put, 0, sizeof(put));
+      pieces_count = 1;
+      words_count  = 0;
+      waits        = 1;
+      put.wr_where   = SPU_CG_FROM_REG;
+      put.wr_reg     = NEAR_BY;
+      put.wr_only_at = PROGRAM;
+      emit(&pieces[0], n < 5 ? 0x00Fu << 21 | channels[n] << 7 | FIRST : 0x10Du << 21 | 21 << 7 | FIRST, FIRST);
+      pieces[0].count = 1;
+      lead(0, MOST_BLOCKS);
+      origins();
+      TEST_CHECK(place() != NULL);
+      TEST_CHECK(spu_cg_calls(spu, SPU_CG_WAIT_CHANNEL) == (n < 4));
+      TEST_CHECK(spu_cg_calls(spu, SPU_CG_WAIT_IN_MBOX) == (n == 4));
+      TEST_CHECK(spu_cg_calls(spu, SPU_CG_PUTLLC16) == (n == 5));
+      waits = 0;
+   }
 }
 
 /* Anything at all is either refused or good */
@@ -751,12 +924,14 @@ int main(int argc, char **argv)
    for (i = 0; i < count; i++)
    {
       input.has   = levels[i].has;
-      input.flags = levels[i].flags | (i ? 0 : SPU_CG_EXACT_CHECK);
+      input.flags = levels[i].flags | (i ? 0 : SPU_CG_EXACT_CHECK | SPU_CG_EXACT_DFMA);
       programs(times);
       input.flags ^= SPU_CG_FAST_PERMB2;
       programs(times / 4);
       reals();
       again();
+      doubles();
+      others();
       anything();
    }
    cg_object_free(&obj);

@@ -44,7 +44,6 @@ struct scg_block
    uint32_t blk_addr;
    uint32_t blk_first;           /* blocks of the function: where it begins, */
    uint32_t blk_end;             /* and where it is left */
-   uint32_t blk_to[2];           /* to which of these */
    uint32_t blk_ways;            /* ways to it filled in */
    struct spu_cg_info blk_info;
    uint32_t blk_regs[SPU_CG_REGS];
@@ -52,6 +51,13 @@ struct scg_block
 };
 
 enum scg_exit_kind { SCG_TO_CHUNK, SCG_TO_CHUNK_SURE, SCG_TO_ANY, SCG_TO_VALUE };
+
+/* A way from one of them to another */
+struct scg_way_on
+{
+   uint32_t way_own, way_to;     /* of those */
+   uint32_t way_from;            /* the function's block it is from; CG_NO: blk_end */
+};
 
 /* A way out: a block that is made once the one it is left from is done */
 struct scg_exit
@@ -84,6 +90,7 @@ struct spu_cg
    struct scg_note  *notes;     uint32_t notes_size, notes_room;
    struct scg_event *events;    uint32_t events_size, events_room;
    struct scg_exit  *exits;     uint32_t exits_size, exits_room;
+   struct scg_way_on *ways;     uint32_t ways_size, ways_room;
    uint32_t         *chunks;    uint32_t chunks_size, chunks_room;
    uint32_t         *work;      uint32_t work_room;
    struct scg_live  *live;      uint32_t live_room;
@@ -94,6 +101,8 @@ struct spu_cg
    uint32_t chunk;                       /* where the function begins */
    uint32_t pos;                         /* the instruction */
    uint32_t op;
+   int      pattern;                     /* what the analyser found there, */
+   struct spu_cg_writes writes;          /* and more of that */
    int      ended;
    int      refused;
    uint32_t patches;
@@ -108,7 +117,8 @@ const char *const spu_cg_host_names[SPU_CG_HOST_COUNT] =
    "spu_escape", "spu_dispatch", "spu_dispatcher", "spu_exec_check_state", "spu_syscall", "spu_unknown",
    "spu_read_channel", "spu_read_in_mbox", "spu_read_decrementer", "spu_read_decrementer_delay", "spu_read_events",
    "spu_read_channel_count", "spu_get_events", "spu_write_channel", "spu_list_unstall", "spu_exec_mfc_cmd",
-   "spu_exec_mfc_cmd_saveable", "spu_memcpy", "get_timebased_time", "spu_check_interrupts"
+   "spu_exec_mfc_cmd_saveable", "spu_memcpy", "get_timebased_time", "spu_check_interrupts",
+   "wait_on_spu_channel", "wait_spu_inbox", "spu_putllc16", "fma"
 };
 
 /* Room for one more, or count of them */
@@ -1934,8 +1944,17 @@ static uint32_t scg_double(struct spu_cg *p, uint32_t a, uint32_t b, uint32_t c,
       v = cg_add_aux(p->f, CG_FMA, 0, CG_V128, a, b, c);
    else
    {
-      p->refused = 1;
-      return a;
+      uint32_t half[2], args[3], i;
+      for (i = 0; i < 2; i++)
+      {
+         args[0] = cg_add_aux(p->f, CG_V1, CG_BITS_I64_F64, CG_F64, scg_part(p, a, 64, i), 0, 0);
+         args[1] = cg_add_aux(p->f, CG_V1, CG_BITS_I64_F64, CG_F64, scg_part(p, b, 64, i), 0, 0);
+         args[2] = cg_add_aux(p->f, CG_V1, CG_BITS_I64_F64, CG_F64, scg_part(p, c, 64, i), 0, 0);
+         half[i] = cg_call(p->f, CG_F64, CG_CALL_C, 0, scg_host(p, SPU_CG_FMA_F64), 0, args, 3);
+         half[i] = cg_add_aux(p->f, CG_V1, CG_BITS_F64_I64, CG_I64, half[i], 0, 0);
+      }
+      v = scg_v1(p, CG_BITS_I64_F64, half[0]);
+      v = cg_add_aux(p->f, CG_VINSERT, CG_PART_64 + 1, CG_V128, v, half[1], 0);
    }
    return minus & 4 ? scg_xor(p, v, scg_vector(p, signs)) : v;
 }
@@ -2045,7 +2064,6 @@ static uint32_t scg_add_block(struct spu_cg *p, uint32_t addr)
    block->blk_addr   = addr;
    block->blk_first  = scg_block_new(p);
    block->blk_end    = CG_NO;
-   block->blk_to[0]  = block->blk_to[1] = CG_NO;
    block->blk_ways   = 0;
    memset(block->blk_regs, 0xFF, sizeof(block->blk_regs) + sizeof(block->blk_phis));
    if (!p->in->block(p->in->user, addr, &block->blk_info))
@@ -2069,7 +2087,17 @@ static uint32_t scg_way(struct spu_cg *p, uint32_t addr, int is_address)
       to = scg_add_block(p, addr);
    if (p->refused)
       return 0;
-   p->blocks[p->own].blk_to[p->blocks[p->own].blk_to[0] != CG_NO] = to;
+   {
+      void *data = p->ways;
+      struct scg_way_on *way;
+      if (!scg_room(p, &data, &p->ways_room, p->ways_size + 1, sizeof(*p->ways)))
+         return 0;
+      p->ways       = (struct scg_way_on*)data;
+      way           = &p->ways[p->ways_size++];
+      way->way_own  = p->own;
+      way->way_to   = to;
+      way->way_from = CG_NO;
+   }
    /* What can come from more than one place there has to be a value here */
    for (i = 0; i < SPU_CG_REGS; i++)
       if (p->blocks[to].blk_info.inf_origin[i] > SPU_CG_BEFORE)
@@ -2151,6 +2179,70 @@ static void scg_branch_to_if(struct spu_cg *p, int half, int not)
    const uint32_t cond = scg_is_zero(p, SCG_RT(p->op), half, not);
    const uint32_t yes  = scg_exit(p, SCG_TO_VALUE, scg_target(p), p->op);
    scg_leave(p, cond, yes, scg_way(p, p->pos + 4, 0));
+}
+
+/* By what offset is, to one of the ways from first to before end, which are
+ * by rising offset (pairs of it and a block, in work); else to other. Those
+ * blocks that are the SPU's are also told where they are come to from */
+static void scg_sort_out(struct spu_cg *p, uint32_t offset, uint32_t first, uint32_t end, uint32_t other)
+{
+   while (end - first > 1)
+   {
+      const uint32_t mid = first + (end - first) / 2, low = scg_block_new(p), high = scg_block_new(p);
+      scg_branch(p, scg_compare_to(p, CG_ULT, offset, p->work[mid * 3]), low, high, 0);
+      scg_begin(p, low);
+      scg_sort_out(p, offset, first, mid, other);
+      scg_begin(p, high);
+      first = mid;
+   }
+   if (p->work[first * 3 + 2] != CG_NO)
+      p->ways[p->work[first * 3 + 2]].way_from = p->block;
+   scg_branch(p, scg_compare_to(p, CG_EQ, offset, p->work[first * 3]), p->work[first * 3 + 1], other, CG_RARE_C);
+}
+
+/* To one of the places of a jump table. 0: there are none */
+static int scg_branch_table(struct spu_cg *p, uint32_t to, const uint32_t *places, uint32_t count)
+{
+   uint32_t i, k, n = 0, other;
+   void *data = p->work;
+
+   if (!scg_room(p, &data, &p->work_room, count * 3, sizeof(*p->work)))
+      return 1;
+   p->work = (uint32_t*)data;
+   for (i = 0; i < count; i++)
+   {
+      const uint32_t by = places[i] - p->in->entry;
+      if (!(p->in->begins(p->in->user, places[i]) & 1))
+         continue;
+      for (k = 0; k < n && p->work[k * 3] < by; k++)
+         ;
+      if (k < n && p->work[k * 3] == by)
+         continue;
+      memmove(p->work + k * 3 + 3, p->work + k * 3, (n - k) * 3 * sizeof(*p->work));
+      p->work[k * 3] = by;
+      n++;
+   }
+   if (!n)
+      return 0;
+   /* (all of a register's values are asked for here, in front of the first branch) */
+   for (i = 0; i < n; i++)
+   {
+      const uint32_t ways = p->ways_size, way = scg_way(p, p->work[i * 3] + p->in->entry, 0);
+      if (p->refused || p->f->failed)
+         return 1;
+      p->work[i * 3 + 1] = way;
+      p->work[i * 3 + 2] = p->ways_size > ways ? ways : CG_NO;
+   }
+   other                     = scg_block_new(p);
+   p->blocks[p->own].blk_end = p->block;
+   scg_sort_out(p, scg_two(p, CG_SUB, to, p->base), 0, n, other);
+   /* None of them: out of here */
+   scg_begin(p, other);
+   scg_write(p, SPU_CG_AT_PC, to);
+   scg_tail_dispatch(p);
+   scg_exits(p);
+   p->ended = 1;
+   return 1;
 }
 
 static void scg_link(struct spu_cg *p)
@@ -2303,6 +2395,21 @@ static uint32_t scg_count_channel(struct spu_cg *p, uint32_t channel)
       }
       default: break;
    }
+   if (p->pattern == SPU_CG_WAITS)
+   {
+      const int field = channel == 28 ? SPU_CG_AT_OUT_MBOX : channel == 30 ? SPU_CG_AT_OUT_INTR_MBOX : channel == 3 ? SPU_CG_AT_SNR1 : SPU_CG_AT_SNR2;
+      if (channel == 28 || channel == 30 || channel == 3 || channel == 4 || channel == 29)
+      {
+         scg_put_pc(p, p->pos);
+         scg_seen(p);
+      }
+      if (channel == 29)
+         return scg_call(p, CG_I32, SPU_CG_WAIT_IN_MBOX, p->thread, scg_field(p, SPU_CG_AT_IN_MBOX), CG_NO);
+      if (channel == 28 || channel == 30)
+         return scg_by(p, CG_XOR, scg_call(p, CG_I32, SPU_CG_WAIT_CHANNEL, p->thread, scg_field(p, field), scg_num(p, CG_I32, 0)), 1);
+      if (channel == 3 || channel == 4)
+         return scg_call(p, CG_I32, SPU_CG_WAIT_CHANNEL, p->thread, scg_field(p, field), scg_num(p, CG_I32, 1));
+   }
    switch (channel)
    {
       case 28: return scg_full(p, SPU_CG_AT_OUT_MBOX, 1);
@@ -2345,6 +2452,47 @@ static void scg_copy(struct spu_cg *p, uint32_t to, uint32_t from, uint32_t size
       return;
    }
    scg_call(p, CG_VOID, SPU_CG_MEMCPY, to, from, scg_zext(p, CG_I32, size));
+}
+
+static uint32_t scg_number_in(struct spu_cg *p, uint32_t reg)
+{
+   return reg < 128 ? scg_word(p, reg) : scg_get(p, reg);
+}
+
+/* A PUTLLC of which 16 bytes matter, as the analyser found */
+static void scg_put_16(struct spu_cg *p)
+{
+   const struct spu_cg_writes *w = &p->writes;
+   uint32_t done = CG_NO, at;
+
+   scg_event(p, p->f->ins_size, SCG_DMA, 0);
+   scg_put_pc(p, p->pos);
+   if (w->wr_only_at)
+   {
+      const uint32_t all = scg_block_new(p), one = scg_block_new(p);
+      done = scg_block_new(p);
+      scg_branch(p, scg_compare_to(p, CG_NE, p->base, w->wr_only_at), all, one, CG_RARE_B);
+      scg_begin(p, all);
+      scg_write(p, SPU_CG_AT_MFC_CMD, scg_num(p, CG_I8, 0xB4));
+      scg_call(p, CG_VOID, SPU_CG_MFC_CMD, p->thread, CG_NO, CG_NO);
+      scg_go(p, done);
+      scg_begin(p, one);
+   }
+   switch (w->wr_where)
+   {
+      case SPU_CG_THERE:    at = scg_num(p, CG_I32, w->wr_offset); break;
+      case SPU_CG_FROM_PC:  at = scg_pc(p, (w->wr_offset + p->in->entry) & 0x3FFFC); break;
+      case SPU_CG_FROM_REG: at = scg_by(p, CG_ADD, scg_number_in(p, w->wr_reg), w->wr_offset); break;
+      default:
+         at = scg_number_in(p, w->wr_reg);
+         at = scg_two(p, CG_ADD, at, scg_number_in(p, w->wr_reg2));
+         break;
+   }
+   scg_call(p, CG_VOID, SPU_CG_PUTLLC16, p->thread, scg_by(p, CG_AND, at, 0x3FFF0), scg_num(p, CG_I32, w->wr_info));
+   if (done == CG_NO)
+      return;
+   scg_go(p, done);
+   scg_begin(p, done);
 }
 
 /* 0: not one that is known here */
@@ -2501,9 +2649,10 @@ static void scg_write_channel(struct spu_cg *p, uint32_t channel, uint32_t val)
       case 21:
          if (scg_known(p, scg_trunc(p, CG_I8, val), &n))
          {
-            if (!scg_dma(p, (uint32_t)n))
-               p->refused = 1;
-            return;
+            if (scg_dma(p, (uint32_t)n))
+               return;
+            /* (that is said by who is asked for it) */
+            break;
          }
          scg_event(p, p->f->ins_size, SCG_DMA, 0);
          break;
@@ -2853,17 +3002,17 @@ static int scg_other(struct spu_cg *p, uint32_t op)
       case 0x1C4: SET(scg_ls_load(p, scg_ls_place_x(p, SCG_RA(op), SCG_RB(op)))); return 1;
       case 0x1A8:
       {
-         uint32_t first = 0;
-         const uint32_t count = p->in->targets(p->in->user, p->pos, &first);
+         const uint32_t *places = NULL;
+         const uint32_t count   = p->in->targets(p->in->user, p->pos, &places);
          v = scg_target(p);
-         if (SCG_D(op) && count == 1 && first == ((p->pos + 4) & 0x3FFFC))
+         if (SCG_D(op) && count == 1 && places[0] == ((p->pos + 4) & 0x3FFFC))
          {
             /* It only goes on, and nothing interrupts it from here */
             scg_write(p, SPU_CG_AT_INTERRUPTS, scg_num(p, CG_I8, 0));
             return 1;
          }
-         if (!SCG_D(op) && !SCG_E(op) && count > 1)
-            return 0;
+         if (!SCG_D(op) && !SCG_E(op) && count > 1 && scg_branch_table(p, v, places, count))
+            return 1;
          scg_leave(p, CG_NO, scg_exit(p, SCG_TO_VALUE, v, op), 0);
          return 1;
       }
@@ -3090,14 +3239,22 @@ static void scg_own_block(struct spu_cg *p, uint32_t own)
       const uint32_t w = in->code[(p->pos - in->lower) / 4];
       if (p->pos != addr && (in->begins(in->user, p->pos) & 1))
          break;
-      if (!w || in->pattern(in->user, p->pos))
+      p->pattern = in->pattern(in->user, p->pos, &p->writes);
+      if (!w || p->pattern >= SPU_CG_NOT_HERE)
       {
          p->refused = 1;
          return;
       }
       p->op = w << 24 | (w & 0xFF00) << 8 | (w >> 8 & 0xFF00) | w >> 24;
-      if (!scg_other(p, p->op) && !scg_with_10(p, p->op) && !scg_with_16(p, p->op) && !scg_four(p, p->op))
-         p->refused = 1;
+      if (p->pattern == SPU_CG_WRITES_16)
+         scg_put_16(p);
+      else if (!scg_other(p, p->op) && !scg_with_10(p, p->op) && !scg_with_16(p, p->op) && !scg_four(p, p->op))
+      {
+         /* No instruction, or one nobody has seen used */
+         scg_put_pc(p, p->pos);
+         scg_seen(p);
+         scg_call(p, CG_VOID, SPU_CG_UNKNOWN, p->thread, scg_num(p, CG_I32, p->op), CG_NO);
+      }
    }
    if (p->ended || p->refused)
       return;
@@ -3327,7 +3484,7 @@ static struct scg_made *scg_function(struct spu_cg *p, uint32_t symbol, int insi
    made->made_inside = inside;
    p->f              = &made->made_code;
    cg_reset(p->f, convention);
-   p->blocks_size = p->notes_size = p->events_size = p->exits_size = 0;
+   p->blocks_size = p->notes_size = p->events_size = p->exits_size = p->ways_size = 0;
    scg_begin(p, scg_block_new(p));
    p->thread = cg_add(p->f, CG_ARG, CG_I64, 0, 0, 0);
    return made;
@@ -3336,7 +3493,7 @@ static struct scg_made *scg_function(struct spu_cg *p, uint32_t symbol, int insi
 static void scg_chunk(struct spu_cg *p, uint32_t addr)
 {
    struct cg_function *f;
-   uint32_t i, k, b, first;
+   uint32_t i, b, first;
 
    if (!scg_function(p, scg_chunk_symbol(p, addr), 1, CG_CALL_GHC))
       return;
@@ -3378,25 +3535,23 @@ static void scg_chunk(struct spu_cg *p, uint32_t addr)
             cg_phi_set(f, p->blocks[first].blk_phis[i], 0, 0, start[i]);
       p->blocks[first].blk_ways = 1;
    }
-   for (b = 0; b < p->blocks_size; b++)
-      for (k = 0; k < 2; k++)
-      {
-         struct scg_block *from = &p->blocks[b], *to;
-         if (from->blk_to[k] == CG_NO)
-            continue;
-         to = &p->blocks[from->blk_to[k]];
-         for (i = 0; i < SPU_CG_REGS; i++)
-            if (to->blk_phis[i] != CG_NO)
+   for (b = 0; b < p->ways_size; b++)
+   {
+      const struct scg_way_on *way = &p->ways[b];
+      const struct scg_block *from = &p->blocks[way->way_own];
+      struct scg_block *to         = &p->blocks[way->way_to];
+      for (i = 0; i < SPU_CG_REGS; i++)
+         if (to->blk_phis[i] != CG_NO)
+         {
+            if (to->blk_ways >= f->ins[to->blk_phis[i]].ins_count)
             {
-               if (to->blk_ways >= f->ins[to->blk_phis[i]].ins_count)
-               {
-                  p->refused = 1;
-                  return;
-               }
-               cg_phi_set(f, to->blk_phis[i], to->blk_ways, from->blk_end, from->blk_regs[i]);
+               p->refused = 1;
+               return;
             }
-         to->blk_ways++;
-      }
+            cg_phi_set(f, to->blk_phis[i], to->blk_ways, way->way_from != CG_NO ? way->way_from : from->blk_end, from->blk_regs[i]);
+         }
+      to->blk_ways++;
+   }
    for (b = 0; b < p->blocks_size; b++)
       for (i = 0; i < SPU_CG_REGS; i++)
          if (p->blocks[b].blk_phis[i] != CG_NO)
@@ -3603,6 +3758,7 @@ void spu_cg_free(struct spu_cg *p)
    free(p->blocks);
    free(p->notes);
    free(p->events);
+   free(p->ways);
    free(p->exits);
    free(p->chunks);
    free(p->work);

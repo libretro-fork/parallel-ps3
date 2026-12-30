@@ -4,6 +4,12 @@ What changed in the libretro core of this fork, newest first. Changes that come 
 
 ## Unreleased
 
+- More SPU code is compiled without LLVM on x86-64 processors: waits for a
+  mailbox or a signal, the small atomic writes that are done as one of 16
+  bytes when Accurate SPU Reservations is off, double precision with one
+  rounding on processors without FMA, and programs with instructions or DMA
+  commands nobody knows. Jump tables are ready for the larger block sizes.
+
 - SPU code takes half the processor time again to get ready, on all
   processors: what is known of the registers where a block of it begins is
   found by numbers for the values and not by copying the values, and not at
