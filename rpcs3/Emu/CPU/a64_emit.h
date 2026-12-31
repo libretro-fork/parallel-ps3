@@ -41,6 +41,12 @@ enum a64_cond
 #define A64_LSLV  0x1AC02000u
 #define A64_LSRV  0x1AC02400u
 #define A64_ASRV  0x1AC02800u
+#define A64_RORV  0x1AC02C00u
+#define A64_EXTR  0x13800000u   /* n and m in a row, from a bit of m on: that at 10; 64 bits: and bit 22 */
+#define A64_EON   0x4A200000u
+#define A64_MADD  0x1B000000u   /* what is added at 10; */
+#define A64_FROM  0x00008000u   /* or what it is taken from */
+#define A64_WIDER 0x00200000u   /* an ADD or SUB: m is as wide as at 13 */
 #define A64_CSEL  0x1A800000u   /* (condition at bit 12) */
 #define A64_CSINC 0x1A800400u
 #define A64_CSINV 0x5A800000u

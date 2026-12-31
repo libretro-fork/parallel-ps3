@@ -631,6 +631,9 @@ static int opt_fold(struct opt *o, uint32_t v)
                n |= ~(uint64_t)0 << (opt_bits(type) - b);
          }
          break;
+      case CG_ROTL:
+         n = a << (b & (opt_bits(type) - 1)) | a >> ((0 - b) & (opt_bits(type) - 1));
+         break;
       case CG_ICMP:
          n = opt_compare(ins->ins_aux, a, b, from);
          break;
@@ -882,7 +885,7 @@ static uint32_t opt_simple(struct opt *o, uint32_t v)
    switch (ins->ins_op)
    {
       case CG_ADD: case CG_SUB: case CG_MUL: case CG_AND: case CG_OR: case CG_XOR:
-      case CG_SHL: case CG_LSHR: case CG_ASHR: case CG_ICMP:
+      case CG_SHL: case CG_LSHR: case CG_ASHR: case CG_ROTL: case CG_ICMP:
          na = opt_is_number(o, a);
          nb = opt_is_number(o, b);
          if (na && nb)
@@ -913,7 +916,7 @@ static uint32_t opt_simple(struct opt *o, uint32_t v)
          n = opt_number(o, b);
          switch (ins->ins_op)
          {
-            case CG_ADD: case CG_SUB: case CG_SHL: case CG_LSHR: case CG_ASHR:
+            case CG_ADD: case CG_SUB: case CG_SHL: case CG_LSHR: case CG_ASHR: case CG_ROTL:
                if (!n)
                   return a;
                break;

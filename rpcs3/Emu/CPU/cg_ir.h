@@ -33,6 +33,8 @@ enum cg_op
    CG_ARG,        /* argument a */
    CG_ADD, CG_SUB, CG_MUL, CG_AND, CG_OR, CG_XOR,
    CG_SHL, CG_LSHR, CG_ASHR,
+   CG_ROTL,       /* a turned to the left by b, of which only as much counts as a is
+                   * wide. 32 and 64 bits only */
    CG_UDIV, CG_SDIV,
    CG_UMULH,      /* the upper half of a * b. 64 bits only */
    CG_ZEXT, CG_SEXT, CG_TRUNC,

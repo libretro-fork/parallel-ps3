@@ -247,7 +247,7 @@ void cg_phi_set(struct cg_function *f, uint32_t phi, uint32_t at, uint32_t block
 const uint8_t cg_value_rows[256] =
 {
    0, 0,                                  /* CG_CONST, CG_ARG */
-   3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3,    /* CG_ADD to CG_UMULH */
+   3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, /* CG_ADD to CG_UMULH */
    1, 1, 1, 1, 1,                         /* CG_ZEXT to CG_CTLZ */
    3, 3, 7,                               /* CG_ICMP, CG_FCMP, CG_SELECT */
    1, 3, 3, 0,                            /* CG_LOAD, CG_STORE, CG_ATOMIC_OR, CG_FENCE */
@@ -301,7 +301,7 @@ int cg_check(const struct cg_function *f)
             phis = 0;
          else if (op == CG_PHI && (!phis || !b))
             return 0;
-         if (op == CG_ARG && b)
+         if ((op == CG_ARG && b) || (op == CG_ROTL && ins->ins_type != CG_I32 && ins->ins_type != CG_I64))
             return 0;
          if (((values & 1) && ins->ins_a >= f->ins_size) || ((values & 2) && ins->ins_b >= f->ins_size)
                || ((values & 4) && ins->ins_c >= f->ins_size))

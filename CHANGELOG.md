@@ -4,6 +4,10 @@ What changed in the libretro core of this fork, newest first. Changes that come 
 
 ## Unreleased
 
+- Compiled PPU code uses the processor's rotate instructions, and on ARM64
+  the instructions that shift, invert, widen or multiply an operand on the
+  way. The PPU code of a game is compiled once more after this update.
+
 - Compiled PPU and SPU code on x86-64 is a little smaller: jumps to somewhere
   near are two bytes instead of five or six, and those to what comes next
   anyway are left out. Code that is compiled already is kept as it is.

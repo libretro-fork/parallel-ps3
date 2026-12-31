@@ -55,7 +55,7 @@ static int cgo_can_move(const struct cg_ins *ins)
    switch (ins->ins_op)
    {
       case CG_ADD: case CG_SUB: case CG_MUL: case CG_AND: case CG_OR: case CG_XOR:
-      case CG_SHL: case CG_LSHR: case CG_ASHR: case CG_UMULH: case CG_ZEXT: case CG_SEXT: case CG_TRUNC:
+      case CG_SHL: case CG_LSHR: case CG_ASHR: case CG_ROTL: case CG_UMULH: case CG_ZEXT: case CG_SEXT: case CG_TRUNC:
       case CG_BSWAP: case CG_CTLZ: case CG_SELECT:
       case CG_V1: case CG_V2: case CG_VSHIFT: case CG_VINSERT: case CG_VPART: case CG_VX: case CG_VTABLE:
       case CG_FMA: case CG_VBLEND: case CG_VSHUF:

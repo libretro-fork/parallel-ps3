@@ -805,6 +805,7 @@ static uint64_t work_out(const struct cg_function *f, const uint64_t *args)
             case CG_SHL:   r = a << c; break;
             case CG_LSHR:  r = a >> c; break;
             case CG_ASHR:  r = (uint64_t)(sign(a, t) >> c); break;
+            case CG_ROTL:  r = a << (c & (uint64_t)(bits_of(t) - 1)) | a >> ((0 - c) & (uint64_t)(bits_of(t) - 1)); break;
             case CG_UDIV:  r = a / c; break;
             case CG_SDIV:  r = (uint64_t)(sign(a, t) / sign(c, t)); break;
             case CG_UMULH: r = (uint64_t)(((unsigned __int128)a * c) >> 64); break;
@@ -1129,8 +1130,32 @@ static void some(struct cg_function *f, uint32_t base, int count)
          continue;
       }
 
-      switch (rnd(17))
+      switch (rnd(19))
       {
+         case 17:
+            v = cg_add(f, CG_ROTL, wide, pick(f, wide), rnd(3) ? cg_const(f, wide, rnd((uint32_t)bits_of(wide))) : pick(f, wide), 0);
+            break;
+         case 18:
+            /* What one instruction of ARM64 does */
+            a = pick(f, wide);
+            c = cg_const(f, wide, rnd((uint32_t)bits_of(wide)));
+            switch (rnd(5))
+            {
+               case 0: b = cg_add(f, CG_SHL + (int)rnd(4), wide, pick(f, wide), c, 0); break;
+               case 1: b = cg_add(f, CG_XOR, wide, pick(f, wide), cg_const(f, wide, wide == CG_I64 ? ~(uint64_t)0 : 0xFFFFFFFFu), 0); break;
+               case 2: b = cg_add(f, CG_MUL, wide, pick(f, wide), pick(f, wide), 0); break;
+               case 3: b = cg_add(f, CG_ZEXT + (int)rnd(2), wide, pick(f, CG_I8 + (int)rnd(wide == CG_I64 ? 3 : 2)), 0, 0); break;
+               default:
+                  /* some of its bits, from somewhere */
+                  b = cg_add(f, CG_SHL + (int)rnd(2), wide, a, c, 0);
+                  a = cg_const(f, wide, ((((uint64_t)1 << rnd(32)) - 1) << rnd(32)) & (wide == CG_I64 ? ~(uint64_t)0 : 0xFFFFFFFFu));
+                  break;
+            }
+            if (f->ins[a].ins_op != CG_CONST)
+               v = rnd(2) ? cg_add(f, CG_ADD + (int)rnd(6), wide, a, b, 0) : cg_add(f, CG_ADD + (int)rnd(6), wide, b, a, 0);
+            else
+               v = cg_add(f, CG_AND, wide, b, a, 0);
+            break;
          case 0: case 1: case 2: case 3:
             a = pick(f, type);
             b = pick(f, type);

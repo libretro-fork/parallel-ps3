@@ -267,6 +267,78 @@ static void clean(void)
 
 #define RUN(words) run(words, sizeof(words) / sizeof((words)[0]))
 
+/* Bits first to last, counted from the highest one, and around */
+static uint64_t ones(unsigned int first, unsigned int last)
+{
+   uint64_t mask = 0;
+   unsigned int i;
+   for (i = first; ; i = (i + 1) & 63)
+   {
+      mask |= (uint64_t)1 << (63 - i);
+      if (i == last)
+         return mask;
+   }
+}
+
+static uint64_t turned(uint64_t a, unsigned int n)
+{
+   return n ? a << n | a >> (64 - n) : a;
+}
+
+/* Every rotate there is, by some amounts and with some masks, r3 from r4 (and
+ * what r3 was) and by r5 */
+static void rotates(void)
+{
+   uint32_t seed = 1, n, bad = 0;
+
+   for (n = 0; n < 6000 && bad < 5; n++)
+   {
+      const uint32_t which = n % 9;
+      uint32_t word, sh, mb, me;
+      uint64_t a, old, by, twice, mask, want;
+
+      seed  = seed * 1664525u + 1013904223u;
+      sh    = seed >> 26;
+      mb    = seed >> 20 & 63;
+      me    = seed >> 14 & 31;
+      a     = ((uint64_t)(seed * 2654435761u) << 32 | seed * 40503u) ^ (uint64_t)n << 20;
+      old   = ~a * 3;
+      by    = seed >> 3;
+      twice = (a & 0xFFFFFFFFu) | a << 32;
+      if (which < 3)
+      {
+         /* rlwinm, rlwimi, rlwnm */
+         sh  &= 31;
+         mb  &= 31;
+         word = (which == 0 ? 21u : which == 1 ? 20u : 23u) << 26 | 4u << 21 | 3u << 16 | (which == 2 ? 5u : sh) << 11 | mb << 6 | me << 1;
+         mask = ones(mb + 32, me + 32);
+         want = turned(twice, which == 2 ? (unsigned int)by & 31 : sh);
+      }
+      else
+      {
+         /* rldicl, rldicr, rldic, rldimi, rldcl, rldcr */
+         word = 30u << 26 | 4u << 21 | 3u << 16 | (mb & 31) << 6 | (mb >> 5) << 5
+            | (which < 7 ? (sh & 31) << 11 | (which - 3) << 2 | (sh >> 5) << 1 : 5u << 11 | (which + 1) << 1);
+         mask = which == 3 || which == 7 ? ones(mb, 63) : which == 4 || which == 8 ? ones(0, mb) : ones(mb, 63 - sh);
+         want = turned(a, which < 7 ? sh : (unsigned int)by & 63);
+      }
+      want &= mask;
+      if (which == 1 || which == 6)
+         want |= old & ~mask;
+      clean();
+      set_gpr(3, old);
+      set_gpr(4, a);
+      set_gpr(5, by);
+      if (!run(&word, 1) || gpr(3) != want)
+      {
+         printf("%08x of %08x%08x by %x: %08x%08x, not %08x%08x\n", (unsigned)word, (unsigned)(a >> 32), (unsigned)a, (unsigned)by,
+               (unsigned)(gpr(3) >> 32), (unsigned)gpr(3), (unsigned)(want >> 32), (unsigned)want);
+         bad++;
+      }
+   }
+   TEST_CHECK(!bad);
+}
+
 static void whole_numbers(void)
 {
    /* addi r3, r4, -8; mulli r5, r3, -3; subf r6, r5, r4; neg r7, r6 */
@@ -693,6 +765,7 @@ int main(void)
       input.has   = levels[i];
       input.flags = PPU_CG_FIX_VNAN | (i ? PPU_CG_FMA | PPU_CG_EXACT_DFMA : 0);
       whole_numbers();
+      rotates();
       loads_and_stores();
       branches();
       floats();

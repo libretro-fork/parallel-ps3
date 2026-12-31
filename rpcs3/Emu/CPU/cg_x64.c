@@ -366,7 +366,7 @@ static uint32_t cgx_uses(const struct cgx *x, uint32_t v, uint32_t *out)
    switch (ins->ins_op)
    {
       case CG_ADD: case CG_SUB: case CG_MUL: case CG_AND: case CG_OR: case CG_XOR:
-      case CG_SHL: case CG_LSHR: case CG_ASHR: case CG_UDIV: case CG_SDIV: case CG_ICMP:
+      case CG_SHL: case CG_LSHR: case CG_ASHR: case CG_ROTL: case CG_UDIV: case CG_SDIV: case CG_ICMP:
       case CG_UMULH: case CG_FCMP: case CG_V2: case CG_VINSERT:
          out[n++] = ins->ins_a;
          out[n++] = ins->ins_b;
@@ -571,7 +571,7 @@ static void cgx_names(struct cgx *x)
          case CG_CONST: case CG_VCONST: case CG_DATA: case CG_FENCE: case CG_BR:
             break;
          case CG_ADD: case CG_SUB: case CG_MUL: case CG_AND: case CG_OR: case CG_XOR:
-         case CG_SHL: case CG_LSHR: case CG_ASHR: case CG_UDIV: case CG_SDIV: case CG_ICMP:
+         case CG_SHL: case CG_LSHR: case CG_ASHR: case CG_ROTL: case CG_UDIV: case CG_SDIV: case CG_ICMP:
          case CG_STORE: case CG_ATOMIC_OR: case CG_UMULH: case CG_FCMP: case CG_V2: case CG_VINSERT:
             op[n++] = ins->ins_a;
             op[n++] = ins->ins_b;
@@ -944,8 +944,8 @@ static void cgx_live(struct cgx *x)
             x->clobbers[x->clobbers_size].clob_ins    = v;
             x->clobbers[x->clobbers_size++].clob_mask = CGX_BIT(X64_RDX);
             break;
-         case CG_SHL: case CG_LSHR: case CG_ASHR:
-            if (!cgx_is_const(x, cgx_name(x, ins->ins_b)) && !(x->has & CG_HAS_BMI2))
+         case CG_SHL: case CG_LSHR: case CG_ASHR: case CG_ROTL:
+            if (!cgx_is_const(x, cgx_name(x, ins->ins_b)) && (ins->ins_op == CG_ROTL || !(x->has & CG_HAS_BMI2)))
             {
                x->clobbers[x->clobbers_size].clob_ins    = v;
                x->clobbers[x->clobbers_size++].clob_mask = CGX_BIT(X64_RCX);
@@ -1814,11 +1814,11 @@ static void cgx_call(struct cgx *x, uint32_t v)
 static void cgx_shift(struct cgx *x, const struct cg_ins *ins, int to)
 {
    static const uint32_t with[3]  = { X64_P66 | X64_0F38 | 0xF7, X64_PF2 | X64_0F38 | 0xF7, X64_PF3 | X64_0F38 | 0xF7 };
-   static const int      digit[3] = { 4, 5, 7 };
+   static const int      digit[4] = { 4, 5, 7, 0 };
    const int which = ins->ins_op - CG_SHL;
    const uint32_t b = cgx_name(x, ins->ins_b);
    const unsigned int width = cgx_wide(ins->ins_type);
-   const int a = which
+   const int a = which && which != 3
       ? cgx_reg_whole(x, ins->ins_a, CGX_T0, which == 2) : cgx_reg(x, ins->ins_a, CGX_T0);
 
    if (cgx_is_const(x, b))
@@ -1827,6 +1827,12 @@ static void cgx_shift(struct cgx *x, const struct cg_ins *ins, int to)
       if (!n)
          /* (the upper half goes, also from where it is already) */
          x64_rr(&x->buf, 0x8B, width, to, a);
+      else if (which == 3 && a != to && (x->has & CG_HAS_BMI2))
+      {
+         /* (RORX, to the right) */
+         x64_vex_rr(&x->buf, X64_PF2 | X64_0F3A | 0xF0, width, to, X64_NONE, a);
+         x64_byte(&x->buf, (width ? 64 : 32) - n);
+      }
       else
       {
          cgx_mov(x, width, to, a);
@@ -1835,7 +1841,7 @@ static void cgx_shift(struct cgx *x, const struct cg_ins *ins, int to)
             x64_byte(&x->buf, n);
       }
    }
-   else if (x->has & CG_HAS_BMI2)
+   else if (which != 3 && (x->has & CG_HAS_BMI2))
       x64_vex_rr(&x->buf, with[which], width, to, cgx_reg(x, b, CGX_T1), a);
    else
    {
@@ -2020,7 +2026,7 @@ static void cgx_value(struct cgx *x, uint32_t v, int to)
       case CG_ADD: case CG_SUB: case CG_MUL: case CG_AND: case CG_OR: case CG_XOR:
          cgx_two(x, ins, to);
          break;
-      case CG_SHL: case CG_LSHR: case CG_ASHR:
+      case CG_SHL: case CG_LSHR: case CG_ASHR: case CG_ROTL:
          cgx_shift(x, ins, to);
          break;
       case CG_UDIV: case CG_SDIV:

@@ -41,8 +41,21 @@
 
 /* Flags of a value */
 #define CGA_NEED   1u        /* in a register of its own */
-#define CGA_FUSED  2u        /* a comparison its one user makes */
+#define CGA_FUSED  2u        /* what its one user does as well: a comparison, or cga_with */
 #define CGA_SIGNED 4u        /* a load of less than 64 bits that has its sign above them */
+
+/* What an instruction does with its second value, which is CGA_FUSED, before
+ * what it does itself */
+enum cga_with
+{
+   CGA_ALONE,
+   CGA_MOVED,        /* a shift or a turn by a number */
+   CGA_NOT,          /* each bit turned around */
+   CGA_WIDER,        /* made longer */
+   CGA_TIMES,        /* multiplied */
+   CGA_FIELD,        /* an AND of what is shifted: some bits, from somewhere */
+   CGA_BY_SOME       /* a shift by the lower bits of a number, which it is anyway */
+};
 
 struct cga_value
 {
@@ -57,6 +70,7 @@ struct cga_value
    uint32_t val_flags;
    uint32_t val_phi;         /* a phi it is on its way to, CG_NO: none */
    uint32_t val_copy;        /* the first of its copies whose time is not over, CG_NO: none */
+   int      val_with;        /* enum cga_with */
    uint32_t val_read;        /* where it was read last, when that can be the start of one */
 };
 
@@ -281,12 +295,16 @@ static void cga_address(const struct cga *x, uint32_t v, unsigned int size, stru
       adr->adr_disp = cga_signed(x, b);
       return;
    }
-   adr->adr_base  = a;
-   adr->adr_index = b;
+   if (!((x->val[a].val_flags | x->val[b].val_flags) & CGA_FUSED))
+   {
+      adr->adr_base  = a;
+      adr->adr_index = b;
+   }
    for (i = 0; i < 2; i++)
    {
       const uint32_t term = i ? a : b;
       if (ins[term].ins_op == CG_SHL && size && cga_is_const(x, cga_name(x, ins[term].ins_b))
+            && !(x->val[i ? b : a].val_flags & CGA_FUSED)
             && cga_number(x, cga_name(x, ins[term].ins_b)) == size && !cga_is_const(x, cga_name(x, ins[term].ins_a)))
       {
          adr->adr_base   = i ? b : a;
@@ -322,6 +340,16 @@ static uint32_t cga_condition_uses(const struct cga *x, uint32_t v, uint32_t *ou
    return 2;
 }
 
+/* The first value of an instruction with a cga_with, and its second */
+static uint32_t cga_second(const struct cga *x, uint32_t v, uint32_t *first)
+{
+   const struct cg_ins *ins = &x->f->ins[v];
+   const int turned = !(x->val[ins->ins_b].val_flags & CGA_FUSED);
+
+   *first = turned ? ins->ins_b : ins->ins_a;
+   return turned ? ins->ins_a : ins->ins_b;
+}
+
 /* The values instruction v wants in registers, to out (4 at most, but for a
  * call and a phi, which have a list). What it does not want is what it does
  * itself, and numbers */
@@ -331,13 +359,24 @@ static uint32_t cga_uses(const struct cga *x, uint32_t v, uint32_t *out)
    struct cga_address adr;
    uint32_t n = 0, i, k = 0;
 
-   switch (ins->ins_op)
+   switch (x->val[v].val_with ? CG_CONST : ins->ins_op)
    {
+      case CG_CONST:
+         if (x->val[v].val_with)
+         {
+            const struct cg_ins *second = &x->f->ins[cga_second(x, v, &i)];
+            if (x->val[v].val_with != CGA_FIELD)
+               out[n++] = i;
+            out[n++] = second->ins_a;
+            if (x->val[v].val_with == CGA_TIMES)
+               out[n++] = second->ins_b;
+         }
+         break;
       case CG_FMA: case CG_VBLEND:
          out[n++] = ins->ins_c;
          /* fall through */
       case CG_ADD: case CG_SUB: case CG_MUL: case CG_AND: case CG_OR: case CG_XOR:
-      case CG_SHL: case CG_LSHR: case CG_ASHR: case CG_UDIV: case CG_SDIV: case CG_ICMP:
+      case CG_SHL: case CG_LSHR: case CG_ASHR: case CG_ROTL: case CG_UDIV: case CG_SDIV: case CG_ICMP:
       case CG_UMULH: case CG_FCMP: case CG_V2: case CG_VINSERT:
          out[n++] = ins->ins_a;
          out[n++] = ins->ins_b;
@@ -419,7 +458,7 @@ static int cga_can(struct cga *x, uint32_t v)
          op[n++] = ins->ins_c;
          /* fall through */
       case CG_ADD: case CG_SUB: case CG_MUL: case CG_AND: case CG_OR: case CG_XOR:
-      case CG_SHL: case CG_LSHR: case CG_ASHR: case CG_UDIV: case CG_SDIV: case CG_ICMP:
+      case CG_SHL: case CG_LSHR: case CG_ASHR: case CG_ROTL: case CG_UDIV: case CG_SDIV: case CG_ICMP:
       case CG_UMULH: case CG_FCMP: case CG_V2: case CG_VINSERT: case CG_STORE: case CG_ATOMIC_OR:
          op[n++] = ins->ins_a;
          op[n++] = ins->ins_b;
@@ -472,6 +511,69 @@ static int cga_can(struct cga *x, uint32_t v)
       x->val[op[i]].val_uses++;
    }
    return 1;
+}
+
+/* Which bits an AND with mask leaves of a value moved by n: how many from the
+ * lowest it leaves on, or 0 when that is not what it does */
+static uint32_t cga_field(const struct cg_ins *moved, uint64_t mask, uint32_t n)
+{
+   const uint32_t bits = cga_bits(moved->ins_type);
+   uint32_t many = 0;
+
+   mask &= bits == 64 ? ~(uint64_t)0 : 0xFFFFFFFFu;
+   if (moved->ins_op == CG_SHL)
+      mask >>= n;
+   else if (n)
+      mask &= ((uint64_t)1 << (bits - n)) - 1;
+   while (mask & 1)
+   {
+      mask >>= 1;
+      many++;
+   }
+   return mask ? 0 : many;
+}
+
+/* Whether instruction v can do what its value c is as well, and how */
+static int cga_with_of(const struct cga *x, uint32_t v, uint32_t c, uint32_t other, int is_second)
+{
+   const struct cg_ins *all = x->f->ins, *ins = &all[v], *with = &all[c];
+   const struct cga_value *val = &x->val[c];
+   const int sums  = ins->ins_op == CG_ADD || ins->ins_op == CG_SUB, bits = ins->ins_op >= CG_AND && ins->ins_op <= CG_XOR;
+   const uint32_t by = with->ins_op == CG_ZEXT || with->ins_op == CG_SEXT ? CG_NO : with->ins_b;
+   uint64_t n;
+
+   if (val->val_uses != 1 || val->val_name != c || val->val_with || (val->val_flags & CGA_FUSED)
+         || val->val_block != x->val[v].val_block || with->ins_op < CG_ADD || with->ins_op > CG_SEXT
+         || cga_is_const(x, cga_root(x, with->ins_a)))
+      return CGA_ALONE;
+   if (ins->ins_op >= CG_SHL && ins->ins_op <= CG_ROTL)
+   {
+      const uint32_t low = cga_bits(ins->ins_type) - 1;
+      return is_second && with->ins_op == CG_AND && cga_is_const(x, by) && (cga_number(x, by) & low) == low ? CGA_BY_SOME : CGA_ALONE;
+   }
+   if (with->ins_type != ins->ins_type || (ins->ins_op == CG_SUB && !is_second))
+      return CGA_ALONE;
+   if (ins->ins_op == CG_AND && cga_is_const(x, other))
+   {
+      if ((with->ins_op != CG_SHL && with->ins_op != CG_LSHR) || !cga_is_const(x, by) || (n = cga_number(x, by)) >= cga_bits(ins->ins_type))
+         return CGA_ALONE;
+      return cga_field(with, cga_number(x, other), (uint32_t)n) ? CGA_FIELD : CGA_ALONE;
+   }
+   if (cga_is_const(x, cga_root(x, other)))
+      return CGA_ALONE;
+   switch (with->ins_op)
+   {
+      case CG_SHL: case CG_LSHR: case CG_ASHR: case CG_ROTL:
+         return (bits || (sums && with->ins_op != CG_ROTL)) && cga_is_const(x, by)
+            && cga_number(x, by) < cga_bits(ins->ins_type) ? CGA_MOVED : CGA_ALONE;
+      case CG_XOR:
+         return bits && cga_is_const(x, by) && cga_number(x, by) == (ins->ins_type == CG_I64 ? ~(uint64_t)0 : 0xFFFFFFFFu) ? CGA_NOT : CGA_ALONE;
+      case CG_ZEXT: case CG_SEXT:
+         return sums && all[with->ins_a].ins_type != CG_I1 ? CGA_WIDER : CGA_ALONE;
+      case CG_MUL:
+         return sums ? CGA_TIMES : CGA_ALONE;
+   }
+   return CGA_ALONE;
 }
 
 static void cga_names(struct cga *x)
@@ -549,6 +651,21 @@ static void cga_names(struct cga *x)
    }
    for (v = 0; v < f->ins_size; v++)
       x->val[v].val_name = cga_root(x, v);
+
+   for (v = 0; v < f->ins_size; v++)
+   {
+      const struct cg_ins *ins = &f->ins[v];
+      struct cga_value *val    = &x->val[v];
+
+      if (ins->ins_op < CG_ADD || ins->ins_op > CG_ROTL || ins->ins_op == CG_MUL || ins->ins_type < CG_I32
+            || val->val_name != v || (val->val_flags & CGA_FUSED) || ins->ins_a == ins->ins_b)
+         continue;
+      val->val_with = cga_with_of(x, v, ins->ins_b, ins->ins_a, 1);
+      if (val->val_with)
+         x->val[ins->ins_b].val_flags |= CGA_FUSED;
+      else if ((val->val_with = cga_with_of(x, v, ins->ins_a, ins->ins_b, 0)) != CGA_ALONE)
+         x->val[ins->ins_a].val_flags |= CGA_FUSED;
+   }
 }
 
 static int cga_works(const struct cga *x, uint32_t v)
@@ -1500,6 +1617,81 @@ static void cga_set(struct cga *x, int d, unsigned int cond)
    PUT3(A64_CSINC | (cond ^ 1) << 12, d, A64_ZERO, A64_ZERO);
 }
 
+/* a op what b is of something else */
+static void cga_two_with(struct cga *x, uint32_t v, int d)
+{
+   uint32_t first;
+   const struct cg_ins *ins = &x->f->ins[v], *with = &x->f->ins[cga_second(x, v, &first)];
+   const uint32_t wide = cga_wide(ins->ins_type), top = wide ? 1u << 22 : 0, width = wide ? 64 : 32;
+   uint32_t op, n = 0;
+   int r, r2, r3;
+
+   switch (ins->ins_op)
+   {
+      case CG_ADD: op = A64_ADD; break;
+      case CG_SUB: op = A64_SUB; break;
+      case CG_AND: op = A64_AND; break;
+      case CG_OR:  op = A64_ORR; break;
+      case CG_XOR: op = A64_EOR; break;
+      case CG_SHL: op = A64_LSLV; break;
+      case CG_LSHR: op = A64_LSRV; break;
+      case CG_ASHR: op = A64_ASRV; break;
+      default:     op = A64_RORV; break;
+   }
+   if (with->ins_op >= CG_SHL && with->ins_op <= CG_ROTL)
+      n = (uint32_t)cga_number(x, cga_name(x, with->ins_b));
+
+   switch (x->val[v].val_with)
+   {
+      case CGA_FIELD:
+      {
+         const uint32_t many = cga_field(with, cga_number(x, cga_name(x, first)), n);
+         r = cga_reg(x, with->ins_a, CGA_T0, 1);
+         if (with->ins_op == CG_SHL)
+            PUT2(A64_UBFM | wide | top | ((width - n) & (width - 1)) << 16 | (many - 1) << 10, d, r);
+         else
+            PUT2(A64_UBFM | wide | top | n << 16 | (n + many - 1) << 10, d, r);
+         return;
+      }
+      case CGA_TIMES:
+         r  = cga_reg(x, with->ins_a, CGA_T0, 1);
+         r2 = cga_reg(x, with->ins_b, CGA_T1, 1);
+         if (r != CGA_T0 && r2 != CGA_T1)
+            r3 = cga_reg(x, first, CGA_T0, 1);
+         else if (x->val[cga_name(x, first)].val_at < CGA_SLOTS)
+            r3 = x->val[cga_name(x, first)].val_at;
+         else
+         {
+            PUT3(A64_MUL | wide, CGA_T0, r, r2);
+            r3 = cga_reg(x, first, CGA_T1, 1);
+            PUT3(op | wide, d, r3, CGA_T0);
+            return;
+         }
+         PUT3(A64_MADD | wide | (ins->ins_op == CG_SUB ? A64_FROM : 0) | (uint32_t)r3 << 10, d, r, r2);
+         return;
+      case CGA_MOVED:
+         op |= with->ins_op == CG_ROTL ? 3u << 22 | ((width - n) & (width - 1)) << 10 : (uint32_t)(with->ins_op - CG_SHL) << 22 | n << 10;
+         break;
+      case CGA_NOT:
+         op |= A64_BIC & ~A64_AND;
+         break;
+      case CGA_WIDER:
+         op |= A64_WIDER | (uint32_t)((with->ins_op == CG_SEXT ? 4 : 0) | (x->f->ins[with->ins_a].ins_type - CG_I8)) << 13;
+         break;
+   }
+   if (ins->ins_op == CG_LSHR || ins->ins_op == CG_ASHR)
+      r = cga_reg_whole(x, first, CGA_T0, ins->ins_op == CG_ASHR);
+   else
+      r = cga_reg(x, first, CGA_T0, 1);
+   r2 = cga_reg(x, with->ins_a, CGA_T1, 1);
+   if (ins->ins_op == CG_ROTL)
+   {
+      PUT3(A64_SUB, CGA_T1, A64_ZERO, r2);
+      r2 = CGA_T1;
+   }
+   PUT3(op | wide, d, r, r2);
+}
+
 /* a op b */
 static void cga_two(struct cga *x, const struct cg_ins *ins, int d)
 {
@@ -1560,6 +1752,17 @@ static void cga_two(struct cga *x, const struct cg_ins *ins, int d)
          r  = ins->ins_op == CG_SHL ? cga_reg(x, a, CGA_T0, 1) : cga_reg_whole(x, ins->ins_a, CGA_T0, ins->ins_op == CG_ASHR);
          op = ins->ins_op == CG_SHL ? A64_LSLV : ins->ins_op == CG_LSHR ? A64_LSRV : A64_ASRV;
          PUT3(op | wide, d, r, cga_reg(x, b, CGA_T1, 1));
+         break;
+      case CG_ROTL:
+         r = cga_reg(x, a, CGA_T0, 1);
+         if (cga_is_const(x, b))
+         {
+            const uint32_t n = (uint32_t)(0 - cga_number(x, b)) & (wide ? 63 : 31);
+            PUT3(A64_EXTR | wide | top | n << 10, d, r, r);
+            break;
+         }
+         PUT3(A64_SUB, CGA_T1, A64_ZERO, cga_reg(x, b, CGA_T1, 1));
+         PUT3(A64_RORV | wide, d, r, CGA_T1);
          break;
       case CG_UMULH:
          r = cga_reg(x, a, CGA_T0, 1);
@@ -1709,7 +1912,10 @@ static void cga_value(struct cga *x, uint32_t v, int d)
          }
          break;
       default:
-         cga_two(x, ins, d);
+         if (x->val[v].val_with)
+            cga_two_with(x, v, d);
+         else
+            cga_two(x, ins, d);
          break;
    }
 }

@@ -142,10 +142,13 @@ static uint32_t pcg_two(struct pcg *p, int op, uint32_t a, uint32_t b)
                return pcg_num(p, type, s < 0 ? ~(~(uint64_t)s >> y) : (uint64_t)s >> y);
             }
             break;
+         case CG_ROTL:
+            y &= bits - 1;
+            return pcg_num(p, type, y ? x << y | x >> (bits - y) : x);
          default: break;
       }
    }
-   else if (known_b && !y && (op == CG_ADD || op == CG_SUB || op == CG_OR || op == CG_XOR || op == CG_SHL || op == CG_LSHR || op == CG_ASHR))
+   else if (known_b && !y && (op == CG_ADD || op == CG_SUB || op == CG_OR || op == CG_XOR || op == CG_SHL || op == CG_LSHR || op == CG_ASHR || op == CG_ROTL))
       return a;
    return cg_add(p->f, op, type, a, b, 0);
 }
@@ -248,17 +251,37 @@ static uint32_t pcg_select(struct pcg *p, uint32_t c, uint32_t a, uint32_t b)
 
 static uint32_t pcg_rotate(struct pcg *p, uint32_t a, uint32_t n)
 {
-   if (!n)
-      return a;
-   return pcg_two(p, CG_OR, pcg_by(p, CG_SHL, a, n), pcg_by(p, CG_LSHR, a, pcg_width(pcg_type(p, a)) - n));
+   return pcg_by(p, CG_ROTL, a, n);
+}
+
+/* What a turned to the left by n has where mask, ones in a row, is: when all of
+ * that comes from one end of a it is only moved there */
+static uint32_t pcg_rotate_mask(struct pcg *p, uint32_t a, uint32_t n, uint64_t mask)
+{
+   const uint32_t bits = pcg_width(pcg_type(p, a));
+   const uint64_t all  = PCG_ALL >> (64 - bits);
+   uint64_t there;
+
+   mask &= all;
+   there = (all << n) & all;
+   if (n && !(mask & ~there))
+      a = pcg_by(p, CG_SHL, a, n);
+   else if (n && !(mask & there))
+   {
+      a     = pcg_by(p, CG_LSHR, a, bits - n);
+      there = all >> (bits - n);
+   }
+   else
+   {
+      a     = pcg_rotate(p, a, n);
+      there = all;
+   }
+   return there == mask ? a : pcg_by(p, CG_AND, a, mask);
 }
 
 static uint32_t pcg_rotate_by(struct pcg *p, uint32_t a, uint32_t n)
 {
-   const uint64_t mask = pcg_width(pcg_type(p, a)) - 1;
-   const uint32_t up   = pcg_two(p, CG_SHL, a, pcg_by(p, CG_AND, n, mask));
-
-   return pcg_two(p, CG_OR, up, pcg_two(p, CG_LSHR, a, pcg_by(p, CG_AND, pcg_negative(p, n), mask)));
+   return pcg_two(p, CG_ROTL, a, n);
 }
 
 /* A number of 32 bits, twice */
@@ -860,18 +883,7 @@ static void pcg_rotate_word(struct pcg *p, int insert)
       v = pcg_by(p, CG_AND, pcg_rotate(p, pcg_twice(p, rs), sh), mask);
    else
    {
-      if (!mb && me == 31)
-         v = pcg_rotate(p, rs, sh);
-      else if (!mb && sh == 31 - me)
-         v = pcg_by(p, CG_SHL, rs, sh);
-      else if (me == 31 && sh == 32 - mb)
-         v = pcg_by(p, CG_LSHR, rs, 32 - sh);
-      else if (!mb && sh < 31 - me)
-         v = pcg_by(p, CG_AND, pcg_by(p, CG_SHL, rs, sh), mask);
-      else if (me == 31 && 32 - sh < mb)
-         v = pcg_by(p, CG_AND, pcg_by(p, CG_LSHR, rs, 32 - sh), mask);
-      else
-         v = pcg_by(p, CG_AND, pcg_rotate(p, rs, sh), mask);
+      v = pcg_rotate_mask(p, rs, sh, mask);
       v = pcg_zext(p, CG_I64, v);
    }
    if (insert && mask != PCG_ALL)
@@ -908,31 +920,16 @@ static int pcg_rotate_long(struct pcg *p)
    {
       case 0: /* rldicl */
          mask = PCG_ALL >> mb;
-         if (64 - sh < mb)
-            v = pcg_by(p, CG_AND, pcg_by(p, CG_LSHR, rs, 64 - sh), mask);
-         else if (64 - sh == mb)
-            v = pcg_by(p, CG_LSHR, rs, 64 - sh);
-         else
-            v = pcg_by(p, CG_AND, pcg_rotate(p, rs, sh), mask);
+         v    = pcg_rotate_mask(p, rs, sh, mask);
          break;
       case 1: /* rldicr */
          mask = PCG_ALL << (63 - mb);
-         if (sh < 63 - mb)
-            v = pcg_by(p, CG_AND, pcg_by(p, CG_SHL, rs, sh), mask);
-         else if (sh == 63 - mb)
-            v = pcg_by(p, CG_SHL, rs, sh);
-         else
-            v = pcg_by(p, CG_AND, pcg_rotate(p, rs, sh), mask);
+         v    = pcg_rotate_mask(p, rs, sh, mask);
          break;
       case 2: /* rldic */
       case 3: /* rldimi */
          mask = pcg_mask(mb, 63 - sh);
-         if (!mb && !sh)
-            v = rs;
-         else if (mb <= 63 - sh)
-            v = pcg_by(p, CG_AND, pcg_by(p, CG_SHL, rs, sh), mask);
-         else
-            v = pcg_by(p, CG_AND, pcg_rotate(p, rs, sh), mask);
+         v    = pcg_rotate_mask(p, rs, sh, mask);
          if ((op >> 2 & 7) == 3 && mask != PCG_ALL)
             v = pcg_two(p, CG_OR, v, pcg_by(p, CG_AND, pcg_gpr(p, PCG_RA(op)), ~mask));
          break;

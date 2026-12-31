@@ -5449,7 +5449,7 @@ bool ppu_initialize(const ppu_module<lv2_obj>& info, bool check_only, u64 file_s
 	// Get cache path for this executable
 	// What the names of compiled modules begin with: another one whenever what
 	// is made of the same code is not the same any more
-	constexpr std::string_view c_object_version = "v12-kusa-";
+	constexpr std::string_view c_object_version = "v13-kusa-";
 
 	std::string cache_path;
 
