@@ -16,10 +16,16 @@
 #include "../../Emu/CPU/x64_emit.h"
 #include "test_common.h"
 
-#if defined(__x86_64__) && defined(__unix__)
+#if (defined(__x86_64__) || defined(__aarch64__)) && defined(__unix__)
 #include <sys/mman.h>
+#ifdef __x86_64__
 #include <cpuid.h>
 #include <immintrin.h>
+#define compile(f, has, code, room) cg_x64_compile(f, has, code, room)
+#else
+#include <arm_neon.h>
+#define compile(f, has, code, room) ((void)(has), cg_a64_compile(f, code, room))
+#endif
 
 #define MEMORY 256
 #define CALLS  64
@@ -61,6 +67,7 @@ struct world
 
 static struct world *now;
 
+#ifdef __x86_64__
 /* The other 16, which nobody keeps */
 __attribute__((target("avx512f,avx512vl")))
 static void mess_avx512(void)
@@ -79,6 +86,12 @@ static void mess_high(void)
       mess_avx512();
 }
 
+#else
+static void mess_high(void)
+{
+}
+#endif
+
 static uint64_t callee(uint64_t a, uint64_t b, uint64_t c)
 {
    if (now->calls < CALLS)
@@ -93,6 +106,7 @@ static uint64_t callee(uint64_t a, uint64_t b, uint64_t c)
    return (a ^ (b << 7)) + c;
 }
 
+#ifdef __x86_64__
 __attribute__((target("avx")))
 static void mess_avx(void)
 {
@@ -110,6 +124,24 @@ static uint64_t callee_mess(uint64_t a, uint64_t b, uint64_t c)
       "mov %%rcx, %%r9\n mov %%rcx, %%r10\n mov %%rcx, %%r11" : : : "rcx", "rdx", "rsi", "rdi", "r8", "r9", "r10", "r11");
    return r;
 }
+#else
+/* As that, and nothing is left of what it need not keep */
+static uint64_t callee_mess(uint64_t a, uint64_t b, uint64_t c)
+{
+   const uint64_t r = callee(a, b, c);
+   __asm__ volatile ("mov x1, #-1\n mov x2, x1\n mov x3, x1\n mov x4, x1\n mov x5, x1\n mov x6, x1\n mov x7, x1\n mov x8, x1\n"
+      "mov x9, x1\n mov x10, x1\n mov x11, x1\n mov x12, x1\n mov x13, x1\n mov x14, x1\n mov x15, x1\n mov x16, x1\n mov x17, x1\n"
+      : : : "x1", "x2", "x3", "x4", "x5", "x6", "x7", "x8", "x9", "x10", "x11", "x12", "x13", "x14", "x15", "x16", "x17");
+   __asm__ volatile ("movi v0.16b, #255\n movi v1.16b, #255\n movi v2.16b, #255\n movi v3.16b, #255\n movi v4.16b, #255\n"
+      "movi v5.16b, #255\n movi v6.16b, #255\n movi v7.16b, #255\n movi v16.16b, #255\n movi v17.16b, #255\n movi v18.16b, #255\n"
+      "movi v19.16b, #255\n movi v20.16b, #255\n movi v21.16b, #255\n movi v22.16b, #255\n movi v23.16b, #255\n movi v24.16b, #255\n"
+      "movi v25.16b, #255\n movi v26.16b, #255\n movi v27.16b, #255\n movi v28.16b, #255\n movi v29.16b, #255\n movi v30.16b, #255\n"
+      "movi v31.16b, #255\n fmov d8, d8\n fmov d9, d9\n fmov d10, d10\n fmov d11, d11\n fmov d12, d12\n fmov d13, d13\n fmov d14, d14\n fmov d15, d15\n"
+      : : : "v0", "v1", "v2", "v3", "v4", "v5", "v6", "v7", "v16", "v17", "v18", "v19", "v20", "v21", "v22", "v23", "v24", "v25",
+      "v26", "v27", "v28", "v29", "v30", "v31");
+   return r;
+}
+#endif
 
 static int bits_of(int type)
 {
@@ -195,6 +227,7 @@ static int bytes_of(int type)
    return type == CG_F32 ? 4 : type == CG_F64 ? 8 : type == CG_V128 ? 16 : 32;
 }
 
+#ifdef __x86_64__
 static double op64(int op, double a, double b)
 {
    volatile double x = a, y = b;
@@ -241,6 +274,34 @@ static void op32(int op, const float *a, const float *b, float *to)
       n.u = 0xFFC00000u;
    memcpy(to, &n, 4);
 }
+#else
+/* (which of two that are no number is left is the processor's) */
+static double op64(int op, double a, double b)
+{
+   double r = 0;
+   switch (op)
+   {
+      case 0: __asm__ ("fadd %d0, %d1, %d2" : "=w" (r) : "w" (a), "w" (b)); break;
+      case 1: __asm__ ("fsub %d0, %d1, %d2" : "=w" (r) : "w" (a), "w" (b)); break;
+      case 2: __asm__ ("fmul %d0, %d1, %d2" : "=w" (r) : "w" (a), "w" (b)); break;
+      case 3: __asm__ ("fdiv %d0, %d1, %d2" : "=w" (r) : "w" (a), "w" (b)); break;
+   }
+   return r;
+}
+
+static void op32(int op, const float *a, const float *b, float *to)
+{
+   float r = 0;
+   switch (op)
+   {
+      case 0: __asm__ ("fadd %s0, %s1, %s2" : "=w" (r) : "w" (*a), "w" (*b)); break;
+      case 1: __asm__ ("fsub %s0, %s1, %s2" : "=w" (r) : "w" (*a), "w" (*b)); break;
+      case 2: __asm__ ("fmul %s0, %s1, %s2" : "=w" (r) : "w" (*a), "w" (*b)); break;
+      case 3: __asm__ ("fdiv %s0, %s1, %s2" : "=w" (r) : "w" (*a), "w" (*b)); break;
+   }
+   *to = r;
+}
+#endif
 
 static int fholds(int cond, double a, double b)
 {
@@ -346,6 +407,7 @@ static void work_v2(int op, const union vec *a, const union vec *b, union vec *r
          r->u32[i] = fholds(op - CG_OGT_4F32, (double)a->f32[i], (double)b->f32[i]) ? 0xFFFFFFFFu : 0;
 }
 
+#ifdef __x86_64__
 /* By the processor itself: what is tried is what these are encoded as and
  * where their operands are */
 __attribute__((target("avx2,fma")))
@@ -462,6 +524,73 @@ static void work_vx(const struct cg_ins *ins, const union vec *pa, const union v
    }
    _mm_storeu_si128((__m128i*)r, v);
 }
+#else
+/* By the processor itself, but for whole numbers from floats, which are as
+ * another one has them */
+static void work_v1(int op, const union vec *a, uint64_t number, union vec *r, uint64_t *out)
+{
+   const float32x4_t f = vld1q_f32(a->f32);
+   const float64x2_t d = vld1q_f64(a->f64);
+   int i;
+
+   switch (op)
+   {
+      case CG_F32_F64:   __asm__ ("fcvt %d0, %s1" : "=w" (r->f64[0]) : "w" (a->f32[0])); return;
+      case CG_F64_F32:   __asm__ ("fcvt %s0, %d1" : "=w" (r->f32[0]) : "w" (a->f64[0])); return;
+      case CG_4I32_4F32: vst1q_f32(r->f32, vcvtq_f32_s32(vld1q_s32(a->s32))); return;
+      case CG_4F32_4I32:
+         for (i = 0; i < 4; i++)
+            r->s32[i] = a->f32[i] >= -2147483648.0f && a->f32[i] < 2147483648.0f ? (int32_t)a->f32[i] : (int32_t)-2147483647 - 1;
+         return;
+      case CG_SQRT_F32:  __asm__ ("fsqrt %s0, %s1" : "=w" (r->f32[0]) : "w" (a->f32[0])); return;
+      case CG_SQRT_F64:  __asm__ ("fsqrt %d0, %d1" : "=w" (r->f64[0]) : "w" (a->f64[0])); return;
+      case CG_SQRT_4F32: vst1q_f32(r->f32, vsqrtq_f32(f)); return;
+      case CG_NEAR_INV_4F32:      vst1q_f32(r->f32, vmulq_f32(vrecpeq_f32(f), vrecpsq_f32(f, vrecpeq_f32(f)))); return;
+      case CG_NEAR_INV_SQRT_4F32: vst1q_f32(r->f32, vmulq_f32(vrsqrteq_f32(f), vrsqrtsq_f32(vmulq_f32(f, vrsqrteq_f32(f)), vrsqrteq_f32(f)))); return;
+      case CG_NEAR_4F32:  vst1q_f32(r->f32, vrndnq_f32(f)); return;
+      case CG_FLOOR_4F32: vst1q_f32(r->f32, vrndmq_f32(f)); return;
+      case CG_CEIL_4F32:  vst1q_f32(r->f32, vrndpq_f32(f)); return;
+      case CG_TRUNC_4F32: vst1q_f32(r->f32, vrndq_f32(f)); return;
+      case CG_NEAR_F64:   vst1_f64(r->f64, vrndn_f64(vget_low_f64(d))); return;
+      case CG_FLOOR_F64:  vst1_f64(r->f64, vrndm_f64(vget_low_f64(d))); return;
+      case CG_CEIL_F64:   vst1_f64(r->f64, vrndp_f64(vget_low_f64(d))); return;
+      case CG_TRUNC_F64:  vst1_f64(r->f64, vrnd_f64(vget_low_f64(d))); return;
+      case CG_2F32_2F64: vst1q_f64(r->f64, vcvt_f64_f32(vget_low_f32(f))); return;
+      case CG_2F64_2F32: vst1_f32(r->f32, vcvt_f32_f64(d)); return;
+      case CG_I8_I16:  for (i = 0; i < 8; i++) r->s16[i] = a->s8[i]; return;
+      case CG_I16_I32: for (i = 0; i < 4; i++) r->s32[i] = a->s16[i]; return;
+      case CG_I32_I64: for (i = 0; i < 2; i++) r->s64[i] = a->s32[i]; return;
+      case CG_BITS_I32_F32: r->u32[0] = (uint32_t)number; return;
+      case CG_BITS_I64_F64: r->u64[0] = number; return;
+      case CG_I64_F64: r->f64[0] = (double)(int64_t)number; return;
+      case CG_BITS_F32_I32: *out = a->u32[0]; return;
+      case CG_BITS_F64_I64: *out = a->u64[0]; return;
+      case CG_F64_I32: *out = a->f64[0] > -2147483649.0 && a->f64[0] < 2147483648.0 ? (uint32_t)(int32_t)a->f64[0] : 0x80000000u; return;
+      case CG_F64_I64: *out = a->f64[0] >= -9223372036854775808.0 && a->f64[0] < 9223372036854775808.0 ? (uint64_t)(int64_t)a->f64[0] : (uint64_t)1 << 63; return;
+      case CG_SIGNS_16I8: for (i = 0; i < 16; i++) *out |= (uint64_t)(a->u8[i] >> 7) << i; return;
+      case CG_SIGNS_4F32: for (i = 0; i < 4; i++) *out |= (uint64_t)(a->u32[i] >> 31) << i; return;
+      case CG_SIGNS_2F64: for (i = 0; i < 2; i++) *out |= (a->u64[i] >> 63) << i; return;
+   }
+}
+
+static void work_fma(int type, const union vec *a, const union vec *b, const union vec *c, union vec *r)
+{
+   if (type == CG_V128)
+      vst1q_f32(r->f32, vfmaq_f32(vld1q_f32(c->f32), vld1q_f32(a->f32), vld1q_f32(b->f32)));
+   else
+      __asm__ ("fmadd %d0, %d1, %d2, %d3" : "=w" (r->f64[0]) : "w" (a->f64[0]), "w" (b->f64[0]), "w" (c->f64[0]));
+}
+
+static void work_vx(const struct cg_ins *ins, const union vec *pa, const union vec *pb, const union vec *pc, const uint32_t *table, union vec *r)
+{
+   (void)ins;
+   (void)pa;
+   (void)pb;
+   (void)pc;
+   (void)table;
+   (void)r;
+}
+#endif
 
 /* Of a and b, 16 bits from 32 and 8 from 16; products, and averages */
 static void two_narrow(int op, const union vec *a, const union vec *b, union vec *r)
@@ -1085,6 +1214,10 @@ static void some(struct cg_function *f, uint32_t base, int count)
                }
                a = address(f, base, 8);
                b = rnd(2) ? cg_const(f, wide, rnd(200)) : pick(f, wide);
+#ifdef __aarch64__
+               /* (which has to be where that many bytes begin) */
+               a = cg_add(f, CG_AND, CG_I64, a, cg_const(f, CG_I64, ~(uint64_t)7), 0);
+#endif
                cg_add(f, CG_ATOMIC_OR, wide, a, b, 0);
                continue;
             }
@@ -1272,6 +1405,7 @@ static void make(struct cg_function *f, int convention, int size)
    cg_phi_set(f, times, 1, right, zero);
 }
 
+#ifdef __x86_64__
 /* A caller for a function of the other convention: every register a C
  * function keeps is kept here */
 static size_t gate(uint8_t *code, size_t room)
@@ -1346,7 +1480,7 @@ static void windows_keeps(struct cg_function *f, uint8_t *code, size_t room, uns
    cg_add(f, CG_STORE, CG_V128, to, sum, 0);
    cg_add(f, CG_RET, CG_VOID, CG_NO, 0, 0);
    cg_block_finish(f, 0);
-   size = cg_x64_compile(f, has | CG_WINDOWS, code, room);
+   size = compile(f, has | CG_WINDOWS, code, room);
    TEST_CHECK(size != 0);
    if (!size)
       return;
@@ -1377,6 +1511,9 @@ static void windows_keeps(struct cg_function *f, uint8_t *code, size_t room, uns
    TEST_CHECK(!memcmp(before, after, sizeof(before)));
    TEST_CHECK(!memcmp(want, out, sizeof(out)));
 }
+#else
+#include "a64_call.h"
+#endif
 
 /* The function that keeps everything: callee(a, 77, a). Where it calls that
  * goes in at the end */
@@ -1384,7 +1521,9 @@ static size_t keeps(struct cg_function *f, uint8_t *code, size_t room, unsigned 
 {
    uint32_t args[3];
    size_t size;
+#ifdef __x86_64__
    struct x64_buf buf;
+#endif
 
    cg_reset(f, CG_CALL_KEEPS);
    cg_block_new(f);
@@ -1394,10 +1533,11 @@ static size_t keeps(struct cg_function *f, uint8_t *code, size_t room, unsigned 
    cg_call(f, CG_I64, CG_CALL_C, 0, 3, 0, args, 3);
    cg_add(f, CG_RET, CG_VOID, CG_NO, 0, 0);
    cg_block_finish(f, 0);
-   size = cg_x64_compile(f, has, code, room);
+   size = compile(f, has, code, room);
    TEST_CHECK(size && f->relocs_size == 1);
    if (!size)
       return 0;
+#ifdef __x86_64__
    buf.x64_code = code;
    buf.x64_size = size;
    buf.x64_room = room;
@@ -1406,6 +1546,10 @@ static size_t keeps(struct cg_function *f, uint8_t *code, size_t room, unsigned 
    x64_mov_imm(&buf, X64_RAX, (uint64_t)(size_t)callee_mess);
    x64_rr(&buf, 0xFF, 0, 4, X64_RAX);
    return (buf.x64_size + 63) & ~(size_t)63;
+#else
+   branch_to(code + f->relocs[0].reloc_at, code + size);
+   return (size + onward(code + size, (uint64_t)(size_t)callee_mess) + 63) & ~(size_t)63;
+#endif
 }
 
 typedef uint64_t (*run_c)(uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t);
@@ -1805,12 +1949,16 @@ int main(int argc, char **argv)
    uint8_t *code = (uint8_t*)mmap(NULL, room, PROT_READ | PROT_WRITE | PROT_EXEC, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
    static struct world start, want, got;
    struct cg_function f;
-   unsigned int a, b, c, d, has = 0;
+#ifdef __x86_64__
+   unsigned int a, b, c, d;
+#endif
+   unsigned int has = 0;
    size_t gate_size, keeps_at[3], bytes = 0;
    uint32_t n, tested = 0, less = 0;
 
    if (code == (uint8_t*)MAP_FAILED)
       return 0;
+#ifdef __x86_64__
    __cpuid(1, a, b, c, d);
    if (c & (1u << 22))
       has |= CG_HAS_MOVBE;
@@ -1832,10 +1980,17 @@ int main(int argc, char **argv)
    __cpuid(0x80000001u, a, b, c, d);
    if (c & (1u << 5))
       has |= CG_HAS_LZCNT;
+#else
+   has = CG_HAS_SSE41 | CG_HAS_AVX | CG_HAS_FMA;
+#endif
 
    values    = (uint64_t*)malloc(INSTRUCTIONS * sizeof(*values));
    vectors   = (union vec*)malloc(INSTRUCTIONS * sizeof(*vectors));
+#ifdef __x86_64__
    gate_size = (gate(code, room) + 63) & ~(size_t)63;
+#else
+   gate_size = 0;
+#endif
    cg_init(&f);
    keeps_at[0] = gate_size;
    gate_size  += keeps(&f, code + gate_size, room - gate_size, 0);
@@ -1851,7 +2006,7 @@ int main(int argc, char **argv)
       const int convention = n & 1 ? CG_CALL_GHC : CG_CALL_C;
       unsigned int with = n & 2 ? has : has & (n >> 2);
       struct cg_function plain;
-      uint64_t args[6], r, w;
+      uint64_t args[7], r, w;
       size_t size;
       uint32_t i;
 
@@ -1859,6 +2014,9 @@ int main(int argc, char **argv)
       for (i = 0; i < 8; i++)
          rnd(2);
       /* Each with what comes before it */
+#ifdef __aarch64__
+      with |= CG_HAS_SSE41;
+#endif
       if (!(with & CG_HAS_SSE41))
          with &= ~(CG_HAS_AVX | CG_HAS_AVX2 | CG_HAS_FMA);
       if (!(with & CG_HAS_AVX))
@@ -1886,9 +2044,9 @@ int main(int argc, char **argv)
       /* (every other time so small that it does not fit: nothing is written
        * past the end) */
       code[gate_size + 64] = 0xCC;
-      size = cg_x64_compile(&f, with, code + gate_size, 64);
+      size = compile(&f, with, code + gate_size, 64);
       TEST_CHECK(code[gate_size + 64] == 0xCC);
-      TEST_CHECK(size == cg_x64_compile(&f, with, code + gate_size, room - gate_size - 256));
+      TEST_CHECK(size == compile(&f, with, code + gate_size, room - gate_size - 256));
       TEST_CHECK(size > 0);
       TEST_CHECK(cg_check(&f));
       if (!size || size > room - gate_size - 256)
@@ -1901,6 +2059,7 @@ int main(int argc, char **argv)
       bytes += size;
 
       /* What it calls is too far for it: a jump there */
+#ifdef __x86_64__
       {
          struct x64_buf buf;
          const size_t stub = (size + 15) & ~(size_t)15;
@@ -1923,6 +2082,18 @@ int main(int argc, char **argv)
          for (i = 0; i < f.relocs_size; i++)
             x64_put_u32(&buf, f.relocs[i].reloc_at, (uint32_t)stub + f.relocs[i].reloc_symbol * 32 - (f.relocs[i].reloc_at + 4));
       }
+#else
+      {
+         const size_t stub = (size + 15) & ~(size_t)15;
+         uint8_t *const at = code + gate_size;
+         onward(at + stub, (uint64_t)(size_t)callee);
+         onward(at + stub + 32, (uint64_t)(size_t)callee3);
+         onward(at + stub + 64, (uint64_t)(size_t)(code + keeps_at[0]));
+         for (i = 0; i < f.relocs_size; i++)
+            branch_to(at + f.relocs[i].reloc_at, at + stub + f.relocs[i].reloc_symbol * 32);
+      }
+      __builtin___clear_cache((char*)code, (char*)code + room);
+#endif
 
       for (i = 0; i < sizeof(start.memory); i++)
          start.memory[i] = (uint8_t)rnd(256);
@@ -1932,6 +2103,7 @@ int main(int argc, char **argv)
       want    = start;
       now     = &want;
       args[0] = (uint64_t)(size_t)got.memory;
+      args[6] = 0;
       /* (the same address for both: what is worked out is, and then moved) */
       got = start;
       now = &got;
@@ -1942,7 +2114,11 @@ int main(int argc, char **argv)
       want = got;
       got  = start;
       if (convention == CG_CALL_GHC)
+#ifdef __x86_64__
          r = ((run_gate)(size_t)code)(code + gate_size, args);
+#else
+         r = gate_a64(code + gate_size, args);
+#endif
       else
          r = ((run_c)(size_t)(code + gate_size))(args[0], args[1], args[2], args[3], args[4], args[5]);
       tested++;
@@ -1959,25 +2135,27 @@ int main(int argc, char **argv)
    after_loop(&f);
    knows(&f);
 
+#ifdef __x86_64__
    if (has & CG_HAS_SSE41)
       windows_keeps(&f, code, room, CG_HAS_SSE41);
    if (has & CG_HAS_AVX)
       windows_keeps(&f, code, room, CG_HAS_SSE41 | CG_HAS_AVX);
+#endif
 
    /* Not something it can do: it says so */
    cg_reset(&f, CG_CALL_GHC);
-   TEST_CHECK(!cg_x64_compile(&f, has, code, room));
+   TEST_CHECK(!compile(&f, has, code, room));
    cg_block_new(&f);
    cg_block_begin(&f, 0);
    cg_add(&f, CG_RET, CG_VOID, 7, 0, 0);
    cg_block_finish(&f, 0);
-   TEST_CHECK(!cg_x64_compile(&f, has, code, room));
+   TEST_CHECK(!compile(&f, has, code, room));
    cg_reset(&f, CG_CALL_GHC);
    cg_block_new(&f);
    cg_block_begin(&f, 0);
    cg_add(&f, CG_BR, CG_VOID, 3, 0, 0);
    cg_block_finish(&f, 0);
-   TEST_CHECK(!cg_x64_compile(&f, has, code, room));
+   TEST_CHECK(!compile(&f, has, code, room));
 
    cg_free(&f);
    free(values);

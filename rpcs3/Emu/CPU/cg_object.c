@@ -167,13 +167,13 @@ int cg_object_function(struct cg_object *obj, uint32_t symbol, const struct cg_f
    obj->file_size += (uint32_t)size;
    obj->obj_functions++;
 
-   /* What is between two is never run into: INT3 */
+   /* What is between two is never run into: INT3, or nothing that ARM64 has */
    data = obj->obj_file;
    if (!cgo_grow(obj, &data, &obj->file_room, obj->file_size + 16, 1))
       return 0;
    obj->obj_file = (uint8_t*)data;
    while (obj->file_size & 15)
-      obj->obj_file[obj->file_size++] = 0xCC;
+      obj->obj_file[obj->file_size++] = obj->obj_arm64 ? 0 : 0xCC;
    return 1;
 }
 
@@ -227,7 +227,7 @@ static uint32_t cgo_elf(struct cg_object *obj)
    memset(to, 0, CGO_CODE_AT);
    memcpy(to, magic, sizeof(magic));
    to = cgo_put(to + 16, 1, 2);        /* to be linked */
-   to = cgo_put(to, 62, 2);            /* x86-64 */
+   to = cgo_put(to, obj->obj_arm64 ? 183 : 62, 2);
    to = cgo_put(to, 1, 4);
    to = cgo_put(to + 16, headers, 8);
    to = cgo_put(to, 0, 4);
@@ -240,9 +240,13 @@ static uint32_t cgo_elf(struct cg_object *obj)
    for (i = 0; i < obj->relocs_size; i++)
    {
       to = cgo_put(to, obj->obj_relocs[i].reloc_at, 8);
-      to = cgo_put(to, obj->obj_relocs[i].reloc_whole ? 1 : 4, 4);  /* R_X86_64_64, R_X86_64_PLT32 */
+      /* R_AARCH64_ABS64, R_AARCH64_CALL26; R_X86_64_64, R_X86_64_PLT32 */
+      if (obj->obj_arm64)
+         to = cgo_put(to, obj->obj_relocs[i].reloc_whole ? 257 : 283, 4);
+      else
+         to = cgo_put(to, obj->obj_relocs[i].reloc_whole ? 1 : 4, 4);
       to = cgo_put(to, obj->obj_relocs[i].reloc_symbol + 1, 4);
-      to = cgo_put(to, obj->obj_relocs[i].reloc_whole ? 0 : (uint64_t)0 - 4, 8);
+      to = cgo_put(to, obj->obj_relocs[i].reloc_whole || obj->obj_arm64 ? 0 : (uint64_t)0 - 4, 8);
    }
    memset(to, 0, 24);
    to += 24;
@@ -347,7 +351,14 @@ static void cgo_inside(struct cg_object *obj)
    {
       const struct cg_reloc reloc = obj->obj_relocs[i];
       struct cg_object_symbol *sym = &obj->obj_symbols[reloc.reloc_symbol];
-      if (sym->sym_at != CG_NO && !reloc.reloc_whole)
+      if (sym->sym_at != CG_NO && !reloc.reloc_whole && obj->obj_arm64)
+      {
+         /* By 4 bytes, in the lower 26 bits of the B or BL that is there */
+         uint8_t *const at  = obj->obj_file + CGO_CODE_AT + reloc.reloc_at;
+         const uint32_t far_away = (sym->sym_at - reloc.reloc_at) >> 2 & 0x3FFFFFF;
+         cgo_put(at, far_away | (uint32_t)(at[3] & 0xFC) << 24, 4);
+      }
+      else if (sym->sym_at != CG_NO && !reloc.reloc_whole)
          cgo_put(obj->obj_file + CGO_CODE_AT + reloc.reloc_at, (uint64_t)sym->sym_at - reloc.reloc_at - 4, 4);
       else
       {
@@ -372,7 +383,8 @@ static void cgo_inside(struct cg_object *obj)
 size_t cg_object_finish(struct cg_object *obj, int format)
 {
    uint32_t size;
-   if (obj->obj_failed || !obj->obj_functions)
+   /* (from one end of it to the other is as far as ARM64 goes at once) */
+   if (obj->obj_failed || !obj->obj_functions || (obj->obj_arm64 && (format == CG_OBJECT_COFF || obj->file_size > 0x7000000)))
       return 0;
    cgo_inside(obj);
    size = format == CG_OBJECT_COFF ? cgo_coff(obj) : cgo_elf(obj);

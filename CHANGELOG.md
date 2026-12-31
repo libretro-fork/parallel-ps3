@@ -4,6 +4,12 @@ What changed in the libretro core of this fork, newest first. Changes that come 
 
 ## Unreleased
 
+- The core's own code generator can make ARM64 code (cg_a64.c, C89), of all
+  PPU and SPU code, and its object files and their loader know ARM64. The
+  core does not use it there yet: PPU and SPU code on ARM64 is still LLVM's.
+  Nothing changes on x86-64 processors. Tested under emulation
+  (`make -C rpcs3/libretro/tests check-arm64`), not on an ARM64 device.
+
 - PPU code is compiled without LLVM on x86-64 processors, whatever is in it:
   the core's own code generator knows every instruction now, also on
   processors without AVX2. All PPU and SPU code of Dark Souls takes about 10

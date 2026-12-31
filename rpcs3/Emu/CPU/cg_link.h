@@ -26,6 +26,7 @@ struct cg_link_object
    uint32_t       names_size;
    uint32_t       missing_size;   /* symbols that are somewhere else */
    int            link_coff;
+   int            link_arm64;
 };
 
 struct cg_linker
@@ -76,7 +77,8 @@ uint64_t cg_linker_get(const struct cg_linker *linker, const char *name, size_t 
 
 /* Makes those that were added since the last time ready to run. What is in
  * none of the objects find is asked for. 0: that did not know one, or there
- * is no memory */
+ * is no memory. (On ARM64 the processor is to be told of new code: that is
+ * for who asked for it) */
 int cg_linker_finish(struct cg_linker *linker, cg_link_find_t find, void *user);
 
 #ifdef __cplusplus

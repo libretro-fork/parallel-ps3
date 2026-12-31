@@ -14,6 +14,15 @@
 #include "../../Emu/CPU/cg_object.h"
 #include "../../Emu/CPU/cg_link.h"
 
+#ifdef __aarch64__
+#include "a64_call.h"
+#define compile(f, has, code, room) ((void)(has), cg_a64_compile(f, code, room))
+#define ARM64 1
+#else
+#define compile(f, has, code, room) cg_x64_compile(f, has, code, room)
+#define ARM64 0
+#endif
+
 #define FILES     12
 #define EACH      40          /* functions in a file */
 #define AREA      0x800000
@@ -78,7 +87,7 @@ static void make(struct cg_function *f, struct cg_object *obj, uint32_t n, unsig
    cg_block_finish(f, 0);
    name_of(name, n);
    code = cg_object_space(obj, 4096, &room);
-   size = code ? cg_x64_compile(f, has, code, room) : 0;
+   size = code ? compile(f, has, code, room) : 0;
    TEST_CHECK(size && size <= room && cg_object_function(obj, cg_object_name(obj, name, strlen(name)), f, size));
 }
 
@@ -105,7 +114,7 @@ static void make_table(struct cg_function *f, struct cg_object *obj)
    cg_add(f, CG_RET, CG_VOID, data, 0, 0);
    cg_block_finish(f, 0);
    code = cg_object_space(obj, 16384, &room);
-   size = code ? cg_x64_compile(f, 0, code, room) : 0;
+   size = code ? compile(f, 0, code, room) : 0;
    TEST_CHECK(size && size <= room && cg_object_function(obj, cg_object_name(obj, "table", 5), f, size));
 }
 
@@ -133,6 +142,9 @@ static void check(int format, uint32_t files)
    char name[40];
 
    /* What is near: it goes on to the one that is far */
+#ifdef __aarch64__
+   onward(near_one, (uint64_t)(size_t)outside);
+#else
    memcpy(near_one, "\x48\xB8", 2);
    n = 0;
    {
@@ -140,6 +152,7 @@ static void check(int format, uint32_t files)
       memcpy(near_one + 2, &to, 8);
    }
    memcpy(near_one + 10, "\xFF\xE0", 2);
+#endif
 
    cg_linker_init(&linker);
    cg_init(&f);
@@ -147,6 +160,7 @@ static void check(int format, uint32_t files)
    for (i = 0; i < files; i++)
    {
       cg_object_init(&objs[i]);
+      objs[i].obj_arm64 = ARM64;
       for (n = i * EACH; n < (i + 1) * EACH; n++)
          make(&f, &objs[i], n, 0);
       if (files == FILES && i == 4)
@@ -170,6 +184,9 @@ static void check(int format, uint32_t files)
    TEST_CHECK(!unknown && asked == (files == FILES ? 3u : 2u));
    TEST_CHECK(cg_linker_finish(&linker, find, near_one) && asked == (files == FILES ? 3u : 2u));
 
+#ifdef __aarch64__
+   __builtin___clear_cache((char*)area, (char*)at);
+#endif
    if (files == FILES)
    {
       const uint64_t get = cg_linker_get(&linker, "table", 5);
@@ -246,9 +263,11 @@ int main(void)
    if (area == (uint8_t*)MAP_FAILED)
       return 1;
    check(CG_OBJECT_ELF, 1);
-   check(CG_OBJECT_COFF, 1);
    check(CG_OBJECT_ELF, FILES);
+#ifndef __aarch64__
+   check(CG_OBJECT_COFF, 1);
    check(CG_OBJECT_COFF, FILES);
+#endif
    if (test_failures)
       return 1;
    printf("PASS: test_cg_link\n");

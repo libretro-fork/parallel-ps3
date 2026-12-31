@@ -13,9 +13,15 @@
 #include "spu_ref_ops.inc"
 #include "../../Emu/Cell/spu_cg.h"
 
-#if defined(__x86_64__) && !defined(_WIN32)
+#if (defined(__x86_64__) || defined(__aarch64__)) && !defined(_WIN32)
 #include <sys/mman.h>
+#ifdef __aarch64__
+#include "a64_call.h"
+#define compile(f, has, code, room) cg_a64_compile(f, code, room)
+#else
 #include <xmmintrin.h>
+#define compile(f, has, code, room) cg_x64_compile(f, has, code, room)
+#endif
 
 #define ROOM       0x100000
 #define STUBS      0x1000
@@ -471,6 +477,7 @@ static int at_pattern(void *user, uint32_t pos, struct spu_cg_writes *writes)
    return SPU_CG_NOTHING;
 }
 
+#ifdef __x86_64__
 /* mov rax, &called; mov dword [rax], id; mov eax, id; ret */
 static void stub(uint8_t *to, uint32_t id)
 {
@@ -511,6 +518,37 @@ static void stub_fma(uint8_t *to)
    to[10] = 0xFF;
    to[11] = 0xE0;
 }
+#else
+/* ldr x16, &called; ldr w0, id; str w0, [x16]; ret */
+static void stub(uint8_t *to, uint32_t id)
+{
+   static const uint32_t words[] = { 0x58000090u, 0x180000A0u, 0xB9000200u, 0xD65F03C0u };
+   uint32_t *const where = &called;
+
+   memcpy(to, words, sizeof(words));
+   memcpy(to + 16, &where, 8);
+   memcpy(to + 24, &id, 4);
+}
+
+static void stub_fma(uint8_t *to)
+{
+   double (*const where)(double, double, double) = fma;
+   uint64_t address;
+   memcpy(&address, &where, 8);
+   onward(to, address);
+}
+#endif
+
+static void go(const uint64_t *args, const uint8_t *start)
+{
+#ifdef __x86_64__
+   void (*enter)(const uint64_t *args, const uint8_t *to);
+   memcpy(&enter, &code, sizeof(enter));
+   enter(args, start);
+#else
+   gate_a64(start, args);
+#endif
+}
 
 static uint32_t swap(uint32_t v)
 {
@@ -550,7 +588,7 @@ static uint8_t *place(void)
             for (n = 0; n < f->ins_size; n++)
                around += f->ins[n].ins_op == CG_PHI && f->ins[n].ins_type == CG_V256;
             TEST_CHECK(good);
-            size = good ? cg_x64_compile(f, input.has, to, (size_t)(code + ROOM - to)) : 0;
+            size = good ? compile(f, input.has, to, (size_t)(code + ROOM - to)) : 0;
             TEST_CHECK(size && size <= (size_t)(code + ROOM - to));
             if (!size || size > (size_t)(code + ROOM - to))
                return NULL;
@@ -579,11 +617,18 @@ static uint8_t *place(void)
                memcpy(from, &at, 8);
             else
             {
+#ifdef __x86_64__
                const int32_t by = (int32_t)(at - (from + 4));
                memcpy(from, &by, 4);
+#else
+               branch_to(from, at);
+#endif
             }
          }
       }
+#ifdef __aarch64__
+   __builtin___clear_cache((char*)code + STUBS, (char*)to);
+#endif
    TEST_CHECK(start != NULL);
    return start;
 }
@@ -603,8 +648,7 @@ static int expects;
 /* Of one and of the other: the same after */
 static int same(const uint8_t *start, int ulps)
 {
-   uint64_t args[3];
-   void (*enter)(const uint64_t *args, const uint8_t *to);
+   uint64_t args[7];
    uint32_t i, k, good = 1;
    const uint32_t at = PROGRAM;
    int ended;
@@ -632,9 +676,9 @@ static int same(const uint8_t *start, int ulps)
    args[0] = (uint64_t)(size_t)ctx.at;
    args[1] = (uint64_t)(size_t)ls;
    args[2] = PROGRAM;
+   memset(&args[3], 0, sizeof(args) - 3 * sizeof(args[0]));
    called  = CG_NO;
-   memcpy(&enter, &code, sizeof(enter));
-   enter(args, start);
+   go(args, start);
    for (i = 0; i < 128; i++)
       for (k = 0; k < 4; k++)
       {
@@ -899,8 +943,7 @@ static void exact(void)
       memcpy(ls + PROGRAM, swapped, words_count * 4);
       for (k = 0; start && k < 3000 && !bad; k++)
       {
-         uint64_t args[3];
-         void (*enter)(const uint64_t *args, const uint8_t *to);
+         uint64_t args[7] = { 0, 0, 0, 0, 0, 0, 0 };
          const uint32_t at = PROGRAM;
          uint32_t of[3][4], is[4][4], want[4][4], before = any();
          memset(&ctx, 0, sizeof(ctx));
@@ -976,8 +1019,7 @@ static void exact(void)
          args[0] = (uint64_t)(size_t)ctx.at;
          args[1] = (uint64_t)(size_t)ls;
          args[2] = PROGRAM;
-         memcpy(&enter, &code, sizeof(enter));
-         enter(args, start);
+         go(args, start);
          memcpy(is, ctx.at + AT_GPR + d * 16, sizeof(is));
          for (i = 0; i < 16 && !bad; i++)
             if (is[i / 4][i % 4] != want[i / 4][i % 4])
@@ -1028,8 +1070,7 @@ static void estimates(void)
       memcpy(ls + PROGRAM, swapped, words_count * 4);
       for (k = 0; start && k < 200 && !bad; k++)
       {
-         uint64_t args[3];
-         void (*enter)(const uint64_t *args, const uint8_t *to);
+         uint64_t args[7] = { 0, 0, 0, 0, 0, 0, 0 };
          const uint32_t at = PROGRAM;
          float of[2][4], is[4];
          memset(&ctx, 0, sizeof(ctx));
@@ -1044,8 +1085,7 @@ static void estimates(void)
          args[0] = (uint64_t)(size_t)ctx.at;
          args[1] = (uint64_t)(size_t)ls;
          args[2] = PROGRAM;
-         memcpy(&enter, &code, sizeof(enter));
-         enter(args, start);
+         go(args, start);
          memcpy(is, ctx.at + AT_GPR + FIRST * 16, 16);
          for (i = 0; i < 4; i++)
          {
@@ -1199,19 +1239,33 @@ int main(int argc, char **argv)
    const uint32_t times = argc > 1 ? (uint32_t)strtoul(argv[1], NULL, 0) : 1500;
 
    /* As the threads that run these have it: towards 0, and no denormals */
+#ifdef __x86_64__
    _mm_setcsr(0xFFC0);
+#else
+   {
+      const uint64_t mode = 0x01C00000u;
+      __asm__ volatile ("msr fpcr, %0" : : "r" (mode));
+   }
+#endif
    if (argc > 2)
       seed = (uint32_t)strtoul(argv[2], NULL, 0) | 1;
    code = (uint8_t*)mmap(NULL, ROOM, PROT_READ | PROT_WRITE | PROT_EXEC, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
    ls   = storage();
    ref  = (spu_ref_t*)calloc(1, sizeof(*ref));
    spu  = spu_cg_new();
-   if (code == (uint8_t*)MAP_FAILED || !ls || !ref || !spu || !__builtin_cpu_supports("sse4.1"))
+   if (code == (uint8_t*)MAP_FAILED || !ls || !ref || !spu)
+   {
+      printf("SKIP: test_spu_cg\n");
+      return 0;
+   }
+#ifdef __x86_64__
+   if (!__builtin_cpu_supports("sse4.1"))
    {
       printf("SKIP: test_spu_cg\n");
       return 0;
    }
    memcpy(code, enter_code, sizeof(enter_code));
+#endif
    cg_object_init(&obj);
    for (i = 0; i < SPU_CG_AT_COUNT; i++)
       input.at[i] = 3000 + i * 32;
@@ -1242,6 +1296,10 @@ int main(int argc, char **argv)
 
    levels[count].has     = CG_HAS_SSE41;
    levels[count++].flags = 0;
+#ifdef __aarch64__
+   levels[count].has     = CG_ARM64;
+   levels[count++].flags = SPU_CG_FMA | SPU_CG_EXACT_DFMA;
+#else
    if (__builtin_cpu_supports("avx2") && __builtin_cpu_supports("fma") && __builtin_cpu_supports("bmi2"))
    {
       levels[count].has     = CG_HAS_SSE41 | CG_HAS_AVX | CG_HAS_AVX2 | CG_HAS_FMA | CG_HAS_BMI2;
@@ -1253,6 +1311,7 @@ int main(int argc, char **argv)
          levels[count++].flags = SPU_CG_FMA | SPU_CG_AVX | SPU_CG_EXACT_DFMA | SPU_CG_AVX512 | SPU_CG_AVX512_ICL | SPU_CG_GFNI | SPU_CG_VNNI;
       }
    }
+#endif
    for (i = 0; i < count; i++)
    {
       input.has   = levels[i].has;

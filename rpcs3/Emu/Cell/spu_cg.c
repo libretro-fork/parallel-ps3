@@ -904,7 +904,7 @@ static uint32_t scg_shift_each(struct spu_cg *p, enum scg_way way, uint32_t bits
 
    if (w && w[0] == w[1] && w[0] == w[2] && w[0] == w[3] && (bits == 32 || (w[0] & 0xFFFF) == w[0] >> 16))
       return scg_shift_by(p, way, bits, a, bits == 16 ? w[0] & 0xFFFF : w[0]);
-   if (bits == 32 && (p->in->has & CG_HAS_AVX2))
+   if (bits == 32 && (p->in->has & (CG_HAS_AVX2 | CG_HAS_EACH)))
       return cg_add_aux(p->f, CG_V2, way == SCG_LEFT ? CG_SHL_32 : way == SCG_SIGNED ? CG_ASHR_32 : CG_LSHR_32, CG_V128, a, n, 0);
    /* By half of it, by a quarter, down to by 1, wherever n has that bit */
    for (by = bits, bit = bits == 16 ? 4 : 5; by; by /= 2, bit--)
@@ -1276,7 +1276,7 @@ static uint32_t scg_interpolate(struct spu_cg *p, uint32_t a, uint32_t b, uint32
    const uint32_t over = scg_above(p, 32, step, base);
    uint32_t left       = scg_v2(p, CG_SUB_32, base, step), e;
 
-   if (p->in->has & CG_HAS_AVX2)
+   if (p->in->has & (CG_HAS_AVX2 | CG_HAS_EACH))
       left = scg_shift_each(p, SCG_RIGHT, 32, left, scg_v2(p, CG_ADD_32, over, scg_each(p, 32, 9)));
    else
       left = scg_blend(p, over, scg_shift(p, CG_LSHR_32_ALL, left, 8), scg_shift(p, CG_LSHR_32_ALL, left, 9));

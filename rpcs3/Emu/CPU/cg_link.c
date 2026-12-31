@@ -6,7 +6,8 @@
 #include "cg_ir.h"
 #include "cg_link.h"
 
-/* A jump to anywhere: JMP [RIP + 2], INT3 twice, and where to */
+/* A jump to anywhere: JMP [RIP + 2], INT3 twice, and where to. ARM64: LDR
+ * X16, [PC + 8], BR X16, and that */
 #define CGL_JUMP     16u
 #define CGL_JUMP_TO  8u
 
@@ -54,6 +55,8 @@ static struct cgl_reloc cgl_reloc_of(const struct cg_link_object *obj, uint32_t 
    else
    {
       reloc.type   = cgl_32(from + 8);
+      if (obj->link_arm64)
+         reloc.type = reloc.type == 257 ? 1 : reloc.type == 283 ? 4 : 0;
       reloc.symbol = cgl_32(from + 12) - 1;
    }
    return reloc;
@@ -102,7 +105,7 @@ static int cgl_open_elf(struct cg_link_object *obj, const uint8_t *file, size_t 
    uint64_t headers;
    int i;
 
-   if (size < 64 || memcmp(file, magic, sizeof(magic)) || cgl_16(file + 16) != 1 || cgl_16(file + 18) != 62 || cgl_16(file + 60) != 5)
+   if (size < 64 || memcmp(file, magic, sizeof(magic)) || cgl_16(file + 16) != 1 || (cgl_16(file + 18) != 62 && cgl_16(file + 18) != 183) || cgl_16(file + 60) != 5)
       return 0;
    headers = cgl_64(file + 40);
    if (!cgl_inside(size, headers, 5, 64))
@@ -130,6 +133,7 @@ static int cgl_open_elf(struct cg_link_object *obj, const uint8_t *file, size_t 
    obj->link_names   = (const char*)file + at[3];
    obj->names_size   = (uint32_t)count[3];
    obj->link_coff    = 0;
+   obj->link_arm64   = cgl_16(file + 18) == 183;
    return 1;
 }
 
@@ -201,7 +205,10 @@ int cg_link_open(struct cg_link_object *obj, const void *file, size_t size)
       if (!obj->link_coff)
       {
          const uint8_t *from = obj->link_relocs + (size_t)i * 24;
-         if (cgl_32(from + 4) || cgl_64(from + 16) != (reloc.type == 1 ? 0 : (uint64_t)0 - 4))
+         if (cgl_32(from + 4) || cgl_64(from + 16) != (reloc.type == 1 || obj->link_arm64 ? 0 : (uint64_t)0 - 4))
+            return 0;
+         /* (a B or a BL, where one can be) */
+         if (obj->link_arm64 && reloc.type == 4 && ((reloc.at & 3) || (obj->link_code[reloc.at + 3] & 0x7C) != 0x14))
             return 0;
       }
    }
@@ -329,8 +336,10 @@ uint64_t cg_linker_get(const struct cg_linker *linker, const char *name, size_t 
    return 0;
 }
 
-static int cgl_near(uint64_t from, uint64_t to)
+static int cgl_near(const struct cg_link_object *obj, uint64_t from, uint64_t to)
 {
+   if (obj->link_arm64)
+      return to - from + 0x8000000u <= 0xFFFFFFCu;
    return to - from + 0x80000000u <= 0xFFFFFFFFu;
 }
 
@@ -373,8 +382,8 @@ int cg_linker_finish(struct cg_linker *linker, cg_link_find_t find, void *user)
             to = find(user, sym.sym_name, sym.sym_length);
          if (!to)
             return 0;
-         cgl_put(jump, 0x000225FFu, 4);
-         cgl_put(jump + 4, 0xCCCC0000u, 4);
+         cgl_put(jump, obj->link_arm64 ? 0x58000050u : 0x000225FFu, 4);
+         cgl_put(jump + 4, obj->link_arm64 ? 0xD61F0200u : 0xCCCC0000u, 4);
          cgl_put(jump + CGL_JUMP_TO, to, 8);
          linker->places[k] = (uint32_t)(jump - obj->link_to) | 0x80000000u;
          jump += CGL_JUMP;
@@ -389,11 +398,13 @@ int cg_linker_finish(struct cg_linker *linker, cg_link_find_t find, void *user)
          if (place & 0x80000000u)
          {
             const uint64_t there = cgl_64(obj->link_to + (place & 0x7FFFFFFFu) + CGL_JUMP_TO);
-            if (reloc.type == 1 || cgl_near((uint64_t)(size_t)at + 4, there))
+            if (reloc.type == 1 || cgl_near(obj, (uint64_t)(size_t)at + (obj->link_arm64 ? 0 : 4), there))
                to = there;
          }
          if (reloc.type == 1)
             cgl_put(at, to, 8);
+         else if (obj->link_arm64)
+            cgl_put(at, (cgl_32(at) & 0xFC000000u) | ((to - (uint64_t)(size_t)at) >> 2 & 0x3FFFFFF), 4);
          else
             cgl_put(at, to - (uint64_t)(size_t)at - 4, 4);
       }

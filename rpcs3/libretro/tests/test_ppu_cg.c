@@ -7,8 +7,14 @@
 #include "test_common.h"
 #include "../../Emu/Cell/ppu_cg.h"
 
-#if defined(__x86_64__) && !defined(_WIN32)
+#if (defined(__x86_64__) || defined(__aarch64__)) && !defined(_WIN32)
 #include <sys/mman.h>
+#ifdef __aarch64__
+#include "a64_call.h"
+#define compile(f, has, code, room) cg_a64_compile(f, code, room)
+#else
+#define compile(f, has, code, room) cg_x64_compile(f, has, code, room)
+#endif
 
 enum { CTX_STATE = 20, CTX_GPR = 32, CTX_SIZE = 2048 };
 
@@ -112,6 +118,7 @@ static uint32_t mem32(uint32_t at)
    return (uint32_t)memory[at] << 24 | (uint32_t)memory[at + 1] << 16 | (uint32_t)memory[at + 2] << 8 | memory[at + 3];
 }
 
+#ifdef __x86_64__
 /* mov rax, &segment; mov [rax], r12; mov rax, &called; mov dword [rax], id;
  * mov eax, id; ret */
 static void stub(uint8_t *to, uint32_t id)
@@ -153,6 +160,21 @@ static const uint8_t enter_code[] =
    0xFF, 0xD0,
    0x48, 0x83, 0xC4, 0x08, 0x41, 0x5F, 0x41, 0x5E, 0x41, 0x5D, 0x41, 0x5C, 0x5D, 0x5B, 0xC3
 };
+#else
+/* ldr x16, &segment; str x21, [x16]; ldr x16, &called; ldr w0, id; str w0,
+ * [x16]; ret */
+static void stub(uint8_t *to, uint32_t id)
+{
+   static const uint32_t words[] = { 0x580000D0u, 0xF9000215u, 0x580000D0u, 0x180000E0u, 0xB9000200u, 0xD65F03C0u };
+   uint32_t *const where = &called;
+   uint64_t *const other = &segment;
+
+   memcpy(to, words, sizeof(words));
+   memcpy(to + 24, &other, 8);
+   memcpy(to + 32, &where, 8);
+   memcpy(to + 40, &id, 4);
+}
+#endif
 
 static struct ppu_cg_input input;
 
@@ -182,7 +204,9 @@ static int translate(const uint32_t *words, uint32_t count)
 static int run(const uint32_t *words, uint32_t count)
 {
    uint64_t args[7];
+#ifdef __x86_64__
    void (*enter)(const uint64_t *args, const uint8_t *to);
+#endif
    uint8_t *const to = code + 0x20000;
    size_t size;
    uint32_t i;
@@ -191,16 +215,20 @@ static int run(const uint32_t *words, uint32_t count)
    if (!translate(words, count))
       return 0;
    TEST_CHECK(cg_optimize(&f));
-   size = cg_x64_compile(&f, input.has, to, ROOM - 0x20000);
+   size = compile(&f, input.has, to, ROOM - 0x20000);
    TEST_CHECK(size && size <= ROOM - 0x20000);
    if (!size)
       return 0;
    for (i = 0; i < f.relocs_size; i++)
    {
       uint8_t *const at = code + 0x1000 + f.relocs[i].reloc_symbol * 64;
+#ifdef __x86_64__
       const int32_t by  = (int32_t)(at - (to + f.relocs[i].reloc_at + 4));
-      stub(at, f.relocs[i].reloc_symbol);
       memcpy(to + f.relocs[i].reloc_at, &by, 4);
+#else
+      branch_to(to + f.relocs[i].reloc_at, at);
+#endif
+      stub(at, f.relocs[i].reloc_symbol);
    }
    args[0] = (uint64_t)(size_t)exec_table;
    args[1] = (uint64_t)(size_t)ctx.at;
@@ -210,9 +238,14 @@ static int run(const uint32_t *words, uint32_t count)
    args[5] = gpr(1);
    args[6] = gpr(2);
    called  = CG_NO;
+#ifdef __x86_64__
    memcpy(code, enter_code, sizeof(enter_code));
    memcpy(&enter, &code, sizeof(enter));
    enter(args, to);
+#else
+   __builtin___clear_cache((char*)code, (char*)code + ROOM);
+   gate_a64(to, args);
+#endif
    return 1;
 }
 
@@ -604,7 +637,7 @@ static void resolver(void)
 
    cg_object_reset(&obj);
    TEST_CHECK(ppu_cg_resolver(&f, &obj, &input, addrs, 3) && cg_optimize(&f));
-   TEST_CHECK(cg_x64_compile(&f, input.has, code, ROOM) > 0 && f.relocs_size == 3);
+   TEST_CHECK(compile(&f, input.has, code, ROOM) > 0 && f.relocs_size == 3);
    TEST_CHECK(!strcmp(obj.obj_names + obj.obj_symbols[1].sym_name, "__0x1abc"));
    TEST_CHECK(ppu_cg_resolver(&f, &obj, &input, addrs, 0) && cg_check(&f));
 }
@@ -633,10 +666,15 @@ int main(void)
    input.mmio_offset     = mmio_offset;
    input.syscall_name    = syscall_name;
 
+#ifdef __x86_64__
    if (__builtin_cpu_supports("sse4.1"))
       levels[count++] = CG_HAS_SSE41;
    if (__builtin_cpu_supports("avx2") && __builtin_cpu_supports("fma") && __builtin_cpu_supports("bmi2"))
       levels[count++] = CG_HAS_SSE41 | CG_HAS_AVX | CG_HAS_AVX2 | CG_HAS_FMA | CG_HAS_BMI2;
+#else
+   levels[count++] = CG_HAS_SSE41;
+   levels[count++] = CG_ARM64;
+#endif
    for (i = 0; i < count; i++)
    {
       input.has   = levels[i];

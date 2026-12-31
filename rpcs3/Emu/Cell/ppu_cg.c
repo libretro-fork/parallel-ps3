@@ -1899,9 +1899,9 @@ static uint32_t pcg_vshift(struct pcg *p, unsigned int size, int op, uint32_t a,
 
    if (pcg_vone(p, size, b, &n))
       return pcg_vshift_all(p, size, op, a, n);
-   if (size == 32 && (p->in->has & CG_HAS_AVX2))
+   if (size == 32 && (p->in->has & (CG_HAS_AVX2 | CG_HAS_EACH)))
       return pcg_v2(p, each[op], a, pcg_v2(p, CG_AND_X, b, pcg_splat(p, 31)));
-   if (size == 16 && (p->in->has & CG_HAS_AVX2))
+   if (size == 16 && (p->in->has & (CG_HAS_AVX2 | CG_HAS_EACH)))
    {
       /* As 32 bits, one half of them after the other */
       high = pcg_splat(p, 0xFFFF0000u);

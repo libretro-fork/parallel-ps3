@@ -38,6 +38,8 @@ struct cg_object
    uint32_t table_room;                  /* a power of two */
    uint32_t obj_functions;
    int      obj_failed;                  /* no memory, or too large */
+   int      obj_arm64;                   /* it is ARM64's code: for who has it set after
+                                          * cg_object_init. There is no COFF of it */
 };
 
 void cg_object_init(struct cg_object *obj);

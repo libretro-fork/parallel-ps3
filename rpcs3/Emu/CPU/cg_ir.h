@@ -255,6 +255,10 @@ struct cg_function
 #define CG_HAS_VNNI    0x400u
 #define CG_HAS_AVXVNNI 0x800u
 #define CG_HAS_GFNI    0x1000u
+/* CG_SHL_32, CG_LSHR_32 and CG_ASHR_32 without the rest of CG_HAS_AVX2 */
+#define CG_HAS_EACH    0x2000u
+/* What there is of these with cg_a64_compile */
+#define CG_ARM64 (CG_HAS_SSE41 | CG_HAS_AVX | CG_HAS_FMA | CG_HAS_EACH)
 
 void cg_init(struct cg_function *f);
 void cg_free(struct cg_function *f);
@@ -327,6 +331,10 @@ int cg_order(struct cg_function *f);
  * (when that is more than room it is not whole), or 0: not something this
  * can do */
 size_t cg_x64_compile(struct cg_function *f, unsigned int has, uint8_t *code, size_t room);
+
+/* The same for ARM64. A cg_reloc that is not whole is there where a B or BL
+ * has 26 bits for it. No CG_V256, CG_VX or CG_VTABLE */
+size_t cg_a64_compile(struct cg_function *f, uint8_t *code, size_t room);
 
 #ifdef __cplusplus
 }

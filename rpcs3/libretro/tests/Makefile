@@ -481,20 +481,20 @@ test_url_parse: test_url_parse.c test_common.h ../../../Utilities/url_parse.c ..
 # The core's own code generator (C89). The addresses it is
 # given are whole numbers: nothing for the sanitizers in what it makes
 CG := ../../Emu/CPU
-test_cg: test_cg.c test_common.h $(CG)/cg_ir.c $(CG)/cg_ir.h $(CG)/cg_opt.c $(CG)/cg_order.c $(CG)/cg_x64.c $(CG)/x64_emit.c $(CG)/x64_emit.h
-	$(CC) $(CFLAGS) $(TEST_STD) $(SANITIZE) -Wno-long-long -Wno-unused-function -o $@ test_cg.c $(CG)/cg_ir.c $(CG)/cg_opt.c $(CG)/cg_order.c $(CG)/cg_x64.c $(CG)/x64_emit.c $(LDFLAGS) $(LDLIBS)
+test_cg: test_cg.c test_common.h $(CG)/cg_ir.c $(CG)/cg_ir.h $(CG)/cg_opt.c $(CG)/cg_order.c $(CG)/cg_x64.c $(CG)/x64_emit.c $(CG)/cg_a64.c $(CG)/x64_emit.h $(CG)/a64_emit.h a64_call.h
+	$(CC) $(CFLAGS) $(TEST_STD) $(SANITIZE) -Wno-long-long -Wno-unused-function -o $@ test_cg.c $(CG)/cg_ir.c $(CG)/cg_opt.c $(CG)/cg_order.c $(CG)/cg_x64.c $(CG)/x64_emit.c $(CG)/cg_a64.c $(LDFLAGS) $(LDLIBS)
 
 test_cg_object: test_cg_object.c test_common.h $(CG)/cg_object.c $(CG)/cg_object.h $(CG)/cg_ir.c $(CG)/cg_ir.h $(CG)/cg_opt.c $(CG)/cg_order.c $(CG)/cg_x64.c $(CG)/x64_emit.c
 	$(CC) $(CFLAGS) $(TEST_STD) $(SANITIZE) -Wno-long-long -Wno-unused-function -o $@ test_cg_object.c $(CG)/cg_object.c $(CG)/cg_ir.c $(CG)/cg_opt.c $(CG)/cg_order.c $(CG)/cg_x64.c $(CG)/x64_emit.c $(LDFLAGS) $(LDLIBS)
 
-test_ppu_cg: test_ppu_cg.c test_common.h ../../Emu/Cell/ppu_cg.c ../../Emu/Cell/ppu_cg.h $(CG)/cg_object.c $(CG)/cg_object.h $(CG)/cg_ir.c $(CG)/cg_ir.h $(CG)/cg_opt.c $(CG)/cg_order.c $(CG)/cg_x64.c $(CG)/x64_emit.c
-	$(CC) $(CFLAGS) $(TEST_STD) $(SANITIZE) -Wno-long-long -Wno-unused-function -o $@ test_ppu_cg.c ../../Emu/Cell/ppu_cg.c $(CG)/cg_object.c $(CG)/cg_ir.c $(CG)/cg_opt.c $(CG)/cg_order.c $(CG)/cg_x64.c $(CG)/x64_emit.c $(LDFLAGS) $(LDLIBS)
+test_ppu_cg: test_ppu_cg.c test_common.h ../../Emu/Cell/ppu_cg.c ../../Emu/Cell/ppu_cg.h $(CG)/cg_object.c $(CG)/cg_object.h $(CG)/cg_ir.c $(CG)/cg_ir.h $(CG)/cg_opt.c $(CG)/cg_order.c $(CG)/cg_x64.c $(CG)/x64_emit.c $(CG)/cg_a64.c $(CG)/a64_emit.h a64_call.h
+	$(CC) $(CFLAGS) $(TEST_STD) $(SANITIZE) -Wno-long-long -Wno-unused-function -o $@ test_ppu_cg.c ../../Emu/Cell/ppu_cg.c $(CG)/cg_object.c $(CG)/cg_ir.c $(CG)/cg_opt.c $(CG)/cg_order.c $(CG)/cg_x64.c $(CG)/x64_emit.c $(CG)/cg_a64.c $(LDFLAGS) $(LDLIBS)
 
-test_spu_cg: test_spu_cg.c spu_ref.c spu_ref.h spu_ref_ops.inc test_common.h ../../Emu/Cell/spu_cg.c ../../Emu/Cell/spu_cg.h $(CG)/cg_object.c $(CG)/cg_object.h $(CG)/cg_ir.c $(CG)/cg_ir.h $(CG)/cg_opt.c $(CG)/cg_order.c $(CG)/cg_x64.c $(CG)/x64_emit.c ../../Emu/Cell/spu_delay_loop.c
-	$(CC) $(CFLAGS) $(TEST_STD) $(SANITIZE) -Wno-long-long -Wno-unused-function -o $@ test_spu_cg.c spu_ref.c ../../Emu/Cell/spu_cg.c ../../Emu/Cell/spu_delay_loop.c $(CG)/cg_object.c $(CG)/cg_ir.c $(CG)/cg_opt.c $(CG)/cg_order.c $(CG)/cg_x64.c $(CG)/x64_emit.c $(LDFLAGS) $(LDLIBS)
+test_spu_cg: test_spu_cg.c spu_ref.c spu_ref.h spu_ref_ops.inc test_common.h ../../Emu/Cell/spu_cg.c ../../Emu/Cell/spu_cg.h $(CG)/cg_object.c $(CG)/cg_object.h $(CG)/cg_ir.c $(CG)/cg_ir.h $(CG)/cg_opt.c $(CG)/cg_order.c $(CG)/cg_x64.c $(CG)/x64_emit.c $(CG)/cg_a64.c ../../Emu/Cell/spu_delay_loop.c $(CG)/a64_emit.h a64_call.h
+	$(CC) $(CFLAGS) $(TEST_STD) $(SANITIZE) -Wno-long-long -Wno-unused-function -o $@ test_spu_cg.c spu_ref.c ../../Emu/Cell/spu_cg.c ../../Emu/Cell/spu_delay_loop.c $(CG)/cg_object.c $(CG)/cg_ir.c $(CG)/cg_opt.c $(CG)/cg_order.c $(CG)/cg_x64.c $(CG)/x64_emit.c $(CG)/cg_a64.c $(LDFLAGS) $(LDLIBS)
 
-test_cg_link: test_cg_link.c test_common.h $(CG)/cg_link.c $(CG)/cg_link.h $(CG)/cg_object.c $(CG)/cg_object.h $(CG)/cg_ir.c $(CG)/cg_ir.h $(CG)/cg_opt.c $(CG)/cg_order.c $(CG)/cg_x64.c $(CG)/x64_emit.c
-	$(CC) $(CFLAGS) $(TEST_STD) $(SANITIZE) -Wno-long-long -Wno-unused-function -o $@ test_cg_link.c $(CG)/cg_link.c $(CG)/cg_object.c $(CG)/cg_ir.c $(CG)/cg_opt.c $(CG)/cg_order.c $(CG)/cg_x64.c $(CG)/x64_emit.c $(LDFLAGS) $(LDLIBS)
+test_cg_link: test_cg_link.c test_common.h $(CG)/cg_link.c $(CG)/cg_link.h $(CG)/cg_object.c $(CG)/cg_object.h $(CG)/cg_ir.c $(CG)/cg_ir.h $(CG)/cg_opt.c $(CG)/cg_order.c $(CG)/cg_x64.c $(CG)/x64_emit.c $(CG)/cg_a64.c $(CG)/a64_emit.h a64_call.h
+	$(CC) $(CFLAGS) $(TEST_STD) $(SANITIZE) -Wno-long-long -Wno-unused-function -o $@ test_cg_link.c $(CG)/cg_link.c $(CG)/cg_object.c $(CG)/cg_ir.c $(CG)/cg_opt.c $(CG)/cg_order.c $(CG)/cg_x64.c $(CG)/x64_emit.c $(CG)/cg_a64.c $(LDFLAGS) $(LDLIBS)
 
 # The memory the RSX was given (C89)
 test_shared_memory: test_shared_memory.c test_common.h ../../Emu/RSX/Common/shared_memory.c ../../Emu/RSX/Common/shared_memory.h
@@ -2452,6 +2452,8 @@ check: all
 # fuses a multiply and an add on ARM unless told otherwise), the test C89.
 ARM64_CC  ?= aarch64-linux-gnu-gcc
 ARM64_RUN ?= qemu-aarch64
+ARM64_CG   = $(ARM64_CC) -static -O2 $(TEST_STD) -Wall -Wno-long-long -Wno-unused-function -I$(LRC)/include
+ARM64_CG_C = $(CG)/cg_ir.c $(CG)/cg_opt.c $(CG)/cg_order.c $(CG)/cg_a64.c
 
 check-arm64:
 	@mkdir -p obj
@@ -2459,6 +2461,15 @@ check-arm64:
 	$(ARM64_CC) -O2 $(TEST_STD) -I$(LRC)/include -c -o obj/test_audio_mix.arm64.o test_audio_mix.c
 	$(ARM64_CC) -static -o obj/test_audio_mix.arm64 obj/test_audio_mix.arm64.o obj/cellAudio_mix.arm64.o -lm
 	$(ARM64_RUN) obj/test_audio_mix.arm64
+	@# And the code generator: what it makes for ARM64 (cg_a64.c), run there
+	$(ARM64_CG) -o obj/test_cg.arm64 test_cg.c $(ARM64_CG_C) $(CG)/x64_emit.c
+	$(ARM64_RUN) obj/test_cg.arm64 10000
+	$(ARM64_CG) -o obj/test_cg_link.arm64 test_cg_link.c $(CG)/cg_link.c $(CG)/cg_object.c $(ARM64_CG_C)
+	$(ARM64_RUN) obj/test_cg_link.arm64
+	$(ARM64_CG) -o obj/test_ppu_cg.arm64 test_ppu_cg.c ../../Emu/Cell/ppu_cg.c $(CG)/cg_object.c $(ARM64_CG_C) -lm
+	$(ARM64_RUN) obj/test_ppu_cg.arm64
+	$(ARM64_CG) -o obj/test_spu_cg.arm64 test_spu_cg.c spu_ref.c ../../Emu/Cell/spu_cg.c ../../Emu/Cell/spu_delay_loop.c $(CG)/cg_object.c $(ARM64_CG_C) -lm
+	$(ARM64_RUN) obj/test_spu_cg.arm64 100
 
 clean:
 	rm -rf obj $(TESTS) *_out.* rec_out host_lrc_win
