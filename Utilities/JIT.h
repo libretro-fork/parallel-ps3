@@ -57,6 +57,9 @@ using native_args = std::array<asmjit::a64::Gp, 4>;
 
 void jit_announce(uptr func, usz size, std::string_view name);
 
+// Has the processor see what was written there, for it to be run
+void jit_new_code(u8* start, usz size);
+
 void jit_announce(auto* func, usz size, std::string_view name)
 {
 	jit_announce(uptr(func), size, name);
@@ -340,19 +343,6 @@ inline FT build_function_asm(std::string_view name, F&& builder, ::jit_runtime* 
 	return reinterpret_cast<FT>(uptr(result));
 }
 
-// The recompilers are there: with the core's own code generator (Emu/CPU/cg_ir.h)
-// on x86-64, where LLVM has no part in it, and with LLVM on ARM64
-#if defined(ARCH_X64)
-#ifdef LLVM_AVAILABLE
-#error "LLVM is only used on ARM64"
-#endif
-#define JIT_AVAILABLE
-#elif defined(LLVM_AVAILABLE)
-#define JIT_AVAILABLE
-#endif
-
-#ifdef JIT_AVAILABLE
-
 #include <memory>
 #include <vector>
 
@@ -391,8 +381,6 @@ public:
 	u64 size() const { return m_size; }
 	explicit operator bool() const { return m_data != nullptr; }
 };
-
-#ifndef LLVM_AVAILABLE
 
 #include "Emu/CPU/cg_link.h"
 
@@ -500,119 +488,5 @@ public:
 	bool store(const std::string& dir, std::string_view name);
 };
 
-#else
-
-namespace llvm
-{
-	class LLVMContext;
-	class ExecutionEngine;
-	class Module;
-}
-
-enum class thread_state : u32;
-
-class jit_compiler final
-{
-	// Local LLVM context
-	std::unique_ptr<llvm::LLVMContext> m_context{};
-
-	// Execution instance
-	std::unique_ptr<llvm::ExecutionEngine> m_engine{};
-
-	// Arch
-	std::string m_cpu{};
-
-	// Disk Space left, in bytes: changed by compare-and-swap from any compile thread
-	retro_atomic_64_t m_disk_space{-1};
-
-public:
-	jit_compiler(const std::unordered_map<std::string, u64>& _link, std::string_view _cpu, u32 flags = 0, std::function<u64(const std::string&)> symbols_cement = {}) noexcept;
-	jit_compiler& operator=(thread_state) noexcept;
-	~jit_compiler() noexcept;
-
-	// Get LLVM context
-	auto& get_context()
-	{
-		return *m_context;
-	}
-
-	auto& get_engine() const
-	{
-		return *m_engine;
-	}
-
-	// Add module (path to obj cache dir)
-	void add(std::unique_ptr<llvm::Module> _module, const std::string& path);
-
-	// Returns false after LLVM fatal recovery. The compiler must be discarded.
-	bool try_add(std::unique_ptr<llvm::Module> _module, const std::string& path, std::string& error);
-
-	// Add module (not cached)
-	void add(std::unique_ptr<llvm::Module> _module);
-
-	// Returns false after LLVM fatal recovery. The compiler must be discarded.
-	bool try_add(std::unique_ptr<llvm::Module> _module, std::string& error);
-
-	// Add object (path to obj file)
-	bool add(const std::string& path);
-
-	// Update global mapping for a single value
-	void update_global_mapping(const std::string& name, u64 addr);
-
-	// Check object file
-	static bool check(const std::string& path);
-
-	// Opens the directory's objects, those whose names begin with `current`
-	// being all there is to come from them: the others are another version's,
-	// and when they are much of the file it is written anew without them.
-	// (Not when it was open already.)
-	static void open_objects(const std::string& dir, std::string_view current);
-
-	// A small record kept in a cache directory's pack beside its objects,
-	// under a name of its own: what a recompiler notes about an object
-	static bool note_get(const std::string& dir, std::string_view name, std::string& text);
-	static bool note_put(const std::string& dir, std::string_view name, std::string_view text);
-
-	// How many names objects asked for that nothing placed, each given a
-	// function that says so when called
-	static u32 null_functions();
-
-	// Closes the object packs the cache directories were read from (one file
-	// of objects a directory). While nothing is compiling or loading objects;
-	// objects already lent stay valid.
-	static void close_object_packs();
-
-	// The names a cached object leaves for the JIT to link, as the object
-	// has them; false when the object is not there or cannot be read
-	static bool undefined_symbols(const std::string& path, std::vector<std::string>& names);
-
-	// Finalize
-	void fin();
-
-	// Returns false after LLVM fatal recovery. The compiler must be discarded.
-	bool try_fin(std::string& error);
-
-	// Get compiled function address
-	u64 get(const std::string& name);
-
-	// Get CPU info
-	static std::string cpu(std::string_view _cpu);
-
-	// Get system triple (PPU)
-	static std::string triple1();
-
-	// Get system triple (SPU)
-	static std::string triple2();
-
-	bool add_sub_disk_space(ssz space);
-};
-
-const char *fallback_cpu_detection();
-
-#endif // LLVM_AVAILABLE
-
-#endif // JIT_AVAILABLE
-
-// jit_compiler::close_object_packs(), or nothing in a build
-// without recompilers
+// jit_compiler::close_object_packs()
 void jit_close_object_packs();

@@ -79,9 +79,6 @@ endif()
 add_subdirectory(asmjit EXCLUDE_FROM_ALL)
 
 
-# LLVM
-add_subdirectory(llvm EXCLUDE_FROM_ALL)
-
 # RTMIDI
 add_subdirectory(rtmidi EXCLUDE_FROM_ALL)
 

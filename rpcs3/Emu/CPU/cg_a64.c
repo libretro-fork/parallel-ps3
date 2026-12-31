@@ -4,8 +4,10 @@
  * another name are made one (cga_names); from the end of the function on,
  * what is needed is marked, an operand that goes into its user's instruction
  * not being (cga_need); how long each value lives (cga_live); a register or a
- * place on the stack for each, for all of its life (cga_allocate); and the
- * instructions, in the order they came in (cga_emit).
+ * place on the stack for each, for all of its life (cga_allocate); registers
+ * nobody is in for what is read from the stack, or made from numbers, more
+ * than once in a block (cga_copies); and the instructions, in the order they
+ * came in (cga_emit).
  *
  * X16 and X17 are never given to a value: they are there to put one in that
  * is on the stack, and to turn around in. X18 is the system's, X29 the
@@ -33,6 +35,9 @@
 #define CGA_FREE_V    0x1FFFFFFFu
 #define CGA_KEPT_V    0x0000FF00u   /* V8 to V15, the lower 64 bits of them */
 #define CGA_FRAME     0x7F00        /* as much as one load reaches */
+#ifndef CGA_NEAR
+#define CGA_NEAR      0xFFFFC       /* (less for the tests) */
+#endif
 
 /* Flags of a value */
 #define CGA_NEED   1u        /* in a register of its own */
@@ -51,6 +56,19 @@ struct cga_value
    int32_t  val_hint;
    uint32_t val_flags;
    uint32_t val_phi;         /* a phi it is on its way to, CG_NO: none */
+   uint32_t val_copy;        /* the first of its copies whose time is not over, CG_NO: none */
+   uint32_t val_read;        /* where it was read last, when that can be the start of one */
+};
+
+/* What is on the stack or a number, in a register for some of a block */
+struct cga_copy
+{
+   uint32_t cop_value;
+   uint32_t cop_start;       /* 2 * instruction, as those of values */
+   uint32_t cop_end;
+   uint32_t cop_next;        /* the value's next one */
+   int32_t  cop_at;          /* CGA_NONE: there was no register */
+   int      cop_there;       /* it was put into it */
 };
 
 struct cga_clobber
@@ -76,6 +94,7 @@ struct cga_number_at
    uint32_t num_list;        /* its words, */
    uint32_t num_words;       /* and how many */
    uint32_t num_symbols;     /* they are the addresses of symbols */
+   int      num_far;         /* the distance is in two instructions after that one */
    uint32_t num_place;
 };
 
@@ -101,6 +120,10 @@ struct cga
    struct cga_fixup     *fixups;
    struct cga_move      *moves;
    struct cga_number_at *numbers;
+   struct cga_copy      *copies;
+   uint32_t              copies_size;
+   uint32_t              now;      /* 2 * the instruction that is made */
+   int                   is_far;   /* it is too long for what reaches 1 MiB */
    uint32_t              numbers_size;
    uint32_t              clobbers_size;
    uint32_t              fixups_size;
@@ -112,6 +135,9 @@ struct cga
    uint32_t              kept_at;      /* registers to give back as they were are from here on */
    uint32_t              vectors_at;
    uint32_t              saved, saved_v; /* those */
+   uint32_t             *seen_values; /* for cga_copies */
+   uint32_t             *sorted;
+   uint32_t              busy[CGA_SLOTS];
    int                   calls;        /* something is called and comes back */
    int                   failed;
 };
@@ -464,6 +490,8 @@ static void cga_names(struct cga *x)
       val->val_hint  = CGA_NONE;
       val->val_start = CG_NO;
       val->val_phi   = CG_NO;
+      val->val_copy  = CG_NO;
+      val->val_read  = CG_NO;
    }
    for (v = 0; v < f->ins_size; v++)
       if (!cga_can(x, v))
@@ -845,6 +873,188 @@ static void cga_allocate(struct cga *x)
    }
 }
 
+/* -- copies -------------------------------------------------------------- */
+
+/* Whether a number is more than one instruction, or is read from memory */
+static int cga_costs(const struct cga *x, uint32_t v)
+{
+   const struct cg_ins *ins = &x->f->ins[v];
+   uint32_t i, zeros = 0, ones = 0, count;
+   uint64_t n;
+
+   if (ins->ins_op == CG_VCONST)
+   {
+      const uint32_t *words = x->f->lists + ins->ins_c;
+      count = ins->ins_type == CG_F32 ? 1 : ins->ins_type == CG_F64 ? 2 : 4;
+      for (i = 0; i < count && !words[i]; i++)
+         ;
+      return i < count;
+   }
+   n = cga_number(x, v);
+   for (i = 0; i < 4; i++)
+   {
+      zeros += !(n >> i * 16 & 0xFFFF);
+      ones  += (n >> i * 16 & 0xFFFF) == 0xFFFF;
+   }
+   return zeros < 3 && ones < 3 && a64_bitmask(n, 1) == A64_NOT_ONE;
+}
+
+/* v is read at a place: one that was read before in this block since from,
+ * with no call in between, has a copy from there on */
+static void cga_read(struct cga *x, uint32_t v, uint32_t at, uint32_t from)
+{
+   struct cga_value *val = &x->val[v];
+
+   if (cga_is_const(x, v) ? !cga_costs(x, v) : val->val_at < CGA_SLOTS)
+      return;
+   if (val->val_read == CG_NO || val->val_read < from)
+      ;
+   else if (val->val_copy != CG_NO && x->copies[val->val_copy].cop_end == val->val_read && x->copies[val->val_copy].cop_start >= from)
+      x->copies[val->val_copy].cop_end = at;
+   else if (val->val_read != at)
+   {
+      struct cga_copy *copy = &x->copies[x->copies_size];
+      copy->cop_value = v;
+      copy->cop_start = val->val_read;
+      copy->cop_end   = at;
+      copy->cop_next  = val->val_copy;      /* (the one before it, for now) */
+      copy->cop_at    = CGA_NONE;
+      copy->cop_there = 0;
+      val->val_copy   = x->copies_size++;
+   }
+   val->val_read = at;
+}
+
+/* Registers for them: those that no value and no other copy is in meanwhile */
+static void cga_copies(struct cga *x)
+{
+   const struct cg_function *f = x->f;
+   uint32_t from[CGA_SLOTS + 1], next[CGA_SLOTS], use[8], kept[2], b, v, i, k, n;
+   /* (the values of each register, by where they start) */
+   uint32_t *const in = x->seen_values, *const sorted = x->sorted;
+
+   for (b = 0; b < f->blocks_size; b++)
+   {
+      uint32_t since = f->blocks[b].block_first * 2;
+      for (v = f->blocks[b].block_first; v < f->blocks[b].block_end; v++)
+      {
+         const struct cg_ins *ins = &f->ins[v];
+         uint32_t op[3];
+
+         if (!cga_works(x, v))
+            continue;
+         if (ins->ins_op == CG_CALL || ins->ins_op == CG_ATOMIC_OR)
+         {
+            since = v * 2 + 1;
+            continue;
+         }
+         n = cga_uses(x, v, use);
+         for (i = 0; i < n; i++)
+            cga_read(x, use[i], v * 2, since);
+         n = 0;
+         switch (ins->ins_op)
+         {
+            case CG_FMA: case CG_VBLEND: case CG_SELECT:
+               op[n++] = ins->ins_c;
+               /* fall through */
+            case CG_ADD: case CG_SUB: case CG_MUL: case CG_AND: case CG_OR: case CG_XOR: case CG_ICMP:
+            case CG_UMULH: case CG_FCMP: case CG_V2: case CG_VINSERT: case CG_STORE:
+               op[n++] = ins->ins_b;
+               if (ins->ins_op != CG_SELECT && ins->ins_op != CG_STORE)
+                  op[n++] = ins->ins_a;
+               break;
+         }
+         for (i = 0; i < n; i++)
+         {
+            const uint32_t name = cga_name(x, op[i]);
+            const int type      = f->ins[name].ins_type;
+            /* (what an instruction has in it is not one) */
+            if (!cga_is_const(x, name) || (!cga_is_v(type) && (type < CG_I32
+                  || ((ins->ins_op == CG_AND || ins->ins_op == CG_OR || ins->ins_op == CG_XOR)
+                     && a64_bitmask(cga_number(x, name), type == CG_I64) != A64_NOT_ONE))))
+               continue;
+            cga_read(x, name, v * 2, since);
+         }
+      }
+   }
+   if (!x->copies_size)
+      return;
+
+   /* (not those that would have to be given back only for this) */
+   kept[0] = f->convention == CG_CALL_GHC ? 0 : CGA_KEPT & ~x->saved;
+   kept[1] = f->convention == CG_CALL_C ? CGA_KEPT_V & ~x->saved_v : 0;
+
+   memset(from, 0, sizeof(from));
+   for (i = 0; i < x->order_size; i++)
+      if (x->val[x->order[i]].val_at >= 0 && x->val[x->order[i]].val_at < CGA_SLOTS)
+         from[x->val[x->order[i]].val_at + 1]++;
+   for (k = 0; k < CGA_SLOTS; k++)
+   {
+      from[k + 1] += from[k];
+      next[k]      = from[k];
+   }
+   for (i = 0; i < x->order_size; i++)
+      if (x->val[x->order[i]].val_at >= 0 && x->val[x->order[i]].val_at < CGA_SLOTS)
+         in[next[x->val[x->order[i]].val_at]++] = x->order[i];
+   for (k = 0; k < CGA_SLOTS; k++)
+      next[k] = from[k];
+
+   /* By where they start, which is almost how they come */
+   for (i = 0; i < x->copies_size; i++)
+   {
+      for (k = i; k && x->copies[sorted[k - 1]].cop_start > x->copies[i].cop_start; k--)
+         sorted[k] = sorted[k - 1];
+      sorted[k] = i;
+   }
+   for (k = 0; k < CGA_SLOTS; k++)
+      x->busy[k] = 0;
+   for (i = 0; i < x->copies_size; i++)
+   {
+      struct cga_copy *copy = &x->copies[sorted[i]];
+      const int in_v        = cga_is_v(f->ins[copy->cop_value].ins_type);
+      const uint32_t can    = (in_v ? CGA_FREE_V : CGA_FREE) & ~kept[in_v];
+
+      for (k = 0; k < 32; k++)
+      {
+         const uint32_t reg = k + (in_v ? CGA_V : 0);
+         if (!(can & CGA_BIT(k)) || x->busy[reg] > copy->cop_start)
+            continue;
+         while (next[reg] < from[reg + 1] && x->val[in[next[reg]]].val_end < copy->cop_start)
+            next[reg]++;
+         if (next[reg] < from[reg + 1] && x->val[in[next[reg]]].val_start <= copy->cop_end)
+            continue;
+         copy->cop_at = (int32_t)reg;
+         x->busy[reg] = copy->cop_end + 1;
+         break;
+      }
+   }
+   /* Each value's from the first one on */
+   for (i = 0; i < x->copies_size; i++)
+      x->val[x->copies[i].cop_value].val_copy = CG_NO;
+   for (i = x->copies_size; i--; )
+   {
+      struct cga_copy *copy = &x->copies[sorted[i]];
+      copy->cop_next = x->val[copy->cop_value].val_copy;
+      x->val[copy->cop_value].val_copy = sorted[i];
+   }
+}
+
+/* The register that v has a copy in here, or CGA_NONE, and whether it has to
+ * be put there first */
+static int32_t cga_copy_of(struct cga *x, uint32_t v, int *is_new)
+{
+   uint32_t c = x->val[v].val_copy;
+
+   while (c != CG_NO && x->copies[c].cop_end < x->now)
+      c = x->copies[c].cop_next;
+   x->val[v].val_copy = c;
+   if (c == CG_NO || x->copies[c].cop_start > x->now || x->copies[c].cop_at < 0)
+      return CGA_NONE;
+   *is_new = !x->copies[c].cop_there;
+   x->copies[c].cop_there = 1;
+   return x->copies[c].cop_at;
+}
+
 /* -- instructions -------------------------------------------------------- */
 
 #define PUT3(op, d, n, m) a64_3(&x->buf, op, (unsigned int)(d), (unsigned int)(n), (unsigned int)(m))
@@ -911,17 +1121,21 @@ static void cga_slot(struct cga *x, int load, int type, int r, int32_t at)
  * the one that always is */
 static int cga_reg(struct cga *x, uint32_t v, int spare, int zero)
 {
-   v = cga_name(x, v);
-   if (cga_is_const(x, v))
-   {
-      if (zero && !cga_number(x, v))
-         return (int)A64_ZERO;
-      cga_mov_number(x, spare, cga_number(x, v));
-      return spare;
-   }
-   if (x->val[v].val_at < CGA_SLOTS)
+   const int number = cga_is_const(x, v = cga_name(x, v));
+   int32_t copy;
+   int is_new = 1;
+
+   if (number && zero && !cga_number(x, v))
+      return (int)A64_ZERO;
+   if (!number && x->val[v].val_at < CGA_SLOTS)
       return x->val[v].val_at;
-   cga_slot(x, 1, CG_I64, spare, x->val[v].val_at);
+   copy = cga_copy_of(x, v, &is_new);
+   if (copy != CGA_NONE)
+      spare = copy;
+   if (is_new && number)
+      cga_mov_number(x, spare, cga_number(x, v));
+   else if (is_new)
+      cga_slot(x, 1, CG_I64, spare, x->val[v].val_at);
    return spare;
 }
 
@@ -931,7 +1145,7 @@ static int cga_reg_whole(struct cga *x, uint32_t v, int spare, int is_signed)
    const int type = x->f->ins[v].ins_type;
    int r;
 
-   if (cga_is_const(x, v))
+   if (cga_is_const(x, v) && type < CG_I32)
    {
       const uint64_t n = is_signed ? (uint64_t)cga_signed(x, v) : cga_number(x, v);
       if (!n)
@@ -940,7 +1154,7 @@ static int cga_reg_whole(struct cga *x, uint32_t v, int spare, int is_signed)
       return spare;
    }
    r = cga_reg(x, v, spare, 1);
-   if (type >= CG_I32 || (!is_signed && cga_clean(x, v)))
+   if (r == (int)A64_ZERO || type >= CG_I32 || (!is_signed && cga_clean(x, v)))
       return r;
    PUT2((is_signed ? A64_SBFM : A64_UBFM) | (cga_bits(type) - 1) << 10, spare, r);
    return spare;
@@ -953,6 +1167,26 @@ static void cga_number_after(struct cga *x, uint32_t list, uint32_t words, uint3
    num->num_list    = list;
    num->num_words   = words;
    num->num_symbols = symbols;
+   num->num_far     = 0;
+}
+
+/* 1, 2 or 4 words of a number to a vector register. Where the end is too far
+ * away they are here, and it goes on after them */
+static void cga_vload(struct cga *x, int to, uint32_t list, uint32_t count)
+{
+   const uint32_t op = A64_LITERAL | A64_AT_VECTOR | (count == 4 ? 2u : count / 2) << 30 | (uint32_t)to;
+   uint32_t i;
+
+   if (!x->is_far)
+   {
+      cga_number_after(x, list, count, 0);
+      a64_put(&x->buf, op);
+      return;
+   }
+   a64_put(&x->buf, op | 2u << 5);
+   a64_put(&x->buf, A64_B | (count + 1));
+   for (i = 0; i < count; i++)
+      a64_put(&x->buf, x->f->lists[list + i]);
 }
 
 /* A number of a vector register's */
@@ -998,21 +1232,24 @@ static void cga_vnumber(struct cga *x, int to, uint32_t v)
          return;
       }
    }
-   cga_number_after(x, ins->ins_c, count, 0);
-   a64_put(&x->buf, A64_LITERAL | A64_AT_VECTOR | (count == 4 ? 2u : count / 2) << 30 | (uint32_t)to);
+   cga_vload(x, to, ins->ins_c, count);
 }
 
 static int cga_vreg(struct cga *x, uint32_t v, int spare)
 {
-   v = cga_name(x, v);
-   if (cga_is_const(x, v))
-   {
-      cga_vnumber(x, spare, v);
-      return spare;
-   }
-   if (x->val[v].val_at < CGA_SLOTS)
+   const int number = cga_is_const(x, v = cga_name(x, v));
+   int32_t copy;
+   int is_new = 1;
+
+   if (!number && x->val[v].val_at < CGA_SLOTS)
       return x->val[v].val_at - CGA_V;
-   cga_slot(x, 1, x->f->ins[v].ins_type, spare, x->val[v].val_at);
+   copy = cga_copy_of(x, v, &is_new);
+   if (copy != CGA_NONE)
+      spare = copy - CGA_V;
+   if (is_new && number)
+      cga_vnumber(x, spare, v);
+   else if (is_new)
+      cga_slot(x, 1, x->f->ins[v].ins_type, spare, x->val[v].val_at);
    return spare;
 }
 
@@ -1441,6 +1678,13 @@ static void cga_value(struct cga *x, uint32_t v, int d)
       case CG_DATA:
          cga_number_after(x, ins->ins_c, ins->ins_count, ins->ins_aux);
          a64_put(&x->buf, A64_ADR | (uint32_t)d);
+         if (x->is_far)
+         {
+            x->numbers[x->numbers_size - 1].num_far = 1;
+            a64_put(&x->buf, A64_MOVZ | A64_X | CGA_T1);
+            a64_put(&x->buf, A64_MOVK | A64_X | 1u << 21 | CGA_T1);
+            PUT3(A64_ADD | A64_X, d, d, CGA_T1);
+         }
          break;
       case CG_VPART:
          bits = (uint32_t)ins->ins_aux >> 4;
@@ -1827,8 +2071,7 @@ static void cga_vshuf(struct cga *x, const struct cg_ins *ins, int d)
       }
 
    /* (what is not in the table is 0) */
-   cga_number_after(x, ins->ins_c, 4, 0);
-   a64_put(&x->buf, A64_LITERAL | A64_AT_VECTOR | 2u << 30 | CGA_V2);
+   cga_vload(x, CGA_V2, ins->ins_c, 4);
    if (whose == 1)
       PUT3(A64_V_TBL, d, a, CGA_V2);
    else
@@ -1973,6 +2216,13 @@ static void cga_atomic_or(struct cga *x, const struct cg_ins *ins)
 static void cga_jump(struct cga *x, uint32_t op, int is_long, uint32_t block, uint32_t from)
 {
    struct cga_fixup *fix = &x->fixups[x->fixups_size++];
+   if (x->is_far && !is_long)
+   {
+      /* Over one that reaches further, or not */
+      a64_put(&x->buf, (op ^ 1) | 2u << 5);
+      op      = A64_B;
+      is_long = 1;
+   }
    fix->fix_at    = (uint32_t)x->buf.a64_size;
    fix->fix_block = block;
    fix->fix_from  = from;
@@ -2056,6 +2306,7 @@ static void cga_emit(struct cga *x)
 
          if (!cga_works(x, v))
             continue;
+         x->now = v * 2;
          switch (ins->ins_op)
          {
             case CG_CONST:
@@ -2177,8 +2428,13 @@ static void cga_numbers(struct cga *x)
          }
       }
       far_away = num->num_place - num->num_at;
+      if (num->num_far)
+      {
+         a64_more(&x->buf, num->num_at + 4, (far_away & 0xFFFF) << 5);
+         a64_more(&x->buf, num->num_at + 8, (far_away >> 16) << 5);
+      }
       /* (an ADR has them in two places, a load counts by 4 bytes) */
-      if (num->num_at + 4 <= x->buf.a64_room && (x->buf.a64_code[num->num_at + 3] & 0x9F) == 0x10)
+      else if (num->num_at + 4 <= x->buf.a64_room && (x->buf.a64_code[num->num_at + 3] & 0x9F) == 0x10)
          a64_more(&x->buf, num->num_at, (far_away & 3) << 29 | (far_away >> 2) << 5);
       else
          a64_more(&x->buf, num->num_at, (far_away >> 2) << 5);
@@ -2217,9 +2473,10 @@ size_t cg_a64_compile(struct cg_function *f, uint8_t *code, size_t room)
    if (most < n)
       most = n;
 
-   need = n * (sizeof(struct cga_value) + sizeof(uint32_t) + sizeof(struct cga_clobber))
+   need = n * (sizeof(struct cga_value) + sizeof(uint32_t) * 2 + sizeof(struct cga_clobber))
+      + n * 3 * (sizeof(struct cga_copy) + sizeof(uint32_t))
       + (blocks + 2) * (sizeof(uint32_t) * 5 + 1 + sizeof(struct cga_fixup) * 2)
-      + (most + 2) * sizeof(struct cga_move) + (n * 3 + phis * 2) * sizeof(struct cga_number_at) + 16 * 16;
+      + (most + 2) * sizeof(struct cga_move) + (n * 3 + phis * 2) * sizeof(struct cga_number_at) + 16 * 20;
    if (need > f->work_room)
    {
       void *more = realloc(f->work, need * 2);
@@ -2254,6 +2511,9 @@ size_t cg_a64_compile(struct cg_function *f, uint8_t *code, size_t room)
    x.fixups       = (struct cga_fixup*)cga_room(&at, blocks * 2 * sizeof(*x.fixups));
    x.moves        = (struct cga_move*)cga_room(&at, (most + 2) * sizeof(*x.moves));
    x.numbers      = (struct cga_number_at*)cga_room(&at, (n * 3 + phis * 2) * sizeof(*x.numbers));
+   x.copies       = (struct cga_copy*)cga_room(&at, n * 3 * sizeof(*x.copies));
+   x.sorted       = (uint32_t*)cga_room(&at, n * 3 * sizeof(uint32_t));
+   x.seen_values  = (uint32_t*)cga_room(&at, n * sizeof(uint32_t));
    memset(x.val, 0, n * sizeof(*x.val));
    memset(x.seen, 0, blocks * sizeof(*x.seen));
 
@@ -2265,6 +2525,7 @@ size_t cg_a64_compile(struct cg_function *f, uint8_t *code, size_t room)
    if (x.failed)
       return 0;
    cga_allocate(&x);
+   cga_copies(&x);
 
    if (f->convention == CG_CALL_GHC)
       x.saved = x.saved_v = 0;
@@ -2294,8 +2555,26 @@ size_t cg_a64_compile(struct cg_function *f, uint8_t *code, size_t room)
    if (x.frame > CGA_FRAME)
       return 0;
 
-   cga_emit(&x);
-   cga_numbers(&x);
-   /* (a branch that asks, or a number's address, reaches 1 MiB) */
-   return x.failed || x.buf.a64_size >= 0xFFFFC ? 0 : x.buf.a64_size;
+   for (;;)
+   {
+      cga_emit(&x);
+      cga_numbers(&x);
+      if (x.failed)
+         return 0;
+      /* (a branch that asks, or a number's address, reaches 1 MiB) */
+      if (x.is_far ? x.buf.a64_size < 0x7000000 : x.buf.a64_size < CGA_NEAR)
+         return x.buf.a64_size;
+      if (x.is_far)
+         return 0;
+      x.is_far         = 1;
+      x.buf.a64_size   = 0;
+      x.numbers_size   = 0;
+      x.fixups_size    = 0;
+      x.moves_size     = 0;
+      f->relocs_size   = 0;
+      for (i = 0; i < x.copies_size; i++)
+         x.copies[i].cop_there = 0;
+      for (i = x.copies_size; i--; )
+         x.val[x.copies[x.sorted[i]].cop_value].val_copy = x.sorted[i];
+   }
 }

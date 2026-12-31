@@ -484,7 +484,15 @@ namespace rsx
 		/**
 		 * Notify to check internal state during semaphore wait
 		 */
-		virtual void on_semaphore_acquire_wait() {}
+		// (the flip that was put off to the next vertical blank is made while the
+		// game's commands wait for a semaphore, which may be the flip's own)
+		virtual void on_semaphore_acquire_wait()
+		{
+			if (async_flip_requested & flip_request::emu_requested)
+			{
+				do_local_task(FIFO::state::lock_wait);
+			}
+		}
 
 		// Handles what other threads have handed to this one and are waiting
 		// on: their faults on memory the texture cache has locked, and

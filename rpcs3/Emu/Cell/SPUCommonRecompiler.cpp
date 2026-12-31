@@ -9,10 +9,6 @@
 #include "Emu/IdManager.h"
 #include "Emu/localized_string.h"
 
-// When this file was compiled: part of what an object's note is keyed by
-// (SPULLVMRecompiler.cpp)
-extern const char* const g_spu_recompiler_base_built;
-const char* const g_spu_recompiler_base_built = __DATE__ " " __TIME__;
 #include <lrc_hash.h>
 #include "Utilities/StrUtil.h"
 #include "Utilities/JIT.h"
@@ -57,94 +53,6 @@ struct span_less
 
 template <typename T>
 inline constexpr span_less<T> s_span_less{};
-
-#ifdef ARCH_ARM64
-constexpr const char s_spu_llvm_reg_scavenge_error[] = "Cannot scavenge register without an emergency spill slot";
-
-class spu_llvm_compile_scope
-{
-public:
-	spu_llvm_compile_scope(spu_llvm_compile_context& context, bool use_tbl2) noexcept
-	{
-		context = {};
-		context.use_tbl2 = use_tbl2;
-		spu_llvm_set_compile_context(&context);
-	}
-
-	~spu_llvm_compile_scope() noexcept
-	{
-		spu_llvm_set_compile_context(nullptr);
-	}
-};
-
-static spu_program analyse_spu_llvm_program(spu_recompiler_base& compiler, const spu_program& program)
-{
-	std::vector<be_t<u32>> ls(SPU_LS_SIZE / sizeof(be_t<u32>));
-
-	for (u32 i = 0, pos = program.lower_bound; i < program.data.size(); i++, pos += 4)
-	{
-		ls[pos / 4] = std::bit_cast<be_t<u32>>(program.data[i]);
-	}
-
-	return compiler.analyse(ls.data(), program.entry_point);
-}
-
-static spu_function_t compile_spu_llvm_with_retry(std::unique_ptr<spu_recompiler_base>& compiler, const spu_program& program)
-{
-	spu_llvm_compile_context context;
-
-	{
-		spu_llvm_compile_scope scope(context, true);
-
-		if (const auto result = compiler->compile(spu_program{program}))
-		{
-			return result;
-		}
-	}
-
-	if (context.llvm_error.find(s_spu_llvm_reg_scavenge_error) == std::string::npos)
-	{
-		if (!context.llvm_error.empty())
-		{
-			spu_log.error("LLVM failed to compile SPU block 0x%x: %s", program.entry_point, context.llvm_error);
-		}
-
-		return nullptr;
-	}
-
-	spu_log.warning("LLVM failed to compile SPU block 0x%x with TBL2/TBX2: %s. Retrying without TBL2/TBX2.", program.entry_point, context.llvm_error);
-
-	// LLVM fatal recovery does not unwind MCJIT state. Abandon the failed
-	// compiler and retry from a fresh analysis/JIT instance.
-	static_cast<void>(compiler.release());
-	compiler = spu_recompiler_base::make_recompiler();
-	compiler->init();
-
-	const auto retry_program = analyse_spu_llvm_program(*compiler, program);
-
-	if (retry_program != program)
-	{
-		spu_log.error("[0x%05x] SPU analyser failed during TBL2/TBX2 retry, %u vs %u", retry_program.entry_point, retry_program.data.size(), program.data.size());
-		return nullptr;
-	}
-
-	spu_llvm_compile_context retry_context;
-	spu_llvm_compile_scope scope(retry_context, false);
-
-	const auto result = compiler->compile(spu_program{retry_program});
-
-	if (result)
-	{
-		spu_log.notice("SPU LLVM block 0x%x compiled successfully without TBL2/TBX2.", program.entry_point);
-	}
-	else if (!retry_context.llvm_error.empty())
-	{
-		spu_log.error("LLVM failed to compile SPU block 0x%x without TBL2/TBX2: %s", program.entry_point, retry_context.llvm_error);
-	}
-
-	return result;
-}
-#endif
 
 // Move 4 args for calling native function from a GHC calling convention function
 #if defined(ARCH_X64)
@@ -489,19 +397,19 @@ DECLARE(spu_runtime::g_gateway) = build_function_asm<spu_function_t>("spu_gatewa
 	c.mov(a64::x21, args[2]);
 	c.mov(a64::x22, args[3]);
 
-	// Inject stack frame for scratchpad. Alternatively use per-function frames but that adds some overhead
-	c.sub(a64::sp, a64::sp, Imm(8192));
+	// (what is called keeps none of these)
+	c.sub(a64::sp, a64::sp, Imm(16));
+	c.str(a64::x19, arm::Mem(a64::sp));
 
 	c.mov(a64::x0, Imm(reinterpret_cast<u64>(spu_runtime::tr_all)));
 	c.blr(a64::x0);
 
+	c.ldr(a64::x19, arm::Mem(a64::sp));
+
 	// This is the return point for the far ret. Never jump back into host code without coming through this exit
 	c.bind(epilogue_addr);
 
-	// Cleanup scratchpad (not needed, we'll reload sp shortly)
-	// c.add(a64::sp, a64::sp, Imm(8192));
-
-	// Restore thread context
+	// Restore thread context (sp is there too), of the thread that x19 is
 	c.mov(a64::x14, Imm(hv_regs_base));
 	c.add(a64::x14, a64::x14, a64::x19);
 
@@ -585,15 +493,9 @@ DECLARE(spu_runtime::g_tail_escape) = build_function_asm<void(*)(spu_thread*, sp
 	c.sub(a64::sp, a64::sp, Imm(16));
 	c.str(args[0], arm::Mem(a64::sp));
 
-	// Allocate scratchpad. Not needed if using per-function frames, or if we just don't care about returning to C++ (jump to gw exit instead)
-	c.sub(a64::sp, a64::sp, Imm(8192));
-
 	// Make the far jump
 	c.mov(a64::x15, args[1]);
 	c.blr(a64::x15);
-
-	// Clear scratch allocation
-	c.add(a64::sp, a64::sp, Imm(8192));
 
 	// Restore context. Escape point expects the current thread pointer at x19
 	c.ldr(a64::x19, arm::Mem(a64::sp));
@@ -906,24 +808,6 @@ void spu_cache::initialize(bool build_existing_cache)
 
 	retro_atomic_size_t data_indexer{0};
 
-	if (g_cfg.core.spu_decoder == spu_decoder_type::dynamic)
-	{
-		if (auto compiler = spu_recompiler_base::make_recompiler(11))
-		{
-			compiler->init();
-
-			if (compiler->compile({}) && spu_runtime::g_interpreter)
-			{
-				spu_log.success("SPU Runtime: Built the interpreter.");
-				return;
-			}
-			else
-			{
-				spu_log.fatal("SPU Runtime: Failed to build the interpreter.");
-			}
-		}
-	}
-
 	u32 worker_count = 0;
 
 	std::optional<scoped_progress_dialog> progress_dialog;
@@ -968,41 +852,26 @@ void spu_cache::initialize(bool build_existing_cache)
 		// Initialize compiler instances for parallel compilation
 		std::unique_ptr<spu_recompiler_base> compiler;
 
-#if defined(ARCH_X64)
-		if (g_cfg.core.spu_decoder == spu_decoder_type::asmjit)
-		{
-			compiler = spu_recompiler_base::make_asmjit_recompiler();
-		}
-		else if (g_cfg.core.spu_decoder == spu_decoder_type::llvm)
-		{
-			compiler = spu_recompiler_base::make_recompiler();
-		}
-		else
-		{
-			fmt::throw_exception("Unsupported spu decoder '%s'", g_cfg.core.spu_decoder);
-		}
-#elif defined(ARCH_ARM64)
 		if (g_cfg.core.spu_decoder == spu_decoder_type::llvm)
 		{
 			compiler = spu_recompiler_base::make_recompiler();
 		}
+#if defined(ARCH_X64)
+		else if (g_cfg.core.spu_decoder == spu_decoder_type::asmjit)
+		{
+			compiler = spu_recompiler_base::make_asmjit_recompiler();
+		}
+#endif
 		else
 		{
 			fmt::throw_exception("Unsupported spu decoder '%s'", g_cfg.core.spu_decoder);
 		}
-#else
-#error "Unimplemented"
-#endif
 
 		compiler->init();
 
 		auto compile_program = [&](spu_program&& program) -> spu_function_t
 		{
-#ifdef ARCH_ARM64
-			return compile_spu_llvm_with_retry(compiler, program);
-#else
 			return compiler->compile(std::move(program));
-#endif
 		};
 
 		// Counter for error reporting
@@ -1374,7 +1243,6 @@ bool spu_program::operator<(const spu_program& rhs) const noexcept
 
 spu_runtime::spu_runtime()
 {
-	// Clear LLVM output
 	m_cache_path = rpcs3::cache::get_ppu_cache();
 
 	if (m_cache_path.empty())
@@ -1385,20 +1253,12 @@ spu_runtime::spu_runtime()
 	const bool compiles = g_cfg.core.spu_decoder != spu_decoder_type::dynamic && g_cfg.core.spu_decoder != spu_decoder_type::_static;
 	const std::string objects = m_cache_path + "llvm/";
 
-#if defined(ARCH_X64)
 	if (compiles && fs::is_dir(objects))
 	{
 		// What programs were compiled to was kept here, by every version of
 		// the core that made something else of them
 		fs::remove_all(objects);
 	}
-#else
-	// Where the LLVM recompiler keeps the objects it compiles (one pack file)
-	if (!fs::create_dir(objects) && g_cfg.core.spu_debug && compiles)
-	{
-		fs::remove_all(objects, false);
-	}
-#endif
 
 	if (g_cfg.core.spu_debug && compiles)
 	{
@@ -1986,6 +1846,7 @@ spu_function_t spu_runtime::rebuild_ubertrampoline(u32 id_inst)
 		}
 
 		workload.clear();
+		jit_new_code(wxptr, raw - wxptr);
 		result = reinterpret_cast<spu_function_t>(reinterpret_cast<u64>(wxptr));
 
 		std::string fname;
@@ -2136,9 +1997,7 @@ spu_function_t spu_runtime::make_branch_patchpoint(u16 data) const
 	pthread_jit_write_protect_np(true);
 #endif
 
-	// Flush all cache lines after potentially writing executable code
-	asm("ISB");
-	asm("DSB ISH");
+	jit_new_code(patch_fn, raw - patch_fn);
 
 	return reinterpret_cast<spu_function_t>(patch_fn);
 #else
@@ -2168,7 +2027,6 @@ spu_recompiler_base::~spu_recompiler_base()
 {
 }
 
-#if defined(ARCH_X64)
 // Programs that were compiled where they ran, put into the SPU cache's file:
 // an SPU's thread has no file to wait for
 struct spu_cache_writer
@@ -2249,18 +2107,27 @@ void spu_runtime::give_compiler(std::unique_ptr<spu_recompiler_base> compiler)
 static spu_function_t compile_where_it_runs(spu_thread& spu)
 {
 	// (an SPU's thread has the processor round and drop as an SPU does)
+#if defined(ARCH_ARM64)
+	u64 mode;
+	__asm__ volatile("mrs %0, FPCR" : "=r"(mode));
+	__asm__ volatile("msr FPCR, %0" :: "r"(u64{0}));
+#else
 	const u32 mode = _mm_getcsr();
 	_mm_setcsr(0x1f80);
+#endif
 
 	auto& runtime = g_fxo->get<spu_runtime>();
 	auto compiler = runtime.take_compiler();
 	const auto result = compiler->compile_at_once(compiler->analyse(spu._ptr<u32>(0), spu.pc));
 	runtime.give_compiler(std::move(compiler));
 
+#if defined(ARCH_ARM64)
+	__asm__ volatile("msr FPCR, %0" :: "r"(mode));
+#else
 	_mm_setcsr(mode);
+#endif
 	return result;
 }
-#endif
 
 void spu_recompiler_base::dispatch(spu_thread& spu, void*, u8* rip)
 {
@@ -2312,9 +2179,7 @@ void spu_recompiler_base::dispatch(spu_thread& spu, void*, u8* rip)
 		pthread_jit_write_protect_np(true);
 #endif
 
-		// Flush all cache lines after potentially writing executable code
-		asm("ISB");
-		asm("DSB ISH");
+		jit_new_code(rip, 16);
 #else
 #error "Unimplemented"
 #endif
@@ -2337,11 +2202,6 @@ void spu_recompiler_base::dispatch(spu_thread& spu, void*, u8* rip)
 #if defined(__APPLE__)
 	pthread_jit_write_protect_np(false);
 #endif
-#ifdef ARCH_ARM64
-	spu.jit->init();
-	auto program = spu.jit->analyse(spu._ptr<u32>(0), spu.pc);
-	const auto func = compile_spu_llvm_with_retry(spu.jit, program);
-#else
 	spu_function_t func = nullptr;
 
 	if (spu.jit)
@@ -2353,7 +2213,6 @@ void spu_recompiler_base::dispatch(spu_thread& spu, void*, u8* rip)
 	{
 		func = compile_where_it_runs(spu);
 	}
-#endif
 
 	if (!func)
 	{
@@ -2375,11 +2234,6 @@ void spu_recompiler_base::dispatch(spu_thread& spu, void*, u8* rip)
 	pthread_jit_write_protect_np(true);
 #endif
 
-#if defined(ARCH_ARM64)
-	// Flush all cache lines after potentially writing executable code
-	asm("ISB");
-	asm("DSB ISH");
-#endif
 	spu_runtime::g_tail_escape(&spu, func, nullptr);
 }
 
@@ -2469,9 +2323,7 @@ void spu_recompiler_base::branch(spu_thread& spu, void*, u8* rip)
 	pthread_jit_write_protect_np(true);
 #endif
 
-	// Flush all cache lines after potentially writing executable code
-	asm("ISB");
-	asm("DSB ISH");
+	jit_new_code(rip, 16);
 #else
 #error "Unimplemented"
 #endif

@@ -40,7 +40,7 @@ jobs:
         uses: actions/checkout@main
 
       - name: Submodules
-        run: git submodule -q update --init --depth 1 $(awk '/path/ && !/llvm/ && !/opencv/ && !/libsdl-org/ { print $3 }' .gitmodules)
+        run: git submodule -q update --init --depth 1 $(awk '/path/ && !/opencv/ && !/libsdl-org/ { print $3 }' .gitmodules)
 
       - name: Dependencies
         run: sudo apt-get install -y -q zlib1g-dev unzip libvulkan1 mesa-vulkan-drivers >/dev/null

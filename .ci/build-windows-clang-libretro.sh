@@ -3,18 +3,15 @@
 # Builds the libretro core on Windows, under MSYS2's clang64 environment.
 #
 # Not MSVC: RPCS3 builds Windows two ways, msbuild over rpcs3.sln and this one,
-# and the core exists only as a CMake target so the solution is no use. MSVC
-# with CMake does not work either - the LLVM on the runner image is the client
-# distribution, with no CMake package and no static libraries, so
-# find_package(LLVM) finds nothing. clang64 has all of it as packages: LLVM
-# with its CMake config, and OpenCV besides. Vulkan's headers come from the
+# and the core exists only as a CMake target so the solution is no use.
+# clang64 has OpenCV as a package. Vulkan's headers come from the
 # tree and its loader is opened at run time; GLEW is not used on Windows.
 
 git config --global --add safe.directory '*'
 
-# The ones clang64 provides as packages are left out, as is LLVM.
+# The ones clang64 provides as packages are left out.
 # shellcheck disable=SC2046
-git submodule -q update --init --depth 1 $(awk '/path/ && !/llvm/ && !/opencv/ && !/FAudio/ { print $3 }' .gitmodules)
+git submodule -q update --init --depth 1 $(awk '/path/ && !/opencv/ && !/FAudio/ { print $3 }' .gitmodules)
 
 # The core has to be one DLL that needs nothing but Windows and OpenGL (the
 # Vulkan loader is opened at run time, not imported). RetroArch loads it with LoadLibraryW on its full path, so Windows
@@ -24,7 +21,7 @@ git submodule -q update --init --depth 1 $(awk '/path/ && !/llvm/ && !/opencv/ &
 # were libc++, zlib and zstd (and ffmpeg's five, before cellRec moved to
 # libretro-common).
 
-# zlib and zstd come in through LLVM's CMake package, libc++ and libunwind
+# zlib and zstd come in through OpenCV's CMake package, libc++ and libunwind
 # through the compiler driver, and winpthread, each as
 # clang64's import library. winpthread has two of them: libwinpthread.dll.a
 # and libpthread.dll.a, which is what -pthread (CMake's Threads::Threads)
@@ -59,9 +56,6 @@ cmake ..                                               \
     -DUSE_SYSTEM_OPENAL=OFF                            \
     -DUSE_LTO=OFF                                      \
     -DOpenGL_GL_PREFERENCE=LEGACY                      \
-    -DWITH_LLVM=ON                                     \
-    -DLLVM_DIR=/clang64/lib/cmake/llvm                 \
-    -DSTATIC_LINK_LLVM=ON                              \
     -G Ninja
 
 ninja rpcs3_libretro

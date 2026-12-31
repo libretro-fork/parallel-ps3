@@ -1,7 +1,6 @@
 #pragma once
 
 #include <util/types.hpp>
-#include "../../CPUTranslator.h"
 
 namespace aarch64
 {

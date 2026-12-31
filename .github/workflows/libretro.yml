@@ -133,10 +133,7 @@ jobs:
     if: github.event_name != 'workflow_dispatch' || inputs.platforms == 'all' || contains(inputs.platforms, 'windows')
     # Experimental, and allowed to fail. Built under MSYS2's clang64 rather
     # than MSVC: the core exists only as a CMake target, so rpcs3.sln - the way
-    # upstream builds Windows - is no use, and CMake with MSVC gets no further
-    # because the LLVM on the runner image is the client distribution, with no
-    # CMake package and no static libraries for find_package(LLVM) to find.
-    # clang64 ships all of that as packages, which is the same environment
+    # upstream builds Windows - is no use. clang64 is the same environment
     # .ci/build-windows-clang.sh already uses for the application.
     name: libretro core windows-x64 (experimental)
     runs-on: windows-2025
@@ -189,16 +186,7 @@ jobs:
 
   Android:
     if: github.event_name != 'workflow_dispatch' || inputs.platforms == 'all' || contains(inputs.platforms, 'android')
-    # Experimental, and allowed to fail, like Windows. Android is reachable in
-    # principle - 3rdparty/llvm/CMakeLists.txt has an if(ANDROID) branch that
-    # builds LLVM for AArch64 with an Android triple - but cross-building LLVM
-    # is far larger than the core it serves and does not belong in a test run.
-    # LLVM is built from the sources in the repository here, for the ABI being built - the
-    # branch for that is already in 3rdparty/llvm/CMakeLists.txt, AArch64 on
-    # arm64 and X86 on x86_64. Skipping it was the plan
-    # and did not survive contact: the AArch64 CPU backend uses llvm:: types
-    # whether or not WITH_LLVM is set, so there is no arm64 build without it.
-    #
+    # Experimental, and allowed to fail, like Windows.
     # What this answers is whether the core compiles for Android at all. Even
     # when it does, nobody should expect to play on it.
     name: libretro core android-${{ matrix.name }} (experimental)
@@ -218,11 +206,6 @@ jobs:
         with:
           fetch-depth: 0
 
-      # Everything, LLVM included. It cannot be left out after all: the AArch64
-      # CPU backend is compiled for every arm64 target and uses llvm:: types
-      # without asking whether WITH_LLVM is on, so an arm64 build without LLVM
-      # does not compile. Nothing ships a prebuilt LLVM for Android either, so
-      # it gets built here - the long pole in this job by a wide margin.
       - name: Fetch the submodules the build uses
         run: |
           git config --global --add safe.directory '*'
@@ -240,8 +223,6 @@ jobs:
             -DANDROID_STL=c++_static \
             -DCMAKE_BUILD_TYPE=Release \
             -DBUILD_LIBRETRO_CORE_ONLY=ON \
-            -DWITH_LLVM=ON \
-            -DBUILD_LLVM=ON \
             -DUSE_NATIVE_INSTRUCTIONS=OFF \
             -DUSE_PRECOMPILED_HEADERS=OFF \
             -DUSE_LTO=OFF \
@@ -287,8 +268,8 @@ jobs:
     if: github.event_name != 'workflow_dispatch' || inputs.platforms == 'all' || contains(inputs.platforms, 'macos')
     # As upstream's macOS build, with LLVM's own clang rather than Apple's:
     # Apple clang does not take fmt::throw_exception's [[noreturn]] constructor
-    # as the end of a function, and -Werror=return-type fails all over. Clang,
-    # the LLVM the core links from Homebrew, and Vulkan
+    # as the end of a function, and -Werror=return-type fails all over. Clang
+    # comes from Homebrew, and Vulkan
     # through the MoltenVK RetroArch carries, opened at run time.
     # Each architecture on its own runner, so Homebrew's libraries are its own.
     name: libretro core macos-${{ matrix.arch }} (experimental)
@@ -308,7 +289,7 @@ jobs:
           fetch-depth: 0
 
       - name: Submodules
-        run: git submodule -q update --init --depth 1 $(awk '/path/ && !/llvm/ && !/opencv/ && !/libsdl-org/ { print $3 }' .gitmodules)
+        run: git submodule -q update --init --depth 1 $(awk '/path/ && !/opencv/ && !/libsdl-org/ { print $3 }' .gitmodules)
 
       - name: Dependencies
         run: |
@@ -326,7 +307,6 @@ jobs:
             -DCMAKE_OSX_SYSROOT="$(xcrun --sdk macosx --show-sdk-path)" \
             -DCMAKE_PREFIX_PATH="$BREW" \
             -DBUILD_LIBRETRO_CORE_ONLY=ON \
-            -DWITH_LLVM=ON -DBUILD_LLVM=OFF -DSTATIC_LINK_LLVM=ON -DLLVM_DIR=$LLVM/lib/cmake/llvm \
             -DUSE_NATIVE_INSTRUCTIONS=OFF -DUSE_PRECOMPILED_HEADERS=OFF \
             -DUSE_SYSTEM_OPENCV=OFF -DUSE_LTO=OFF
 
@@ -340,20 +320,9 @@ jobs:
           CORE=artifacts/parallel_ps3_libretro_macos_${{ matrix.arch }}.dylib
           cp "$f" $CORE
           strip -x $CORE
-          # Nothing from Homebrew at its own path: zstd (LLVM's) goes next
-          # to the core. MoltenVK is not linked: the core opens the one RetroArch
+          # MoltenVK is not linked: the core opens the one RetroArch
           # carries at run time
           if otool -L $CORE | grep -q -i 'vulkan\|MoltenVK'; then echo "the core links Vulkan"; exit 1; fi
-          ZSTD=$(otool -L $CORE | awk '/libzstd/ {print $1}')
-          if [ -n "$ZSTD" ]; then
-            # One per architecture, named after it, so the two never meet
-            Z=libzstd_macos_${{ matrix.arch }}.dylib
-            cp "$ZSTD" artifacts/$Z
-            chmod u+w artifacts/$Z
-            install_name_tool -id @loader_path/$Z artifacts/$Z
-            install_name_tool -change "$ZSTD" @loader_path/$Z $CORE
-            codesign -f -s - artifacts/$Z
-          fi
           codesign -f -s - $CORE
           cp rpcs3/libretro/parallel_ps3_libretro.info artifacts/
           otool -L $CORE

@@ -6,9 +6,6 @@
 # the libretro buildbot runs: it has no Windows machine with a toolchain new
 # enough for RPCS3, only Linux runners.
 #
-# clang64 has LLVM as a package; a cross toolchain does not, so it is built
-# here from the sources in the repository (BUILD_LLVM), the way the Android
-# build gets it.
 # The Vulkan headers come from the tree and the loader that comes with the
 # GPU driver is opened at run time (vk_loader.c); GLEW is not used on Windows.
 # OpenCV is left out, as it is optional.
@@ -83,21 +80,6 @@ find . -name CMakeLists.txt -not -path './3rdparty/llvm/*' -not -path './3rdpart
     done
 ls "$CASE_LIB"
 
-# LLVM's Intel JIT events (on for Windows x86) clone ittapi from GitHub while
-# LLVM is configured, once, and stop the configure when GitHub turns the
-# runner's anonymous clone away ("could not read Username"), as it did on 22
-# and 23 Oct. It is cloned here instead, with retries, and LLVM is pointed at it
-# (ITTAPI_SOURCE_DIR); LLVM then only checks out its tag.
-if [ ! -d "$DEPS/src/ittapi" ]; then
-    mkdir -p "$DEPS/src"
-    for attempt in 1 2 3 4 5; do
-        GIT_TERMINAL_PROMPT=0 git clone --quiet https://github.com/intel/ittapi.git "$DEPS/src/ittapi" && break
-        rm -rf "$DEPS/src/ittapi"
-        [ "$attempt" -lt 5 ] || exit 1
-        sleep $((attempt * 30))
-    done
-fi
-
 cmake -S . -B build -G Ninja                           \
     -DCMAKE_TOOLCHAIN_FILE="$DEPS/toolchain.cmake"     \
     -DCMAKE_BUILD_TYPE=Release                         \
@@ -111,9 +93,6 @@ cmake -S . -B build -G Ninja                           \
     -DUSE_SYSTEM_OPENAL=OFF                            \
     -DUSE_LTO=OFF                                      \
     -DOpenGL_GL_PREFERENCE=LEGACY                      \
-    -DWITH_LLVM=ON                                     \
-    -DBUILD_LLVM=ON                                    \
-    -DITTAPI_SOURCE_DIR="$DEPS/src"
 
 # -k 0 under KEEP_GOING=1, so a trial run reports every error, not the first.
 cmake --build build --target rpcs3_libretro -j "$JOBS" -- ${KEEP_GOING:+-k 0}

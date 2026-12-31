@@ -510,7 +510,7 @@ static void libretro_limit_disk_cache()
 // (fixup_settings) - here too, as options changed while a game
 // runs, or its database settings put back on top of them, would set them
 // again for the SPU threads it starts
-extern void fixup_decoders_without_llvm();
+extern void fixup_decoders();
 
 // Usable SPUs: the option's 6 or 7, and 7 as well when a patch turned on in
 // the Patch Manager is set to seven SPUs (a "SPUs" value:
@@ -615,7 +615,7 @@ static void libretro_apply_core_options()
     else
         g_cfg.core.spu_decoder.set(spu_decoder_type::_static);
 
-    fixup_decoders_without_llvm();
+    fixup_decoders();
 
     // SPU Block Size
     std::string spu_block = get_option_value("rpcs3_spu_block_size", "safe");
@@ -3685,7 +3685,7 @@ void retro_run(void)
         // it runs, as they were at its start.
         if (!s_database_config.empty())
             g_cfg.from_string(s_database_config);
-        fixup_decoders_without_llvm();
+        fixup_decoders();
     }
 
     // Poll input

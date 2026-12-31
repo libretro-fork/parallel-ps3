@@ -16,7 +16,30 @@
 #define CAN_OVERCOMMIT
 #endif
 
+#if defined(_WIN32) && defined(ARCH_ARM64)
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+#elif defined(__APPLE__)
+#include <libkern/OSCacheControl.h>
+#endif
+
 LOG_CHANNEL(jit_log, "JIT");
+
+// Has the processor see what was written to run it
+void jit_new_code([[maybe_unused]] u8* start, [[maybe_unused]] usz size)
+{
+#if !defined(ARCH_ARM64)
+	// (it does)
+#elif defined(__APPLE__)
+	sys_icache_invalidate(start, size);
+#elif defined(_WIN32)
+	::FlushInstructionCache(::GetCurrentProcess(), start, size);
+#else
+	__builtin___clear_cache(reinterpret_cast<char*>(start), reinterpret_cast<char*>(start) + size);
+#endif
+}
 
 void jit_announce(uptr func, usz size, std::string_view name)
 {
@@ -220,6 +243,8 @@ void* jit_runtime_base::_add(asmjit::CodeHolder* code, usz align) noexcept
 		}
 	}
 
+	jit_new_code(p, codeSize);
+
 	return p;
 }
 
@@ -295,17 +320,14 @@ void jit_runtime::finalize() noexcept
 	retro_atomic_store_release_64(&s_data_pos, 0);
 
 	// Restore code/data snapshot
-	std::memcpy(alloc(s_code_init.size(), 1, true), s_code_init.data(), s_code_init.size());
+	u8* const code = alloc(s_code_init.size(), 1, true);
+	std::memcpy(code, s_code_init.data(), s_code_init.size());
 	std::memcpy(alloc(s_data_init.size(), 1, false), s_data_init.data(), s_data_init.size());
 
 #ifdef __APPLE__
 	pthread_jit_write_protect_np(true);
 #endif
-#ifdef ARCH_ARM64
-	// Flush all cache lines after potentially writing executable code
-	asm("ISB");
-	asm("DSB ISH");
-#endif
+	jit_new_code(code, s_code_init.size());
 }
 
 jit_runtime_base& asmjit::get_global_runtime()

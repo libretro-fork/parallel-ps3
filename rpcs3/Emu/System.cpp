@@ -61,10 +61,6 @@
 
 #include "Emu/RSX/GSRender.h"
 
-#ifdef LLVM_AVAILABLE
-#include "llvm/Config/llvm-config.h"
-#endif
-
 LOG_CHANNEL(sys_log, "SYS");
 
 // Preallocate 32 MiB
@@ -294,32 +290,22 @@ void init_fxo_for_exec(utils::serial* ar, bool full = false)
 }
 
 // Some settings are not allowed with certain conditions
-// The recompilers ("llvm", as they are called in the settings) are the core's
-// own on x86-64, and LLVM's on ARM64. A build for ARM64 without LLVM has none,
-// and a game that reached one stopped at its first PPU module: the
-// interpreters in their place. The dynamic SPU interpreter is made by LLVM:
-// the static one where that is not.
-void fixup_decoders_without_llvm()
+// The recompilers are "llvm" in the settings, which is what they once were.
+// Two decoders are not there: the dynamic SPU interpreter, which LLVM made,
+// and on ARM64 the ASMJIT recompiler.
+void fixup_decoders()
 {
-#ifndef LLVM_AVAILABLE
-#ifndef ARCH_X64
-	if (g_cfg.core.ppu_decoder == ppu_decoder_type::llvm)
-	{
-		sys_log.warning("The PPU decoder '%s' is not available in a build without LLVM and will therefore be set to '%s'.", g_cfg.core.ppu_decoder.get(), ppu_decoder_type::_static);
-		g_cfg.core.ppu_decoder.set(ppu_decoder_type::_static);
-	}
-
-	if (g_cfg.core.spu_decoder == spu_decoder_type::llvm)
-	{
-		sys_log.warning("The SPU decoder '%s' is not available in a build without LLVM and will therefore be set to '%s'.", g_cfg.core.spu_decoder.get(), spu_decoder_type::_static);
-		g_cfg.core.spu_decoder.set(spu_decoder_type::_static);
-	}
-#endif
-
 	if (g_cfg.core.spu_decoder == spu_decoder_type::dynamic)
 	{
-		sys_log.warning("The SPU decoder '%s' is not available in a build without LLVM and will therefore be set to '%s'.", g_cfg.core.spu_decoder.get(), spu_decoder_type::_static);
+		sys_log.warning("The SPU decoder '%s' is not available and will therefore be set to '%s'.", g_cfg.core.spu_decoder.get(), spu_decoder_type::_static);
 		g_cfg.core.spu_decoder.set(spu_decoder_type::_static);
+	}
+
+#if defined(ARCH_ARM64)
+	if (g_cfg.core.spu_decoder == spu_decoder_type::asmjit)
+	{
+		sys_log.warning("The SPU decoder '%s' is not available on ARM64 and will therefore be set to '%s'.", g_cfg.core.spu_decoder.get(), spu_decoder_type::llvm);
+		g_cfg.core.spu_decoder.set(spu_decoder_type::llvm);
 	}
 #endif
 }
@@ -357,7 +343,7 @@ static void fixup_settings(const psf::registry* _psf)
 		}
 	}
 
-	fixup_decoders_without_llvm();
+	fixup_decoders();
 
 	// Some settings are not allowed in certain PPU decoders
 	if (g_cfg.core.ppu_decoder != ppu_decoder_type::_static)
@@ -380,20 +366,6 @@ static void fixup_settings(const psf::registry* _psf)
 			g_cfg.core.ppu_set_fpcc.set(false);
 		}
 	}
-
-#if defined(ARCH_ARM64)
-	if (g_cfg.core.spu_decoder == spu_decoder_type::asmjit)
-	{
-#ifdef LLVM_AVAILABLE
-		constexpr auto arm64_spu_fallback = spu_decoder_type::dynamic;
-#else
-		constexpr auto arm64_spu_fallback = spu_decoder_type::_static;
-#endif
-		sys_log.warning("The setting '%s' is currently not supported on ARM64 builds and will therefore be changed from '%s' to '%s' during emulation.",
-			g_cfg.core.spu_decoder.get_name(), spu_decoder_type::asmjit, arm64_spu_fallback);
-		g_cfg.core.spu_decoder.set(arm64_spu_fallback);
-	}
-#endif
 
 	if (const u32 psf_resolution = _psf ? psf::get_integer(*_psf, "RESOLUTION", 0) : 0)
 	{
@@ -470,18 +442,9 @@ extern void dump_executable(std::span<const u8> data, const ppu_module<lv2_obj>*
 void Emulator::Init()
 {
 	// Log what the recompilers are
-	if (static bool logged_llvm = false; !logged_llvm)
+	if (static bool logged = false; !std::exchange(logged, true))
 	{
-#if defined(ARCH_X64)
 		sys_log.always()("Recompilers: for %s", jit_compiler::target());
-#elif !defined(LLVM_AVAILABLE)
-		sys_log.always()("LLVM version: Compiled without LLVM");
-#elif defined (LLVM_VERSION_STRING)
-		sys_log.always()("LLVM version: %s", LLVM_VERSION_STRING);
-#else
-		sys_log.always()("LLVM version: Unknown");
-#endif
-		logged_llvm = true;
 	}
 
 	jit_runtime::initialize();

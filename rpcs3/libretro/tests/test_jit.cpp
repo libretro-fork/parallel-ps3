@@ -1,11 +1,9 @@
 // The recompilers' JIT (Utilities/JITLLVM.cpp's jit_compiler): code compiled,
 // loaded and run, objects stored and found again, SPU programs analysed and
-// compiled, and - on x86-64, where the core's own code generator makes the
-// code - every PPU instruction against the interpreter. On ARM64 the code is
-// LLVM's, whose tables that several threads use are gone through too.
+// compiled, and, on x86-64, every PPU instruction against the interpreter.
 //
 // Built by `make check` from the core's own objects and archives, the same
-// link as the core's with this main, when the core has recompilers.
+// link as the core's with this main.
 
 #include "stdafx.h"
 #include "Utilities/JIT.h"
@@ -25,7 +23,6 @@
 #include "Emu/Cell/ppu_cg.h"
 #include "Emu/Cell/lv2/sys_sync.h"
 #include "Emu/Cell/SPURecompiler.h"
-#include "Emu/CPU/jit_host_symbols.h"
 
 #include <retro_atomic.h>
 
@@ -40,116 +37,11 @@
 
 #include <thread>
 
-#ifdef LLVM_AVAILABLE
-#ifdef _MSC_VER
-#pragma warning(push, 0)
-#else
-#pragma GCC diagnostic push
-#pragma GCC diagnostic ignored "-Wall"
-#pragma GCC diagnostic ignored "-Wextra"
-#pragma GCC diagnostic ignored "-Wold-style-cast"
-#pragma GCC diagnostic ignored "-Wunused-parameter"
-#pragma GCC diagnostic ignored "-Wsuggest-override"
-#pragma GCC diagnostic ignored "-Wcast-qual"
-#endif
-#include <llvm/IR/GlobalVariable.h>
-#include <llvm/IR/IRBuilder.h>
-#include <llvm/IR/Module.h>
-#include <llvm/IR/Verifier.h>
-#include <llvm/PassInfo.h>
-#include <llvm/PassRegistry.h>
-#include <llvm/Support/DynamicLibrary.h>
-#include <llvm/Support/Hash.h>
-#include <llvm/Support/MD5.h>
-#include <llvm/ADT/StableHashing.h>
-#include <llvm/ADT/StringMap.h>
-#include <llvm/ExecutionEngine/ExecutionEngine.h>
-#include <llvm/Target/TargetMachine.h>
-
-#ifdef _MSC_VER
-#pragma warning(pop)
-#else
-#pragma GCC diagnostic pop
-#endif
-
-// The debugger's list of JIT-compiled objects (the GDB JIT interface, in
-// LLVM's GDBRegistrationListener.cpp). MCJIT puts every object it loads on
-// it, each as a second copy of the whole object kept for as long as its
-// engine lives, under one lock for the process. The core takes itself off.
-extern "C"
-{
-	struct test_jit_descriptor
-	{
-		u32 version;
-		u32 action_flag;
-		void* relevant_entry;
-		void* first_entry;
-	};
-
-	// Not there at all with the tree's LLVM, which does not build the file
-	// it is in (unlinked.txt); there and empty with an installed one
-	extern test_jit_descriptor __jit_debug_descriptor __attribute__((weak));
-}
-#endif
 
 static int failures = 0;
 
 #define CHECK(cond) do { if (!(cond)) { std::fprintf(stderr, "%s:%d: check failed: %s\n", __FILE__, __LINE__, #cond); failures++; } } while (0)
 
-#ifdef LLVM_AVAILABLE
-// The test's module, made in a compiler's context
-static std::unique_ptr<llvm::Module> make_module(llvm::LLVMContext& ctx)
-{
-	auto mod = std::make_unique<llvm::Module>("test_jit", ctx);
-	llvm::IRBuilder<> b(ctx);
-	llvm::Type* const i64 = b.getInt64Ty();
-
-	// mul_add(a, b) = a * b + 7
-	llvm::Function* const mul_add = llvm::Function::Create(llvm::FunctionType::get(i64, {i64, i64}, false),
-		llvm::Function::ExternalLinkage, "mul_add", *mod);
-	b.SetInsertPoint(llvm::BasicBlock::Create(ctx, "", mul_add));
-	b.CreateRet(b.CreateAdd(b.CreateMul(mul_add->getArg(0), mul_add->getArg(1)), b.getInt64(7)));
-
-	// sum_mul_add(n) = the sum of mul_add(i, i) for i below n: a loop and a call
-	llvm::Function* const sum = llvm::Function::Create(llvm::FunctionType::get(i64, {i64}, false),
-		llvm::Function::ExternalLinkage, "sum_mul_add", *mod);
-	{
-		llvm::BasicBlock* const entry = llvm::BasicBlock::Create(ctx, "", sum);
-		llvm::BasicBlock* const loop = llvm::BasicBlock::Create(ctx, "", sum);
-		llvm::BasicBlock* const done = llvm::BasicBlock::Create(ctx, "", sum);
-		b.SetInsertPoint(entry);
-		b.CreateCondBr(b.CreateICmpSGT(sum->getArg(0), b.getInt64(0)), loop, done);
-		b.SetInsertPoint(loop);
-		llvm::PHINode* const i = b.CreatePHI(i64, 2);
-		llvm::PHINode* const acc = b.CreatePHI(i64, 2);
-		i->addIncoming(b.getInt64(0), entry);
-		acc->addIncoming(b.getInt64(0), entry);
-		llvm::Value* const next_acc = b.CreateAdd(acc, b.CreateCall(mul_add, {i, i}));
-		llvm::Value* const next_i = b.CreateAdd(i, b.getInt64(1));
-		i->addIncoming(next_i, loop);
-		acc->addIncoming(next_acc, loop);
-		b.CreateCondBr(b.CreateICmpSLT(next_i, sum->getArg(0)), loop, done);
-		b.SetInsertPoint(done);
-		llvm::PHINode* const result = b.CreatePHI(i64, 2);
-		result->addIncoming(b.getInt64(0), entry);
-		result->addIncoming(next_acc, loop);
-		b.CreateRet(result);
-	}
-
-	// add4(dst, a, b): four floats added, through vector types
-	llvm::Type* const v4f = llvm::FixedVectorType::get(b.getFloatTy(), 4);
-	llvm::Type* const ptr = b.getPtrTy();
-	llvm::Function* const add4 = llvm::Function::Create(llvm::FunctionType::get(b.getVoidTy(), {ptr, ptr, ptr}, false),
-		llvm::Function::ExternalLinkage, "add4", *mod);
-	b.SetInsertPoint(llvm::BasicBlock::Create(ctx, "", add4));
-	b.CreateStore(b.CreateFAdd(b.CreateLoad(v4f, add4->getArg(1)), b.CreateLoad(v4f, add4->getArg(2))), add4->getArg(0));
-	b.CreateRetVoid();
-
-	CHECK(!llvm::verifyModule(*mod, &llvm::errs()));
-	return mod;
-}
-
-#else
 // The test's functions, made by the core's own code generator
 static void make_functions(jit_maker& maker)
 {
@@ -196,7 +88,6 @@ static void make_functions(jit_maker& maker)
 	cg_phi_set(&f, result, 1, loop, next_sum);
 	CHECK(maker.compile(f, "sum_mul_add"));
 }
-#endif
 
 // SPU programs to compile: straight runs of the arithmetic a game's SPU code
 // is mostly made of, each ending in a return (bi $lr)
@@ -614,183 +505,6 @@ static usz pack_records(const std::string& pack)
 	return count;
 }
 
-#ifdef LLVM_AVAILABLE
-// LLVM's process-wide tables have no lock (3rdparty/llvm: the pass
-// registry, the statics made on first use, call_once, the symbols and
-// libraries of DynamicLibrary), so that recompiler threads never wait on
-// each other in them. Each is gone through here from several threads at
-// once, the first time anything in the process uses LLVM.
-
-// Compiles the module and runs it, a few times over, as a recompiler thread
-// does with its own compiler. Returns how many answers were wrong.
-static int compile_and_run(int rounds)
-{
-	int wrong = 0;
-
-	for (int i = 0; i < rounds; i++)
-	{
-		jit_compiler jit({}, jit_compiler::cpu(""));
-		jit.add(make_module(jit.get_context()));
-		jit.fin();
-
-		const auto f_mul_add = reinterpret_cast<s64 (*)(s64, s64)>(jit.get("mul_add"));
-		const auto f_sum = reinterpret_cast<s64 (*)(s64)>(jit.get("sum_mul_add"));
-		wrong += !f_mul_add || !f_sum || f_mul_add(3, 4) != 19 || f_sum(10) != 355;
-	}
-
-	return wrong;
-}
-
-static char s_pass_ids[4][400];
-
-static void threads_in_llvm()
-{
-	constexpr int count = 4;
-	std::thread threads[count];
-	int wrong[count]{};
-	retro_atomic_int_t go{};
-
-	// 1. The first compiles of the process, all at once: every pass is
-	// registered and every static made by whichever thread gets there
-	for (int t = 0; t < count; t++)
-	{
-		threads[t] = std::thread([&, t]()
-		{
-			while (!retro_atomic_load_acquire_int(&go))
-				std::this_thread::yield();
-			wrong[t] = compile_and_run(6);
-		});
-	}
-	retro_atomic_store_release_int(&go, 1);
-	for (auto& th : threads)
-		th.join();
-	for (int t = 0; t < count; t++)
-		CHECK(wrong[t] == 0);
-
-	// 2. The pass registry alone: each thread registers passes of its own
-	// while it looks up everybody's. What a lookup gives is the pass asked
-	// for or nothing; afterwards every one is there, by identifier and by
-	// argument.
-	static std::string names[count][400];
-	for (int t = 0; t < count; t++)
-		for (int i = 0; i < 400; i++)
-			names[t][i] = fmt::format("libretro-test-pass-%d-%d", t, i);
-
-	llvm::PassRegistry& registry = *llvm::PassRegistry::getPassRegistry();
-	retro_atomic_store_release_int(&go, 0);
-	for (int t = 0; t < count; t++)
-	{
-		wrong[t] = 0;
-		threads[t] = std::thread([&, t]()
-		{
-			while (!retro_atomic_load_acquire_int(&go))
-				std::this_thread::yield();
-
-			for (int i = 0; i < 400; i++)
-			{
-				registry.registerPass(*new llvm::PassInfo(names[t][i], names[t][i], &s_pass_ids[t][i], nullptr, false, false), true);
-
-				for (int o = 0; o < count; o++)
-				{
-					const llvm::PassInfo* by_id = registry.getPassInfo(&s_pass_ids[o][i]);
-					const llvm::PassInfo* by_arg = registry.getPassInfo(llvm::StringRef(names[o][i]));
-					wrong[t] += by_id && by_id->getTypeInfo() != &s_pass_ids[o][i];
-					wrong[t] += by_arg && by_arg->getPassArgument() != names[o][i];
-				}
-
-				wrong[t] += registry.getPassInfo(&s_pass_ids[t][i]) == nullptr;
-			}
-		});
-	}
-	retro_atomic_store_release_int(&go, 1);
-	for (auto& th : threads)
-		th.join();
-	for (int t = 0; t < count; t++)
-	{
-		CHECK(wrong[t] == 0);
-		for (int i = 0; i < 400; i++)
-		{
-			const llvm::PassInfo* by_id = registry.getPassInfo(&s_pass_ids[t][i]);
-			const llvm::PassInfo* by_arg = registry.getPassInfo(llvm::StringRef(names[t][i]));
-			CHECK(by_id && by_id == by_arg && by_id->getPassName() == names[t][i]);
-		}
-	}
-	CHECK(registry.getPassInfo(&go) == nullptr && registry.getPassInfo(llvm::StringRef("libretro-test-pass-none")) == nullptr);
-
-	// 3. Symbols given by hand, added by every thread while all look them
-	// up; a name given again is the newer one
-	retro_atomic_store_release_int(&go, 0);
-	for (int t = 0; t < count; t++)
-	{
-		wrong[t] = 0;
-		threads[t] = std::thread([&, t]()
-		{
-			while (!retro_atomic_load_acquire_int(&go))
-				std::this_thread::yield();
-
-			for (int i = 0; i < 100; i++)
-			{
-				llvm::sys::DynamicLibrary::AddSymbol(names[t][i], &s_pass_ids[t][i]);
-
-				for (int o = 0; o < count; o++)
-				{
-					void* found = llvm::sys::DynamicLibrary::SearchForAddressOfSymbol(names[o][i].c_str());
-					wrong[t] += found && found != &s_pass_ids[o][i];
-				}
-
-				wrong[t] += llvm::sys::DynamicLibrary::SearchForAddressOfSymbol(names[t][i].c_str()) != &s_pass_ids[t][i];
-			}
-		});
-	}
-	retro_atomic_store_release_int(&go, 1);
-	for (auto& th : threads)
-		th.join();
-	for (int t = 0; t < count; t++)
-		CHECK(wrong[t] == 0);
-	llvm::sys::DynamicLibrary::AddSymbol(names[0][0], &s_pass_ids[3][399]);
-	CHECK(llvm::sys::DynamicLibrary::SearchForAddressOfSymbol(names[0][0].c_str()) == &s_pass_ids[3][399]);
-	// And what the process itself has is still found
-	CHECK(llvm::sys::DynamicLibrary::SearchForAddressOfSymbol("memcpy") != nullptr);
-}
-
-// LLVM's hashes on libretro-common's (MD5 in utils/md5.c, XXH64 in
-// encodings/encoding_xxh64.c, XXH3 in encodings/encoding_xxh3.c), against
-// the published test vectors: the
-// MD5 that names a global's GUID (MD5Hash), a running MD5 looked at
-// midway (result()) and carried on, and the KCFI type ID (XXH64's low half)
-static void llvm_hashes()
-{
-	llvm::MD5 md5;
-	md5.update(llvm::StringRef("abc"));
-	CHECK(md5.result().digest() == "900150983cd24fb0d6963f7d28e17f72");
-	md5.update(llvm::StringRef("def"));
-	CHECK(md5.final().digest() == "e80b5017098950fc58aad83c8c14978e");
-	CHECK(llvm::MD5Hash("abc") == 0xb04fd23c98500190ull);
-	CHECK(llvm::MD5::hash(llvm::ArrayRef<uint8_t>()).digest() == "d41d8cd98f00b204e9800998ecf8427e");
-
-	// Over the 64-octet block, in pieces that cross it
-	std::string a(1000, 'a');
-	llvm::MD5 pieces;
-	pieces.update(llvm::StringRef(a).substr(0, 3));
-	pieces.update(llvm::StringRef(a).substr(3, 700));
-	pieces.update(llvm::StringRef(a).substr(703));
-	CHECK(pieces.final().digest() == "cabe45dcc9ae5b66ba86600cca6b8ba8");
-
-	CHECK(llvm::getKCFITypeID("", llvm::KCFIHashAlgorithm::xxHash64) == 0x51d8e999u);
-	CHECK(llvm::getKCFITypeID("abc", llvm::KCFIHashAlgorithm::xxHash64) == 0xad770999u);
-
-	// XXH3, libretro-common's xxh3_64: the hash every StringMap goes by, and
-	// the stable names' (canonical vectors for "" and "abc")
-	CHECK(llvm::StringMapImpl::hash("") == 0x38d394c2u);
-	CHECK(llvm::StringMapImpl::hash("abc") == 0x892f3950u);
-	CHECK(llvm::stable_hash_name("abc") == 0x78af5f94892f3950ull);
-	llvm::StringMap<int> map;
-	for (int i = 0; i < 1000; i++)
-		map[std::to_string(i)] = i;
-	CHECK(map.size() == 1000 && map.lookup("123") == 123 && map.lookup("999") == 999 && !map.count("1000"));
-}
-
-#endif
 
 #ifdef ARCH_X64
 // Every instruction the PPU has through the core's own code generator
@@ -1095,44 +809,6 @@ int main()
 	if (std::getenv("PPU_ANALYSE_ONLY"))
 		return failures != 0;
 
-#ifdef LLVM_AVAILABLE
-	llvm_hashes();
-	threads_in_llvm();
-
-	jit_compiler jit({}, jit_compiler::cpu(""));
-	auto mod = make_module(jit.get_context());
-
-	jit.add(std::move(mod));
-	jit.fin();
-
-	const auto f_mul_add = reinterpret_cast<s64 (*)(s64, s64)>(jit.get("mul_add"));
-	const auto f_sum = reinterpret_cast<s64 (*)(s64)>(jit.get("sum_mul_add"));
-	const auto f_add4 = reinterpret_cast<void (*)(f32*, const f32*, const f32*)>(jit.get("add4"));
-	CHECK(f_mul_add && f_sum && f_add4);
-
-	// Compiled and loaded, and not registered with a debugger: no copy of
-	// the object was made for one
-	CHECK(!&__jit_debug_descriptor || __jit_debug_descriptor.first_entry == nullptr);
-
-	if (f_mul_add && f_sum && f_add4)
-	{
-		CHECK(f_mul_add(6, 7) == 49);
-		CHECK(f_mul_add(-3, 5) == -8);
-
-		s64 want = 0;
-		for (s64 i = 0; i < 1000; i++)
-			want += i * i + 7;
-		CHECK(f_sum(1000) == want);
-		CHECK(f_sum(0) == 0);
-
-		alignas(16) const f32 x[4] = {1.5f, -2.0f, 3.25f, 0.0f};
-		alignas(16) const f32 y[4] = {0.5f, 2.0f, -1.25f, 8.0f};
-		alignas(16) f32 z[4] = {};
-		f_add4(z, x, y);
-		CHECK(z[0] == 2.0f && z[1] == 0.0f && z[2] == 2.0f && z[3] == 8.0f);
-	}
-
-#else
 	jit_maker maker;
 	jit_compiler jit({}, false);
 	make_functions(maker);
@@ -1145,7 +821,6 @@ int main()
 		CHECK(f_sum && f_sum(1000) == 332840500 && f_sum(0) == 0);
 	}
 	std::printf("test_jit: compiled for %s\n", jit_compiler::target().c_str());
-#endif
 
 	// Names a module calls that nothing placed get a null function each
 	// (JITLLVM.cpp, make_null_function), one per name however many modules
@@ -1158,22 +833,6 @@ int main()
 		{
 			compilers[t] = std::thread([t]()
 			{
-#ifdef LLVM_AVAILABLE
-				jit_compiler unplaced({}, jit_compiler::cpu(""));
-				llvm::LLVMContext& ctx = unplaced.get_context();
-				auto m = std::make_unique<llvm::Module>("test_null_functions", ctx);
-				llvm::IRBuilder<> b(ctx);
-				llvm::FunctionType* const fn_type = llvm::FunctionType::get(b.getVoidTy(), {}, false);
-				llvm::Function* const shared = llvm::Function::Create(fn_type, llvm::Function::ExternalLinkage, "test_unplaced_shared", *m);
-				llvm::Function* const own = llvm::Function::Create(fn_type, llvm::Function::ExternalLinkage, fmt::format("test_unplaced_%u", t), *m);
-				llvm::Function* const caller = llvm::Function::Create(fn_type, llvm::Function::ExternalLinkage, "calls_unplaced", *m);
-				b.SetInsertPoint(llvm::BasicBlock::Create(ctx, "", caller));
-				b.CreateCall(shared);
-				b.CreateCall(own);
-				b.CreateRetVoid();
-				CHECK(!llvm::verifyModule(*m, &llvm::errs()));
-				unplaced.add(std::move(m));
-#else
 				jit_compiler unplaced({}, t & 1);
 				jit_maker calls;
 				calls.begin();
@@ -1188,7 +847,6 @@ int main()
 				cg_block_finish(&f, block);
 				CHECK(calls.compile(f, "calls_unplaced"));
 				CHECK(unplaced.add(calls.take()));
-#endif
 				unplaced.fin();
 				// Linked (to null functions, never called)
 				CHECK(unplaced.get("calls_unplaced") != 0);
@@ -1214,16 +872,8 @@ int main()
 		// Stores the test's functions under a name
 		const auto put = [&](const char* name)
 		{
-#ifdef LLVM_AVAILABLE
-			jit_compiler writer({}, jit_compiler::cpu(""));
-			auto stored = make_module(writer.get_context());
-			stored->setModuleIdentifier(name);
-			writer.add(std::move(stored), dir);
-			writer.fin();
-#else
 			make_functions(maker);
 			CHECK(maker.store(dir, name));
-#endif
 		};
 		put("test_jit");
 
@@ -1237,11 +887,7 @@ int main()
 
 		const auto runs = [&](const std::string& path)
 		{
-#ifdef LLVM_AVAILABLE
-			jit_compiler reader({}, jit_compiler::cpu(""));
-#else
 			jit_compiler reader({}, true);
-#endif
 			if (!reader.add(path))
 				return false;
 			reader.fin();
@@ -1280,11 +926,7 @@ int main()
 		jit_compiler::close_object_packs();
 		CHECK(jit_compiler::check(object));
 		{
-#ifdef LLVM_AVAILABLE
-			jit_compiler reader({}, jit_compiler::cpu(""));
-#else
 			jit_compiler reader({}, true);
-#endif
 			CHECK(reader.add(object));
 			jit_compiler::close_object_packs();
 			reader.fin();
@@ -1367,10 +1009,6 @@ int main()
 		g_cfg.core.spu_xfloat_accuracy.set(accuracy);
 
 		std::printf("test_jit: 200 SPU functions compiled in %.0f ms, and by 6 threads that all want each of them in %.0f ms\n", first, at_once);
-#ifdef LLVM_AVAILABLE
-		// Nor does a debugger hear of them
-		CHECK(!&__jit_debug_descriptor || __jit_debug_descriptor.first_entry == nullptr);
-#endif
 
 		// The analyser's tables by address (blocks, functions, targets,
 		// predecessors): what it makes of programs with branches, at each

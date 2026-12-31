@@ -183,7 +183,6 @@ target_sources(rpcs3_emu PRIVATE
     Cell/PPUInterpreter.cpp
     Cell/PPUModule.cpp
     Cell/PPUThread.cpp
-    Cell/PPUTranslator.cpp
     Cell/RawSPUThread.cpp
     Cell/SPUAnalyser.cpp
     Cell/SPUASMJITRecompiler.cpp
@@ -417,25 +416,15 @@ target_sources(rpcs3_emu PRIVATE
     Cell/Modules/libfs_utility_init.cpp
 )
 
-if(NOT MSVC)
-    set_source_files_properties(Cell/PPUTranslator.cpp PROPERTIES
-        COMPILE_FLAGS -fno-rtti
-        SKIP_PRECOMPILE_HEADERS ON
-    )
-endif()
-
 # CPU
 target_sources(rpcs3_emu PRIVATE
     CPU/CPUThread.cpp
-    CPU/CPUTranslator.cpp
     CPU/cg_ir.c
     CPU/cg_link.c
     CPU/cg_object.c
     CPU/cg_opt.c
     CPU/cg_order.c
-    CPU/cg_x64.c
     CPU/x64_emit.c
-    CPU/jit_host_symbols.c
     CPU/cpu_slots.c
     CPU/cpu_guard.c
     CPU/owner_calls.c
@@ -443,10 +432,13 @@ target_sources(rpcs3_emu PRIVATE
 
 if(CMAKE_SYSTEM_PROCESSOR MATCHES "ARM64|arm64|aarch64")
     target_sources(rpcs3_emu PRIVATE
-        CPU/Backends/AArch64/AArch64ASM.cpp
         CPU/Backends/AArch64/AArch64Common.cpp
-        CPU/Backends/AArch64/AArch64JIT.cpp
         CPU/Backends/AArch64/AArch64Signal.cpp
+        CPU/cg_a64.c
+    )
+else()
+    target_sources(rpcs3_emu PRIVATE
+        CPU/cg_x64.c
     )
 endif()
 
@@ -736,7 +728,6 @@ find_package(Threads REQUIRED)
 
 target_link_libraries(rpcs3_emu
     PUBLIC
-        3rdparty::llvm
         3rdparty::asmjit
         3rdparty::opengl
         3rdparty::vulkan

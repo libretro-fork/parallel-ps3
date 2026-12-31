@@ -4,6 +4,23 @@ What changed in the libretro core of this fork, newest first. Changes that come 
 
 ## Unreleased
 
+- LLVM is no longer part of the core on any processor. On ARM64, too, PPU and
+  SPU code is compiled, stored, loaded and run by the core's own code only.
+  Nothing builds or links LLVM any more: `HAVE_LLVM`, `SYSTEM_LLVM` and
+  `WITH_LLVM` are gone from the builds. (Its sources are still in
+  3rdparty/llvm, unused.) Tested under emulation of an ARM64 processor, with
+  PS3 test programs and with the start of a game without its picture; not on
+  an ARM64 device.
+- ARM64: the code generator keeps a value it would load again in a register
+  that is free, and takes functions of more than a megabyte.
+- ARM64: patches with far jumps lost the thread they ran on. The SPU
+  interpreter shifted the wrong way in "rotate and mask algebraic word
+  immediate" and made the wrong number of a float too large for an integer.
+- The SPU decoder "Interpreter (dynamic)", which LLVM made, is gone. Where it
+  was chosen, the static interpreter is used.
+- The Null renderer made one frame a second when a game waited for its own
+  flip on the console's GPU.
+
 - LLVM is no longer part of the core on x86-64 processors: PPU and SPU code is
   compiled, stored, loaded and run by the core's own code only. The core is
   about half the size, and there is no LLVM to build first. The setting

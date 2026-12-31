@@ -214,7 +214,6 @@ SOURCES_RPCS3 := \
 	$(CORE_DIR)/rpcs3/Emu/Audio/AudioDumper.cpp \
 	$(CORE_DIR)/rpcs3/Emu/Audio/audio_utils.cpp \
 	$(CORE_DIR)/rpcs3/Emu/CPU/CPUThread.cpp \
-	$(CORE_DIR)/rpcs3/Emu/CPU/CPUTranslator.cpp \
 	$(CORE_DIR)/rpcs3/Emu/Cell/ErrorCodes.cpp \
 	$(CORE_DIR)/rpcs3/Emu/Cell/MFC.cpp \
 	$(CORE_DIR)/rpcs3/Emu/Cell/Modules/HLE_PATCHES.cpp \
@@ -380,7 +379,6 @@ SOURCES_RPCS3 := \
 	$(CORE_DIR)/rpcs3/Emu/Cell/PPUInterpreter.cpp \
 	$(CORE_DIR)/rpcs3/Emu/Cell/PPUModule.cpp \
 	$(CORE_DIR)/rpcs3/Emu/Cell/PPUThread.cpp \
-	$(CORE_DIR)/rpcs3/Emu/Cell/PPUTranslator.cpp \
 	$(CORE_DIR)/rpcs3/Emu/Cell/RawSPUThread.cpp \
 	$(CORE_DIR)/rpcs3/Emu/Cell/SPUASMJITRecompiler.cpp \
 	$(CORE_DIR)/rpcs3/Emu/Cell/SPUAnalyser.cpp \
@@ -552,9 +550,8 @@ SOURCES_RPCS3 := \
 	$(CORE_DIR)/rpcs3/Emu/CPU/cg_object.c \
 	$(CORE_DIR)/rpcs3/Emu/CPU/cg_opt.c \
 	$(CORE_DIR)/rpcs3/Emu/CPU/cg_order.c \
-	$(CORE_DIR)/rpcs3/Emu/CPU/cg_x64.c \
+	$(CORE_DIR)/rpcs3/Emu/CPU/$(if $(filter 1,$(IS_ARM64)),cg_a64.c,cg_x64.c) \
 	$(CORE_DIR)/rpcs3/Emu/CPU/x64_emit.c \
-	$(CORE_DIR)/rpcs3/Emu/CPU/jit_host_symbols.c \
 	$(CORE_DIR)/rpcs3/Emu/CPU/cpu_slots.c \
 	$(CORE_DIR)/rpcs3/Emu/CPU/cpu_guard.c \
 	$(CORE_DIR)/rpcs3/Emu/Memory/vm_range_locks.c \
@@ -835,7 +832,7 @@ SOURCES_LIBUSB_LINUX   := $(addprefix $(CORE_DIR)/3rdparty/libusb/libusb/libusb/
 SOURCES_LIBUSB_DARWIN  := $(addprefix $(CORE_DIR)/3rdparty/libusb/libusb/libusb/os/,darwin_usb.c threads_posix.c events_posix.c)
 SOURCES_LIBUSB_WINDOWS := $(addprefix $(CORE_DIR)/3rdparty/libusb/libusb/libusb/os/,events_windows.c windows_usbdk.c windows_common.c windows_winusb.c threads_windows.c)
 
-SOURCES_RPCS3_AARCH64 := $(addprefix $(CORE_DIR)/rpcs3/Emu/CPU/Backends/AArch64/,AArch64ASM.cpp AArch64Common.cpp AArch64JIT.cpp AArch64Signal.cpp)
+SOURCES_RPCS3_AARCH64 := $(addprefix $(CORE_DIR)/rpcs3/Emu/CPU/Backends/AArch64/,AArch64Common.cpp AArch64Signal.cpp)
 SOURCES_RPCS3_DARWIN  := $(CORE_DIR)/darwin/util/sysinfo_darwin.mm $(CORE_DIR)/rpcs3/Emu/RSX/VK/vkutils/metal_layer.mm
 
 # The video unit: OpenGL, or the same interface without it where there is

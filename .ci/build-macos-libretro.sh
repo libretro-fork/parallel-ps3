@@ -3,8 +3,6 @@
 # Builds the libretro core for macOS on the libretro buildbot's Macs: Xcode's
 # clang, cmake, ninja and git, and no Homebrew - so nothing the GitHub workflow
 # takes from Homebrew is there. Instead:
-# - LLVM is built from the sources in the repository (3rdparty/llvm/llvm) by
-#   the core's own build;
 # - clang is built for the machine from LLVM's release, fetched here into a
 #   prefix the GitLab cache keeps between pipelines: Xcode's clang 16
 #   rejects RPCS3's C++ (fmt::throw_exception not taken as [[noreturn]],
@@ -22,8 +20,7 @@
 
 ARCH="${ARCH:-$(uname -m)}"
 case "$ARCH" in
-    arm64)  LLVM_TARGET=AArch64; TRIPLE=arm64-apple-darwin ;;
-    x86_64) LLVM_TARGET=X86;     TRIPLE=x86_64-apple-darwin ;;
+    arm64|x86_64) ;;
     *) echo "ARCH must be arm64 or x86_64, not $ARCH"; exit 1 ;;
 esac
 SRC="$PWD"
@@ -47,11 +44,8 @@ git submodule -q update --init --force --depth 1 $(awk '/path/ && !/opencv/ && !
 
 mkdir -p "$DEPS"
 
-# LLVM for the core is built from the sources in the repository
-# (3rdparty/llvm/llvm) by the core's own build, below: BUILD_LLVM=ON.
-
 # clang needs the whole of LLVM's source, which the repository does not
-# carry: it is fetched here, at the release the tree's LLVM was taken from.
+# carry: it is fetched here, at a release that builds RPCS3.
 LLVM_COMMIT=ca7933e47d3a3451d81e72ac174dcb5aa28b59d1
 
 # clang for this machine, the compiler the core is built with; it targets
@@ -123,8 +117,6 @@ cmake -S . -B build -G Ninja $CROSS                    \
     -DCMAKE_OSX_SYSROOT="$SDK"                         \
     -DCMAKE_IGNORE_PREFIX_PATH="$IGNORE"               \
     -DBUILD_LIBRETRO_CORE_ONLY=ON                      \
-    -DWITH_LLVM=ON                                     \
-    -DBUILD_LLVM=ON                                    \
     -DUSE_NATIVE_INSTRUCTIONS=OFF                      \
     -DUSE_PRECOMPILED_HEADERS=OFF                      \
     -DUSE_SYSTEM_OPENCV=OFF                            \

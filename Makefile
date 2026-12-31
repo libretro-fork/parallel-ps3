@@ -1,6 +1,5 @@
 # The core without CMake: make and a compiler. The GL and Vulkan headers are
-# in the tree, as is LLVM (3rdparty/llvm), which is built into the core on
-# ARM64: on x86-64 the recompilers have a code generator of their own. What it builds is what the CMake
+# in the tree. What it builds is what the CMake
 # build (BUILD_LIBRETRO_CORE_ONLY, as .ci/build-libretro.sh configures it)
 # builds, from the same sources with the same flags: Makefile.common has
 # the lists.
@@ -8,9 +7,6 @@
 #   make -j$(nproc)                     the core for this machine
 #   make platform=osx                   macOS (arm64 or x86_64)
 #   make platform=win                   Windows, with MinGW-w64
-#   make HAVE_LLVM=0                    ARM64: without the recompilers
-#   make SYSTEM_LLVM=1                  the system's LLVM (llvm-config, 21 or
-#                                       newer) instead of the tree's
 #   make EMBED_PATCHES=0                without downloading patch.yml
 #   make DEBUG=1                        -O0 -g
 #   make check                          the core, loaded as a frontend loads it
@@ -18,10 +14,6 @@
 # Objects are written next to their sources; `make clean` removes them.
 
 DEBUG          ?= 0
-HAVE_LLVM      ?= 1
-SYSTEM_LLVM    ?= 0
-LLVM_CONFIG    ?= llvm-config
-LLVM_STATIC    ?= 1
 EMBED_PATCHES  ?= 1
 LTO            ?= 0
 
@@ -63,8 +55,6 @@ ifneq (,$(filter aarch64 arm64,$(arch)))
    IS_ARM64 := 1
 else
    IS_X86 := 1
-   # (there is nothing in the core that would use it)
-   override HAVE_LLVM := 0
 endif
 
 include Makefile.common
@@ -147,164 +137,6 @@ else
    WARNINGS_RPCS3 += $(WARNINGS_GCC)
 endif
 
-# LLVM, for the PPU and SPU recompilers of ARM64. By default the LLVM the core needs is
-# built from the sources in 3rdparty/llvm/llvm, which are part of this
-# repository, and linked into the core: nothing to install or fetch. The lists it is
-# built from, and the headers LLVM's configuration would write, are in
-# rpcs3/libretro/make/llvm. SYSTEM_LLVM=1 takes the system's through
-# llvm-config instead; HAVE_LLVM=0 builds without the recompilers.
-ifeq ($(HAVE_LLVM),auto)
-   override HAVE_LLVM := 1
-endif
-ifeq ($(HAVE_LLVM),0)
-   override SYSTEM_LLVM := 0
-endif
-
-# The JIT code uses LLVM 21's interfaces (the CI images have 22.1)
-LLVM_MIN := 21
-
-# In an MSYS2 shell, /usr/bin/llvm-config is MSYS's own LLVM, for the POSIX
-# layer (x86_64-pc-windows-cygnus): its headers are MSYS's /usr/include,
-# which do not go with MinGW's. MinGW's is under $MINGW_PREFIX.
-ifneq (,$(findstring win,$(platform)))
-   ifeq ($(origin LLVM_CONFIG),file)
-      ifneq ($(MINGW_PREFIX),)
-         ifneq ($(wildcard $(MINGW_PREFIX)/bin/llvm-config.exe $(MINGW_PREFIX)/bin/llvm-config),)
-            LLVM_CONFIG := $(MINGW_PREFIX)/bin/llvm-config
-         endif
-      endif
-   endif
-endif
-
-# An LLVM only for the system the core is for: its host triple has to name it
-ifneq (,$(findstring win,$(platform)))
-   LLVM_FOR := -w64- -windows-gnu mingw32
-else ifeq ($(platform),osx)
-   LLVM_FOR := -apple-
-else
-   LLVM_FOR := -linux
-endif
-
-ifeq ($(SYSTEM_LLVM),1)
-   LLVM_MAJOR := $(shell $(LLVM_CONFIG) --version 2>/dev/null | cut -d. -f1)
-   LLVM_HOST  := $(shell $(LLVM_CONFIG) --host-target 2>/dev/null)
-   ifeq ($(LLVM_MAJOR),)
-      LLVM_NO := $(LLVM_CONFIG) was not found
-   else ifeq ($(strip $(foreach w,$(LLVM_FOR),$(findstring $(w),$(LLVM_HOST)))),)
-      LLVM_NO := $(LLVM_CONFIG) is an LLVM for $(LLVM_HOST), not for a $(platform) core
-   else ifneq ($(shell [ $(LLVM_MAJOR) -ge $(LLVM_MIN) ] && echo yes),yes)
-      LLVM_NO := $(LLVM_CONFIG) is LLVM $(LLVM_MAJOR); $(LLVM_MIN) or newer is needed
-   endif
-   ifneq ($(LLVM_NO),)
-      $(error SYSTEM_LLVM=1, but $(LLVM_NO))
-   endif
-   LLVM_COMPONENTS := core executionengine mcjit passes
-   # The profilers' JIT listeners on Linux, where this LLVM has them
-   LLVM_HAS := $(shell $(LLVM_CONFIG) --components)
-   ifeq ($(IS_ARM64),1)
-      LLVM_COMPONENTS += aarch64
-   else
-      LLVM_COMPONENTS += x86
-      ifeq ($(platform),unix)
-         LLVM_COMPONENTS += $(filter inteljitevents,$(LLVM_HAS))
-      endif
-   endif
-   ifeq ($(platform),unix)
-      LLVM_COMPONENTS += $(filter perfjitevents,$(LLVM_HAS))
-   endif
-   # Statically when its archives are installed (as on the CI images), else
-   # the shared libLLVM, which the core then needs beside it
-   ifeq ($(LLVM_STATIC),1)
-      ifneq ($(shell $(LLVM_CONFIG) --link-static --libs core >/dev/null 2>&1 && echo yes),yes)
-         $(warning this LLVM has no static libraries: linking the shared one)
-         LLVM_STATIC := 0
-      endif
-   endif
-   LLVM_LINK := $(if $(filter 1,$(LLVM_STATIC)),--link-static,--link-shared)
-   DEFINES   += -DLLVM_AVAILABLE $(filter -D%,$(shell $(LLVM_CONFIG) --cppflags))
-   LLVM_INC  := -isystem $(shell $(LLVM_CONFIG) --includedir)
-   LLVM_LIBS := $(shell $(LLVM_CONFIG) $(LLVM_LINK) --ldflags --libs $(LLVM_COMPONENTS) --system-libs)
-   # The shared one on Windows is an import library, as vulkan-1 is
-   ifneq (,$(findstring win,$(platform)))
-      ifeq ($(LLVM_LINK),--link-shared)
-         LLVM_LIBS := -Wl,-Bdynamic $(LLVM_LIBS) -Wl,-Bstatic
-      endif
-   endif
-   LIBS      := $(LLVM_LIBS) $(LIBS)
-endif
-
-
-ifeq ($(HAVE_LLVM)$(SYSTEM_LLVM),10)
-   LLVM_SRC := $(CORE_DIR)/3rdparty/llvm/llvm/llvm
-   # The sources are in the tree (3rdparty/llvm/llvm): the part of LLVM the
-   # core is built from, and the core's own to change. Nothing is fetched.
-   ifeq ($(wildcard $(LLVM_SRC)/include/llvm/IR/Module.h),)
-      $(error 3rdparty/llvm/llvm is incomplete: it is part of this repository, check the checkout - or build with HAVE_LLVM=0)
-   endif
-
-   # The system and processor LLVM is built for, and those of the machine
-   # that runs the build, for TableGen
-   LLVM_OS   := $(if $(findstring win,$(platform)),windows,$(if $(filter osx,$(platform)),darwin,linux))
-   LLVM_ARCH := $(if $(filter 1,$(IS_ARM64)),aarch64,x86)
-   HOST_UNAME := $(shell uname -s 2>/dev/null)
-   HOST_OS   := $(if $(filter MINGW% MSYS% CYGWIN%,$(HOST_UNAME)),windows,$(if $(filter Darwin,$(HOST_UNAME)),darwin,linux))
-   HOST_ARCH := $(if $(filter aarch64 arm64,$(shell uname -m 2>/dev/null)),aarch64,x86)
-   HOST_EXE  := $(if $(filter windows,$(HOST_OS)),.exe)
-   HOST_CXX  ?= $(if $(filter $(LLVM_OS)-$(LLVM_ARCH),$(HOST_OS)-$(HOST_ARCH)),$(CXX),c++)
-
-   LLVM_OUT      := $(GEN_DIR)/llvm
-   LLVM_GEN      := $(LLVM_OUT)/gen
-   LLVM_OBJ      := $(LLVM_OUT)/$(LLVM_OS)-$(LLVM_ARCH)
-   LLVM_HOST_OBJ := $(LLVM_OUT)/host-$(HOST_OS)-$(HOST_ARCH)
-   LLVM_MIN_TBLGEN := $(LLVM_HOST_OBJ)/llvm-min-tblgen$(HOST_EXE)
-   LLVM_TBLGEN     := $(LLVM_HOST_OBJ)/llvm-tblgen$(HOST_EXE)
-   LLVM_CFG        := $(CORE_DIR)/rpcs3/libretro/make/llvm/include
-   LLVM_CONFIG_INC      = $(LLVM_CFG)/$(LLVM_OS) -I$(LLVM_CFG)/$(LLVM_ARCH) -I$(LLVM_CFG)/common
-   LLVM_HOST_CONFIG_INC = $(LLVM_CFG)/$(HOST_OS) -I$(LLVM_CFG)/$(HOST_ARCH) -I$(LLVM_CFG)/common
-
-   # Every TableGen input and TableGen's own sources: what its output is
-   # made again for (llvm.mk). Not the tool itself, which is linked again
-   # whenever one of the Support files it shares with LLVM changes.
-   LLVM_TD_DEPS := $(wildcard $(LLVM_SRC)/include/llvm/*/*.td $(LLVM_SRC)/include/llvm/*/*/*.td \
-      $(LLVM_SRC)/lib/*/*.td $(LLVM_SRC)/lib/Target/*/*.td $(LLVM_SRC)/lib/Target/*/*/*.td \
-      $(LLVM_SRC)/utils/TableGen/*.cpp $(LLVM_SRC)/utils/TableGen/*.h $(LLVM_SRC)/utils/TableGen/*/*.cpp $(LLVM_SRC)/utils/TableGen/*/*.h \
-      $(LLVM_SRC)/lib/TableGen/*.cpp $(LLVM_SRC)/lib/TableGen/*.h $(LLVM_SRC)/include/llvm/TableGen/*.h)
-   llvm_objs = $(patsubst $(LLVM_SRC)/%,$(1)/%.o,$(2))
-   include $(CORE_DIR)/rpcs3/libretro/make/llvm/llvm.mk
-
-   # The core's components (3rdparty/llvm/CMakeLists.txt): the common ones,
-   # the target, and the perf listener on Linux
-   LLVM_SET  := $(if $(filter 1,$(IS_ARM64)),AARCH64,X86)
-   LLVM_SRCS := $(LLVM_LIB_COMMON_SRCS) $(LLVM_LIB_$(LLVM_SET)_SRCS) \
-      $(if $(filter linux,$(LLVM_OS)),$(LLVM_LIB_PERFJITEVENTS_SRCS))
-   LLVM_OBJS := $(call llvm_objs,$(LLVM_OBJ),$(LLVM_SRCS))
-   LLVM_TBLGEN_OUT := $(LLVM_TBLGEN_COMMON) $(LLVM_TBLGEN_$(LLVM_SET))
-   LLVM_MIN_OBJS := $(call llvm_objs,$(LLVM_HOST_OBJ),$(LLVM_LLVM_MIN_TBLGEN_SRCS))
-   LLVM_TBLGEN_OBJS := $(call llvm_objs,$(LLVM_HOST_OBJ),$(LLVM_LLVM_TBLGEN_SRCS))
-   LLVM_ARCHIVE := $(CORE_DIR)/libllvm.a
-
-   # As LLVM's release builds compile it
-   llvm_defs = $(if $(filter linux,$(1)),-D_GNU_SOURCE,$(if $(filter windows,$(1)),-D_FILE_OFFSET_BITS=64))
-   # LLVM's own files call libretro-common's retro_atomic where they had
-   # locks: its headers after every other, so that none of them stands in
-   # for a system header
-   LLVM_LRC_INC  := -idirafter $(CORE_DIR)/rpcs3/libretro/libretro-common/include
-   LLVM_CXXFLAGS := -std=c++17 -O2 -DNDEBUG -fno-exceptions -fno-rtti -funwind-tables \
-      -fvisibility-inlines-hidden -ffunction-sections -fdata-sections -w -pthread $(fpic) $(VISIBILITY) $(ARCH_FLAGS) $(LLVM_LRC_INC)
-   LLVM_CFLAGS   := -O2 -DNDEBUG -ffunction-sections -fdata-sections -w $(fpic) $(VISIBILITY) $(ARCH_FLAGS)
-   LLVM_HOST_CXXFLAGS := -std=c++17 -O2 -DNDEBUG -fno-exceptions -fno-rtti -w -pthread $(LLVM_LRC_INC)
-   LLVM_HOST_LIBS := $(if $(filter windows,$(HOST_OS)),-lpsapi -lshell32 -lole32 -luuid -ladvapi32 -lws2_32 -lntdll,$(if $(filter darwin,$(HOST_OS)),,-lpthread -ldl -lm))
-
-   $(LLVM_MIN_OBJS) $(LLVM_TBLGEN_OBJS): LLVM_CONFIG_INC = $(LLVM_HOST_CONFIG_INC)
-   # llvm-tblgen's own sources include what llvm-min-tblgen writes
-   $(filter-out $(LLVM_MIN_OBJS),$(LLVM_TBLGEN_OBJS)): | $(LLVM_TBLGEN_TOOL)
-
-   DEFINES   += -DLLVM_AVAILABLE -D__STDC_CONSTANT_MACROS -D__STDC_FORMAT_MACROS -D__STDC_LIMIT_MACROS
-   LLVM_INC  := -isystem $(LLVM_SRC)/include -isystem $(LLVM_GEN)/include \
-      -isystem $(LLVM_CFG)/$(LLVM_OS) -isystem $(LLVM_CFG)/$(LLVM_ARCH) -isystem $(LLVM_CFG)/common
-   LIBS      := $(if $(filter windows,$(LLVM_OS)),-lpsapi -lshell32 -lole32 -luuid -ladvapi32 -lws2_32 -lntdll) $(LIBS)
-endif
-
 # The version: upstream's build this code is merged up to, and this commit
 UPSTREAM_VERSION := $(shell sed -n 's/^RPCS3_VERSION=//p' $(CORE_DIR)/rpcs3/libretro/upstream.version)
 UPSTREAM_COMMIT  := $(shell sed -n 's/^RPCS3_COMMIT=//p' $(CORE_DIR)/rpcs3/libretro/upstream.version)
@@ -331,16 +163,10 @@ endif
 ifeq (,$(findstring win,$(platform)))
    VISIBILITY := -fvisibility=hidden
 endif
-# The core's files are made again when a header of LLVM's changes too: the
-# tree's LLVM is edited, its headers come in as system headers (their
-# warnings are not the core's), and -MMD does not list those. A core file
-# compiled against a class of LLVM's as it was would be linked to it as it
-# is. With an installed LLVM, the headers of the system are left out as before.
-DEPFLAGS := $(if $(filter 1,$(HAVE_LLVM)),$(if $(filter 1,$(SYSTEM_LLVM)),-MMD,-MD),-MMD)
-COMMON = $(OPT) $(fpic) $(VISIBILITY) -pthread $(DEPFLAGS) -MP $(CPPFLAGS)
+COMMON = $(OPT) $(fpic) $(VISIBILITY) -pthread -MMD -MP $(CPPFLAGS)
 
 FLAGS_RPCS3 := -std=gnu++23 -fno-exceptions -fstack-protector $(ARCH_FLAGS) \
-	$(DEFINES) $(INCLUDES_RPCS3) $(LLVM_INC) $(WARNINGS_RPCS3)
+	$(DEFINES) $(INCLUDES_RPCS3) $(WARNINGS_RPCS3)
 FLAGS_LIBRETRO := $(FLAGS_RPCS3) $(INCLUDES_LIBRETRO) -fexceptions -Wno-error=old-style-cast \
 	-DRPCS3_LIBRETRO_VERSION='"$(LIBRETRO_VERSION)"'
 
@@ -380,16 +206,16 @@ STACK_CHECKED := $(filter-out %/libretro_ui_icons.o %/libretro_config_database.o
 $(STACK_CHECKED): FLAGS += -Wframe-larger-than=4096 -Werror=frame-larger-than=4096
 $(call objs,$(filter %.c,$(SOURCES_LIBRETRO) $(OS_LIBRETRO))): FLAGS := $(FLAGS_RPCS3_C)
 
-# Built without RTTI, as LLVM is (rpcs3/Emu/CMakeLists.txt)
-$(addprefix $(CORE_DIR)/,rpcs3/Emu/Cell/PPUTranslator.o Utilities/JITLLVM.o Utilities/JITASM.o): FLAGS += -fno-rtti
+# Built without RTTI (rpcs3/Emu/CMakeLists.txt)
+$(addprefix $(CORE_DIR)/,Utilities/JITLLVM.o Utilities/JITASM.o): FLAGS += -fno-rtti
 
 # rpcs3_version.cpp reads git-version.h
 $(CORE_DIR)/rpcs3/rpcs3_version.o: $(CORE_DIR)/rpcs3/git-version.h
 
 # Where the build writes objects: the folders of its sources, on every
 # platform, and nothing else. A search of the whole tree would also find
-# the *.o and *.d files that are data in other projects' trees, such as
-# the fake toolchains in LLVM's clang tests, and delete them.
+# the *.o and *.d files that are data in other projects' trees, and
+# delete them.
 OBJ_DIRS := $(sort $(dir \
 	$(SOURCES_LRC) $(SOURCES_ASMJIT) $(SOURCES_LIBUSB) $(SOURCES_RTMIDI) \
 	$(SOURCES_FUSION) $(SOURCES_RPCS3) $(SOURCES_RPCS3_GL) $(SOURCES_LIBRETRO) \
@@ -404,11 +230,8 @@ REMOVE_OBJECTS = $(if $(wildcard $(OBJ_DIRS)),find $(wildcard $(OBJ_DIRS)) -maxd
 # which toolchain made them: a build for another platform or processor in
 # the same checkout clears the last one's first, at parse time, before make
 # reads their dependency files. Not for `make clean`, which removes them all.
-# Nor for `make llvm`, which the CMake build runs with its own compilers and
-# its own place for LLVM's objects: it must not clear this build's. Nor for
-# the tests' `make llvm-host-lrc-srcs`, a query, whose output is a file list.
-BUILD_TAG := $(CC)|$(CXX)|$(platform)|$(arch)|$(HAVE_LLVM)|$(SYSTEM_LLVM)|$(if $(filter 1,$(SYSTEM_LLVM)),$(shell $(LLVM_CONFIG) --version))|$(DEBUG)|$(LTO)|$(DEPFLAGS)
-ifeq ($(filter clean llvm llvm-host-lrc-srcs,$(MAKECMDGOALS)),)
+BUILD_TAG := $(CC)|$(CXX)|$(platform)|$(arch)|$(DEBUG)|$(LTO)
+ifeq ($(filter clean,$(MAKECMDGOALS)),)
 BUILD_TAG_STATUS := $(shell \
 	if [ ! -f .build-tag ] || [ "`cat .build-tag 2>/dev/null`" != "$(BUILD_TAG)" ]; then \
 		if [ -f .build-tag ]; then \
@@ -433,8 +256,7 @@ ARCHIVES := \
 	$(CORE_DIR)/libasmjit.a \
 	$(CORE_DIR)/libusb.a \
 	$(CORE_DIR)/librtmidi.a \
-	$(CORE_DIR)/libfusion.a \
-	$(LLVM_ARCHIVE)
+	$(CORE_DIR)/libfusion.a
 
 $(CORE_DIR)/librpcs3_emu.a: $(OBJ_RPCS3)
 $(CORE_DIR)/liblibretro_common.a: $(OBJ_LRC)
@@ -443,86 +265,10 @@ $(CORE_DIR)/libusb.a: $(OBJ_LIBUSB)
 $(CORE_DIR)/librtmidi.a: $(OBJ_RTMIDI)
 $(CORE_DIR)/libfusion.a: $(OBJ_FUSION)
 
-$(filter-out $(LLVM_ARCHIVE),$(ARCHIVES)):
+$(ARCHIVES):
 	$(SAY) AR $@
 	$(Q)rm -f $@
 	$(Q)$(AR) rcs $@ $^
-
-# The parts of libretro-common LLVM's Support calls in place of its own
-# (MD5, XXH64, XXH3 with the CPU's features, and rtime for the sleep the
-# CPU feature code takes on Windows and macOS, where it is a function and
-# not a macro), built for the host's TableGen tools as well
-LLVM_HOST_LRC_SRCS := $(addprefix $(CORE_DIR)/rpcs3/libretro/libretro-common/,utils/md5.c encodings/encoding_xxh64.c \
-   encodings/encoding_xxh3.c features/features_cpu.c compat/compat_strl.c \
-   time/rtime.c)
-# The list for the tests' cross-link of it on Windows (rpcs3/libretro/tests),
-# with or without LLVM in the core: it is a query, not a build
-llvm-host-lrc-srcs:
-	@echo $(LLVM_HOST_LRC_SRCS)
-
-ifneq ($(LLVM_ARCHIVE),)
-# ---- LLVM, from 3rdparty/llvm/llvm ----
-
-# LLVM alone: its archive and the headers TableGen writes. For the CMake
-# build, which has this Makefile build LLVM rather than describe it a second
-# time (3rdparty/llvm/CMakeLists.txt): LLVM_OUT and LLVM_ARCHIVE say where.
-llvm: $(LLVM_ARCHIVE) $(LLVM_TBLGEN_OUT)
-
-
-# Its objects through a list, too many for a command line on Windows
-# Made again when the lists change too: a file taken out of them is taken
-# out of the archive
-$(LLVM_ARCHIVE): $(LLVM_OBJS) $(CORE_DIR)/rpcs3/libretro/make/llvm/llvm.mk
-	$(SAY) AR $@
-	$(Q)rm -f $@
-	$(file >$@.list,$(filter %.o,$^))
-	$(Q)$(AR) rcs $@ @$@.list
-	$(Q)rm -f $@.list
-
-$(LLVM_OBJ)/%.cpp.o: $(LLVM_SRC)/%.cpp | $(LLVM_TBLGEN_OUT)
-	@mkdir -p $(@D)
-	$(SAY) CXX $<
-	$(Q)$(CXX) -MMD -MP -c -o $@ $< $(LLVM_CXXFLAGS) $(call llvm_defs,$(LLVM_OS)) $(LLVM_CPPFLAGS) $(CPPFLAGS)
-
-$(LLVM_OBJ)/%.c.o: $(LLVM_SRC)/%.c | $(LLVM_TBLGEN_OUT)
-	@mkdir -p $(@D)
-	$(SAY) CC $<
-	$(Q)$(CC) -MMD -MP -c -o $@ $< $(LLVM_CFLAGS) $(call llvm_defs,$(LLVM_OS)) $(LLVM_CPPFLAGS) $(CPPFLAGS)
-
-# TableGen, for the machine that runs the build
-$(LLVM_HOST_OBJ)/%.cpp.o: $(LLVM_SRC)/%.cpp
-	@mkdir -p $(@D)
-	$(SAY) HOSTCXX $<
-	$(Q)$(HOST_CXX) -MMD -MP -c -o $@ $< $(LLVM_HOST_CXXFLAGS) $(call llvm_defs,$(HOST_OS)) $(LLVM_CPPFLAGS)
-
-$(LLVM_HOST_OBJ)/%.c.o: $(LLVM_SRC)/%.c
-	@mkdir -p $(@D)
-	$(SAY) HOSTCC $<
-	$(Q)$(HOST_CC) -MMD -MP -c -o $@ $< -O2 -DNDEBUG -w $(call llvm_defs,$(HOST_OS)) $(LLVM_CPPFLAGS)
-
-LLVM_HOST_LRC_OBJS := $(patsubst $(CORE_DIR)/rpcs3/libretro/libretro-common/%.c,$(LLVM_HOST_OBJ)/lrc/%.c.o,$(LLVM_HOST_LRC_SRCS))
-
-$(LLVM_HOST_OBJ)/lrc/%.c.o: $(CORE_DIR)/rpcs3/libretro/libretro-common/%.c
-	@mkdir -p $(@D)
-	$(SAY) HOSTCC $<
-	$(Q)$(HOST_CC) -c -o $@ $< -O2 -DNDEBUG -w -I$(CORE_DIR)/rpcs3/libretro/libretro-common/include
-
-$(LLVM_MIN_TBLGEN): $(LLVM_MIN_OBJS) $(LLVM_HOST_LRC_OBJS)
-	$(SAY) LINK $@
-	$(Q)$(HOST_CXX) -o $@ $^ -pthread $(LLVM_HOST_LIBS)
-
-$(LLVM_TBLGEN): $(LLVM_TBLGEN_OBJS) $(LLVM_HOST_LRC_OBJS)
-	$(SAY) LINK $@
-	$(Q)$(HOST_CXX) -o $@ $^ -pthread $(LLVM_HOST_LIBS)
-
-# What each of LLVM's objects includes, written as it is compiled: a header
-# of LLVM's that is changed rebuilds what includes it. (LLVM's sources are
-# the tree's own to change; without this only an object's own source did.)
--include $(LLVM_OBJS:.o=.d) $(LLVM_MIN_OBJS:.o=.d) $(LLVM_TBLGEN_OBJS:.o=.d)
-
-# The core's own sources include LLVM's generated headers
-$(OBJ_RPCS3) $(OBJ_LIBRETRO): | $(LLVM_TBLGEN_OUT)
-endif
 
 ifneq ($(platform),osx)
    GROUP_START := -Wl,--start-group
@@ -685,8 +431,8 @@ $(SAVESTATE_TEST): $(OBJ_SAVESTATE_TEST) $(OBJ_LIBRETRO) $(ARCHIVES)
 	$(SAY) LINK $@
 	$(Q)$(CXX) -o $@ $(OBJ_SAVESTATE_TEST) $(OBJ_LIBRETRO) $(GROUP_START) $(ARCHIVES) $(GROUP_END) $(LDFLAGS) $(LIBS)
 
-# The decoders a build without LLVM gives a game in place of the LLVM
-# recompilers, linked the same way
+# The decoders a build gives a game in place of those it does not have,
+# linked the same way
 DECODERS_TEST := $(GEN_DIR)/test_decoders
 OBJ_DECODERS_TEST := $(CORE_DIR)/rpcs3/libretro/tests/test_decoders.o
 $(OBJ_DECODERS_TEST): FLAGS := $(FLAGS_LIBRETRO)
@@ -932,11 +678,10 @@ $(CRYPTO_CORE_TEST): $(OBJ_CRYPTO_CORE_TEST) $(OBJ_LIBRETRO) $(ARCHIVES)
 	$(SAY) LINK $@
 	$(Q)$(CXX) -o $@ $(OBJ_CRYPTO_CORE_TEST) $(OBJ_LIBRETRO) $(GROUP_START) $(ARCHIVES) $(GROUP_END) $(LDFLAGS) $(LIBS)
 
-# The recompilers' JIT compiling and running code, when the core has them
-JIT_TEST := $(if $(filter 1,$(HAVE_LLVM) $(IS_X86)),$(GEN_DIR)/test_jit)
+# The recompilers' JIT compiling and running code
+JIT_TEST := $(GEN_DIR)/test_jit
 OBJ_JIT_TEST := $(CORE_DIR)/rpcs3/libretro/tests/test_jit.o
 $(OBJ_JIT_TEST): FLAGS := $(FLAGS_LIBRETRO)
-$(OBJ_JIT_TEST): | $(LLVM_TBLGEN_OUT)
 
 $(GEN_DIR)/test_jit: $(OBJ_JIT_TEST) $(OBJ_LIBRETRO) $(ARCHIVES)
 	$(SAY) LINK $@
@@ -974,7 +719,7 @@ check: $(TARGET) $(SAVESTATE_TEST) $(DECODERS_TEST) $(PATCHES_TEST) $(AUDIO_TEST
 	$(GUEST_CLOCK_TEST)
 	$(VFS_POSITIONAL_TEST)
 	$(if $(GL_CONTEXTS_TEST),$(GL_CONTEXTS_TEST))
-	$(if $(JIT_TEST),$(JIT_TEST))
+	$(JIT_TEST)
 
 -include $(OBJECTS:.o=.d) $(OBJ_SAVESTATE_TEST:.o=.d) $(OBJ_DECODERS_TEST:.o=.d) $(OBJ_PATCHES_TEST:.o=.d) $(OBJ_AUDIO_TEST:.o=.d) $(OBJ_VK_HANDOFF_TEST:.o=.d) $(OBJ_VK_NEGOTIATION_TEST:.o=.d) $(OBJ_PAD_HANDOFF_TEST:.o=.d) $(OBJ_PAD_GUEST_TEST:.o=.d) $(OBJ_PAD_BUTTONS_TEST:.o=.d) $(OBJ_GEM_SHARED_TEST:.o=.d) $(OBJ_MOUSE_HANDOFF_TEST:.o=.d) $(OBJ_SYS_IO_GATE_TEST:.o=.d) $(OBJ_LV2_EVENTS_TEST:.o=.d) $(OBJ_IDM_TEST:.o=.d) $(OBJ_PLAIN_QUEUES_TEST:.o=.d) $(OBJ_HELD_QUEUES_TEST:.o=.d) $(OBJ_VDEC_FRAMES_TEST:.o=.d) $(OBJ_RSXAUDIO_RING_TEST:.o=.d) $(OBJ_SHADER_CORPUS_TEST:.o=.d) $(OBJ_EMU_WAITS_TEST:.o=.d) $(OBJ_FAILED_BOOT_TEST:.o=.d) $(OBJ_GUEST_CLOCK_TEST:.o=.d) $(OBJ_VFS_POSITIONAL_TEST:.o=.d) $(OBJ_GL_CONTEXTS_TEST:.o=.d) $(OBJ_JIT_TEST:.o=.d) $(OBJ_CRYPTO_CORE_TEST:.o=.d)
 
@@ -984,4 +729,4 @@ clean:
 
 FORCE:
 
-.PHONY: all check clean patches llvm llvm-host-lrc-srcs FORCE
+.PHONY: all check clean patches FORCE

@@ -41,8 +41,6 @@ cmake -S . -B build -DCMAKE_BUILD_TYPE=Release \
 cmake --build build --target rpcs3_libretro
 ```
 
-LLVM is needed for the PPU/SPU recompilers on ARM64 only (`-DLLVM_DIR=...`, or `-DSTATIC_LINK_LLVM=OFF` with a shared `libLLVM` next to the core).
-
 ## License
 
 Most files are licensed under the terms of the GNU GPL-2.0-only license; see the LICENSE file for details. Some files may be licensed differently; check the appropriate file headers.

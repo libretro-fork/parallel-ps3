@@ -26,7 +26,7 @@
     max: 2
     when: script_failure
   variables:
-    # The jobs fetch the submodules themselves, LLVM only where it is built.
+    # The jobs fetch the submodules themselves.
     GIT_SUBMODULE_STRATEGY: none
     CORENAME: parallel_ps3
     EXTRA_PATH: rpcs3/libretro
@@ -101,8 +101,7 @@ libretro-build-linux-aarch64:
 # toolchain as the MSYS2 clang64 environment the GitHub workflow builds
 # Windows in. The buildbot's own Windows images cannot build RPCS3: MXE's gcc
 # is not a toolchain RPCS3 supports, and MSVC 2019 16.8 is too old for its C++.
-# .ci/build-windows-cross-libretro.sh makes what clang64 would provide as
-# packages (LLVM).
+# It is .ci/build-windows-cross-libretro.sh.
 libretro-build-windows-x64:
   extends:
     - .libretro-windows-cmake-x86_64
@@ -119,18 +118,11 @@ libretro-build-windows-x64:
     - mv build/bin/$LIBNAME $LIBNAME
 
 # Android
-#
-# Nothing ships LLVM for Android, so it is built here, from its submodule
-# (3rdparty/llvm/CMakeLists.txt has the Android branch for it, which picks the
-# AArch64 or the X86 backend). It cannot be left out: the CPU backends use
-# llvm:: types whether or not WITH_LLVM is set.
 .android-defs:
   variables:
     API_LEVEL: 30
     CORE_ARGS: >-
       -DBUILD_LIBRETRO_CORE_ONLY=ON
-      -DWITH_LLVM=ON
-      -DBUILD_LLVM=ON
       -DUSE_NATIVE_INSTRUCTIONS=OFF
       -DUSE_PRECOMPILED_HEADERS=OFF
       -DUSE_LTO=OFF
@@ -164,11 +156,11 @@ android-x86_64:
 # macOS
 #
 # The buildbot's Macs have Xcode, cmake, ninja and git, and no Homebrew, which
-# the GitHub workflow takes LLVM, clang and MoltenVK from; and Xcode's clang
-# does not build RPCS3. .ci/build-macos-libretro.sh builds LLVM and clang from
-# the LLVM submodule and fetches MoltenVK's release instead; the cache keeps
-# both between pipelines, so only the first one (or the first after the LLVM
-# submodule moves) builds them, for an hour or more. The x86_64 slice is
+# the GitHub workflow takes clang and MoltenVK from; and Xcode's clang
+# does not build RPCS3. .ci/build-macos-libretro.sh builds clang from LLVM's
+# release and fetches MoltenVK's release instead; the cache keeps
+# both between pipelines, so only the first one (or the first after the
+# release moves) builds them, for an hour or more. The x86_64 slice is
 # cross-built on Apple Silicon, as Cemu's is. Checked on GitHub's macOS 14
 # runners first (.github/workflows/buildbot-preflight-macos.yml).
 .core-defs-macos:

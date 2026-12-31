@@ -35,27 +35,7 @@
 #include "lv2/sys_spu.h"
 #include "spu_plain_word.h"
 
-#ifndef LLVM_AVAILABLE
 #include "ppu_cg.h"
-#else
-#ifdef _MSC_VER
-#pragma warning(push, 0)
-#else
-#pragma GCC diagnostic push
-#pragma GCC diagnostic ignored "-Wold-style-cast"
-#pragma GCC diagnostic ignored "-Wunused-parameter"
-#pragma GCC diagnostic ignored "-Wmissing-noreturn"
-#pragma GCC diagnostic ignored "-Wstrict-aliasing"
-#endif
-#include <llvm/IR/Verifier.h>
-#ifdef _MSC_VER
-#pragma warning(pop)
-#else
-#pragma GCC diagnostic pop
-#endif
-
-#include "PPUTranslator.h"
-#endif
 
 #include <cfenv>
 #include <span>
@@ -299,8 +279,7 @@ const auto ppu_gateway = build_function_asm<void(*)(ppu_thread*)>("ppu_gateway",
 	// x23 - x25 = gpr[0] - gpr[3]
 
 	// Push callee saved registers to the hv context
-	// Assume our LLVM compiled code is unsafe and can clobber our stack. GHC on aarch64 treats stack as scratch.
-	// We also want to store the register context at a fixed place so we can read the hypervisor state from any lcoation.
+	// We want to store the register context at a fixed place so we can read the hypervisor state from any lcoation.
 	// We need to save x18-x30 = 13 x 8B each + 8 bytes for 16B alignment = 112B
 
 	// Pre-context save
@@ -367,32 +346,18 @@ const auto ppu_gateway = build_function_asm<void(*)(ppu_thread*)>("ppu_gateway",
 	c.ldr(a64::x24, arm::Mem(gpr_addr_reg, 8));
 	c.ldr(a64::x25, arm::Mem(gpr_addr_reg, 16));
 
-	// Thread context save. This is needed for PPU because different functions can switch between x19 and x20 for the base register.
-	// We need a different solution to ensure that no matter which version, we get the right vaue on far return.
-	c.mov(a64::x26, ppu_t_base);
-
 	// Save thread pointer to stack. SP is the only register preserved across GHC calls.
 	c.sub(a64::sp, a64::sp, Imm(16));
 	c.str(a64::x20, arm::Mem(a64::sp));
 
-	// GHC scratchpad mem. If managed correctly (i.e no returns ever), GHC functions should never require a stack frame.
-	// We allocate a slab to use for all functions as they tail-call into each other.
-	c.sub(a64::sp, a64::sp, Imm(8192));
-
 	// Execute LLE call
 	c.blr(call_target);
 
-	// Return address after far jump. Reset sp and start unwinding...
+	c.ldr(a64::x20, arm::Mem(a64::sp));
+
+	// Where ppu_escape goes on, from any depth: with the thread in x20, and sp is reset below
 	c.bind(hv_ctx_pc);
 
-	// Clear scratchpad allocation
-	c.add(a64::sp, a64::sp, Imm(8192));
-
-	c.ldr(a64::x20, arm::Mem(a64::sp));
-	c.add(a64::sp, a64::sp, Imm(16));
-
-	// We either got here through normal "ret" which keeps our x20 intact, or we jumped here and the escape reset our x20 reg
-	// Either way, x26 contains our thread base and we forcefully reset the stack pointer
 	c.add(a64::x14, a64::x20, Imm(hv_register_array_offset));  // Per-thread context save
 
 	c.ldr(a64::x15, arm::Mem(a64::x14, 8));
@@ -422,8 +387,7 @@ const extern auto ppu_escape = build_function_asm<void(*)(ppu_thread*)>("ppu_esc
 	c.sub(x86::rsp, 8);
 	c.ret();
 #else
-	// We really shouldn't be using this, but an implementation shoudln't hurt
-	// Far jump return. Only clobbers x30.
+	// Far jump return: the gateway has the rest from the thread
 	const arm::GpX ppu_t_base = a64::x20;
 	const u64 hv_register_array_offset = ::offset32(&ppu_thread::hv_ctx, &rpcs3::hypervisor_context_t::regs);
 	c.mov(ppu_t_base, args[0]);
@@ -1126,7 +1090,7 @@ struct ppu_far_jumps_t
 		return targets;
 	}
 
-	// A mini-function which updates PC (for LLVM) and jumps to ppu_far_jump
+	// A mini-function which updates PC (for the recompiler) and jumps to ppu_far_jump
 	static ppu_intrp_func_t build_jump(u32 pc, ::jit_runtime& rt)
 	{
 		return build_function_asm<ppu_intrp_func_t>("", [&](native_asm& c, auto& args)
@@ -1141,6 +1105,7 @@ struct ppu_far_jumps_t
 			Label jmp_address = c.newLabel();
 			Label this_op_address = c.newLabel();
 
+			c.mov(args[0], a64::x20);
 			c.ldr(args[2], arm::ptr(this_op_address));
 			c.ldr(args[1], arm::ptr(jmp_address));
 			c.br(args[1]);
@@ -1456,7 +1421,7 @@ extern bool ppu_patch(u32 addr, u32 value)
 	if (is_exec && g_cfg.core.ppu_decoder == ppu_decoder_type::llvm && !Emu.IsReady())
 	{
 		// TODO: support recompilers
-		ppu_log.fatal("Patch failed at 0x%x: LLVM recompiler is used.", addr);
+		ppu_log.fatal("Patch failed at 0x%x: the recompiler is used.", addr);
 		return false;
 	}
 
@@ -4081,7 +4046,6 @@ struct jit_core_held
 	}
 };
 
-#ifdef JIT_AVAILABLE
 namespace
 {
 	// Compiled PPU module info
@@ -4179,11 +4143,7 @@ namespace
 					{
 						for (auto& jit : mod.second.pjit)
 						{
-#ifdef LLVM_AVAILABLE
-							*jit = s;
-#else
 							jit.reset();
-#endif
 						}
 					}
 				}
@@ -4193,7 +4153,6 @@ namespace
 		}
 	};
 }
-#endif
 
 namespace
 {
@@ -4341,9 +4300,7 @@ extern void ppu_finalize(const ppu_module<lv2_obj>& info, bool force_mem_release
 	const auto filename = (last_sep != std::string::npos) ? info.path.substr(last_sep + 1) : info.path;
 	fmt::append(cache_path, "ppu-%s-%s/", fmt::base57(info.sha1), filename);
 
-#ifdef JIT_AVAILABLE
 	g_fxo->get<jit_module_manager>().remove(cache_path + "_" + std::to_string(std::bit_cast<usz>(info.segs[0].ptr)));
-#endif
 }
 
 extern void ppu_precompile(std::vector<std::string>& dir_queue, std::vector<ppu_module<lv2_obj>*>* loaded_modules, bool is_fast_compilation)
@@ -4565,16 +4522,16 @@ extern void ppu_precompile(std::vector<std::string>& dir_queue, std::vector<ppu_
 
 	lf_queue<file_info> possible_exec_file_paths;
 
-	// Allow to allocate 2000 times the size of each file for the use of LLVM
+	// Allow to allocate 2000 times the size of each file for the use of the recompiler
 	// This works very nicely with Metal Gear Solid 4 for example:
 	// 2 7MB overlay files -> 14GB
-	// The growth in memory requirements of LLVM is not linear with file size of course
+	// The growth in memory requirements of it is not linear with file size of course
 	// But these estimates should hopefully protect RPCS3 in the coming years
 	// Especially when thread count is on the rise with each CPU generation
 	retro_atomic_int_t file_size_limit{static_cast<int>(static_cast<u32>(std::clamp<u64>(utils::aligned_div<u64>(utils::get_total_memory(), 2000), 65536, u32{umax})))}; // u32; 0 while no memory is left
 
 	const u32 software_thread_limit = std::min<u32>(g_cfg.core.llvm_threads ? g_cfg.core.llvm_threads : u32{umax}, ::size32(file_queue));
-	const u32 cpu_thread_limit = utils::get_thread_count() > 8u ? std::max<u32>(utils::get_thread_count(), 2) - 1 : utils::get_thread_count(); // One LLVM thread less
+	const u32 cpu_thread_limit = utils::get_thread_count() > 8u ? std::max<u32>(utils::get_thread_count(), 2) - 1 : utils::get_thread_count(); // One compile thread less
 
 	std::vector<u128> decrypt_klics;
 
@@ -5144,8 +5101,6 @@ struct ppu_cement_map
 	ppu_cement_map& operator=(const ppu_cement_map&) = delete;
 };
 
-#ifndef LLVM_AVAILABLE
-#ifdef JIT_AVAILABLE
 // Whether the code of an instruction has to know of it
 static bool ppu_reloc_matters(const ppu_module<lv2_obj>& info, const ppu_reloc& rel)
 {
@@ -5386,146 +5341,6 @@ static bool ppu_initialize2(jit_maker& maker, const ppu_module<lv2_obj>& module_
 
 	return maker.store(cache_path, obj_name);
 }
-#endif
-#else
-static void ppu_initialize2(jit_compiler& jit, const ppu_module<lv2_obj>& module_part, const std::string& cache_path, const std::string& obj_name)
-{
-	using namespace llvm;
-
-	const auto excluded = [&](const ppu_function& func)
-	{
-		return std::count(module_part.excluded_funcs.begin(), module_part.excluded_funcs.end(), func.addr) != 0;
-	};
-
-	// Names of values are for who reads the logs
-	jit.get_context().setDiscardValueNames(!g_cfg.core.llvm_logs);
-
-	// Create LLVM module
-	std::unique_ptr<Module> _module = std::make_unique<Module>(obj_name, jit.get_context());
-
-	// Initialize target
-	_module->setTargetTriple(Triple(jit_compiler::triple1()));
-	_module->setDataLayout(jit.get_engine().getTargetMachine()->createDataLayout());
-
-	// Initialize translator
-	PPUTranslator translator(jit.get_context(), _module.get(), module_part, jit.get_engine());
-
-	// Define some types
-	const auto _func = FunctionType::get(translator.get_type<void>(), {
-		translator.get_type<u8*>(), // Exec base
-		translator.get_type<u8*>(), // PPU context
-		translator.get_type<u64>(), // Segment address (for PRX)
-		translator.get_type<u8*>(), // Memory base
-		translator.get_type<u64>(), // r0
-		translator.get_type<u64>(), // r1
-		translator.get_type<u64>(), // r2
-		}, false);
-
-	// Difference between function name and current location
-	const u32 reloc = module_part.is_relocatable ? ::at32(module_part.segs, 0).addr : 0;
-
-	// Initialize function list
-	for (const auto& func : module_part.get_funcs())
-	{
-		if (func.size)
-		{
-			if (excluded(func))
-			{
-				continue;
-			}
-
-			const auto f = cast<Function>(_module->getOrInsertFunction(fmt::format("__0x%x", func.addr - reloc), _func).getCallee());
-			f->setCallingConv(CallingConv::GHC);
-			f->addParamAttr(1, llvm::Attribute::NoAlias);
-			f->addFnAttr(Attribute::NoUnwind);
-		}
-	}
-
-	{
-		if (g_cfg.core.ppu_debug)
-		{
-			translator.build_interpreter();
-		}
-
-		u32 guest_code_size = 0;
-		u32 min_addr = umax;
-		u32 max_addr = 0;
-		u32 num_func = 0;
-
-		// Translate functions
-		// Start with the lowest bound of the module, function list is sorted
-		for (const auto& mod_func : module_part.get_funcs())
-		{
-			if (Emu.IsStopped())
-			{
-				ppu_log.success("LLVM: Translation cancelled");
-				return;
-			}
-
-			if (!mod_func.size || excluded(mod_func))
-			{
-				continue;
-			}
-
-			num_func++;
-			guest_code_size += mod_func.size;
-			max_addr = std::max<u32>(max_addr, mod_func.addr + mod_func.size);
-			min_addr = std::min<u32>(min_addr, mod_func.addr);
-
-			// Translate
-			const auto func = translator.Translate(mod_func);
-
-			if (!func)
-			{
-				Emu.Pause();
-				return;
-			}
-		}
-
-		// Run this only in one module for all functions compiled
-		if (module_part.jit_bounds)
-		{
-			const auto func = translator.GetSymbolResolver(module_part);
-
-			if (!func)
-			{
-				Emu.Pause();
-				return;
-			}
-		}
-
-		//legacy::PassManager mpm;
-
-		// Remove unused functions, structs, global variables, etc
-		//mpm.add(createStripDeadPrototypesPass());
-		//mpm.add(createFunctionInliningPass());
-		//mpm.add(createDeadInstEliminationPass());
-		//mpm.run(*module);
-
-		std::string result;
-		raw_string_ostream out(result);
-
-		if (g_cfg.core.llvm_logs)
-		{
-			out << *_module; // print IR
-			fs::write_file(cache_path + obj_name + ".log", fs::rewrite, out.str());
-			result.clear();
-		}
-
-		if (verifyModule(*_module, &out))
-		{
-			out.flush();
-			ppu_log.error("LLVM: Verification failed for %s:\n%s", obj_name, result);
-			Emu.CallFromMainThread([]{ Emu.GracefulShutdown(false, true); });
-			return;
-		}
-
-		ppu_log.notice("LLVM: %zu functions generated (code_size=0x%x, num_func=%d, max_addr(-)min_addr=0x%x)", _module->getFunctionList().size(), guest_code_size, num_func, max_addr - min_addr);
-	}
-
-	jit.add(std::move(_module), cache_path);
-}
-#endif
 
 bool ppu_initialize(const ppu_module<lv2_obj>& info, bool check_only, u64 file_size)
 {
@@ -5658,7 +5473,6 @@ bool ppu_initialize(const ppu_module<lv2_obj>& info, bool check_only, u64 file_s
 		}
 	}
 
-#ifdef JIT_AVAILABLE
 	std::optional<scoped_progress_dialog> progress_dialog;
 
 	if (!check_only)
@@ -6255,11 +6069,7 @@ bool ppu_initialize(const ppu_module<lv2_obj>& info, bool check_only, u64 file_s
 
 			// Write version, hash, CPU, settings
 			fmt::append(obj_name, "%s%s-%s-%s.obj", c_object_version, fmt::base57(output, 16), fmt::base57(settings),
-#ifdef LLVM_AVAILABLE
-				jit_compiler::cpu(g_cfg.core.llvm_cpu.to_string())
-#else
 				jit_compiler::target()
-#endif
 			);
 		}
 
@@ -6398,10 +6208,8 @@ bool ppu_initialize(const ppu_module<lv2_obj>& info, bool check_only, u64 file_s
 #ifdef __APPLE__
 				pthread_jit_write_protect_np(false);
 #endif
-#ifndef LLVM_AVAILABLE
 				// (its memory serves all modules)
 				jit_maker maker;
-#endif
 
 				for (usz i = static_cast<usz>(retro_atomic_fetch_add_64(work_cv, 1)); i < workload.size(); i = static_cast<usz>(retro_atomic_fetch_add_64(work_cv, 1)), retro_atomic_fetch_add_64(work_done, 1), progr_add(g_progr_pdone, 1))
 				{
@@ -6416,13 +6224,7 @@ bool ppu_initialize(const ppu_module<lv2_obj>& info, bool check_only, u64 file_s
 					ppu_log.warning("PPU: Compiling module %s%s", cache_path, obj_name);
 
 					{
-#ifdef LLVM_AVAILABLE
-						// Use another JIT instance
-						jit_compiler jit2({}, g_cfg.core.llvm_cpu.to_string(), 0x1);
-						ppu_initialize2(jit2, part, cache_path, obj_name);
-#else
 						ppu_initialize2(maker, part, cache_path, obj_name);
-#endif
 					}
 
 					ppu_log.success("PPU: Compiled module %s", obj_name);
@@ -6485,17 +6287,6 @@ bool ppu_initialize(const ppu_module<lv2_obj>& info, bool check_only, u64 file_s
 	// Initialize compiler instance
 	while (jits.size() < utils::aligned_div<u64>(module_counter, c_modules_per_jit) && is_being_used_in_emulation)
 	{
-#ifdef LLVM_AVAILABLE
-		jits.emplace_back(std::make_shared<jit_compiler>(s_link_table, g_cfg.core.llvm_cpu.to_string(), 0, symbols_cement));
-
-		struct mapping { jit_compiler* jit; u32 reloc; };
-		mapping m{jits.back().get(), reloc};
-		lf_u64_map_each(&shared_map->map, [](void* ud, u64 key, u64 func)
-		{
-			const mapping& m = *static_cast<const mapping*>(ud);
-			m.jit->update_global_mapping(fmt::format("__0x%x", static_cast<u32>(key - 1) - m.reloc), func);
-		}, &m);
-#else
 		jits.emplace_back(std::make_shared<jit_compiler>([symbols_cement](std::string_view name) -> u64
 		{
 			if (name.starts_with("__0x"))
@@ -6506,7 +6297,6 @@ bool ppu_initialize(const ppu_module<lv2_obj>& info, bool check_only, u64 file_s
 			const auto found = s_link_table.find(std::string(name));
 			return found == s_link_table.end() ? 0 : found->second;
 		}, true));
-#endif
 	}
 
 	if (jit_mod.symbol_resolvers.empty() && is_being_used_in_emulation)
@@ -6688,7 +6478,4 @@ bool ppu_initialize(const ppu_module<lv2_obj>& info, bool check_only, u64 file_s
 	}
 
 	return compiled_new;
-#else
-	fmt::throw_exception("LLVM is not available in this build.");
-#endif
 }

@@ -3083,15 +3083,11 @@ thread_base::native_entry thread_base::finalize(u64 _self) noexcept
 	if (_self == umax)
 	{
 		thread_ctrl::g_tls_this_thread = nullptr;
-		return nullptr;
 	}
 
-#ifdef _WIN32
-	_endthreadex(0);
-#else
-	pthread_exit(nullptr);
-#endif
-
+	// The thread ends as its trampoline returns. Not by pthread_exit: it
+	// unwinds the frames above this one, and one of a file built with
+	// exceptions ends the process for it (this function is noexcept)
 	return nullptr;
 }
 

@@ -1,10 +1,8 @@
 #!/bin/sh -ex
 
 # Builds the libretro core rather than the Qt application. Everything here
-# mirrors build-linux-aarch64.sh - same images, same toolchain, same LLVM at
-# /opt/llvm - with the GUI switched off and the core copied out at the end.
-# LLVM is linked statically, so the core is a single file with nothing to
-# place beside it.
+# mirrors build-linux-aarch64.sh - same images, same toolchain - with the
+# GUI switched off and the core copied out at the end.
 #
 # The GL and Vulkan headers come from the tree (3rdparty/GL,
 # 3rdparty/Vulkan-Headers): the GL functions come from the frontend and
@@ -20,10 +18,9 @@ cd "${RPCS3_DIR:-rpcs3}" || exit 1
 
 git config --global --add safe.directory '*'
 
-# Pull all the submodules except some. LLVM is deliberately left out: the image
-# already carries a built one at /opt/llvm.
+# Pull all the submodules except some.
 # shellcheck disable=SC2046
-git submodule -q update --init --force $(awk '/path/ && !/llvm/ && !/opencv/ && !/libsdl-org/ { print $3 }' .gitmodules)
+git submodule -q update --init --force $(awk '/path/ && !/opencv/ && !/libsdl-org/ { print $3 }' .gitmodules)
 
 mkdir -p build && cd build || exit 1
 
@@ -55,8 +52,6 @@ cmake ..                                               \
     -DCMAKE_SHARED_LINKER_FLAGS="${LINKER_FLAG}"       \
     -DUSE_LIBEVDEV=OFF                                 \
     -DUSE_SYSTEM_OPENCV=ON                             \
-    -DLLVM_DIR=/opt/llvm/lib/cmake/llvm                \
-    -DSTATIC_LINK_LLVM=ON                              \
     -G Ninja
 
 ninja rpcs3_libretro

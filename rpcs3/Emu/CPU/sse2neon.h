@@ -4307,7 +4307,11 @@ FORCE_INLINE __m64 _mm_cvttpd_pi32(__m128d a)
 // https://msdn.microsoft.com/en-us/library/vstudio/1h005y6x(v=vs.100).aspx
 FORCE_INLINE __m128i _mm_cvttps_epi32(__m128 a)
 {
-    return vreinterpretq_m128i_s32(vcvtq_s32_f32(vreinterpretq_f32_m128(a)));
+    // What has no such integer is 0x80000000, as SSE2 makes it. (FCVTZS makes
+    // the nearest integer of it, and 0 of a NaN)
+    return vreinterpretq_m128i_s32(
+        vbslq_s32(vcltq_f32(vreinterpretq_f32_m128(a), vdupq_n_f32(2147483648.0f)),
+                  vcvtq_s32_f32(vreinterpretq_f32_m128(a)), vdupq_n_s32(INT32_MIN)));
 }
 
 // Convert the lower double-precision (64-bit) floating-point element in a to a
@@ -5703,7 +5707,7 @@ FORCE_INLINE __m128i _mm_srai_epi16(__m128i a, int imm)
             ret = a;                                                       \
         } else if (_sse2neon_likely(0 < (imm) && (imm) < 32)) {            \
             ret = vreinterpretq_m128i_s32(                                 \
-                vshlq_s32(vreinterpretq_s32_m128i(a), vdupq_n_s32(-imm))); \
+                vshlq_s32(vreinterpretq_s32_m128i(a), vdupq_n_s32(-(imm))));\
         } else {                                                           \
             ret = vreinterpretq_m128i_s32(                                 \
                 vshrq_n_s32(vreinterpretq_s32_m128i(a), 31));              \
@@ -6465,7 +6469,7 @@ FORCE_INLINE __m128i _mm_xor_si128(__m128i a, __m128i b)
 // https://software.intel.com/sites/landingpage/IntrinsicsGuide/#text=_mm_addsub_pd
 FORCE_INLINE __m128d _mm_addsub_pd(__m128d a, __m128d b)
 {
-    static const __m128d mask = _mm_set_pd(1.0f, -1.0f);
+    const __m128d mask = _mm_set_pd(1.0f, -1.0f);
 #if defined(__aarch64__)
     return vreinterpretq_m128d_f64(vfmaq_f64(vreinterpretq_f64_m128d(a),
                                              vreinterpretq_f64_m128d(b),
@@ -6481,7 +6485,7 @@ FORCE_INLINE __m128d _mm_addsub_pd(__m128d a, __m128d b)
 // https://software.intel.com/sites/landingpage/IntrinsicsGuide/#text=addsub_ps
 FORCE_INLINE __m128 _mm_addsub_ps(__m128 a, __m128 b)
 {
-    static const __m128 mask = _mm_setr_ps(-1.0f, 1.0f, -1.0f, 1.0f);
+    const __m128 mask = _mm_setr_ps(-1.0f, 1.0f, -1.0f, 1.0f);
 #if defined(__aarch64__) || defined(__ARM_FEATURE_FMA) /* VFPv4+ */
     return vreinterpretq_m128_f32(vfmaq_f32(vreinterpretq_f32_m128(a),
                                             vreinterpretq_f32_m128(mask),

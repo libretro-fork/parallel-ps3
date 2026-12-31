@@ -82,9 +82,9 @@ struct retro_core_option_v2_definition option_defs_us[] = {
         "rpcs3_spu_decoder", "SPU Decoder", NULL,
         "SPU (co-processor) decoder. The recompiler is fastest.",
         NULL, "cpu",
-        { {"llvm", "Recompiler"}, {"asmjit", "Recompiler (ASMJIT)"},
-#if defined(__aarch64__) || defined(_M_ARM64)
-          {"dynamic", "Interpreter (dynamic)"},
+        { {"llvm", "Recompiler"},
+#if !defined(__aarch64__) && !defined(_M_ARM64)
+          {"asmjit", "Recompiler (ASMJIT)"},
 #endif
           {"interpreter", "Interpreter (static)"}, {NULL, NULL} },
         "llvm"

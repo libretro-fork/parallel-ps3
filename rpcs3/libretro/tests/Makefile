@@ -18,7 +18,7 @@ LRC_DEFS := -DHAVE_DYLIB -DHAVE_SSL -DHAVE_RETROSSL -DHAVE_CRYPTO \
 	-DHAVE_RWAV -DHAVE_RFLAC -DHAVE_RVORBIS -DHAVE_ROPUS -DHAVE_RMP3 -DHAVE_RAAC \
 	-DHAVE_RMP4 -DHAVE_RAC3 -DHAVE_RWMA -DHAVE_RWEBM -DHAVE_RATRAC3 -DHAVE_RATRAC3P
 
-TESTS := test_zstd test_deflate test_rxml test_png_rows test_images test_jpg_rows test_http test_bcn test_tls_duplex test_yaml test_font test_np2 test_rsx_scale test_vpost test_atracx test_vdec test_media test_record test_config_database test_vblank_list test_video_sink test_video_sink_tsan test_vk_images test_vk_images_tsan test_sw_frames test_sw_frames_tsan test_gl_frames test_gl_fallback test_d3d11_frames test_d3d11_frames_tsan test_pad_values test_input_poll test_audio_handover test_audio_ring test_audio_ring_tsan test_audio_mix test_cell_sync_line test_cell_sync_line_tsan test_rsx_fp_patch test_vk_defer test_vk_defer_tsan test_vk_readback_wait test_vk_readback_wait_tsan test_object_pack test_object_pack_tsan test_eeprom_table test_eeprom_table_tsan test_lf_u64_map test_lf_u64_map_tsan test_lf_item_pool test_lf_item_pool_tsan test_lf_block_slots test_lf_block_slots_tsan test_lf_sig_table test_lf_sig_table_tsan test_jit_host_symbols test_jit_host_symbols_tsan test_cpu_slots test_cpu_slots_tsan test_cpu_guard test_cpu_guard_tsan test_build_word test_build_word_tsan test_gl_state_table test_vk_sampler_table test_key_list test_ptr_list test_node_list test_page_words test_pc_lists test_pc_slots test_spu_flow test_addr_sizes test_view_cache test_slot_registry test_ptr_table test_addr_map test_pair_list test_block_bits test_vm_range_locks test_vm_range_locks_tsan test_spu_pc_table test_spu_pc_table_tsan test_jit_bump test_jit_bump_tsan test_rw_word test_rw_word_tsan test_yaml_value test_patch_db test_patch_options test_guest_atomic test_guest_atomic_tsan test_init_word test_init_word_tsan test_owner_calls test_owner_calls_tsan test_hle_service test_hle_service_tsan test_lf_hazard test_lf_hazard_tsan test_dma_views test_dma_views_tsan test_guest_page_locks test_guest_page_locks_tsan test_guest_faults test_guest_faults_tsan test_vk_interp_uploads test_vk_interp_dynamic test_crypto_hashes test_vk_heap test_vk_heap_tsan test_np_pool test_np_pool_tsan test_lf_post test_timer_ctrl test_lv2_waitset test_lv2_countq test_lv2_ownq test_lv2_flagq test_lv2_rwq test_lv2_lwq test_gcm_io_pages test_lv2_evq test_lv2_sched test_jit_cores test_rpcn_signal test_rsx_wake test_rsx_wake_tsan test_call_workers test_call_workers_tsan test_rsx_hold test_rsx_hold_tsan test_rsx_timestamp test_rpcn_reply_slots test_rpcn_reply_slots_tsan test_osk_text test_osk_text_tsan test_game_text_patch test_edge_inflate test_net_wake test_vk_loader test_tsc_cpuid test_tsc_perf test_spu_ref test_edge_geom test_draw_history test_image_copy test_range_list test_byte_cover test_drawn_memory test_shared_memory test_rsx_frames_lack test_edat_lz test_url_parse test_cg test_cg_object test_cg_link test_ppu_cg test_spu_cg test_index_expand test_word_swap test_texture_table test_frame_due test_frame_queue test_query_slots test_block_ranges test_texture_rows test_spu_delay_loop test_spu_wait_pace test_spu_lock_poll test_spu_plain_word test_spu_plain_word_tsan test_program_ucode test_texture_formats test_texture_layout test_texture_texels test_tiled_rows test_vertex_ranges test_draw_merge test_swizzle_part test_upscaler
+TESTS := test_zstd test_deflate test_rxml test_png_rows test_images test_jpg_rows test_http test_bcn test_tls_duplex test_yaml test_font test_np2 test_rsx_scale test_vpost test_atracx test_vdec test_media test_record test_config_database test_vblank_list test_video_sink test_video_sink_tsan test_vk_images test_vk_images_tsan test_sw_frames test_sw_frames_tsan test_gl_frames test_gl_fallback test_d3d11_frames test_d3d11_frames_tsan test_pad_values test_input_poll test_audio_handover test_audio_ring test_audio_ring_tsan test_audio_mix test_cell_sync_line test_cell_sync_line_tsan test_rsx_fp_patch test_vk_defer test_vk_defer_tsan test_vk_readback_wait test_vk_readback_wait_tsan test_object_pack test_object_pack_tsan test_eeprom_table test_eeprom_table_tsan test_lf_u64_map test_lf_u64_map_tsan test_lf_item_pool test_lf_item_pool_tsan test_lf_block_slots test_lf_block_slots_tsan test_lf_sig_table test_lf_sig_table_tsan test_cpu_slots test_cpu_slots_tsan test_cpu_guard test_cpu_guard_tsan test_build_word test_build_word_tsan test_gl_state_table test_vk_sampler_table test_key_list test_ptr_list test_node_list test_page_words test_pc_lists test_pc_slots test_spu_flow test_addr_sizes test_view_cache test_slot_registry test_ptr_table test_addr_map test_pair_list test_block_bits test_vm_range_locks test_vm_range_locks_tsan test_spu_pc_table test_spu_pc_table_tsan test_jit_bump test_jit_bump_tsan test_rw_word test_rw_word_tsan test_yaml_value test_patch_db test_patch_options test_guest_atomic test_guest_atomic_tsan test_init_word test_init_word_tsan test_owner_calls test_owner_calls_tsan test_hle_service test_hle_service_tsan test_lf_hazard test_lf_hazard_tsan test_dma_views test_dma_views_tsan test_guest_page_locks test_guest_page_locks_tsan test_guest_faults test_guest_faults_tsan test_vk_interp_uploads test_vk_interp_dynamic test_crypto_hashes test_vk_heap test_vk_heap_tsan test_np_pool test_np_pool_tsan test_lf_post test_timer_ctrl test_lv2_waitset test_lv2_countq test_lv2_ownq test_lv2_flagq test_lv2_rwq test_lv2_lwq test_gcm_io_pages test_lv2_evq test_lv2_sched test_jit_cores test_rpcn_signal test_rsx_wake test_rsx_wake_tsan test_call_workers test_call_workers_tsan test_rsx_hold test_rsx_hold_tsan test_rsx_timestamp test_rpcn_reply_slots test_rpcn_reply_slots_tsan test_osk_text test_osk_text_tsan test_game_text_patch test_edge_inflate test_net_wake test_vk_loader test_tsc_cpuid test_tsc_perf test_spu_ref test_edge_geom test_draw_history test_image_copy test_range_list test_byte_cover test_drawn_memory test_shared_memory test_rsx_frames_lack test_edat_lz test_url_parse test_cg test_cg_object test_cg_link test_ppu_cg test_spu_cg test_index_expand test_word_swap test_texture_table test_frame_due test_frame_queue test_query_slots test_block_ranges test_texture_rows test_spu_delay_loop test_spu_wait_pace test_spu_lock_poll test_spu_plain_word test_spu_plain_word_tsan test_program_ucode test_texture_formats test_texture_layout test_texture_texels test_tiled_rows test_vertex_ranges test_draw_merge test_swizzle_part test_upscaler
 
 test_zstd_LRC := \
 	$(LRC)/encodings/encoding_rzstd.c \
@@ -1019,20 +1019,6 @@ test_hle_service_tsan: $(HLE_SERVICE_DEPS)
 	$(CC) $(CFLAGS) $(TEST_STD) -fsanitize=thread -c -o obj/owner_calls_hle_tsan.o ../../Emu/CPU/owner_calls.c
 	$(CC) $(CFLAGS) -std=gnu99 -DHAVE_THREADS -fsanitize=thread -o $@ obj/test_hle_service_tsan.o obj/hle_service_tsan.o obj/owner_calls_hle_tsan.o $(OWNER_CALLS_LRC) $(LDFLAGS) $(LDLIBS) -lpthread
 
-JIT_HOST_SYMBOLS_DEPS := test_jit_host_symbols.c test_common.h ../../Emu/CPU/jit_host_symbols.c ../../Emu/CPU/jit_host_symbols.h
-
-test_jit_host_symbols: $(JIT_HOST_SYMBOLS_DEPS)
-	@mkdir -p obj
-	$(CC) $(CFLAGS) $(TEST_STD) $(SANITIZE) -c -o obj/test_jit_host_symbols.o test_jit_host_symbols.c
-	$(CC) $(CFLAGS) $(TEST_STD) $(SANITIZE) -c -o obj/jit_host_symbols.o ../../Emu/CPU/jit_host_symbols.c
-	$(CC) $(CFLAGS) -std=gnu99 $(SANITIZE) -o $@ obj/test_jit_host_symbols.o obj/jit_host_symbols.o $(LDFLAGS) $(LDLIBS) -lpthread
-
-test_jit_host_symbols_tsan: $(JIT_HOST_SYMBOLS_DEPS)
-	@mkdir -p obj
-	$(CC) $(CFLAGS) $(TEST_STD) -fsanitize=thread -c -o obj/test_jit_host_symbols_tsan.o test_jit_host_symbols.c
-	$(CC) $(CFLAGS) $(TEST_STD) -fsanitize=thread -c -o obj/jit_host_symbols_tsan.o ../../Emu/CPU/jit_host_symbols.c
-	$(CC) $(CFLAGS) -std=gnu99 -fsanitize=thread -o $@ obj/test_jit_host_symbols_tsan.o obj/jit_host_symbols_tsan.o $(LDFLAGS) $(LDLIBS) -lpthread
-
 LF_SIG_TABLE_DEPS := test_lf_sig_table.c test_common.h ../../../Utilities/lf_sig_table.c ../../../Utilities/lf_sig_table.h
 
 test_lf_sig_table: $(LF_SIG_TABLE_DEPS)
@@ -1077,19 +1063,6 @@ test_dma_views_tsan: $(DMA_VIEWS_DEPS)
 
 # Directories of the emulator with no atomic_t left: it is being replaced
 # by direct retro_atomic calls, a directory at a time, and none comes back
-# Files of LLVM's (3rdparty/llvm) with no lock left: its locks are being
-# taken out for retro_atomic, the ones recompiler threads share first
-# The sources of LLVM's libraries that llvm.mk has built (after the lists
-# for its build tools, which are not part of the core)
-LLVM_BUILT := ${shell awk '/^LLVM_LIB_COMMON_SRCS/{on=1} on && /LLVM_SRC\)\/lib\// && / \\$$/{sub(/^.*LLVM_SRC\)\//,""); sub(/ \\$$/,""); print}' ../make/llvm/llvm.mk}
-LLVM_LOCK_WORDS := std::mutex|sys::Mutex|SmartMutex|recursive_mutex|RWMutex|lock_guard|unique_lock|ScopedLock|ScopedReader|ScopedWriter|condition_variable|shared_mutex|scoped_lock|std::call_once\(|std::once_flag [A-Za-z_:]+;|std::promise|std::future|pthread_mutex|<mutex>|CRITICAL_SECTION
-# Beside every library source llvm.mk builds: the headers and the parts
-# included into sources that were changed for it
-LLVM_LOCK_FREE := include/llvm/PassRegistry.h include/llvm/Support/ManagedStatic.h include/llvm/Support/Threading.h \
-	lib/Support/Unix/DynamicLibrary.inc lib/Support/Windows/DynamicLibrary.inc \
-	include/llvm/ExecutionEngine/ExecutionEngine.h lib/ExecutionEngine/MCJIT/MCJIT.h lib/ExecutionEngine/RuntimeDyld/RuntimeDyldImpl.h \
-	include/llvm/Support/Timer.h include/llvm/CGData/CodeGenData.h include/llvm/CGData/StableFunctionMap.h lib/Support/Unix/Process.inc
-
 ATOMIC_T_FREE := ../../Crypto ../../Loader ../../Emu/Audio ../../Emu/Io ../../Input ../../Emu/CPU
 
 GUEST_FAULTS_DEPS := test_guest_faults.c ../../Emu/RSX/Common/guest_faults.c ../../Emu/RSX/Common/guest_faults.h
@@ -1427,17 +1400,6 @@ CLOCK_FILES := $(filter-out ../libretro.h,$(wildcard ../*.c ../*.cpp ../*.h)) ..
 # Each test also writes what the new code produces, for the reference
 # tools to read back
 check: all
-	@# The host's TableGen tools link libretro-common's objects on their own,
-	@# so one of them calling a function from a file not on the list only
-	@# shows on a host where it is not a macro (retro_sleep_us on Windows):
-	@# linked whole for Windows with MinGW, every object taken in
-	@if ! command -v x86_64-w64-mingw32-gcc >/dev/null; then echo "host libretro-common: x86_64-w64-mingw32-gcc missing (gcc-mingw-w64-x86-64)"; exit 1; fi
-	@rm -rf host_lrc_win && mkdir -p host_lrc_win && \
-	for f in $$($(MAKE) -s --no-print-directory -C ../../.. llvm-host-lrc-srcs); do \
-	   x86_64-w64-mingw32-gcc -c -O2 -w -I$(LRC)/include -o host_lrc_win/$$(echo $${f#./} | tr / _).o ../../../$$f || exit 1; done && \
-	printf 'int main(void) { return 0; }\n' > host_lrc_win/main.c && \
-	if x86_64-w64-mingw32-gcc -o host_lrc_win/link.exe host_lrc_win/main.c host_lrc_win/*.o 2> host_lrc_win/link.log; then echo "host libretro-common: links whole for Windows"; \
-	else cat host_lrc_win/link.log; echo "host libretro-common: the TableGen tools' libretro-common objects do not link for Windows - add the file that defines the symbol to LLVM_HOST_LRC_SRCS"; exit 1; fi
 	./test_zstd fixtures zstd_out.zst
 	if command -v zstd >/dev/null; then zstd -q -t zstd_out.zst; fi
 	./test_deflate fixtures deflate_out.gz
@@ -1481,8 +1443,6 @@ check: all
 	./test_lf_item_pool_tsan
 	./test_lf_sig_table
 	./test_lf_sig_table_tsan
-	./test_jit_host_symbols
-	./test_jit_host_symbols_tsan
 	./test_cpu_slots
 	./test_cpu_slots_tsan
 	./test_gl_state_table
@@ -1710,8 +1670,8 @@ check: all
 	@if grep -nE "mutex|lock_guard" ../../Emu/NP/upnp_handler.cpp ../../Emu/NP/upnp_handler.h ../../Emu/NP/ip_address.cpp ../../Emu/NP/ip_address.h; then echo "upnp / ip address: a lock is back"; exit 1; else echo "upnp / ip address: no lock"; fi
 	@# The virtual devices are a table published whole; a GL shader is compiled by the first thread to mark it: no lock
 	@if awk '/class device_manager final/,/^\tstatic device_manager& get_device_manager/' ../../../Utilities/File.cpp | grep -nE "mutex|lock_guard|reader_lock" || grep -nE "mutex|lock_guard" ../../Emu/RSX/GL/glutils/program.h ../../Emu/RSX/GL/glutils/program.cpp; then echo "virtual devices / GL shaders: a lock is back"; exit 1; else echo "virtual devices / GL shaders: no lock"; fi
-	@# The LLVM JIT's null functions are a table published whole: no lock
-	@if grep -nE "null_mtx|lock_guard" ../../../Utilities/JITLLVM.cpp; then echo "LLVM null functions: a lock is back"; exit 1; else echo "LLVM null functions: no lock"; fi
+	@# The JIT's null functions are a table published whole: no lock
+	@if grep -nE "null_mtx|lock_guard" ../../../Utilities/JITLLVM.cpp; then echo "JIT null functions: a lock is back"; exit 1; else echo "JIT null functions: no lock"; fi
 	@# The guest's process-shared objects: a table read in place, changed by the HLE thread alone: no lock
 	@if grep -nE "mutex|lock_guard|reader_lock" ../../Emu/IPC.h; then echo "IPC objects: a lock is back"; exit 1; else echo "IPC objects: no lock"; fi
 	@# The Vulkan overlay passes draw with stages compiled when the core was built (vk_fixed_spirv.c): no GLSL compiled for them while a game runs
@@ -2376,8 +2336,6 @@ check: all
 	@if grep -nE "m_mutex|mutex_service_events|lock_guard|reader_lock|turn_call|turn_calls" ../../Emu/Cell/lv2/sys_config.cpp ../../Emu/Cell/lv2/sys_config.h; then echo "sys_config: a lock or a turn is back - the events and the listeners' events are changed by posted changes (lf_post)"; exit 1; else echo "sys_config: changes posted, no lock, no turn"; fi
 	@# The performance meter is gone: no timing statistics kept or logged, no clock read for them
 	@if ls ../../Emu/perf_meter.cpp ../../Emu/perf_meter.hpp 2>/dev/null || grep -rnE "perf_meter|perf_stat_base|perf_report" --include=*.cpp --include=*.h --include=*.hpp ../../Emu ../../../Makefile.common; then echo "perf meter: it is back - the core keeps no timing statistics and logs none (AGENTS.md: no runtime logging)"; exit 1; else echo "perf meter: gone, no clock read for it on the hot paths"; fi
-	@# LLVM's SHA-1, SHA-256 and old atomics are gone: libretro-common's lrc_hash and retro_atomic stand in for them
-	@if ls ../../../3rdparty/llvm/llvm/llvm/lib/Support/SHA1.cpp ../../../3rdparty/llvm/llvm/llvm/lib/Support/SHA256.cpp ../../../3rdparty/llvm/llvm/llvm/lib/Support/Atomic.cpp ../../../3rdparty/llvm/llvm/llvm/include/llvm/Support/SHA1.h ../../../3rdparty/llvm/llvm/llvm/include/llvm/Support/SHA256.h ../../../3rdparty/llvm/llvm/llvm/include/llvm/Support/Atomic.h ../../../3rdparty/llvm/llvm/llvm/lib/Support/CRC.cpp ../../../3rdparty/llvm/llvm/llvm/include/llvm/Support/CRC.h ../../../3rdparty/llvm/llvm/llvm/lib/Support/xxhash.cpp ../../../3rdparty/llvm/llvm/llvm/include/llvm/Support/xxhash.h 2>/dev/null || grep -rn "llvm/Support/SHA1.h\|llvm/Support/SHA256.h\|llvm/Support/Atomic.h\|raw_sha1_ostream\|llvm/Support/CRC.h\|JamCRC\|xxHash64(\|MD5::body\|MD5_u32plus\|llvm/Support/xxhash.h\|xxh3_64bits" ../../../3rdparty/llvm/llvm/llvm/lib ../../../3rdparty/llvm/llvm/llvm/include ../../make/llvm/llvm.mk; then echo "llvm: its own SHA-1, SHA-256, MD5, CRC-32, XXH64, XXH3 or atomics are back - libretro-common's lrc_hash.h, encodings/crc32.h, encodings/xxh64.h, encodings/xxh3.h and retro_atomic are used instead"; exit 1; else echo "llvm: libretro-common's hashes and atomics, not its own"; fi
 	@if ls ../../Crypto/md5.cpp ../../Crypto/md5.h ../../Crypto/sha256.cpp ../../Crypto/sha256.h ../../Crypto/sha1.cpp ../../Crypto/sha1.h ../../Crypto/aes.cpp ../../Crypto/aes.h ../../Crypto/aesni.cpp ../../Crypto/aesni.h ../../Crypto/ec.cpp ../../Crypto/ec.h 2>/dev/null || grep -rn "mbedtls_md5\|Crypto/md5\|md5\.h\"\|mbedtls_sha256\|Crypto/sha256\|\"sha256\.h\"\|sha1_context\|sha1_starts\|sha1_hmac\|Crypto/sha1\|\"sha1\.h\"\|aes_context\|aes_setkey_\|aes_crypt_\|rpcs3_aes_cmac\|Crypto/aes\|\"aes\.h\"\|aesni\|ecdsa_\|\"ec\.h\"\|Crypto/ec\.cpp" ../../Loader ../../Emu ../../Crypto ../*.cpp ../../Emu/CMakeLists.txt ../../../Makefile.common; then echo "Crypto: its own MD5, SHA-1, SHA-256 or AES, or the dead ECDSA check, is back - libretro-common's MD5_*, sha1_stream_*, sha256_stream_* (lrc_hash.h), hmac_sha1 (crypto/kdf.h) and aes_* (crypto/crypto.h) are used instead"; exit 1; else echo "Crypto: libretro-common's MD5, SHA-1, SHA-256 and AES, not its own"; fi
 	@# The pads take no lock: pad::g_pad_mutex is gone, and a merge of
 	@# upstream's code that takes it does not bring it back
@@ -2437,12 +2395,6 @@ check: all
 	@if awk '/^void spu_int_ctrl_t::set\(/{f=1} f&&/g_mutex/{bad=1} f&&/^}/{exit} END{exit !bad}' ../../Emu/Cell/SPUThread.cpp || ! grep -q "idm::close<lv2_obj, lv2_int_tag>(intrtag)" ../../Emu/Cell/lv2/sys_interrupt.cpp || grep -n "ctrl\.tag = \|int_ctrl\.tag = " ../../Emu/Cell/SPUThread.cpp ../../Emu/Cell/lv2/sys_spu.cpp; then echo "raw SPU interrupts: spu_int_ctrl_t::set takes the lock over all IDs again, a handler is established without letting it finish, or a tag is set without set_tag (CHANGELOG)"; exit 1; else echo "raw SPU interrupts: no ID lock"; fi
 	@if grep -n "reader_lock lock(lv2_obj::g_mutex)" ../../Emu/Cell/lv2/sys_ppu_thread.cpp || awk '/^bool lv2_obj::is_scheduler_ready/{f=1} f&&/g_mutex/{bad=1} f&&/^}/{exit} END{exit !bad}' ../../Emu/Cell/lv2/lv2.cpp; then echo "scheduler: reading a priority, or asking whether the scheduler is ready, takes the scheduler's lock again (CHANGELOG)"; exit 1; else echo "scheduler: readers take no lock"; fi
 	@if grep -rn --include=*.cpp --include=*.h --include=*.hpp "atomic_t<\|atomic_be_t<\|atomic_le_t<\|util/atomic.hpp" $(ATOMIC_T_FREE); then echo "atomic_t: back in a directory that was moved to retro_atomic - new code calls retro_atomic directly (AGENTS.md)"; exit 1; else echo "atomic_t: gone from $(words $(ATOMIC_T_FREE)) directories"; fi
-	@bad=0; for s in $$(grep -oh "g_cfg\.[a-z_]*\.[a-z_0-9]*" ../../Emu/Cell/SPULLVMRecompiler.cpp ../../Emu/Cell/SPUCommonRecompiler.cpp ../../Emu/CPU/CPUTranslator.cpp ../../Emu/CPU/CPUTranslator.h | sort -u); do grep -q "put($$s" ../../Emu/Cell/SPULLVMRecompiler.cpp || { echo "SPU notes: $$s is read by the recompiler and is not part of a note's name (note_name in SPULLVMRecompiler.cpp): an object noted with one value of it would be loaded for another"; bad=1; }; done; if [ $$bad = 1 ]; then exit 1; else echo "SPU notes: named by every setting the recompiler reads"; fi
-	@if grep -nE "$(LLVM_LOCK_WORDS)" $(addprefix ../../../3rdparty/llvm/llvm/llvm/,$(LLVM_BUILT) $(LLVM_LOCK_FREE)); then echo "llvm: a lock is back in a file of LLVM's that the core builds - none of them has one (CHANGELOG)"; exit 1; else echo "llvm: no lock in the $(words $(LLVM_BUILT)) files of its libraries that are built"; fi
-	@if [ -f ../../../libllvm.a ] && command -v nm >/dev/null 2>&1; then if nm -A -u ../../../libllvm.a 2>/dev/null | grep -E "pthread_mutex|pthread_rwlock|pthread_cond|call_once|__once_|pthread_once|_ZNSt5mutex|_ZNSt15recursive|_ZNSt18condition|CriticalSection|SRWLock"; then echo "llvm: an object of LLVM's calls a lock, a condition or a once-flag of the system's"; exit 1; else echo "llvm: no object in libllvm.a calls a lock of the system's"; fi; fi
-	@bad=0; for f in $(filter $(shell grep -v "^#" ../make/llvm/unlinked.txt),$(LLVM_BUILT)); do echo "llvm: $$f is in unlinked.txt and is built all the same (llvm.mk): no link takes anything from it - take it out of one or the other"; bad=1; done; if [ $$bad = 1 ]; then exit 1; else echo "llvm: $$(grep -vc "^#" ../make/llvm/unlinked.txt) files nothing links are not built"; fi
-	@if grep -q "^DEPFLAGS := .*-MD)" ../../../Makefile; then echo "llvm: the core's files follow its headers"; else echo "Makefile: the core's files must be made again when a header of the tree's LLVM changes (DEPFLAGS, -MD): its classes are edited, and a core file compiled against one as it was is linked to it as it is"; exit 1; fi
-	@if grep -n "Passes/PassBuilder.h\|PassBuilder pb\|PassBuilder(" ../../Emu/Cell/PPUThread.cpp ../../Emu/Cell/SPULLVMRecompiler.cpp ../../../Utilities/JITLLVM.cpp; then echo "llvm: PassBuilder is used again - it brings every pass LLVM has into the core; register what a pass needs in jit_register_analyses (CHANGELOG)"; exit 1; else echo "llvm: only the analyses the recompilers use"; fi
 	@# Nor do the mice: no lock in the handler, none taken by those that read them
 	@if grep -n "shared_mutex\|std::mutex\|lock_guard\|scoped_lock" ../../Emu/Io/MouseHandler.h ../../Emu/Io/MouseHandler.cpp ../libretro_mouse_handler.h ../libretro_mouse_handler.cpp || grep -rn "handler\.mutex\|take_pending()" ../../Emu/Cell/Modules/cellMouse.cpp ../../Emu/Cell/Modules/cellGem.cpp ../../Emu/Io/usio.cpp ../../Emu/Io/GunCon3.cpp ../../Emu/Io/TopShotElite.cpp ../../Emu/Io/TopShotFearmaster.cpp ../../Emu/Io/GameTablet.cpp; then echo "mice: the mouse handler's lock is back - a mouse is a record read whole (AGENTS.md)"; exit 1; else echo "mice: no mouse lock"; fi
 
@@ -2462,8 +2414,14 @@ check-arm64:
 	$(ARM64_CC) -static -o obj/test_audio_mix.arm64 obj/test_audio_mix.arm64.o obj/cellAudio_mix.arm64.o -lm
 	$(ARM64_RUN) obj/test_audio_mix.arm64
 	@# And the code generator: what it makes for ARM64 (cg_a64.c), run there
+	@# What the SPU interpreter calls SSE2's functions for
+	$(ARM64_CC) -static -O2 -std=gnu99 -w -o obj/test_sse2neon.arm64 test_sse2neon.c
+	$(ARM64_RUN) obj/test_sse2neon.arm64
 	$(ARM64_CG) -o obj/test_cg.arm64 test_cg.c $(ARM64_CG_C) $(CG)/x64_emit.c
 	$(ARM64_RUN) obj/test_cg.arm64 10000
+	@# As a function too big for the short branches and literal loads is made
+	$(ARM64_CG) -DCGA_NEAR=64 -o obj/test_cg_far.arm64 test_cg.c $(ARM64_CG_C) $(CG)/x64_emit.c
+	$(ARM64_RUN) obj/test_cg_far.arm64 5000
 	$(ARM64_CG) -o obj/test_cg_link.arm64 test_cg_link.c $(CG)/cg_link.c $(CG)/cg_object.c $(ARM64_CG_C)
 	$(ARM64_RUN) obj/test_cg_link.arm64
 	$(ARM64_CG) -o obj/test_ppu_cg.arm64 test_ppu_cg.c ../../Emu/Cell/ppu_cg.c $(CG)/cg_object.c $(ARM64_CG_C) -lm
@@ -2472,6 +2430,6 @@ check-arm64:
 	$(ARM64_RUN) obj/test_spu_cg.arm64 100
 
 clean:
-	rm -rf obj $(TESTS) *_out.* rec_out host_lrc_win
+	rm -rf obj $(TESTS) *_out.* rec_out
 
 .PHONY: all check check-arm64 clean
