@@ -4,6 +4,14 @@ What changed in the libretro core of this fork, newest first. Changes that come 
 
 ## Unreleased
 
+- Compiled PPU and SPU code on x86-64 is a little smaller: jumps to somewhere
+  near are two bytes instead of five or six, and those to what comes next
+  anyway are left out. Code that is compiled already is kept as it is.
+
+- LLVM's sources (3rdparty/llvm, rpcs3/libretro/make/llvm) are no longer in
+  the repository: nothing used them any more. The last version is in
+  https://github.com/libretro-fork/libretro-llvm
+
 - LLVM is no longer part of the core on any processor. On ARM64, too, PPU and
   SPU code is compiled, stored, loaded and run by the core's own code only.
   Nothing builds or links LLVM any more: `HAVE_LLVM`, `SYSTEM_LLVM` and

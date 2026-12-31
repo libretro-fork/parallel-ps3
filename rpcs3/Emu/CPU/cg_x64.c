@@ -85,11 +85,19 @@ struct cgx_clobber
    uint32_t clob_mask;
 };
 
+/* What the code has that is another size when all of it is there: a jump, or
+ * what does nothing before a loop. In the order of the code */
 struct cgx_fixup
 {
-   uint32_t fix_at;
-   uint32_t fix_block;       /* to it, */
-   uint32_t fix_from;        /* or what moves on the way from this one: CG_NO when nothing does */
+   uint32_t fix_at;          /* where it begins */
+   uint32_t fix_block;       /* a jump to it, CG_NO: not a jump */
+   uint32_t fix_from;        /* what moves on the way from this one: CG_NO when nothing does */
+   uint32_t fix_to;          /* where to, */
+   uint32_t fix_rank;        /* and how many of these are before that */
+   uint32_t fix_size;
+   uint32_t fix_now;         /* its size from now on */
+   int32_t  fix_sum;         /* by how much those before it are smaller, or it and those are */
+   int      fix_cond;
 };
 
 /* Where an instruction has the distance to a number after the code */
@@ -1672,6 +1680,11 @@ static int cgx_edge(struct cgx *x, uint32_t from, uint32_t to)
 /* A jump, cond < 0 for always */
 static void cgx_jump(struct cgx *x, int cond, uint32_t to, uint32_t from)
 {
+   struct cgx_fixup *fix = &x->fixups[x->fixups_size++];
+   fix->fix_at    = (uint32_t)x->buf.x64_size;
+   fix->fix_block = to;
+   fix->fix_from  = from;
+   fix->fix_cond  = cond;
    if (cond < 0)
       x64_byte(&x->buf, 0xE9);
    else
@@ -1679,10 +1692,9 @@ static void cgx_jump(struct cgx *x, int cond, uint32_t to, uint32_t from)
       x64_byte(&x->buf, 0x0F);
       x64_byte(&x->buf, 0x80u | (unsigned int)cond);
    }
-   x->fixups[x->fixups_size].fix_at      = (uint32_t)x->buf.x64_size;
-   x->fixups[x->fixups_size].fix_block   = to;
-   x->fixups[x->fixups_size++].fix_from  = from;
    x64_u32(&x->buf, 0);
+   fix->fix_size  = (uint32_t)x->buf.x64_size - fix->fix_at;
+   fix->fix_now   = fix->fix_size;
 }
 
 /* VZEROUPPER, when there is something */
@@ -3116,7 +3128,7 @@ static void cgx_visit_end(struct cgx *x, uint32_t v)
 
 /* What does nothing, as few instructions as it can be, up to where a loop is
  * best begun: it is read by as much at once */
-static void cgx_align(struct cgx *x)
+static void cgx_nothing(struct cgx *x)
 {
    uint32_t left = (uint32_t)(0 - x->buf.x64_size) & (CGX_LOOP - 1);
    while (left)
@@ -3133,6 +3145,146 @@ static void cgx_align(struct cgx *x)
       for (i = 0; i < now; i++)
          x64_byte(&x->buf, nops[now - 1][i]);
       left -= now;
+   }
+}
+
+static void cgx_align(struct cgx *x)
+{
+   struct cgx_fixup *fix = &x->fixups[x->fixups_size++];
+   fix->fix_at    = (uint32_t)x->buf.x64_size;
+   fix->fix_block = CG_NO;
+   cgx_nothing(x);
+   fix->fix_size  = (uint32_t)x->buf.x64_size - fix->fix_at;
+   fix->fix_now   = fix->fix_size;
+}
+
+/* How many of the jumps and gaps are before at */
+static uint32_t cgx_rank(const struct cgx *x, uint32_t at)
+{
+   uint32_t low = 0, high = x->fixups_size;
+   while (low < high)
+   {
+      const uint32_t mid = low + (high - low) / 2;
+      if (x->fixups[mid].fix_at < at)
+         low = mid + 1;
+      else
+         high = mid;
+   }
+   return low;
+}
+
+/* Where what was at is, when rank of the jumps and gaps are before it */
+static uint32_t cgx_moved(const struct cgx *x, uint32_t at, uint32_t rank)
+{
+   return rank ? at - (uint32_t)x->fixups[rank - 1].fix_sum : at;
+}
+
+/* Jumps get their distance, in one byte where it fits: the code is moved
+ * together, within itself, and what was said of places in it is made true
+ * again */
+static void cgx_squeeze(struct cgx *x)
+{
+   struct cg_function *f = x->f;
+   const uint32_t size = (uint32_t)x->buf.x64_size;
+   uint8_t *code = x->buf.x64_code;
+   uint32_t from = 0, to = 0, i;
+   /* (or it is asked for again, with more room: how much is still said) */
+   const int whole = size <= x->buf.x64_room;
+   int more, turns;
+
+   for (i = 0; i < x->fixups_size; i++)
+   {
+      struct cgx_fixup *fix = &x->fixups[i];
+      fix->fix_sum = 0;
+      if (fix->fix_block == CG_NO)
+         continue;
+      fix->fix_rank = cgx_rank(x, fix->fix_to);
+      /* (a gap with nothing in it yet is before the loop too) */
+      if (fix->fix_rank < x->fixups_size)
+      {
+         const struct cgx_fixup *gap = &x->fixups[fix->fix_rank];
+         if (gap->fix_at == fix->fix_to && gap->fix_block == CG_NO && !gap->fix_size)
+            fix->fix_rank++;
+      }
+      /* (to what comes next anyway) */
+      if (fix->fix_rank == i + 1 && fix->fix_to == fix->fix_at + fix->fix_size)
+         fix->fix_now = 0;
+   }
+
+   for (more = 1, turns = 0; more && turns < 4; turns++)
+   {
+      int32_t sum = 0;
+      for (i = 0; i < x->fixups_size; i++)
+      {
+         struct cgx_fixup *fix = &x->fixups[i];
+         fix->fix_sum = sum;
+         /* a gap can be as large as any, once it is somewhere else */
+         sum += (int32_t)fix->fix_size - (int32_t)(fix->fix_block == CG_NO ? CGX_LOOP - 1 : fix->fix_now);
+      }
+      for (more = 0, i = 0; i < x->fixups_size; i++)
+      {
+         struct cgx_fixup *fix = &x->fixups[i];
+         int32_t far_off, least;
+         if (fix->fix_block == CG_NO || fix->fix_now <= 2)
+            continue;
+         least = fix->fix_rank < x->fixups_size ? x->fixups[fix->fix_rank].fix_sum : sum;
+         if (fix->fix_rank > i)
+            far_off = (int32_t)(fix->fix_to - (fix->fix_at + fix->fix_size))
+               - (least - (fix->fix_sum + (int32_t)(fix->fix_size - fix->fix_now)));
+         else
+            far_off = (int32_t)(fix->fix_at - fix->fix_to) - (fix->fix_sum - least) + 2 - 1;
+         if (far_off <= 127)
+         {
+            fix->fix_now = 2;
+            more         = 1;
+         }
+      }
+   }
+
+   for (i = 0; i < x->fixups_size; i++)
+   {
+      struct cgx_fixup *fix = &x->fixups[i];
+      const uint32_t part = fix->fix_at - from;
+      if (whole && to != from)
+         memmove(code + to, code + from, part);
+      to   += part;
+      from += part + fix->fix_size;
+      x->buf.x64_size = to;
+      if (fix->fix_block == CG_NO)
+      {
+         cgx_nothing(x);
+         fix->fix_now = (uint32_t)x->buf.x64_size - to;
+      }
+      else if (whole && fix->fix_now == 2)
+         code[to] = (uint8_t)(fix->fix_cond < 0 ? 0xEB : 0x70 | fix->fix_cond);
+      else if (whole && fix->fix_now && to != fix->fix_at)
+         memmove(code + to, code + fix->fix_at, fix->fix_size);
+      to          += fix->fix_now;
+      fix->fix_sum = (int32_t)(from - to);
+   }
+   if (whole && to != from)
+      memmove(code + to, code + from, size - from);
+   x->buf.x64_size = to + (size - from);
+
+   for (i = 0; i < f->relocs_size; i++)
+      f->relocs[i].reloc_at = cgx_moved(x, f->relocs[i].reloc_at, cgx_rank(x, f->relocs[i].reloc_at));
+   for (i = 0; i < x->numbers_size; i++)
+      x->numbers[i].num_at  = cgx_moved(x, x->numbers[i].num_at, cgx_rank(x, x->numbers[i].num_at));
+
+   if (!whole)
+      return;
+   for (i = 0; i < x->fixups_size; i++)
+   {
+      const struct cgx_fixup *fix = &x->fixups[i];
+      uint32_t end, away;
+      if (fix->fix_block == CG_NO || !fix->fix_now)
+         continue;
+      end  = fix->fix_at + fix->fix_size - (uint32_t)fix->fix_sum;
+      away = cgx_moved(x, fix->fix_to, fix->fix_rank) - end;
+      if (fix->fix_now == 2)
+         code[end - 1] = (uint8_t)away;
+      else
+         x64_put_u32(&x->buf, end - 4, away);
    }
 }
 
@@ -3284,20 +3436,25 @@ static void cgx_emit(struct cgx *x)
    }
 
    /* Moves on the way of a jump that is not always taken come after it all */
-   for (i = 0; i < x->fixups_size && !x->failed; i++)
+   for (i = 0, v = x->fixups_size; i < v && !x->failed; i++)
    {
-      uint32_t to = x->starts[x->fixups[i].fix_block];
-      if (x->fixups[i].fix_from != CG_NO)
+      struct cgx_fixup *fix = &x->fixups[i];
+      if (fix->fix_block == CG_NO)
+         continue;
+      if (fix->fix_from != CG_NO)
       {
-         const uint32_t block = x->fixups[i].fix_block;
-         to = (uint32_t)x->buf.x64_size;
-         cgx_edge(x, x->fixups[i].fix_from, block);
+         fix->fix_to = (uint32_t)x->buf.x64_size;
+         cgx_edge(x, fix->fix_from, fix->fix_block);
          cgx_moves(x);
-         x64_byte(&x->buf, 0xE9);
-         x64_u32(&x->buf, x->starts[block] - ((uint32_t)x->buf.x64_size + 4));
+         cgx_jump(x, -1, fix->fix_block, CG_NO);
       }
-      x64_put_u32(&x->buf, x->fixups[i].fix_at, to - (x->fixups[i].fix_at + 4));
+      else
+         fix->fix_to = x->starts[fix->fix_block];
    }
+   for (i = v; i < x->fixups_size && !x->failed; i++)
+      x->fixups[i].fix_to = x->starts[x->fixups[i].fix_block];
+   if (!x->failed)
+      cgx_squeeze(x);
 }
 
 /* The numbers instructions are to find after the code, each once */
@@ -3376,7 +3533,7 @@ size_t cg_x64_compile(struct cg_function *f, unsigned int has, uint8_t *code, si
       most = n;
 
    need = n * (sizeof(struct cgx_value) + sizeof(uint32_t) * 9 + sizeof(struct cgx_clobber))
-      + (blocks + 2) * (sizeof(uint32_t) * 8 + sizeof(struct cgx_fixup) * 2)
+      + (blocks + 2) * (sizeof(uint32_t) * 8 + sizeof(struct cgx_fixup) * 5)
       + (most + 1) * sizeof(struct cgx_move) + (n * 3 + phis) * sizeof(struct cgx_number_at)
       + n * sizeof(struct cgx_visit) + 16 * 21;
    if (need > f->work_room)
@@ -3415,7 +3572,7 @@ size_t cg_x64_compile(struct cg_function *f, unsigned int has, uint8_t *code, si
    x.aside        = (uint8_t*)cgx_room(&at, blocks);
    x.loops        = (uint8_t*)cgx_room(&at, blocks);
    x.starts       = (uint32_t*)cgx_room(&at, (blocks + 2) * sizeof(uint32_t));
-   x.fixups       = (struct cgx_fixup*)cgx_room(&at, blocks * 2 * sizeof(*x.fixups));
+   x.fixups       = (struct cgx_fixup*)cgx_room(&at, blocks * 5 * sizeof(*x.fixups));
    x.moves        = (struct cgx_move*)cgx_room(&at, (most + 1) * sizeof(*x.moves));
    x.numbers      = (struct cgx_number_at*)cgx_room(&at, (n * 3 + phis) * sizeof(*x.numbers));
    x.visits       = (struct cgx_visit*)cgx_room(&at, n * sizeof(*x.visits));

@@ -69,7 +69,7 @@ MINGW_LIB="$(dirname "$MINGW_INC")/lib"
 test -d "$MINGW_LIB"
 CASE_LIB="$DEPS/case-lib"
 mkdir -p "$CASE_LIB"
-find . -name CMakeLists.txt -not -path './3rdparty/llvm/*' -not -path './3rdparty/opencv/*' \
+find . -name CMakeLists.txt -not -path './3rdparty/opencv/*' \
         -not -path './build/*' -not -path "./deps-$TRIPLE/*" -exec cat {} + |
     grep -oE '[A-Za-z0-9_]*[A-Z][A-Za-z0-9_]*' | sort -u |
     while read -r l; do
