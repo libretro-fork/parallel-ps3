@@ -547,7 +547,8 @@ static int opt_either_way(const struct cg_ins *ins)
             || ins->ins_aux == CG_AND_X || ins->ins_aux == CG_OR_X || ins->ins_aux == CG_XOR_X
             || (ins->ins_aux >= CG_ADDS_S8 && ins->ins_aux <= CG_ADDS_U16)
             || (ins->ins_aux >= CG_EQ_8 && ins->ins_aux <= CG_EQ_64)
-            || (ins->ins_aux >= CG_MIN_S8 && ins->ins_aux <= CG_MAX_U32);
+            || (ins->ins_aux >= CG_MIN_S8 && ins->ins_aux <= CG_MAX_U32)
+            || (ins->ins_aux >= CG_MADD_S16 && ins->ins_aux <= CG_AVG_U16);
    }
    return 0;
 }

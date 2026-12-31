@@ -114,6 +114,9 @@ enum cg_v2
    CG_SHL_32, CG_LSHR_32, CG_ASHR_32,      /* each by its own; 0 or its sign from 32 on */
    CG_JOIN_V256,                           /* a the lower half, b the upper */
    CG_PACKS_S16,                           /* the 16 bits of a, then b, as 8 bits as near as there are */
+   CG_PACKUS_S16, CG_PACKS_S32, CG_PACKUS_S32, /* the same: without a sign; 32 as 16 bits, and that without one */
+   CG_MADD_S16,                            /* of each two products of 16 bits the sum */
+   CG_AVG_U8, CG_AVG_U16,                  /* (a + b + 1) / 2 */
    CG_FADD_4F32, CG_FSUB_4F32, CG_FMUL_4F32, CG_FDIV_4F32,
    CG_FADD_4F64, CG_FSUB_4F64, CG_FMUL_4F64, CG_FDIV_4F64,
    CG_FADD_2F64, CG_FSUB_2F64, CG_FMUL_2F64, CG_FDIV_2F64,

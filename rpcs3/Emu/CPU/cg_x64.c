@@ -2331,6 +2331,9 @@ static const struct cgx_v2_row cgx_v2_rows[CG_V2_COUNT] =
    { X64_P66 | X64_0F38 | 0x46, 0, 0xFF, 0 },
    { X64_P66 | X64_0F3A | 0x38, X64_L, 1, 0 },                                                /* CG_JOIN_V256 */
    { X64_P66 | X64_0F | 0x63, 0, 0xFF, 0 },                                                   /* CG_PACKS_S16 */
+   { X64_P66 | X64_0F | 0x67, 0, 0xFF, 0 }, { X64_P66 | X64_0F | 0x6B, 0, 0xFF, 0 },
+   { X64_P66 | X64_0F38 | 0x2B, 0, 0xFF, 0 }, { X64_P66 | X64_0F | 0xF5, 0, 0xFF, 1 },
+   { X64_P66 | X64_0F | 0xE0, 0, 0xFF, 1 }, { X64_P66 | X64_0F | 0xE3, 0, 0xFF, 1 },          /* CG_AVG_U8 */
    /* (of two that are not numbers the first stays: they keep their places) */
    { X64_0F | 0x58, 0, 0xFF, 0 }, { X64_0F | 0x5C, 0, 0xFF, 0 },                              /* CG_FADD_4F32 */
    { X64_0F | 0x59, 0, 0xFF, 0 }, { X64_0F | 0x5E, 0, 0xFF, 0 },

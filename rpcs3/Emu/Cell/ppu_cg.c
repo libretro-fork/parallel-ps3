@@ -36,6 +36,7 @@ struct pcg
 
    int      side;                       /* in a block that is left */
    int      ended;
+   int      left;                       /* something is not done here */
    int      mmio;                       /* as far as is known */
    int      calls_ctr, calls_lr;         /* somewhere */
 
@@ -423,12 +424,27 @@ static uint32_t pcg_here(struct pcg *p, uint32_t add)
 
 /* ---- ways out ---- */
 
+/* The function is for somebody else */
+static int pcg_not_done(struct pcg *p)
+{
+   p->left = 1;
+   return 1;
+}
+
 static void pcg_return(struct pcg *p)
 {
    cg_add(p->f, CG_RET, CG_VOID, CG_NO, 0, 0);
    cg_block_finish(p->f, p->block);
    if (!p->side)
       p->ended = 1;
+}
+
+/* An instruction the PPU does not have, or one that is not known */
+static void pcg_unknown(struct pcg *p)
+{
+   pcg_flush(p);
+   pcg_call(p, CG_VOID, "__error", p->thread, pcg_here(p, 0), pcg_num(p, CG_I32, p->op));
+   pcg_return(p);
 }
 
 /* The function's last call, there where all of them are called the same way */
@@ -768,7 +784,7 @@ static int pcg_branch(struct pcg *p)
    uint32_t cond;
 
    if ((p->op & 2) && p->in->relocatable)
-      return 0;
+      return pcg_not_done(p);
    pcg_link(p);
    cond = pcg_branch_condition(p, bo, PCG_RA(p->op));
    pcg_only_if(p, cond, pcg_branch_rare(bo));
@@ -828,7 +844,7 @@ static int pcg_syscall(struct pcg *p)
       char name[128];
       const size_t length = p->in->syscall_name(p->in->user, (uint32_t)known, name, sizeof(name));
       if (!length || length >= sizeof(name))
-         return 0;
+         return pcg_not_done(p);
       cg_call(p->f, CG_VOID, CG_CALL_C, 0, cg_object_name(p->object, name, length), 0, &p->thread, 1);
    }
    else
@@ -1022,9 +1038,26 @@ static uint32_t pcg_time(struct pcg *p, uint32_t number)
    return number == 0x10D ? pcg_by(p, CG_LSHR, v, 32) : v;
 }
 
+/* name and number: one that nothing is known of */
+static const char *pcg_numbered(char *to, const char *name, uint32_t number)
+{
+   char digits[4];
+   size_t length = strlen(name), count = 0;
+
+   memcpy(to, name, length);
+   do
+      digits[count++] = (char)('0' + number % 10);
+   while ((number /= 10) != 0);
+   while (count)
+      to[length++] = digits[--count];
+   to[length] = 0;
+   return to;
+}
+
 static int pcg_from_special(struct pcg *p)
 {
    const uint32_t number = PCG_BITS(p->op, 16, 5) << 5 | PCG_BITS(p->op, 11, 5);
+   char name[24];
    uint32_t v;
 
    switch (number)
@@ -1040,7 +1073,7 @@ static int pcg_from_special(struct pcg *p)
       case 0x100: v = pcg_get(p, PCG_VRSAVE); break;
       case 0x10C:
       case 0x10D: v = pcg_time(p, number); break;
-      default:    return 0;
+      default:    v = pcg_call(p, CG_I64, pcg_numbered(name, "__mfspr_", number), CG_NO, CG_NO, CG_NO); break;
    }
    pcg_set_gpr(p, PCG_RD(p->op), v);
    return 1;
@@ -1050,6 +1083,7 @@ static int pcg_to_special(struct pcg *p)
 {
    const uint32_t number = PCG_BITS(p->op, 16, 5) << 5 | PCG_BITS(p->op, 11, 5);
    const uint32_t v = pcg_gpr(p, PCG_RD(p->op));
+   char name[24];
 
    switch (number)
    {
@@ -1074,7 +1108,8 @@ static int pcg_to_special(struct pcg *p)
          pcg_set(p, PCG_VRSAVE, pcg_trunc(p, CG_I32, v));
          return 1;
       default:
-         return 0;
+         pcg_call(p, CG_VOID, pcg_numbered(name, "__mtspr_", number), v, CG_NO, CG_NO);
+         return 1;
    }
 }
 
@@ -1088,9 +1123,9 @@ static void pcg_divide(struct pcg *p, int type, int with_sign)
       none = pcg_two(p, CG_OR, none, pcg_two(p, CG_AND, pcg_compare_to(p, CG_EQ, a, least), pcg_compare_to(p, CG_EQ, b, PCG_ALL)));
    v = cg_add(p->f, with_sign ? CG_SDIV : CG_UDIV, type, a, pcg_select(p, none, pcg_num(p, type, least), b), 0);
    pcg_set_gpr(p, PCG_RD(p->op), pcg_select(p, none, pcg_num(p, type, 0), v));
-   pcg_record(p, pcg_gpr(p, PCG_RD(p->op)));
    if (PCG_OE(p->op))
       pcg_overflow(p, none);
+   pcg_record(p, pcg_gpr(p, PCG_RD(p->op)));
 }
 
 /* rs by the lowest 7 bits of rb */
@@ -1140,7 +1175,8 @@ static uint32_t pcg_over(struct pcg *p, uint32_t a, uint32_t b)
    return pcg_compare_to(p, CG_SLT, pcg_two(p, CG_AND, a, b), 0);
 }
 
-/* Those with an OE. 0: none of them, or one that has none */
+/* Those with an OE. 0: none of them, or one that has none, or whose the PPU
+ * does without: that it is done before is as the interpreter has it */
 static int pcg_arithmetic(struct pcg *p, uint32_t xo)
 {
    const uint32_t op = p->op, rd = PCG_RD(op), oe = PCG_OE(op);
@@ -1152,27 +1188,22 @@ static int pcg_arithmetic(struct pcg *p, uint32_t xo)
       case 10:  /* addc */
       case 40:  /* subf */
       case 266: /* add */
-         if (xo == 8 && oe)
-            return 0;
          a = pcg_gpr(p, PCG_RA(op));
          b = pcg_gpr(p, PCG_RB(op));
          v = xo == 8 || xo == 40 ? pcg_two(p, CG_SUB, b, a) : pcg_two(p, CG_ADD, a, b);
          pcg_set_gpr(p, rd, v);
          if (xo == 8 || xo == 10)
             pcg_set(p, PCG_CA, pcg_compare(p, xo == 8 ? CG_ULE : CG_ULT, v, b));
-         if (!oe || xo != 266)
-            pcg_record(p, v);
          if (oe && xo == 40)
             pcg_overflow(p, pcg_over(p, pcg_two(p, CG_XOR, a, b), pcg_two(p, CG_XOR, pcg_not(p, a), v)));
-         else if (oe)
+         else if (oe && xo != 8)
          {
             first = pcg_two(p, CG_XOR, a, pcg_not(p, b));
             pcg_overflow(p, pcg_over(p, first, pcg_two(p, CG_XOR, a, v)));
-            /* (the field has SO as it is now) */
-            if (xo == 266)
-               pcg_record(p, v);
          }
-         return 1;
+         /* (the field has SO as it is now) */
+         pcg_record(p, v);
+         return xo != 8 || !oe;
       case 9:  /* mulhdu */
       case 73: /* mulhd */
          if (oe)
@@ -1197,14 +1228,12 @@ static int pcg_arithmetic(struct pcg *p, uint32_t xo)
          return 1;
       case 104: /* neg */
          v = pcg_negative(p, pcg_gpr(p, PCG_RA(op)));
-         pcg_result(p, rd, v);
          if (oe)
             pcg_overflow(p, pcg_compare_to(p, CG_EQ, v, (uint64_t)1 << 63));
+         pcg_result(p, rd, v);
          return 1;
       case 136: /* subfe */
       case 138: /* adde */
-         if (oe)
-            return 0;
          a = pcg_gpr(p, PCG_RA(op));
          if (xo == 136)
             a = pcg_not(p, a);
@@ -1215,13 +1244,11 @@ static int pcg_arithmetic(struct pcg *p, uint32_t xo)
          pcg_set_gpr(p, rd, v);
          pcg_set(p, PCG_CA, pcg_two(p, CG_OR, pcg_compare(p, CG_ULT, first, a), pcg_compare(p, CG_ULT, v, first)));
          pcg_record(p, v);
-         return 1;
+         return !oe;
       case 200: /* subfze */
       case 202: /* addze */
       case 232: /* subfme */
       case 234: /* addme */
-         if (oe)
-            return 0;
          a = pcg_gpr(p, PCG_RA(op));
          if (xo == 200 || xo == 232)
             a = pcg_not(p, a);
@@ -1239,18 +1266,14 @@ static int pcg_arithmetic(struct pcg *p, uint32_t xo)
          pcg_set_gpr(p, rd, v);
          pcg_set(p, PCG_CA, first);
          pcg_record(p, v);
-         return 1;
+         return !oe;
       case 233: /* mulld */
-         if (oe)
-            return 0;
          pcg_result(p, rd, pcg_two(p, CG_MUL, pcg_gpr(p, PCG_RA(op)), pcg_gpr(p, PCG_RB(op))));
-         return 1;
+         return !oe;
       case 235: /* mullw */
-         if (oe)
-            return 0;
          a = pcg_sext(p, CG_I64, pcg_gpr_low(p, PCG_RA(op), CG_I32));
          pcg_result(p, rd, pcg_two(p, CG_MUL, a, pcg_sext(p, CG_I64, pcg_gpr_low(p, PCG_RB(op), CG_I32))));
-         return 1;
+         return !oe;
       case 457: pcg_divide(p, CG_I64, 0); return 1;
       case 459: pcg_divide(p, CG_I32, 0); return 1;
       case 489: pcg_divide(p, CG_I64, 1); return 1;
@@ -1373,6 +1396,32 @@ static uint32_t pcg_multiply_add(struct pcg *p, uint32_t a, uint32_t c, uint32_t
    return cg_call(p->f, CG_F64, CG_CALL_C, 0, cg_object_name(p->object, "fma", 3), 0, args, 3);
 }
 
+/* From a table of the core's of 32 bits each, by its name */
+static uint32_t pcg_from_table(struct pcg *p, const char *name, uint32_t which)
+{
+   const uint32_t where = cg_data_symbols(p->f, 1);
+
+   cg_data_symbol(p->f, where, 0, cg_object_name(p->object, name, strlen(name)));
+   which = pcg_two(p, CG_ADD, pcg_load(p, CG_I64, where, 0), pcg_by(p, CG_SHL, which, 2));
+   return pcg_zext(p, CG_I64, pcg_load(p, CG_I32, which, 0));
+}
+
+/* 1 / b, as near as the PPU's is */
+static uint32_t pcg_float_inverse(struct pcg *p)
+{
+   const uint32_t a        = pcg_fpr(p, PCG_RB(p->op)), b = pcg_fpr_bits(p, PCG_RB(p->op));
+   const uint32_t exponent = pcg_by(p, CG_AND, pcg_by(p, CG_LSHR, b, 52), 0x7FF);
+   const uint32_t mantissa = pcg_from_table(p, "__fres_table", pcg_by(p, CG_AND, pcg_by(p, CG_LSHR, b, 45), 0x7F));
+   uint32_t v;
+
+   v = pcg_by(p, CG_SHL, pcg_two(p, CG_SUB, pcg_num(p, CG_I64, 0x7FF - 2), exponent), 52);
+   v = pcg_two(p, CG_OR, v, pcg_by(p, CG_SHL, mantissa, 29));
+   v = pcg_select(p, pcg_compare_to(p, CG_UGE, exponent, 0x3FF + 0x80), pcg_num(p, CG_I64, 0), v);
+   v = pcg_two(p, CG_OR, v, pcg_by(p, CG_AND, b, (uint64_t)1 << 63));
+   v = pcg_select(p, pcg_f_compare(p, CG_F_UNO, a, a), pcg_by(p, CG_OR, b, (uint64_t)1 << 51), v);
+   return pcg_v1(p, CG_BITS_I64_F64, CG_F64, v);
+}
+
 /* Those of 59 and 63 that have three operands; single: rounded to 32 bits */
 static int pcg_float(struct pcg *p, int single)
 {
@@ -1394,6 +1443,17 @@ static int pcg_float(struct pcg *p, int single)
          pcg_set_fpr(p, PCG_RD(op), v);
          pcg_record_fpscr(p);
          return 1;
+      case 24: /* fres */
+         if (!single)
+            return 0;
+         v = pcg_float_inverse(p);
+         break;
+      case 26: /* frsqrte */
+         if (single)
+            return 0;
+         v = pcg_from_table(p, "__frsqrte_table", pcg_by(p, CG_LSHR, pcg_fpr_bits(p, PCG_RB(op)), 49));
+         v = pcg_v1(p, CG_BITS_I64_F64, CG_F64, pcg_by(p, CG_SHL, v, 32));
+         break;
       case 25: v = pcg_f2(p, CG_FMUL_F64, pcg_fpr(p, PCG_RA(op)), pcg_fpr(p, PCG_RC(op))); break;
       case 28: /* fmsub */
       case 29: /* fmadd */
@@ -1424,10 +1484,11 @@ static void pcg_float_compare(struct pcg *p)
       pcg_set(p, PCG_FPSCR + 16 + i, v[i]);
 }
 
-/* To a whole number, towards 0; what is too large is the largest */
-static void pcg_float_whole(struct pcg *p, int type)
+/* To a whole number, the nearest or towards 0; what is too large is the largest */
+static void pcg_float_whole(struct pcg *p, int type, int nearest)
 {
-   const uint32_t b     = pcg_fpr(p, PCG_RB(p->op));
+   const uint32_t from  = pcg_fpr(p, PCG_RB(p->op));
+   const uint32_t b     = nearest ? pcg_v1(p, CG_NEAR_F64, CG_F64, from) : from;
    const uint32_t large = pcg_f_compare(p, CG_F_OGE, b, pcg_double_bits(p, CG_F64, type == CG_I64 ? 0x43E00000u : 0x41E00000u, 0));
    const uint32_t v     = pcg_v1(p, type == CG_I64 ? CG_F64_I64 : CG_F64_I32, type, b);
 
@@ -1448,8 +1509,30 @@ static int pcg_opcode_63(struct pcg *p)
          pcg_float_compare(p);
          return 1;
       case 12:  pcg_set_fpr(p, rd, pcg_v1(p, CG_F64_F32, CG_F32, pcg_fpr(p, rb))); return 1;
-      case 15:  pcg_float_whole(p, CG_I32); return 1;
-      case 815: pcg_float_whole(p, CG_I64); return 1;
+      case 14:  pcg_float_whole(p, CG_I32, 1); return 1;
+      case 15:  pcg_float_whole(p, CG_I32, 0); return 1;
+      case 814: pcg_float_whole(p, CG_I64, 1); return 1;
+      case 815: pcg_float_whole(p, CG_I64, 0); return 1;
+      case 38:  /* mtfsb1, mtfsb0: of all of its bits there are four */
+      case 70:
+         if (rd >= 16 && rd < 20)
+            pcg_set(p, PCG_FPSCR + rd, pcg_num(p, CG_I1, xo == 38));
+         pcg_record_fpscr(p);
+         return 1;
+      case 134: /* mtfsfi */
+         if (PCG_CRFD(op) == 4)
+            for (i = 0; i < 4; i++)
+               pcg_set(p, PCG_FPSCR + 16 + i, pcg_num(p, CG_I1, op >> (15 - i) & 1));
+         pcg_record_fpscr(p);
+         return 1;
+      case 64:  /* mcrfs */
+      {
+         uint32_t bits[4];
+         for (i = 0; i < 4; i++)
+            bits[i] = PCG_BITS(op, 11, 3) == 4 ? pcg_get(p, PCG_FPSCR + 16 + i) : pcg_num(p, CG_I1, 0);
+         pcg_set_field(p, PCG_CRFD(op), bits[0], bits[1], bits[2], bits[3]);
+         return 1;
+      }
       case 846: pcg_set_fpr(p, rd, pcg_v1(p, CG_I64_F64, CG_F64, pcg_fpr_bits(p, rb))); return 1;
       case 40:  v = pcg_f_negative(p, pcg_fpr(p, rb)); break;
       case 72:  v = pcg_fpr(p, rb); break;
@@ -1635,6 +1718,14 @@ static uint32_t pcg_vabove(struct pcg *p, int size, uint32_t a, uint32_t b)
    return pcg_vnot(p, pcg_v2(p, CG_EQ_8 + size, pcg_v2(p, CG_MIN_U8 + size, a, b), a));
 }
 
+/* The lower or the upper two of four floats, as doubles */
+static uint32_t pcg_vdouble(struct pcg *p, uint32_t v, uint32_t upper)
+{
+   if (upper)
+      v = pcg_vparts(p, v, CG_NO, 8, 1, 0);
+   return cg_add_aux(p->f, CG_V1, CG_2F32_2F64, CG_V128, v, 0, 0);
+}
+
 /* a * b + c of floats, rounded once; minus: a * b - c, and of that the negative */
 static int pcg_vmultiply_add(struct pcg *p, int minus)
 {
@@ -1659,7 +1750,7 @@ static int pcg_vmultiply_add(struct pcg *p, int minus)
    else if (fma)
    {
       if (!(p->in->has & CG_HAS_FMA))
-         return 0;
+         return pcg_not_done(p);
       if (minus)
          v = pcg_v2(p, CG_XOR_X, b, pcg_splat(p, 0x80000000u));
       else
@@ -1671,20 +1762,38 @@ static int pcg_vmultiply_add(struct pcg *p, int minus)
    else
    {
       /* With twice the bits nothing is lost before the end */
-      if ((p->in->has & (CG_HAS_AVX2 | CG_HAS_FMA)) != (CG_HAS_AVX2 | CG_HAS_FMA))
-         return 0;
-      x = cg_add_aux(p->f, CG_V1, CG_4F32_4F64, CG_V256, a, 0, 0);
-      z = cg_add_aux(p->f, CG_V1, CG_4F32_4F64, CG_V256, b, 0, 0);
-      y = cg_add_aux(p->f, CG_V1, CG_4F32_4F64, CG_V256, c, 0, 0);
-      if (minus)
+      if ((p->in->has & (CG_HAS_AVX2 | CG_HAS_FMA)) == (CG_HAS_AVX2 | CG_HAS_FMA))
       {
-         v = cg_add_aux(p->f, CG_V2, CG_FMUL_4F64, CG_V256, x, y, 0);
-         v = cg_add_aux(p->f, CG_V2, CG_FSUB_4F64, CG_V256, v, z, 0);
-         v = cg_add_aux(p->f, CG_V1, CG_NEG_4F64, CG_V256, v, 0, 0);
+         x = cg_add_aux(p->f, CG_V1, CG_4F32_4F64, CG_V256, a, 0, 0);
+         z = cg_add_aux(p->f, CG_V1, CG_4F32_4F64, CG_V256, b, 0, 0);
+         y = cg_add_aux(p->f, CG_V1, CG_4F32_4F64, CG_V256, c, 0, 0);
+         if (minus)
+         {
+            v = cg_add_aux(p->f, CG_V2, CG_FMUL_4F64, CG_V256, x, y, 0);
+            v = cg_add_aux(p->f, CG_V2, CG_FSUB_4F64, CG_V256, v, z, 0);
+            v = cg_add_aux(p->f, CG_V1, CG_NEG_4F64, CG_V256, v, 0, 0);
+         }
+         else
+            v = cg_add_aux(p->f, CG_FMA, 0, CG_V256, x, y, z);
+         v = cg_add_aux(p->f, CG_V1, CG_4F64_4F32, CG_V128, v, 0, 0);
       }
       else
-         v = cg_add_aux(p->f, CG_FMA, 0, CG_V256, x, y, z);
-      v = cg_add_aux(p->f, CG_V1, CG_4F64_4F32, CG_V128, v, 0, 0);
+      {
+         /* (a product has no more bits than there are: the same without
+          * the instruction) */
+         uint32_t half[2], i;
+         for (i = 0; i < 2; i++)
+         {
+            x = pcg_vdouble(p, a, i);
+            y = pcg_vdouble(p, c, i);
+            z = pcg_vdouble(p, b, i);
+            x = pcg_v2(p, minus ? CG_FSUB_2F64 : CG_FADD_2F64, pcg_v2(p, CG_FMUL_2F64, x, y), z);
+            half[i] = cg_add_aux(p->f, CG_V1, CG_2F64_2F32, CG_V128, x, 0, 0);
+         }
+         v = pcg_vparts(p, half[0], half[1], 8, 0, 2);
+         if (minus)
+            v = pcg_v2(p, CG_XOR_X, v, pcg_splat(p, 0x80000000u));
+      }
    }
    pcg_set_vr(p, PCG_RD(op), pcg_vresult(p, v, 0));
    return 1;
@@ -1747,39 +1856,314 @@ static void pcg_vselect(struct pcg *p)
    pcg_set_vr(p, PCG_RD(op), a);
 }
 
-/* a by the number in each 32 bits of b. op: 0 left, 1 right, 2 with the sign */
-static int pcg_vshift_words(struct pcg *p, int op)
+/* All 8, 16 or 32 bits by one number, less than that. op: 0 left, 1 right,
+ * 2 right with the sign */
+static uint32_t pcg_vshift_all(struct pcg *p, unsigned int size, int op, uint32_t a, uint32_t n)
 {
-   static const uint8_t all[]  = { CG_SHL_32_ALL, CG_LSHR_32_ALL, CG_ASHR_32_ALL };
-   static const uint8_t each[] = { CG_SHL_32, CG_LSHR_32, CG_ASHR_32 };
-   const uint32_t a = pcg_vr(p, PCG_RA(p->op)), b = pcg_vr(p, PCG_RB(p->op));
-   uint32_t v, n, word;
-
-   if (pcg_vsame(p, b, &n))
+   static const uint8_t all[2][3] =
    {
-      n &= 31;
-      if (pcg_vsame(p, a, &word) && op < 2)
-         v = pcg_splat(p, op ? word >> n : word << n);
-      else
-         v = pcg_vall(p, all[op], a, n);
-   }
-   else if (p->in->has & CG_HAS_AVX2)
-      v = pcg_v2(p, each[op], a, pcg_v2(p, CG_AND_X, b, pcg_splat(p, 31)));
-   else
+      { CG_SHL_16_ALL, CG_LSHR_16_ALL, CG_ASHR_16_ALL }, { CG_SHL_32_ALL, CG_LSHR_32_ALL, CG_ASHR_32_ALL }
+   };
+   uint32_t v, sign;
+
+   if (!n)
+      return a;
+   if (size > 8)
+      return pcg_vall(p, all[size == 32][op], a, n);
+   v = pcg_vall(p, op ? CG_LSHR_16_ALL : CG_SHL_16_ALL, a, n);
+   v = pcg_v2(p, CG_AND_X, v, pcg_splat(p, (op ? 0xFFu >> n : 0xFFu << n & 0xFF) * 0x01010101u));
+   if (op < 2)
+      return v;
+   sign = pcg_splat(p, (0x80u >> n) * 0x01010101u);
+   return pcg_v2(p, CG_SUB_8, pcg_v2(p, CG_XOR_X, v, sign), sign);
+}
+
+/* Whether it is by one number for all, as far as that counts */
+static int pcg_vone(const struct pcg *p, unsigned int size, uint32_t v, uint32_t *n)
+{
+   if (!pcg_vsame(p, v, n))
       return 0;
-   pcg_set_vr(p, PCG_RD(p->op), v);
+   if (size < 32 && ((*n ^ *n >> 16) & (size == 8 ? 0x0707u : 0x000Fu)))
+      return 0;
+   if (size == 8 && ((*n ^ *n >> 8) & 7))
+      return 0;
+   *n &= size - 1;
    return 1;
 }
 
-/* From 16 bits each only where it is one number for all */
-static int pcg_vshift_halves(struct pcg *p, int how)
+/* Each by its own number, of which only the bits count that can be */
+static uint32_t pcg_vshift(struct pcg *p, unsigned int size, int op, uint32_t a, uint32_t b)
 {
-   uint32_t n;
+   static const uint8_t each[] = { CG_SHL_32, CG_LSHR_32, CG_ASHR_32 };
+   uint32_t n, by, v, w, high;
 
-   if (!pcg_vsame(p, pcg_vr(p, PCG_RB(p->op)), &n) || ((n ^ n >> 16) & 15))
-      return 0;
-   pcg_set_vr(p, PCG_RD(p->op), pcg_vall(p, how, pcg_vr(p, PCG_RA(p->op)), n & 15));
-   return 1;
+   if (pcg_vone(p, size, b, &n))
+      return pcg_vshift_all(p, size, op, a, n);
+   if (size == 32 && (p->in->has & CG_HAS_AVX2))
+      return pcg_v2(p, each[op], a, pcg_v2(p, CG_AND_X, b, pcg_splat(p, 31)));
+   if (size == 16 && (p->in->has & CG_HAS_AVX2))
+   {
+      /* As 32 bits, one half of them after the other */
+      high = pcg_splat(p, 0xFFFF0000u);
+      by   = pcg_v2(p, CG_AND_X, b, pcg_splat(p, 0x000F000Fu));
+      v    = pcg_v2(p, CG_ANDNOT_X, high, by);
+      w    = pcg_vall(p, CG_LSHR_32_ALL, by, 16);
+      if (op == 2)
+         v = pcg_v2(p, each[2], pcg_vall(p, CG_ASHR_32_ALL, pcg_vall(p, CG_SHL_32_ALL, a, 16), 16), v);
+      else
+         v = pcg_v2(p, each[op], op ? pcg_v2(p, CG_ANDNOT_X, high, a) : a, v);
+      w = pcg_v2(p, each[op], op ? a : pcg_v2(p, CG_AND_X, a, high), w);
+      return pcg_v2(p, CG_OR_X, pcg_v2(p, CG_ANDNOT_X, high, v), pcg_v2(p, CG_AND_X, w, high));
+   }
+   /* By 1, 2, 4 and so on, each where it is in the number */
+   for (n = 1; n < size; n *= 2)
+   {
+      const uint32_t bit = pcg_splat(p, n * (size == 8 ? 0x01010101u : size == 16 ? 0x00010001u : 1));
+      by = pcg_v2(p, size == 8 ? CG_EQ_8 : size == 16 ? CG_EQ_16 : CG_EQ_32, pcg_v2(p, CG_AND_X, b, bit), bit);
+      a  = pcg_vblend(p, by, pcg_vshift_all(p, size, op, a, n), a);
+   }
+   return a;
+}
+
+/* Turned to the left, each by its own number */
+static uint32_t pcg_vrotate(struct pcg *p, unsigned int size, uint32_t a, uint32_t b)
+{
+   uint32_t back, n;
+
+   if (pcg_vone(p, size, b, &n))
+      return n ? pcg_v2(p, CG_OR_X, pcg_vshift_all(p, size, 0, a, n), pcg_vshift_all(p, size, 1, a, size - n)) : a;
+   back = pcg_v2(p, size == 8 ? CG_SUB_8 : size == 16 ? CG_SUB_16 : CG_SUB_32, pcg_splat(p, 0), b);
+   return pcg_v2(p, CG_OR_X, pcg_vshift(p, size, 0, a, b), pcg_vshift(p, size, 1, a, back));
+}
+
+/* All 128 bits by up to 7, which is what every byte of b says; each byte by
+ * its own when they are not the same */
+static uint32_t pcg_vshift_whole(struct pcg *p, int right, uint32_t a, uint32_t b)
+{
+   const uint32_t next = pcg_vall(p, right ? CG_LSHR_BYTES : CG_SHL_BYTES, a, 1);
+   const uint32_t rest = pcg_vshift(p, 8, !right, pcg_vshift_all(p, 8, !right, next, 1), pcg_vnot(p, b));
+   return pcg_v2(p, CG_OR_X, pcg_vshift(p, 8, right, a, b), rest);
+}
+
+/* And by up to 15 bytes, which is in the lowest one of b */
+static uint32_t pcg_vshift_bytes(struct pcg *p, int right, uint32_t a, uint32_t b)
+{
+   static const uint32_t left_words[]  = { 0x03020100u, 0x07060504u, 0x0B0A0908u, 0x0F0E0D0Cu };
+   static const uint32_t right_words[] = { 0x73727170u, 0x77767574u, 0x7B7A7978u, 0x7F7E7D7Cu };
+   uint32_t n = pcg_v2(p, CG_AND_X, pcg_vall(p, CG_LSHR_32_ALL, b, 3), pcg_splat(p, 0x0F0F0F0Fu));
+
+   n = pcg_vparts(p, n, CG_NO, 1, 0, 0);
+   n = pcg_v2(p, right ? CG_ADD_8 : CG_SUB_8, cg_vconst(p->f, CG_V128, right ? right_words : left_words), n);
+   return pcg_v2(p, CG_BYTES, a, n);
+}
+
+/* a + b or a - b of 32 bits, what is too large as near as there is */
+static uint32_t pcg_vnear_words(struct pcg *p, int with_sign, int minus, uint32_t a, uint32_t b)
+{
+   const uint32_t simple = pcg_v2(p, minus ? CG_SUB_32 : CG_ADD_32, a, b);
+   uint32_t v, over;
+
+   if (!with_sign)
+      v = minus ? pcg_v2(p, CG_SUB_32, pcg_v2(p, CG_MAX_U32, a, b), b) :
+         pcg_v2(p, CG_ADD_32, a, pcg_v2(p, CG_MIN_U32, b, pcg_vnot(p, a)));
+   else
+   {
+      over = pcg_v2(p, CG_XOR_X, simple, a);
+      over = minus ? pcg_v2(p, CG_AND_X, over, pcg_v2(p, CG_XOR_X, a, b)) : pcg_v2(p, CG_ANDNOT_X, pcg_v2(p, CG_XOR_X, a, b), over);
+      v    = pcg_v2(p, CG_XOR_X, pcg_vall(p, CG_ASHR_32_ALL, a, 31), pcg_splat(p, 0x7FFFFFFFu));
+      v    = pcg_vblend(p, pcg_vall(p, CG_ASHR_32_ALL, over, 31), v, simple);
+   }
+   if (p->in->flags & PPU_CG_SAT)
+      pcg_saturated(p, pcg_v2(p, CG_XOR_X, v, simple));
+   return v;
+}
+
+/* (a + b + 1) / 2 */
+static uint32_t pcg_vaverage(struct pcg *p, unsigned int size, int with_sign, uint32_t a, uint32_t b)
+{
+   if (size < 32)
+   {
+      const uint32_t top = pcg_splat(p, size == 8 ? 0x80808080u : 0x80008000u);
+      if (with_sign)
+      {
+         a = pcg_v2(p, CG_XOR_X, a, top);
+         b = pcg_v2(p, CG_XOR_X, b, top);
+      }
+      a = pcg_v2(p, size == 8 ? CG_AVG_U8 : CG_AVG_U16, a, b);
+      return with_sign ? pcg_v2(p, CG_XOR_X, a, top) : a;
+   }
+   return pcg_v2(p, CG_SUB_32, pcg_v2(p, CG_OR_X, a, b), pcg_vshift_all(p, 32, with_sign ? 2 : 1, pcg_v2(p, CG_XOR_X, a, b), 1));
+}
+
+/* The upper or the lower half of each size bits, as size bits */
+static uint32_t pcg_vhalf(struct pcg *p, unsigned int size, int upper, int with_sign, uint32_t a)
+{
+   if (!upper)
+      a = pcg_vshift_all(p, size, 0, a, size / 2);
+   return pcg_vshift_all(p, size, with_sign ? 2 : 1, a, size / 2);
+}
+
+/* The sum of both halves of each */
+static uint32_t pcg_vsum(struct pcg *p, unsigned int size, int with_sign, uint32_t a)
+{
+   return pcg_v2(p, size == 16 ? CG_ADD_16 : CG_ADD_32, pcg_vhalf(p, size, 0, with_sign, a), pcg_vhalf(p, size, 1, with_sign, a));
+}
+
+/* Those of four registers but for the ones above */
+static int pcg_vmultiply_sum(struct pcg *p)
+{
+   const uint32_t op = p->op, a = pcg_vr(p, PCG_RA(op)), b = pcg_vr(p, PCG_RB(op)), c = pcg_vr(p, PCG_RC(op));
+   const int kind = (int)(op & 0x3F);
+   uint32_t v, w, x, i;
+
+   switch (kind)
+   {
+      case 32: /* vmhaddshs */
+      case 33: /* vmhraddshs */
+      {
+         uint32_t half[2], over = CG_NO;
+         for (i = 0; i < 2; i++)
+         {
+            x = i ? pcg_vparts(p, a, CG_NO, 8, 1, 0) : a;
+            v = i ? pcg_vparts(p, b, CG_NO, 8, 1, 0) : b;
+            w = i ? pcg_vparts(p, c, CG_NO, 8, 1, 0) : c;
+            x = cg_add_aux(p->f, CG_V1, CG_I16_I32, CG_V128, x, 0, 0);
+            v = pcg_v2(p, CG_MUL_32, x, cg_add_aux(p->f, CG_V1, CG_I16_I32, CG_V128, v, 0, 0));
+            if (kind == 33)
+               v = pcg_v2(p, CG_ADD_32, v, pcg_splat(p, 0x4000));
+            v = pcg_v2(p, CG_ADD_32, pcg_vall(p, CG_ASHR_32_ALL, v, 15), cg_add_aux(p->f, CG_V1, CG_I16_I32, CG_V128, w, 0, 0));
+            half[i] = v;
+            v    = pcg_vall(p, CG_LSHR_32_ALL, pcg_v2(p, CG_ADD_32, v, pcg_splat(p, 0x8000)), 16);
+            over = i ? pcg_v2(p, CG_OR_X, over, v) : v;
+         }
+         pcg_set_vr(p, PCG_RD(op), pcg_v2(p, CG_PACKS_S32, half[0], half[1]));
+         if (p->in->flags & PPU_CG_SAT)
+            pcg_saturated(p, over);
+         return 1;
+      }
+      case 36: /* vmsumubm */
+      case 37: /* vmsummbm: a's have a sign */
+         v = pcg_v2(p, CG_MUL_16, pcg_vhalf(p, 16, 0, kind == 37, a), pcg_vhalf(p, 16, 0, 0, b));
+         w = pcg_v2(p, CG_MUL_16, pcg_vhalf(p, 16, 1, kind == 37, a), pcg_vhalf(p, 16, 1, 0, b));
+         v = pcg_v2(p, CG_ADD_32, pcg_vsum(p, 32, kind == 37, v), pcg_vsum(p, 32, kind == 37, w));
+         pcg_set_vr(p, PCG_RD(op), pcg_v2(p, CG_ADD_32, v, c));
+         return 1;
+      case 38: /* vmsumuhm */
+      case 39: /* vmsumuhs */
+         x = pcg_v2(p, CG_MUL_32, pcg_vhalf(p, 32, 0, 0, a), pcg_vhalf(p, 32, 0, 0, b));
+         v = pcg_v2(p, CG_ADD_32, x, pcg_v2(p, CG_MUL_32, pcg_vhalf(p, 32, 1, 0, a), pcg_vhalf(p, 32, 1, 0, b)));
+         w = pcg_v2(p, CG_ADD_32, v, c);
+         if (kind == 39)
+         {
+            /* (a sum is less than what is in it when it was too large) */
+            x = pcg_v2(p, CG_OR_X, pcg_vabove(p, 2, x, v), pcg_vabove(p, 2, v, w));
+            w = pcg_v2(p, CG_OR_X, w, x);
+            if (p->in->flags & PPU_CG_SAT)
+               pcg_saturated(p, x);
+         }
+         pcg_set_vr(p, PCG_RD(op), w);
+         return 1;
+      case 40: /* vmsumshm */
+         pcg_set_vr(p, PCG_RD(op), pcg_v2(p, CG_ADD_32, pcg_v2(p, CG_MADD_S16, a, b), c));
+         return 1;
+      case 41: /* vmsumshs */
+         v = pcg_v2(p, CG_MADD_S16, a, b);
+         w = pcg_v2(p, CG_ADD_32, v, c);
+         /* (0x80000000 is that number without a sign) */
+         v = pcg_v2(p, CG_XOR_X, v, pcg_v2(p, CG_EQ_32, v, pcg_splat(p, 0x80000000u)));
+         x = pcg_v2(p, CG_ANDNOT_X, pcg_v2(p, CG_XOR_X, c, v), pcg_v2(p, CG_XOR_X, v, w));
+         x = pcg_vall(p, CG_ASHR_32_ALL, x, 31);
+         v = pcg_v2(p, CG_XOR_X, pcg_vall(p, CG_ASHR_32_ALL, c, 31), pcg_splat(p, 0x7FFFFFFFu));
+         pcg_set_vr(p, PCG_RD(op), pcg_vblend(p, x, v, w));
+         if (p->in->flags & PPU_CG_SAT)
+            pcg_saturated(p, x);
+         return 1;
+      default:
+         return 0;
+   }
+}
+
+/* a + b as near as 32 bits have it, in place of the 32 bits at which of v */
+static uint32_t pcg_vsum_long(struct pcg *p, uint32_t v, uint32_t which, uint32_t sum)
+{
+   const uint32_t least = pcg_num(p, CG_I64, ~(uint64_t)0x7FFFFFFF), most = pcg_num(p, CG_I64, 0x7FFFFFFF);
+   uint32_t is;
+
+   is = pcg_select(p, pcg_compare(p, CG_SLT, sum, least), least, sum);
+   is = pcg_select(p, pcg_compare(p, CG_SGT, is, most), most, is);
+   if (p->in->flags & PPU_CG_SAT)
+      pcg_saturated(p, cg_add_aux(p->f, CG_V1, CG_BITS_I64_F64, CG_V128, pcg_two(p, CG_XOR, is, sum), 0, 0));
+   return cg_add_aux(p->f, CG_VINSERT, CG_PART_32 + (int)which, CG_V128, v, pcg_trunc(p, CG_I32, is), 0);
+}
+
+static uint32_t pcg_vword_long(struct pcg *p, uint32_t v, uint32_t which)
+{
+   return pcg_sext(p, CG_I64, cg_add_aux(p->f, CG_VPART, CG_PART_32 + (int)which, CG_I32, v, 0, 0));
+}
+
+/* 5, 6 or 1 and 5 bits of a color: each four of 32 bits */
+static uint32_t pcg_vpixels(struct pcg *p, uint32_t v)
+{
+   uint32_t r = pcg_vall(p, CG_LSHR_32_ALL, pcg_v2(p, CG_AND_X, v, pcg_splat(p, 0x01F80000u)), 9);
+
+   r = pcg_v2(p, CG_OR_X, r, pcg_vall(p, CG_LSHR_32_ALL, pcg_v2(p, CG_AND_X, v, pcg_splat(p, 0xF800u)), 6));
+   return pcg_v2(p, CG_OR_X, r, pcg_vall(p, CG_LSHR_32_ALL, pcg_v2(p, CG_AND_X, v, pcg_splat(p, 0xF8u)), 3));
+}
+
+/* The 4 as 2 of b and then a: what is too large as near as there is */
+static void pcg_vpack(struct pcg *p, uint32_t xo)
+{
+   const uint32_t a = pcg_vr(p, PCG_RA(p->op)), b = pcg_vr(p, PCG_RB(p->op));
+   uint32_t x = a, y = b, v;
+   int op, down = 8, from = 16;
+
+   switch (xo)
+   {
+      case 142: /* vpkuhus */
+         op = CG_PACKUS_S16;
+         x  = pcg_v2(p, CG_MIN_U16, a, pcg_splat(p, 0x00FF00FFu));
+         y  = pcg_v2(p, CG_MIN_U16, b, pcg_splat(p, 0x00FF00FFu));
+         break;
+      case 206: /* vpkuwus */
+         op = CG_PACKUS_S32;
+         x  = pcg_v2(p, CG_MIN_U32, a, pcg_splat(p, 0xFFFF));
+         y  = pcg_v2(p, CG_MIN_U32, b, pcg_splat(p, 0xFFFF));
+         break;
+      case 270: op = CG_PACKUS_S16; break; /* vpkshus */
+      case 334: op = CG_PACKUS_S32; break; /* vpkswus */
+      case 398: op = CG_PACKS_S16; break;  /* vpkshss */
+      default:  op = CG_PACKS_S32; break;  /* vpkswss */
+   }
+   pcg_set_vr(p, PCG_RD(p->op), pcg_v2(p, op, y, x));
+   if (!(p->in->flags & PPU_CG_SAT))
+      return;
+   if (op == CG_PACKUS_S32 || op == CG_PACKS_S32)
+      down = 16, from = 32;
+   x = a;
+   y = b;
+   if (op == CG_PACKS_S16 || op == CG_PACKS_S32)
+   {
+      v = pcg_splat(p, from == 16 ? 0x00800080u : 0x8000);
+      x = pcg_v2(p, from == 16 ? CG_ADD_16 : CG_ADD_32, a, v);
+      y = pcg_v2(p, from == 16 ? CG_ADD_16 : CG_ADD_32, b, v);
+   }
+   pcg_saturated(p, pcg_vshift_all(p, (unsigned int)from, 1, pcg_v2(p, CG_OR_X, x, y), (uint32_t)down));
+}
+
+/* 2 to the power of each, or of what that is each */
+static void pcg_vpowers(struct pcg *p, const char *name)
+{
+   const uint32_t b = pcg_vr(p, PCG_RB(p->op));
+   uint32_t v = pcg_splat(p, 0), i;
+
+   for (i = 0; i < 4; i++)
+   {
+      uint32_t x = cg_add_aux(p->f, CG_VPART, CG_PART_32 + (int)i, CG_I32, b, 0, 0);
+      x = pcg_v1(p, CG_BITS_I32_F32, CG_F32, x);
+      x = cg_call(p->f, CG_F32, CG_CALL_C, 0, cg_object_name(p->object, name, 5), 0, &x, 1);
+      v = cg_add_aux(p->f, CG_VINSERT, CG_PART_32 + (int)i, CG_V128, v, pcg_v1(p, CG_BITS_F32_I32, CG_I32, x), 0);
+   }
+   pcg_set_vr(p, PCG_RD(p->op), pcg_vresult(p, v, 1));
 }
 
 /* d = a op b, sat: what it is when nothing is too large, and VSCR.SAT when
@@ -1854,6 +2238,150 @@ static void pcg_vto_whole(struct pcg *p)
       pcg_saturated(p, pcg_v2(p, CG_OR_X, under, over));
 }
 
+/* The same to numbers without a sign */
+static void pcg_vto_whole_unsigned(struct pcg *p)
+{
+   const uint32_t b      = pcg_vr(p, PCG_RB(p->op));
+   const uint32_t scaled = pcg_v2(p, CG_FMUL_4F32, b, pcg_vpower(p, (int)PCG_RA(p->op)));
+   const uint32_t under  = pcg_v2(p, CG_OLT_4F32, scaled, pcg_splat(p, 0));
+   const uint32_t over   = pcg_v2(p, CG_OGE_4F32, scaled, pcg_vpower(p, 32));
+   uint32_t x            = pcg_v2(p, CG_ANDNOT_X, under, scaled), v, w;
+
+   if (p->in->flags & PPU_CG_AVX512)
+      v = cg_vx(p->f, CG_VX_4F32_4U32, CG_V128, x, CG_NO, CG_NO, 0);
+   else
+   {
+      /* (what has its highest bit is 0x80000000 from the first, and what is
+       * over that from the second) */
+      v = cg_add_aux(p->f, CG_V1, CG_4F32_4I32, CG_V128, x, 0, 0);
+      w = cg_add_aux(p->f, CG_V1, CG_4F32_4I32, CG_V128, pcg_v2(p, CG_FSUB_4F32, x, pcg_vpower(p, 31)), 0, 0);
+      v = pcg_v2(p, CG_OR_X, v, pcg_v2(p, CG_AND_X, w, pcg_vall(p, CG_ASHR_32_ALL, v, 31)));
+   }
+   if (p->in->flags & PPU_CG_FIX_VNAN)
+      v = pcg_vblend(p, pcg_v2(p, CG_UNO_4F32, b, b), pcg_splat(p, 0), v);
+   pcg_set_vr(p, PCG_RD(p->op), pcg_v2(p, CG_OR_X, v, over));
+   if (p->in->flags & PPU_CG_SAT)
+      pcg_saturated(p, pcg_v2(p, CG_OR_X, under, over));
+}
+
+/* Those that are not in most programs */
+static int pcg_opcode_4_seldom(struct pcg *p)
+{
+   const uint32_t op = p->op, rd = PCG_RD(op), xo = op & 0x7FF;
+   const uint32_t a = pcg_vr(p, PCG_RA(op)), b = pcg_vr(p, PCG_RB(op));
+   uint32_t v, w, no;
+
+   switch (xo & 0x3FF)
+   {
+      case 966: /* vcmpbfp */
+         v = pcg_v2(p, CG_AND_X, pcg_v2(p, CG_UGT_4F32, a, b), pcg_splat(p, 0x80000000u));
+         w = pcg_v2(p, CG_ULT_4F32, a, pcg_v2(p, CG_XOR_X, b, pcg_splat(p, 0x80000000u)));
+         v = pcg_v2(p, CG_OR_X, v, pcg_v2(p, CG_AND_X, w, pcg_splat(p, 0x40000000u)));
+         pcg_set_vr(p, rd, v);
+         if (PCG_OE(op))
+         {
+            no = pcg_num(p, CG_I1, 0);
+            pcg_set_field(p, 6, no, no, cg_add_aux(p->f, CG_VTEST, 0, CG_I1, v, 0, 0), no);
+         }
+         return 1;
+      default: break;
+   }
+
+   switch (xo)
+   {
+      case 384:  /* vaddcuw */
+         v = pcg_vabove(p, 2, b, pcg_vnot(p, a));
+         pcg_set_vr(p, rd, pcg_vall(p, CG_LSHR_32_ALL, v, 31));
+         return 1;
+      case 1408: /* vsubcuw */
+         v = pcg_v2(p, CG_EQ_32, pcg_v2(p, CG_MAX_U32, a, b), a);
+         pcg_set_vr(p, rd, pcg_vall(p, CG_LSHR_32_ALL, v, 31));
+         return 1;
+      case 640:  pcg_set_vr(p, rd, pcg_vnear_words(p, 0, 0, a, b)); return 1;
+      case 896:  pcg_set_vr(p, rd, pcg_vnear_words(p, 1, 0, a, b)); return 1;
+      case 1664: pcg_set_vr(p, rd, pcg_vnear_words(p, 0, 1, a, b)); return 1;
+      case 1920: pcg_set_vr(p, rd, pcg_vnear_words(p, 1, 1, a, b)); return 1;
+      case 1026: /* vavgub to vavgsw */
+      case 1090:
+      case 1154:
+      case 1282:
+      case 1346:
+      case 1410:
+         pcg_set_vr(p, rd, pcg_vaverage(p, 8u << (xo >> 6 & 3), (xo & 256) != 0, a, b));
+         return 1;
+      case 906:  pcg_vto_whole_unsigned(p); return 1;
+      case 394:  pcg_vpowers(p, "exp2f"); return 1;
+      case 458:  pcg_vpowers(p, "log2f"); return 1;
+      case 782:  /* vpkpx */
+         pcg_set_vr(p, rd, pcg_v2(p, CG_PACKUS_S32, pcg_vpixels(p, b), pcg_vpixels(p, a)));
+         return 1;
+      case 142: case 206: case 270: case 334: case 398: case 462:
+         pcg_vpack(p, xo);
+         return 1;
+      case 4: case 68: case 132: /* vrlb, vrlh, vrlw */
+         pcg_set_vr(p, rd, pcg_vrotate(p, 8u << (xo >> 6), a, b));
+         return 1;
+      case 260:  pcg_set_vr(p, rd, pcg_vshift(p, 8, 0, a, b)); return 1;
+      case 516:  pcg_set_vr(p, rd, pcg_vshift(p, 8, 1, a, b)); return 1;
+      case 772:  pcg_set_vr(p, rd, pcg_vshift(p, 8, 2, a, b)); return 1;
+      case 452:  pcg_set_vr(p, rd, pcg_vshift_whole(p, 0, a, b)); return 1;
+      case 708:  pcg_set_vr(p, rd, pcg_vshift_whole(p, 1, a, b)); return 1;
+      case 1036: pcg_set_vr(p, rd, pcg_vshift_bytes(p, 0, a, b)); return 1;
+      case 1100: pcg_set_vr(p, rd, pcg_vshift_bytes(p, 1, a, b)); return 1;
+      case 8:    /* vmuloub, vmulosb, vmuleub, vmulesb */
+      case 264:
+      case 520:
+      case 776:
+         v = pcg_vhalf(p, 16, (xo & 512) != 0, (xo & 256) != 0, a);
+         pcg_set_vr(p, rd, pcg_v2(p, CG_MUL_16, v, pcg_vhalf(p, 16, (xo & 512) != 0, (xo & 256) != 0, b)));
+         return 1;
+      case 1544: /* vsum4ubs */
+      case 1800: /* vsum4sbs */
+      case 1608: /* vsum4shs */
+         v = xo == 1608 ? a : pcg_vsum(p, 16, xo == 1800, a);
+         pcg_set_vr(p, rd, pcg_vnear_words(p, xo != 1544, 0, pcg_vsum(p, 32, xo != 1544, v), b));
+         return 1;
+      case 1672: /* vsum2sws */
+         v = pcg_two(p, CG_ADD, pcg_two(p, CG_ADD, pcg_vword_long(p, a, 0), pcg_vword_long(p, a, 1)), pcg_vword_long(p, b, 0));
+         w = pcg_two(p, CG_ADD, pcg_two(p, CG_ADD, pcg_vword_long(p, a, 2), pcg_vword_long(p, a, 3)), pcg_vword_long(p, b, 2));
+         v = pcg_vsum_long(p, pcg_splat(p, 0), 0, v);
+         pcg_set_vr(p, rd, pcg_vsum_long(p, v, 2, w));
+         return 1;
+      case 1928: /* vsumsws */
+         v = pcg_two(p, CG_ADD, pcg_vword_long(p, a, 0), pcg_vword_long(p, a, 1));
+         w = pcg_two(p, CG_ADD, pcg_vword_long(p, a, 2), pcg_vword_long(p, a, 3));
+         v = pcg_two(p, CG_ADD, pcg_two(p, CG_ADD, v, w), pcg_vword_long(p, b, 0));
+         pcg_set_vr(p, rd, pcg_vsum_long(p, pcg_splat(p, 0), 0, v));
+         return 1;
+      case 846:  /* vupkhpx, vupklpx */
+      case 974:
+         v = xo == 846 ? pcg_vparts(p, b, CG_NO, 8, 1, 0) : b;
+         v = cg_add_aux(p->f, CG_V1, CG_I16_I32, CG_V128, v, 0, 0);
+         w = pcg_v2(p, CG_AND_X, pcg_vall(p, CG_SHL_32_ALL, v, 6), pcg_splat(p, 0x001F0000u));
+         w = pcg_v2(p, CG_OR_X, w, pcg_v2(p, CG_AND_X, pcg_vall(p, CG_SHL_32_ALL, v, 3), pcg_splat(p, 0x1F00u)));
+         pcg_set_vr(p, rd, pcg_v2(p, CG_OR_X, w, pcg_v2(p, CG_AND_X, v, pcg_splat(p, 0xFF00001Fu))));
+         return 1;
+      case 1540: /* mfvscr */
+         v = pcg_by(p, CG_SHL, pcg_zext(p, CG_I32, pcg_get(p, PCG_NJ)), 16);
+         if (p->in->flags & PPU_CG_SAT)
+         {
+            w = pcg_not(p, cg_add_aux(p->f, CG_VTEST, 0, CG_I1, pcg_get(p, PCG_SAT), 0, 0));
+            v = pcg_two(p, CG_OR, v, pcg_zext(p, CG_I32, w));
+         }
+         pcg_set_vr(p, rd, cg_add_aux(p->f, CG_V1, CG_BITS_I32_F32, CG_V128, v, 0, 0));
+         return 1;
+      case 1604: /* mtvscr */
+         v = cg_add_aux(p->f, CG_VPART, CG_PART_32, CG_I32, b, 0, 0);
+         w = pcg_trunc(p, CG_I1, pcg_by(p, CG_LSHR, v, 16));
+         pcg_set(p, PCG_NJ, w);
+         pcg_set(p, PCG_JM_MASK, pcg_select(p, w, pcg_num(p, CG_I32, 0x7F800000u), pcg_num(p, CG_I32, 0x7FFFFFFFu)));
+         if (p->in->flags & PPU_CG_SAT)
+            pcg_set(p, PCG_SAT, cg_add_aux(p->f, CG_V1, CG_BITS_I32_F32, CG_V128, pcg_by(p, CG_AND, v, 1), 0, 0));
+         return 1;
+      default: return 0;
+   }
+}
+
 static int pcg_opcode_4(struct pcg *p)
 {
    const uint32_t op = p->op, rd = PCG_RD(op), ra = PCG_RA(op), rb = PCG_RB(op);
@@ -1876,7 +2404,7 @@ static int pcg_opcode_4(struct pcg *p)
       default: break;
    }
    if (op & 32)
-      return 0;
+      return pcg_vmultiply_sum(p);
 
    /* (those with a bit for the condition register have it at 21) */
    switch (op & 0x3FF)
@@ -1995,12 +2523,15 @@ static int pcg_opcode_4(struct pcg *p)
          pcg_set_vr(p, rd, pcg_splat(p, v));
          return 1;
 
-      case 388: return pcg_vshift_words(p, 0);
-      case 644: return pcg_vshift_words(p, 1);
-      case 900: return pcg_vshift_words(p, 2);
-      case 324: return pcg_vshift_halves(p, CG_SHL_16_ALL);
-      case 580: return pcg_vshift_halves(p, CG_LSHR_16_ALL);
-      case 836: return pcg_vshift_halves(p, CG_ASHR_16_ALL);
+      case 324: /* vslh, vslw, vsrh, vsrw, vsrah, vsraw */
+      case 388:
+      case 580:
+      case 644:
+      case 836:
+      case 900:
+         v = pcg_vr(p, ra);
+         pcg_set_vr(p, rd, pcg_vshift(p, op & 128 ? 32 : 16, (int)(op >> 8 & 3) - 1, v, pcg_vr(p, rb)));
+         return 1;
 
       case 72:   /* vmulouh, vmulosh, vmuleuh, vmulesh */
       case 328:
@@ -2019,7 +2550,7 @@ static int pcg_opcode_4(struct pcg *p)
          pcg_set_vr(p, rd, pcg_v2(p, CG_MUL_32, x, pcg_vall(p, down, y, 16)));
          return 1;
       }
-      default: return 0;
+      default: return pcg_opcode_4_seldom(p);
    }
 }
 
@@ -2115,6 +2646,88 @@ static int pcg_access(struct pcg *p, uint32_t addr, unsigned int how)
    return 1;
 }
 
+/* One of the parts of a vector, size bytes: the one that is for the address */
+static void pcg_vstore_part(struct pcg *p, uint32_t size)
+{
+   const uint32_t addr = pcg_by(p, CG_AND, pcg_indexed(p), ~(uint64_t)(size - 1));
+   /* (from there on, as it is in memory) */
+   uint32_t v = pcg_v2(p, CG_BYTES, pcg_vr(p, PCG_RD(p->op)), pcg_valign(p, addr, 15, CG_SUB_8));
+
+   v = cg_add_aux(p->f, CG_VPART, size == 1 ? CG_PART_8 : size == 2 ? CG_PART_16 : CG_PART_32,
+         size == 1 ? CG_I8 : size == 2 ? CG_I16 : CG_I32, v, 0, 0);
+   pcg_write(p, addr, v, 0);
+}
+
+/* stvlx, stvrx: what of 16 bytes is from the address on, or before it. No
+ * other byte is written: they can be another thread's. Of 8, 4 and 2 bytes
+ * there are two, one from each end, which can have some in common */
+static void pcg_vstore_side(struct pcg *p, int before)
+{
+   static const uint8_t sizes[] = { 8, 4, 2, 1 };
+   static const uint8_t parts[] = { CG_PART_64, CG_PART_32, CG_PART_16, CG_PART_8 };
+   static const uint8_t types[] = { CG_I64, CG_I32, CG_I16, CG_I8 };
+   const uint32_t addr  = pcg_indexed(p), v = pcg_vr(p, PCG_RD(p->op));
+   const uint32_t place = pcg_guest(p, pcg_by(p, CG_AND, addr, ~(uint64_t)15)), here = pcg_guest(p, addr);
+   /* As it is in memory: from the address on, and from the 16 bytes' start */
+   const uint32_t whole = pcg_turned(p, v);
+   const uint32_t moved = pcg_v2(p, CG_BYTES, v, pcg_valign(p, addr, before ? 255 : 127, CG_ADD_8));
+   uint32_t count = pcg_by(p, CG_AND, addr, 15), way, i;
+
+   if (!before)
+      count = pcg_two(p, CG_SUB, pcg_num(p, CG_I64, 16), count);
+   for (i = 0; i < 4; i++)
+   {
+      const uint32_t size = sizes[i], first = before ? moved : whole, last = before ? whole : moved;
+      uint32_t is;
+
+      /* (16 is as many as 8 twice) */
+      if (i)
+         is = pcg_compare_to(p, CG_EQ, pcg_by(p, CG_LSHR, count, 3 - i), 1);
+      else
+         is = pcg_compare_to(p, CG_UGE, count, 8);
+      way = pcg_part(p, pcg_not(p, is), 0);
+      pcg_store(p, before ? place : here, cg_add_aux(p->f, CG_VPART, parts[i], types[i], first, 0, 0), PCG_GUEST | CG_MEM_VOLATILE);
+      if (i < 3)
+         pcg_store(p, pcg_by(p, CG_ADD, before ? here : place, before ? 0 - (uint64_t)size : 16 - size),
+               cg_add_aux(p->f, CG_VPART, parts[i] + (int)(16 / size) - 1, types[i], last, 0, 0), PCG_GUEST | CG_MEM_VOLATILE);
+      cg_add(p->f, CG_BR, CG_VOID, way, 0, 0);
+      cg_block_finish(p->f, p->block);
+      pcg_back(p, way);
+   }
+}
+
+/* lswi, stswi: registers one after the other, as a string of bytes */
+static void pcg_string(struct pcg *p, int store)
+{
+   uint32_t addr = PCG_RA(p->op) ? pcg_gpr(p, PCG_RA(p->op)) : pcg_num(p, CG_I64, 0);
+   uint32_t left = PCG_RB(p->op) ? PCG_RB(p->op) : 32, reg = PCG_RD(p->op), v, i;
+
+   for (; left; reg = (reg + 1) & 31)
+   {
+      if (left > 3)
+      {
+         if (store)
+            pcg_write(p, addr, pcg_gpr_low(p, reg, CG_I32), 1);
+         else
+            pcg_set_gpr(p, reg, pcg_read(p, addr, CG_I32, 1));
+         left -= 4;
+         addr  = pcg_by(p, CG_ADD, addr, 4);
+         continue;
+      }
+      v = store ? pcg_gpr_low(p, reg, CG_I32) : pcg_num(p, CG_I32, 0);
+      for (i = 24; left; left--, i -= 8)
+      {
+         if (store)
+            pcg_write(p, addr, pcg_trunc(p, CG_I8, pcg_by(p, CG_LSHR, v, i)), 1);
+         else
+            v = pcg_two(p, CG_OR, v, pcg_by(p, CG_SHL, pcg_zext(p, CG_I32, pcg_read(p, addr, CG_I8, 1)), i));
+         addr = pcg_by(p, CG_ADD, addr, 1);
+      }
+      if (!store)
+         pcg_set_gpr(p, reg, v);
+   }
+}
+
 static int pcg_opcode_31(struct pcg *p)
 {
    const uint32_t op = p->op, xo = op >> 1 & 0x3FF, rd = PCG_RD(op), ra = PCG_RA(op), rb = PCG_RB(op);
@@ -2149,15 +2762,35 @@ static int pcg_opcode_31(struct pcg *p)
          pcg_store(p, pcg_guest(p, pcg_by(p, CG_AND, pcg_indexed(p), ~(uint64_t)15)), v, PCG_GUEST | CG_MEM_VOLATILE);
          return 1;
 
+      case 135: pcg_vstore_part(p, 1); return 1;
+      case 167: pcg_vstore_part(p, 2); return 1;
+      case 199: pcg_vstore_part(p, 4); return 1;
+      case 647: /* stvlx, stvlxl */
+      case 903: pcg_vstore_side(p, 0); return 1;
+      case 679: /* stvrx, stvrxl */
+      case 935: pcg_vstore_side(p, 1); return 1;
+      case 597: pcg_string(p, 0); return 1;
+      case 725: pcg_string(p, 1); return 1;
+      case 533: /* lswx, stswx */
+      case 661:
+         pcg_call(p, CG_VOID, xo == 533 ? "__lswx_not_supported" : "__stswx_not_supported", pcg_num(p, CG_I32, rd),
+               pcg_zext(p, CG_I32, pcg_get(p, PCG_CNT)), pcg_indexed(p));
+         return 1;
+
       case 19:  pcg_move_from_cr(p); return 1;
       case 144: pcg_move_to_cr(p); return 1;
       case 339: return pcg_from_special(p);
       case 467: return pcg_to_special(p);
       case 371:
          v = PCG_BITS(op, 16, 5) << 5 | PCG_BITS(op, 11, 5);
-         if (v != 0x10C && v != 0x10D)
-            return 0;
-         pcg_set_gpr(p, rd, pcg_time(p, v));
+         if (v == 0x10C || v == 0x10D)
+            v = pcg_time(p, v);
+         else
+         {
+            char name[24];
+            v = pcg_call(p, CG_I64, pcg_numbered(name, "__mftb_", v), CG_NO, CG_NO, CG_NO);
+         }
+         pcg_set_gpr(p, rd, v);
          return 1;
 
       case 20: case 84: case 150: case 214:
@@ -2380,10 +3013,7 @@ static int pcg_instruction(struct pcg *p)
    switch (op >> 26)
    {
       case 0: /* not one */
-         pcg_flush(p);
-         pcg_call(p, CG_VOID, "__error", p->thread, pcg_here(p, 0), pcg_num(p, CG_I32, op));
-         pcg_return(p);
-         return 1;
+         return 0;
       case 2: pcg_trap(p, CG_I64, pcg_num(p, CG_I64, PCG_S16(op))); return 1;
       case 3: pcg_trap(p, CG_I32, pcg_num(p, CG_I32, PCG_S16(op))); return 1;
       case 4: return pcg_opcode_4(p);
@@ -2423,7 +3053,7 @@ static int pcg_instruction(struct pcg *p)
       case 17: return pcg_syscall(p);
       case 18:
          if ((op & 2) && p->in->relocatable)
-            return 0;
+            return pcg_not_done(p);
          if (op & 1)
             pcg_set(p, PCG_LR, pcg_here(p, 4));
          pcg_flush(p);
@@ -2552,7 +3182,9 @@ int ppu_cg_translate(struct cg_function *f, struct cg_object *object, const stru
       while (p->rel_next < in->relocs_count && in->relocs[p->rel_next].rel_at < p->at)
          p->rel_next++;
       p->rel = p->rel_next < in->relocs_count && in->relocs[p->rel_next].rel_at == p->at ? &in->relocs[p->rel_next] : NULL;
-      if (!pcg_instruction(p) || p->rel)
+      if (!pcg_instruction(p))
+         pcg_unknown(p);
+      if (p->left || p->rel)
          return 0;
    }
    if (!p->ended)

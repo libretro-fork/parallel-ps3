@@ -20,6 +20,10 @@
 #include "Emu/IdManager.h"
 #include "Emu/system_config.h"
 #include "Emu/Cell/PPUAnalyser.h"
+#include "Emu/Cell/PPUInterpreter.h"
+#include "Emu/Cell/PPUThread.h"
+#include "Emu/Cell/Common.h"
+#include "Emu/Cell/ppu_cg.h"
 #include "Emu/Cell/lv2/sys_sync.h"
 #include "Emu/Cell/SPURecompiler.h"
 #include "Emu/CPU/jit_host_symbols.h"
@@ -30,7 +34,10 @@
 
 #include <cstdio>
 #include <filesystem>
+#include <math.h>
+#include <set>
 #include <unistd.h>
+#include <sys/mman.h>
 
 #ifdef _MSC_VER
 #pragma warning(push, 0)
@@ -1378,6 +1385,299 @@ join:
 #endif
 }
 
+#ifdef ARCH_X64
+// Every instruction the PPU has through the core's own code generator
+// (ppu_cg.c), and what is in the registers after, against the interpreter:
+// what is only registers. Those with memory are test_ppu_cg.c's; of them,
+// and of what goes elsewhere, it is seen that they are known.
+namespace
+{
+	struct ppu_against_interpreter
+	{
+		static constexpr usz c_room = 0x100000;
+
+		alignas(64) u8 mine[sizeof(ppu_thread)];
+		alignas(64) u8 theirs[sizeof(ppu_thread)];
+		u8* code = static_cast<u8*>(::mmap(nullptr, c_room, PROT_READ | PROT_WRITE | PROT_EXEC, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0));
+		cg_function f;
+		cg_object object;
+		ppu_cg_input input{};
+		ppu_interpreter_rt interpreter;
+		u64 seed = 1;
+
+		ppu_against_interpreter()
+		{
+			cg_init(&f);
+			cg_object_init(&object);
+			input.addr = 0x1000;
+			input.seg_last = 0x1fff;
+			input.ctx_state = ::offset32(&ppu_thread::state);
+			input.ctx_gpr = ::offset32(&ppu_thread::gpr);
+			input.state_wait = 4;
+			input.state_leave = 0x30;
+			input.exec_seg_offset = 0x10000;
+			input.may_be_mmio = [](void*, u32) -> int { return 0; };
+			input.mmio_offset = [](void*, u32, int) -> int { return 0; };
+			input.syscall_name = [](void*, u32, char* name, usz) -> usz { name[0] = 's'; return 1; };
+		}
+
+		~ppu_against_interpreter()
+		{
+			cg_free(&f);
+			cg_object_free(&object);
+			::munmap(code, c_room);
+		}
+
+		u32 random()
+		{
+			seed = seed * 6364136223846793005 + 1442695040888963407;
+			return static_cast<u32>(seed >> 33) ^ static_cast<u32>(seed >> 40);
+		}
+
+		ppu_thread& of(u8* bytes) { return *reinterpret_cast<ppu_thread*>(bytes); }
+
+		void fill(bool floats)
+		{
+			static constexpr u32 words[]{0, 0, 1, 0x7fffffff, 0x80000000, 0xffffffff, 0x8000, 0x7fff, 0xffff8000, 0x00ff00ff, 0x80008000, 0x7fff7fff, 0x80808080, 0x7f7f7f7f, 0x01020304, 31};
+			static constexpr u32 reals[]{0, 0x80000000, 0x3f800000, 0xbf800000, 0x4f000000, 0xcf000000, 0x4f800000, 0x4effffff, 0x7f800000, 0xff800000, 0x40490fdb, 0x3f000000, 0xbf000000, 0x7f7fffff, 0x4b000001, 0x3effffff};
+
+			std::memset(mine, 0, sizeof(mine));
+			auto& ppu = of(mine);
+			const auto word = [&]() -> u32
+			{
+				const u32 r = random();
+				return floats ? (r & 3 ? 0x30000000 + (random() & 0x9fffffff) % 0x20000000 + (r << 31) : reals[r >> 4 & 15]) : (r & 1 ? random() : words[r >> 4 & 15]);
+			};
+			for (u32 i = 0; i < 32; i++)
+			{
+				ppu.gpr[i] = random() & 1 ? s64{static_cast<s32>(word())} : u64{word()} << 32 | word();
+				ppu.fpr[i] = random() & 7 ? f64{std::bit_cast<f32>(0x30000000 + random() % 0x20000000 + (random() << 31))} : f64{std::bit_cast<f32>(reals[random() & 15])};
+				const bool same = !(random() & 3);
+				for (u32 j = 0; j < 4; j++)
+					ppu.vr[i]._u32[j] = same && j ? ppu.vr[i]._u32[0] : word();
+				ppu.cr[i] = random() & 1;
+			}
+			for (u32 i = 16; i < 20; i++)
+				ppu.fpscr.bits[i] = random() & 1;
+			ppu.lr = random();
+			ppu.ctr = random();
+			ppu.vrsave = random();
+			ppu.xer.so = random() & 1;
+			ppu.xer.ov = random() & 1;
+			ppu.xer.ca = random() & 1;
+			ppu.xer.cnt = static_cast<u8>(random() & 127);
+			ppu.nj = true;
+			ppu.jm_mask = 0x7f80'0000;
+			std::memcpy(theirs, mine, sizeof(mine));
+		}
+
+		bool translate(u32 op, u32 has, u32 flags)
+		{
+			be_t<u32> words[1]{op};
+			input.code = reinterpret_cast<const u8*>(words);
+			input.code_size = 4;
+			input.has = has;
+			input.flags = flags;
+			cg_object_reset(&object);
+			return ppu_cg_translate(&f, &object, &input) != 0;
+		}
+
+		bool calls(std::string_view name)
+		{
+			for (u32 i = 0; i < object.symbols_size; i++)
+				if (name == object.obj_names + object.obj_symbols[i].sym_name)
+					return true;
+			return false;
+		}
+
+		bool run()
+		{
+			u8* const to = code + 0x40000;
+			if (!cg_optimize(&f))
+				return false;
+			const usz size = cg_x64_compile(&f, input.has, to, c_room - 0x40000);
+			if (!size || size > c_room - 0x40000)
+				return false;
+			for (u32 i = 0; i < f.relocs_size; i++)
+			{
+				const cg_reloc& rel = f.relocs[i];
+				const std::string_view name = object.obj_names + object.obj_symbols[rel.reloc_symbol].sym_name;
+				const u64 where = name == "__fres_table" ? reinterpret_cast<u64>(ppu_fres_mantissas) : name == "__frsqrte_table" ? reinterpret_cast<u64>(ppu_frqrte_lut.data) :
+					name == "exp2f" ? reinterpret_cast<u64>(static_cast<f32 (*)(f32)>(&::exp2f)) : name == "log2f" ? reinterpret_cast<u64>(static_cast<f32 (*)(f32)>(&::log2f)) :
+					name == "fma" ? reinterpret_cast<u64>(static_cast<f64 (*)(f64, f64, f64)>(&::fma)) : 0;
+				if (rel.reloc_whole)
+				{
+					std::memcpy(to + rel.reloc_at, &where, 8);
+					continue;
+				}
+				// ret; or mov rax, where; jmp rax
+				u8* const stub = code + 0x1000 + rel.reloc_symbol * 16;
+				stub[0] = 0xc3;
+				if (where)
+				{
+					stub[0] = 0x48;
+					stub[1] = 0xb8;
+					std::memcpy(stub + 2, &where, 8);
+					stub[10] = 0xff;
+					stub[11] = 0xe0;
+				}
+				const s32 by = static_cast<s32>(stub - (to + rel.reloc_at + 4));
+				std::memcpy(to + rel.reloc_at, &by, 4);
+			}
+			// As test_ppu_cg.c does
+			static constexpr u8 enter_code[]{
+				0x53, 0x55, 0x41, 0x54, 0x41, 0x55, 0x41, 0x56, 0x41, 0x57, 0x48, 0x83, 0xec, 0x08, 0x48, 0x89, 0xf0, 0x4c, 0x8b, 0x2f,
+				0x48, 0x8b, 0x6f, 0x08, 0x4c, 0x8b, 0x67, 0x10, 0x48, 0x8b, 0x5f, 0x18, 0x4c, 0x8b, 0x77, 0x20, 0x48, 0x8b, 0x77, 0x28,
+				0x48, 0x8b, 0x7f, 0x30, 0xff, 0xd0, 0x48, 0x83, 0xc4, 0x08, 0x41, 0x5f, 0x41, 0x5e, 0x41, 0x5d, 0x41, 0x5c, 0x5d, 0x5b, 0xc3};
+			std::memcpy(code, enter_code, sizeof(enter_code));
+			const u64 args[7]{0, reinterpret_cast<u64>(mine), 0, 0};
+			reinterpret_cast<void (*)(const u64*, const u8*)>(code)(args, to);
+			return true;
+		}
+
+		void interpret(u32 op)
+		{
+			be_t<u32> words[2]{op, op};
+			ppu_intrp_func after{+[](ppu_thread&, ppu_opcode_t, be_t<u32>*, ppu_intrp_func*) {}};
+			interpreter.decode(op)(of(theirs), {op}, words, &after);
+		}
+
+		// The first place that differs, or nullptr
+		const char* differs()
+		{
+			auto& a = of(mine);
+			auto& b = of(theirs);
+			const auto nan = [](u32 x) { return (x & 0x7fffffff) > 0x7f800000; };
+			for (u32 i = 0; i < 32; i++)
+			{
+				if (a.gpr[i] != b.gpr[i]) return "gpr";
+				if (std::bit_cast<u64>(a.fpr[i]) != std::bit_cast<u64>(b.fpr[i]) && !(a.fpr[i] != a.fpr[i] && b.fpr[i] != b.fpr[i])) return "fpr";
+				for (u32 j = 0; j < 4; j++)
+					if (a.vr[i]._u32[j] != b.vr[i]._u32[j] && !(nan(a.vr[i]._u32[j]) && nan(b.vr[i]._u32[j]))) return "vr";
+				if (a.cr[i] != b.cr[i]) return "cr";
+			}
+			for (u32 i = 16; i < 20; i++)
+				if (a.fpscr.bits[i] != b.fpscr.bits[i]) return "fpscr";
+			if (a.lr != b.lr || a.ctr != b.ctr || a.vrsave != b.vrsave) return "lr, ctr or vrsave";
+			if (a.xer.so != b.xer.so || a.xer.ov != b.xer.ov || a.xer.ca != b.xer.ca || a.xer.cnt != b.xer.cnt) return "xer";
+			if (a.nj != b.nj || a.jm_mask != b.jm_mask) return "nj";
+			if (!(a.sat._u64[0] | a.sat._u64[1]) != !(b.sat._u64[0] | b.sat._u64[1])) return "sat";
+			return nullptr;
+		}
+	};
+}
+
+static void ppu_against_the_interpreter()
+{
+	const bool set_sat = g_cfg.core.ppu_set_sat_bit.get(), fix_vnan = g_cfg.core.ppu_fix_vnan.get(), use_nj = g_cfg.core.ppu_use_nj_bit.get();
+	g_cfg.core.ppu_set_sat_bit.set(true);
+	g_cfg.core.ppu_fix_vnan.set(true);
+	g_cfg.core.ppu_use_nj_bit.set(true);
+
+	struct level { const char* name; u32 has, flags; };
+	std::vector<level> levels;
+	if (utils::has_sse41())
+		levels.push_back({"sse4.1", CG_HAS_SSE41, 0});
+	if (utils::has_avx2() && utils::has_fma3())
+		levels.push_back({"avx2", CG_HAS_SSE41 | CG_HAS_AVX | CG_HAS_AVX2 | CG_HAS_FMA | CG_HAS_BMI2, PPU_CG_FMA});
+	if (utils::has_avx512())
+		levels.push_back({"avx-512", CG_HAS_SSE41 | CG_HAS_AVX | CG_HAS_AVX2 | CG_HAS_FMA | CG_HAS_BMI2 | CG_HAS_AVX512, PPU_CG_FMA | PPU_CG_AVX512});
+
+	const auto test = std::make_unique<ppu_against_interpreter>();
+	static const ppu_decoder<ppu_iname, const char*> names;
+	std::set<std::string> wrong;
+	usz compared = 0, seen = 0;
+
+	for (u32 main_op = 0; main_op < 64; main_op++)
+	{
+		for (u32 low = 0; low < 2048; low++)
+		{
+			const std::string name = names.decode(main_op << 26 | low);
+			const auto type = static_cast<u32>(main_op);
+			const u32 xo = low >> 1;
+
+			// (what an instruction has there that is one is its own)
+			if (const u32 op = main_op << 26 | 5 << 21 | 6 << 16 | 7 << 11 | low; levels.size())
+			{
+				const u32 real = main_op == 17 ? 0x44000002 : op;
+				const bool good = test->translate(real, levels.back().has, levels.back().flags | PPU_CG_SAT);
+				const bool known = name != "UNK" && name != "ECIWX" && name != "ECOWX";
+				const bool with_oe = main_op == 31 && xo >= 512 && test->calls("__error");
+				if (!good || (test->calls("__error") == known && !with_oe))
+					wrong.insert(name + (good ? " is not known, or it is and should not be" : " is refused"));
+				seen++;
+				if (!good || !known || with_oe)
+					continue;
+			}
+
+			// Only registers
+			switch (type)
+			{
+			case 4: case 7: case 8: case 10: case 11: case 12: case 13: case 14: case 15:
+			case 20: case 21: case 23: case 24: case 25: case 26: case 27: case 28: case 29: case 30: case 59: case 63:
+				break;
+			case 19:
+				if (name == "BCLR" || name == "BCCTR")
+					continue;
+				break;
+			case 31:
+				if (name.starts_with("L") || (name.starts_with("ST")) || name.starts_with("DCB") || name.starts_with("ICB") || name.starts_with("T") || name == "MFTB" || name == "MFSPR" || name == "MTSPR")
+					if (name != "LVSL" && name != "LVSR")
+						continue;
+				break;
+			default:
+				continue;
+			}
+			// (as near as each has it)
+			if (name == "VREFP" || name == "VRSQRTEFP" || name == "VEXPTEFP" || name == "VLOGEFP")
+				continue;
+			// (what the interpreter does without, or has in another place)
+			if ((name[0] == 'F' && name.ends_with('.')) || name.starts_with("MTFS") || name == "MFFS." || name == "MFVSCR" || name == "MTVSCR")
+				continue;
+			// (of a 0 and a -0 the interpreter has the larger, and these the first)
+			if (name == "VMAXFP" || name == "VMINFP")
+				continue;
+
+			const bool floats = name.ends_with("FP") || name.ends_with("FP.") || name.starts_with("VRFI") || name.starts_with("VCT");
+			const u32 times = main_op == 4 && (low & 32) == 0 ? 40 : main_op == 4 ? 4 : main_op == 31 || main_op == 59 || main_op == 63 ? 12 : 1;
+
+			for (const auto& at : levels)
+			{
+				for (u32 i = 0; i < times; i++)
+				{
+					const auto reg = [&]() { return 3 + test->random() % 29; };
+					u32 op = main_op << 26 | reg() << 21 | reg() << 16 | reg() << 11 | low;
+					if ((name == "MFOCRF" || name == "MTOCRF") && op & 0x100000)
+						op = (op & ~0xff000) | 0x1000u << test->random() % 8;
+					test->fill(floats);
+					test->interpret(op);
+					if (!test->translate(op, at.has, at.flags | PPU_CG_SAT | PPU_CG_FIX_VNAN) || !test->run())
+					{
+						wrong.insert(name + " is refused on " + at.name);
+						break;
+					}
+					compared++;
+					if (const char* what = test->differs())
+					{
+						wrong.insert(fmt::format("%s on %s: %s", name, at.name, what));
+						break;
+					}
+				}
+			}
+		}
+	}
+
+	for (const auto& text : wrong)
+		std::printf("test_llvm_jit: PPU: %s\n", text.c_str());
+	CHECK(wrong.empty());
+	std::printf("test_llvm_jit: %zu PPU instructions looked for, %zu run as the interpreter does\n", seen, compared);
+
+	g_cfg.core.ppu_set_sat_bit.set(set_sat);
+	g_cfg.core.ppu_fix_vnan.set(fix_vnan);
+	g_cfg.core.ppu_use_nj_bit.set(use_nj);
+}
+#endif
+
 int main()
 {
 	plain_functions("");
@@ -1396,6 +1696,10 @@ int main()
 	}
 	if (utils::has_avx2())
 		vector_functions("haswell");
+#endif
+
+#ifdef ARCH_X64
+	ppu_against_the_interpreter();
 #endif
 
 	ppu_analysis();

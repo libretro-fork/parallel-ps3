@@ -498,14 +498,10 @@ static void vectors(void)
    set_vr(1, 0x3F800000, 0xC0000000, 0x7FC01234, 0x00000001);
    set_vr(2, 0x40000000, 0x40000000, 0x3F800000, 0);
    set_vr(5, 0x3F800000, 0x3F800000, 0x3F800000, 0x3F800000);
-   if (RUN(reals))
-   {
-      TEST_CHECK(is_vr(3, 0x40400000, 0, 0x7FC00000, 0));
-      TEST_CHECK(is_vr(4, 0x40400000, 0xC0400000, 0x7FC00000, 0x3F800000));
-      TEST_CHECK(is_vr(6, 0x40000000, 0x40000000, 0x7FC00000, 0));
-   }
-   else
-      TEST_CHECK(!(input.has & CG_HAS_AVX2));
+   TEST_CHECK(RUN(reals));
+   TEST_CHECK(is_vr(3, 0x40400000, 0, 0x7FC00000, 0));
+   TEST_CHECK(is_vr(4, 0x40400000, 0xC0400000, 0x7FC00000, 0x3F800000));
+   TEST_CHECK(is_vr(6, 0x40000000, 0x40000000, 0x7FC00000, 0));
 
    clean();
    for (i = 0; i < 16; i++)
@@ -518,20 +514,77 @@ static void vectors(void)
    TEST_CHECK(is_vr(6, 0x03040506, 0x0708090A, 0x0B0C0D0E, 0x0F101112));
 }
 
+static uint8_t after_byte(uint32_t at)
+{
+   return (uint8_t)(0xA0 + at);
+}
+
+/* Parts of vectors and strings to memory: these bytes and no others */
+static void seldom_stores(void)
+{
+   /* stvebx, stvehx, stvewx v1, 0, r4 */
+   static const uint32_t parts[3][1] = { { 0x7C20210E }, { 0x7C20214E }, { 0x7C20218E } };
+   /* stvlx, stvrx v1, 0, r4 */
+   static const uint32_t left[] = { 0x7C20250E }, right[] = { 0x7C20254E };
+   /* lswi r5, r4, 11; stswi r5, r8, 11 */
+   static const uint32_t strings[] = { 0x7CA45CAA, 0x7CA85DAA };
+   /* mtvscr v1; mfvscr v2 */
+   static const uint32_t status[] = { 0x10000E44, 0x10400604 };
+   uint32_t at, i, k;
+
+   for (at = 0; at < 16; at++)
+      for (k = 0; k < 5; k++)
+      {
+         const uint32_t size = 1u << k, from = k < 3 ? at & ~(size - 1) : k == 3 ? at : 0;
+         const uint32_t end = k < 3 ? from + size : k == 3 ? 16 : at;
+         clean();
+         for (i = 0; i < 48; i++)
+            memory[256 + i] = after_byte(i);
+         set_vr(1, 0x00010203, 0x04050607, 0x08090A0B, 0x0C0D0E0F);
+         set_gpr(4, 256 + 16 + at);
+         TEST_CHECK(k < 3 ? RUN(parts[k]) : k == 3 ? RUN(left) : RUN(right));
+         for (i = 0; i < 48; i++)
+         {
+            /* (which byte of the vector: the one there, from its start on, or the last ones) */
+            const uint32_t n = i - 16;
+            const uint32_t is = k < 3 ? n : k == 3 ? n - at : n + 16 - at;
+            TEST_CHECK(memory[256 + i] == (i >= 16 && n >= from && n < end ? is : after_byte(i)));
+         }
+      }
+
+   clean();
+   for (i = 0; i < 48; i++)
+      memory[256 + i] = after_byte(i);
+   set_gpr(4, 256);
+   set_gpr(8, 512);
+   TEST_CHECK(RUN(strings));
+   TEST_CHECK(gpr(5) == 0xA0A1A2A3u && gpr(6) == 0xA4A5A6A7u && gpr(7) == 0xA8A9AA00u);
+   TEST_CHECK(!memcmp(memory + 512, memory + 256, 11) && !memory[523]);
+
+   clean();
+   set_vr(1, 5, 6, 7, 0x00010001);
+   input.flags |= PPU_CG_SAT;
+   TEST_CHECK(RUN(status) && is_vr(2, 0, 0, 0, 0x00010001));
+   input.flags &= ~PPU_CG_SAT;
+   set_vr(1, 0, 0, 0, 1);
+   TEST_CHECK(RUN(status) && is_vr(2, 0, 0, 0, 0));
+}
+
 /* What is not known is said, whatever comes with it */
 static void refused(void)
 {
-   static const uint32_t unknown[] = { 0x38600001, 0x58000000 };           /* opcode 22 */
+   static const uint32_t unknown[] = { 0x38600001, 0x58000000, 0x38600002 }; /* opcode 22 */
    static const uint32_t with_oe[] = { 0x7C642C12 };   /* mulhdu has none */
    uint32_t words[64], i, n, seed = 1;
 
    cg_object_reset(&obj);
-   TEST_CHECK(!RUN(unknown));
-   TEST_CHECK(!RUN(with_oe));
+   set_gpr(3, 5);
+   TEST_CHECK(RUN(unknown) && !strcmp(last_called(), "__error") && gpr(3) == 1);
+   TEST_CHECK(RUN(with_oe) && !strcmp(last_called(), "__error"));
    input.code_size = 0;
    TEST_CHECK(!ppu_cg_translate(&f, &obj, &input));
 
-   /* Anything at all is either refused or good */
+   /* Anything at all is good */
    for (n = 0; n < 20000; n++)
    {
       for (i = 0; i < 6; i++)
@@ -541,8 +594,7 @@ static void refused(void)
       }
       if (!(n % 256))
          cg_object_reset(&obj);
-      if (translate(words, 1 + n % 6))
-         TEST_CHECK(cg_check(&f));
+      TEST_CHECK(translate(words, 1 + n % 6) && cg_check(&f));
    }
 }
 
@@ -594,6 +646,7 @@ int main(void)
       branches();
       floats();
       vectors();
+      seldom_stores();
       refused();
       resolver();
    }

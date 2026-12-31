@@ -4,6 +4,15 @@ What changed in the libretro core of this fork, newest first. Changes that come 
 
 ## Unreleased
 
+- PPU code is compiled without LLVM on x86-64 processors, whatever is in it:
+  the core's own code generator knows every instruction now, also on
+  processors without AVX2. All PPU and SPU code of Dark Souls takes about 10
+  seconds of processor time here where LLVM took more than 20 minutes. PPU
+  code is compiled once more after this update.
+- PPU code: vsum2sws adds the right words of its second operand, and integer
+  instructions that record both an overflow and a comparison have the new
+  summary overflow bit in it, as the interpreter has.
+
 - Compiled PPU code: what an older version of the core made is no longer kept.
   A game's `objects.pack` held the code of every version it was ever played
   with, which nothing looks at again. When it is at least half of the file,

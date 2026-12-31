@@ -20,6 +20,7 @@
 #include "Emu/system_utils.hpp"
 #include "Emu/System.h"
 #include "PPUThread.h"
+#include "Common.h"
 #include "PPUInterpreter.h"
 #include "PPUAnalyser.h"
 #include "PPUModule.h"
@@ -5225,6 +5226,8 @@ bool ppu_initialize(const ppu_module<lv2_obj>& info, bool check_only, u64 file_s
 			{ "__resinterp", reinterpret_cast<u64>(ppu_reservation_fallback) },
 			{ "__escape", reinterpret_cast<u64>(+ppu_escape) },
 			{ "__read_maybe_mmio32", reinterpret_cast<u64>(+ppu_read_mmio_aware_u32) },
+			{ "__fres_table", reinterpret_cast<u64>(ppu_fres_mantissas) },
+			{ "__frsqrte_table", reinterpret_cast<u64>(ppu_frqrte_lut.data) },
 			{ "__write_maybe_mmio32", reinterpret_cast<u64>(+ppu_write_mmio_aware_u32) },
 		};
 
@@ -5243,7 +5246,7 @@ bool ppu_initialize(const ppu_module<lv2_obj>& info, bool check_only, u64 file_s
 	// Get cache path for this executable
 	// What the names of compiled modules begin with: another one whenever what
 	// is made of the same code is not the same any more
-	constexpr std::string_view c_object_version = "v10-kusa-";
+	constexpr std::string_view c_object_version = "v11-kusa-";
 
 	std::string cache_path;
 

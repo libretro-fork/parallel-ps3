@@ -463,6 +463,37 @@ static void work_vx(const struct cg_ins *ins, const union vec *pa, const union v
    _mm_storeu_si128((__m128i*)r, v);
 }
 
+/* Of a and b, 16 bits from 32 and 8 from 16; products, and averages */
+static void two_narrow(int op, const union vec *a, const union vec *b, union vec *r)
+{
+   union vec v;
+   int i;
+
+   memset(&v, 0, sizeof(v));
+   for (i = 0; i < 16; i++)
+   {
+      const union vec *const from = i < 8 ? a : b;
+      if (op == CG_PACKUS_S16)
+         v.u8[i] = (uint8_t)within((int16_t)from->u16[i & 7], 0, 255);
+      else if (op == CG_AVG_U8)
+         v.u8[i] = (uint8_t)((a->u8[i] + b->u8[i] + 1) >> 1);
+   }
+   for (i = 0; i < 8; i++)
+   {
+      const int32_t from = (int32_t)(i < 4 ? a : b)->u32[i & 3];
+      if (op == CG_PACKS_S32)
+         v.u16[i] = (uint16_t)within(from, -32768, 32767);
+      else if (op == CG_PACKUS_S32)
+         v.u16[i] = (uint16_t)within(from, 0, 65535);
+      else if (op == CG_AVG_U16)
+         v.u16[i] = (uint16_t)((a->u16[i] + b->u16[i] + 1) >> 1);
+   }
+   for (i = 0; op == CG_MADD_S16 && i < 4; i++)
+      v.u32[i] = (uint32_t)((int16_t)a->u16[i * 2] * (int16_t)b->u16[i * 2])
+         + (uint32_t)((int16_t)a->u16[i * 2 + 1] * (int16_t)b->u16[i * 2 + 1]);
+   *r = v;
+}
+
 /* One of these instructions; what is a number and not a vector to out */
 static void work_vector(const struct cg_function *f, uint32_t v, uint64_t *out)
 {
@@ -485,6 +516,8 @@ static void work_vector(const struct cg_function *f, uint32_t v, uint64_t *out)
          else if (ins->ins_aux == CG_PACKS_S16)
             for (i = 0; i < 16; i++)
                r.s8[i] = (int8_t)within(i < 8 ? a->s16[i] : b->s16[i - 8], -128, 127);
+         else if (ins->ins_aux > CG_PACKS_S16 && ins->ins_aux <= CG_AVG_U16)
+            two_narrow(ins->ins_aux, a, b, &r);
          else if (ins->ins_type == CG_V256 && ins->ins_aux <= CG_MAX_U32)
          {
             union vec half[3];

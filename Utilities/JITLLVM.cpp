@@ -257,6 +257,10 @@ static u64 c_library(std::string_view name)
 		return reinterpret_cast<u64>(static_cast<double (*)(double, double, double)>(&::fma));
 	if (name == "fmaf")
 		return reinterpret_cast<u64>(static_cast<float (*)(float, float, float)>(&::fmaf));
+	if (name == "exp2f")
+		return reinterpret_cast<u64>(static_cast<float (*)(float)>(&::exp2f));
+	if (name == "log2f")
+		return reinterpret_cast<u64>(static_cast<float (*)(float)>(&::log2f));
 	return 0;
 }
 
