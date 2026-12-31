@@ -727,8 +727,69 @@ namespace
 		return nullptr;
 	}
 
+	bool open_pack(dir_pack& made, const std::string& path)
+	{
+		if (!made.file.open(path, fs::read + fs::write + fs::create))
+		{
+			return false;
+		}
+
+		// Mapped where it can be: objects are then read from the file's
+		// own pages by LLVM as it loads each, and nothing is read here
+		fs::file* mapped = open_for_mapping(path);
+		const object_pack_io io = mapped ? object_pack_io_of(made.file, mapped) : object_pack_io_of(made.file);
+		object_pack_open(&made.pack, &io);
+
+		if (!made.pack.io.file)
+		{
+			jit_log.error("LLVM: %s could not be read: it is left as it is", path);
+		}
+
+		return true;
+	}
+
+	// The pack anew without what no version from here on asks for: nobody
+	// else has it yet
+	void leave_out_old(dir_pack& made, const std::string& path, std::string_view current)
+	{
+		u64 others = 0;
+		const u64 kept = object_pack_kept(&made.pack, current.data(), static_cast<u32>(current.size()), &others);
+
+		// (what is written again is not to be more than there is to gain)
+		if (!others || others < kept)
+		{
+			return;
+		}
+
+		const std::string fresh = path + ".new";
+		bool good = false;
+
+		if (fs::file out{fresh, fs::rewrite})
+		{
+			const object_pack_io io = object_pack_io_of(out);
+			good = object_pack_copy(&made.pack, current.data(), static_cast<u32>(current.size()), &io) != 0;
+		}
+
+		object_pack_close(&made.pack);
+		made.file.close();
+
+		if (good && fs::rename(fresh, path, true))
+		{
+			jit_log.notice("LLVM: %u MiB of older objects left out of %s", others >> 20, path);
+		}
+		else
+		{
+			fs::remove_file(fresh);
+		}
+
+		if (!open_pack(made, path))
+		{
+			object_pack_open(&made.pack, nullptr);
+		}
+	}
+
 	// The directory's pack, opened and read the first time it is asked for
-	object_pack& pack_for(const std::string& dir)
+	object_pack& pack_for(const std::string& dir, std::string_view current = {})
 	{
 		retro_atomic_ptr_t* bucket = &s_packs[std::hash<std::string>{}(dir) % s_pack_buckets];
 		void* head = retro_atomic_load_acquire_ptr(bucket);
@@ -739,13 +800,12 @@ namespace
 		dir_pack* made = new dir_pack;
 		made->dir = dir;
 
-		if (made->file.open(dir + "objects.pack", fs::read + fs::write + fs::create))
+		if (open_pack(*made, dir + "objects.pack"))
 		{
-			// Mapped where it can be: objects are then read from the file's
-			// own pages by LLVM as it loads each, and nothing is read here
-			fs::file* mapped = open_for_mapping(dir + "objects.pack");
-			const object_pack_io io = mapped ? object_pack_io_of(made->file, mapped) : object_pack_io_of(made->file);
-			object_pack_open(&made->pack, &io);
+			if (!current.empty())
+			{
+				leave_out_old(*made, dir + "objects.pack", current);
+			}
 		}
 		else
 		{
@@ -3847,6 +3907,11 @@ bool jit_compiler::add(const std::string& path, bool with_plain)
 		jit_log.error("ObjectCache: Adding failed: %s", path);
 		return false;
 	}
+}
+
+void jit_compiler::open_objects(const std::string& dir, std::string_view current)
+{
+	pack_for(dir, current);
 }
 
 bool jit_compiler::check(const std::string& path)

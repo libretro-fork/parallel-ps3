@@ -567,6 +567,10 @@ namespace fs
 #ifdef _WIN32
 	class windows_file final : public file_base
 	{
+		// What one call is asked for: of 2 GiB and more, some file systems (and
+		// Wine) do only a part, which looks like the end of the file
+		static constexpr u64 c_most_at_once = 0x40000000;
+
 		HANDLE m_handle;
 		u64 m_raw_device_size; // Size of the raw device, 0 if it's not one: it never changes, so it's retrieved once when the file is opened
 		retro_atomic_64_t m_pos{0};
@@ -631,7 +635,7 @@ namespace fs
 
 			for (char* data = static_cast<char*>(buffer); count;)
 			{
-				const DWORD size = static_cast<DWORD>(std::min<u64>(count, DWORD{umax} & -4096));
+				const DWORD size = static_cast<DWORD>(std::min<u64>(count, c_most_at_once));
 
 				DWORD nread = 0;
 				OVERLAPPED ovl{};
@@ -660,7 +664,7 @@ namespace fs
 
 			for (char* data = static_cast<char*>(buffer); count;)
 			{
-				const DWORD size = static_cast<DWORD>(std::min<u64>(count, DWORD{umax} & -4096));
+				const DWORD size = static_cast<DWORD>(std::min<u64>(count, c_most_at_once));
 
 				DWORD nread = 0;
 				OVERLAPPED ovl{};
@@ -688,7 +692,7 @@ namespace fs
 
 			for (const char* data = static_cast<const char*>(buffer); count;)
 			{
-				const DWORD size = static_cast<DWORD>(std::min<u64>(count, DWORD{umax} & -4096));
+				const DWORD size = static_cast<DWORD>(std::min<u64>(count, c_most_at_once));
 
 				DWORD nwritten = 0;
 				OVERLAPPED ovl{};
@@ -720,7 +724,7 @@ namespace fs
 
 			for (const char* data = static_cast<const char*>(buffer); count;)
 			{
-				const DWORD size = static_cast<DWORD>(std::min<u64>(count, DWORD{umax} & -4096));
+				const DWORD size = static_cast<DWORD>(std::min<u64>(count, c_most_at_once));
 
 				DWORD nwritten = 0;
 				OVERLAPPED ovl{};

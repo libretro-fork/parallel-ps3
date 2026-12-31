@@ -247,6 +247,7 @@ void object_pack_open(struct object_pack *pack,
 {
    uint64_t valid = 0;
    uint64_t size;
+   int unseen;
 
    memset(&pack->io, 0, sizeof(pack->io));
    if (io)
@@ -262,7 +263,8 @@ void object_pack_open(struct object_pack *pack,
    if (!pack->io.file)
       return;
 
-   size = pack->io.size(pack->io.file);
+   size   = pack->io.size(pack->io.file);
+   unseen = size != 0;
 
    if (pack->io.map)
    {
@@ -286,7 +288,10 @@ void object_pack_open(struct object_pack *pack,
          pack->io.unmap(pack->io.map_file);
       pack->io.map_file = NULL;
       if (hold)
-         size = 0;   /* seen whole: not read as well */
+      {
+         size   = 0;   /* seen whole: not read as well */
+         unseen = 0;
+      }
    }
 
    if (size)
@@ -295,9 +300,19 @@ void object_pack_open(struct object_pack *pack,
       struct object_pack_image *hold = pack_image_new(size);
       uint8_t *image = hold ? (uint8_t*)hold + PACK_IMAGE_HEAD : NULL;
       if (image && pack->io.read_at(pack->io.file, 0, image, size) == size)
-         valid = pack_take_image(pack, hold, image, size);
+      {
+         valid  = pack_take_image(pack, hold, image, size);
+         unseen = 0;
+      }
       else if (hold)
          object_pack_image_drop(hold);
+   }
+
+   if (unseen)
+   {
+      /* What is in it is not known: it stays as it is, and unused */
+      pack->io.file = NULL;
+      return;
    }
 
    if (!valid)
@@ -425,4 +440,68 @@ void object_pack_each(const struct object_pack *pack, object_pack_each_t fn,
             fn(ud, e);
       }
    }
+}
+
+/* Whether the record scanned as number i is to be kept */
+static int pack_keeps(const struct object_pack *pack, size_t i,
+      const char *start, uint32_t start_len)
+{
+   const struct object_pack_entry *e = &pack->scanned[i];
+   return e->name_len >= start_len && !memcmp(e->name, start, start_len)
+      && object_pack_index_find(&pack->index, e->name, e->name_len) == e;
+}
+
+/* Where that record begins: its name is in the image */
+static uint64_t pack_record_at(const struct object_pack *pack, size_t i)
+{
+   return (uint64_t)((const uint8_t*)pack->scanned[i].name - pack->image) - 16;
+}
+
+uint64_t object_pack_kept(const struct object_pack *pack, const char *start,
+      uint32_t start_len, uint64_t *others)
+{
+   uint64_t kept = 0;
+   size_t i;
+
+   *others = 0;
+   for (i = 0; i < pack->scanned_count; i++)
+   {
+      const uint64_t size = object_pack_record_size(
+            pack->scanned[i].name_len, pack->scanned[i].size);
+      if (pack_keeps(pack, i, start, start_len))
+         kept    += size;
+      else
+         *others += size;
+   }
+   return kept;
+}
+
+int object_pack_copy(const struct object_pack *pack, const char *start,
+      uint32_t start_len, const struct object_pack_io *to)
+{
+   uint8_t header[OBJECT_PACK_FILE_HEADER];
+   uint64_t at = OBJECT_PACK_FILE_HEADER;
+   size_t i    = 0;
+
+   object_pack_file_header(header);
+   if (to->write_at(to->file, 0, header, sizeof(header)) != sizeof(header))
+      return 0;
+   while (i < pack->scanned_count)
+   {
+      uint64_t from, size;
+      if (!pack_keeps(pack, i, start, start_len))
+      {
+         i++;
+         continue;
+      }
+      /* As many as lie one after the other */
+      from = pack_record_at(pack, i);
+      while (i < pack->scanned_count && pack_keeps(pack, i, start, start_len))
+         i++;
+      size = (i < pack->scanned_count ? pack_record_at(pack, i) : pack->lent_len) - from;
+      if (to->write_at(to->file, at, pack->image + from, size) != size)
+         return 0;
+      at += size;
+   }
+   return 1;
 }

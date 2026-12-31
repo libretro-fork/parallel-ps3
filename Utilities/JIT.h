@@ -498,6 +498,12 @@ public:
 	// Check object file
 	static bool check(const std::string& path);
 
+	// Opens the directory's objects, those whose names begin with `current`
+	// being all there is to come from them: the others are another version's,
+	// and when they are much of the file it is written anew without them.
+	// (Not when it was open already.)
+	static void open_objects(const std::string& dir, std::string_view current);
+
 	// A small record kept in a cache directory's pack beside its objects,
 	// under a name of its own: what a recompiler notes about an object
 	static bool note_get(const std::string& dir, std::string_view name, std::string& text);

@@ -1588,6 +1588,26 @@ int main()
 		CHECK(records() == 3);
 		CHECK(runs(dir + "again") && runs(object));
 
+		// Another version of the core: its own are there as they were, the
+		// others are gone, and more can be added
+		jit_compiler::close_object_packs();
+		jit_compiler::open_objects(dir, "again");
+		CHECK(runs(dir + "again") && !jit_compiler::check(object));
+		CHECK(!fs::is_file(pack + ".new"));
+		{
+			jit_compiler writer({}, jit_compiler::cpu(""));
+			auto more = make_module(writer.get_context());
+			more->setModuleIdentifier("again-more");
+			writer.add(std::move(more), dir);
+			writer.fin();
+		}
+		jit_compiler::close_object_packs();
+		CHECK(!jit_compiler::check(object) && jit_compiler::check(dir + "again-more"));
+		jit_compiler::close_object_packs();
+		// (nothing to leave out: as it is)
+		jit_compiler::open_objects(dir, "again");
+		CHECK(runs(dir + "again") && runs(dir + "again-more"));
+
 		jit_compiler::close_object_packs();
 		std::filesystem::remove_all(dir);
 	}

@@ -5241,6 +5241,10 @@ bool ppu_initialize(const ppu_module<lv2_obj>& info, bool check_only, u64 file_s
 	}();
 
 	// Get cache path for this executable
+	// What the names of compiled modules begin with: another one whenever what
+	// is made of the same code is not the same any more
+	constexpr std::string_view c_object_version = "v10-kusa-";
+
 	std::string cache_path;
 
 	if (!info.cache.empty())
@@ -5271,6 +5275,9 @@ bool ppu_initialize(const ppu_module<lv2_obj>& info, bool check_only, u64 file_s
 		// Initialize progress dialog
 		progress_dialog.emplace(get_localized_string(localized_string_id::PROGRESS_DIALOG_LOADING_PPU_MODULES));
 	}
+
+	// What other versions of the core made is not looked for again
+	jit_compiler::open_objects(cache_path, c_object_version);
 
 	jit_write_guard jit_guard;
 
@@ -5856,7 +5863,7 @@ bool ppu_initialize(const ppu_module<lv2_obj>& info, bool check_only, u64 file_s
 				settings += ppu_settings::daz_and_ftz;
 
 			// Write version, hash, CPU, settings
-			fmt::append(obj_name, "v10-kusa-%s-%s-%s.obj", fmt::base57(output, 16), fmt::base57(settings), jit_compiler::cpu(g_cfg.core.llvm_cpu.to_string()));
+			fmt::append(obj_name, "%s%s-%s-%s.obj", c_object_version, fmt::base57(output, 16), fmt::base57(settings), jit_compiler::cpu(g_cfg.core.llvm_cpu.to_string()));
 		}
 
 		if (cpu ? cpu->state.all_of(cpu_flag::exit) : Emu.IsStopped())

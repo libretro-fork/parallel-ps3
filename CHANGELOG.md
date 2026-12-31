@@ -4,6 +4,17 @@ What changed in the libretro core of this fork, newest first. Changes that come 
 
 ## Unreleased
 
+- Compiled PPU code: what an older version of the core made is no longer kept.
+  A game's `objects.pack` held the code of every version it was ever played
+  with, which nothing looks at again. When it is at least half of the file,
+  the file is written anew without it the next time the game starts: 2.2 GB
+  became 750 MB for Dark Souls here. What the current version can use is kept,
+  for whatever settings, patches or processor, so nothing is compiled again.
+- An `objects.pack` that cannot be read is left as it is instead of being
+  started over. On Windows, files are read and written 1 GiB at a time at
+  most: under Wine one read of more than 2 GiB came back short, and a pack of
+  that size was then written over from its start. Not run on Windows itself.
+
 - New SPU code is compiled where it runs on x86-64 processors: it no longer
   runs by an interpreter at first, while other threads compile it.
 - What SPU code is compiled to is no longer kept on disk on x86-64

@@ -131,8 +131,9 @@ struct object_pack
 };
 
 /* Reads the file and indexes its records. io may be NULL, or its file: the
- * pack is then empty and nothing can be added. A file that is not a pack is
- * started over. */
+ * pack is then empty and nothing can be added, and so it is, with io.file
+ * NULL, when the file cannot be read. A file that is not a pack is started
+ * over. */
 void object_pack_open(struct object_pack *pack,
       const struct object_pack_io *io);
 
@@ -163,6 +164,17 @@ typedef void (*object_pack_each_t)(void *ud,
       const struct object_pack_entry *entry);
 void object_pack_each(const struct object_pack *pack, object_pack_each_t fn,
       void *ud);
+
+/* How many bytes the records of the pack take whose names begin with start,
+ * and in *others those of all others and of what one of the same name has
+ * taken the place of. Of what was there when it was opened. */
+uint64_t object_pack_kept(const struct object_pack *pack, const char *start,
+      uint32_t start_len, uint64_t *others);
+
+/* Writes a pack of just the former to another file, from where they lie.
+ * 1 when all of it was written. */
+int object_pack_copy(const struct object_pack *pack, const char *start,
+      uint32_t start_len, const struct object_pack_io *to);
 
 /* A hold on the pack's image (pack->image_hold) for a borrower that may
  * outlive the pack, and its release; the image is unmapped or freed with the

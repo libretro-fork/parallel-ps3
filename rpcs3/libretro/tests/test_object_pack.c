@@ -431,8 +431,115 @@ static void opened(void)
    object_pack_close(&pack);
 }
 
+/* A pack of just those whose names begin with something: as they were, the
+ * last one of a name, whatever lies between them */
+static void left_out(void)
+{
+   static uint8_t was[1 << 16], is[1 << 16];
+   struct mem_file m, n;
+   struct object_pack_io io;
+   struct object_pack pack;
+   char name[32], data[600];
+   uint64_t others, kept, before;
+   uint32_t i;
+
+   memset(&m, 0, sizeof(m));
+   m.bytes = was;
+   mem_io(&io, &m, 0);
+   object_pack_open(&pack, &io);
+   for (i = 0; i < 60; i++)
+   {
+      /* v1 and v2 in runs of 1 to 3, and three of v2 twice */
+      const uint32_t which = i >= 57 ? i - 57 : i;
+      memset(data, (int)i + 1, sizeof(data));
+      sprintf(name, "v%u-%u", which % 7 < 3 ? 2u : 1u, (unsigned)which);
+      TEST_CHECK(object_pack_add(&pack, name, (uint32_t)strlen(name), data, which * 9) != NULL);
+   }
+   before = m.size;
+   object_pack_close(&pack);
+
+   m.can_map = 1;
+   mem_io(&io, &m, 1);
+   object_pack_open(&pack, &io);
+   kept = object_pack_kept(&pack, "v2-", 3, &others);
+   TEST_CHECK(kept && others && kept + others + OBJECT_PACK_FILE_HEADER == before);
+   memset(&n, 0, sizeof(n));
+   n.bytes = is;
+   mem_io(&io, &n, 0);
+   TEST_CHECK(object_pack_copy(&pack, "v2-", 3, &io));
+   TEST_CHECK(n.size == kept + OBJECT_PACK_FILE_HEADER);
+   object_pack_close(&pack);
+
+   object_pack_open(&pack, &io);
+   TEST_CHECK(object_pack_kept(&pack, "v2-", 3, &others) == kept && !others);
+   for (i = 0; i < 57; i++)
+   {
+      const int old = i % 7 >= 3;
+      const struct object_pack_entry *e;
+      const uint8_t *lent;
+      uint32_t k;
+      sprintf(name, "v%u-%u", old ? 1u : 2u, (unsigned)i);
+      e = object_pack_find(&pack, name, (uint32_t)strlen(name));
+      TEST_CHECK(old ? !e : e && e->size == i * 9);
+      lent = e ? object_pack_lent(&pack, e) : NULL;
+      for (k = 0; lent && k < i * 9; k++)
+         TEST_CHECK(lent[k] == (uint8_t)((i < 3 ? i + 57 : i) + 1));
+   }
+   object_pack_close(&pack);
+
+   /* none of them: an empty pack */
+   mem_io(&io, &m, 1);
+   object_pack_open(&pack, &io);
+   TEST_CHECK(object_pack_kept(&pack, "v3-", 3, &others) == 0 && others == before - OBJECT_PACK_FILE_HEADER);
+   memset(&n, 0, sizeof(n));
+   n.bytes = is;
+   mem_io(&io, &n, 0);
+   TEST_CHECK(object_pack_copy(&pack, "v3-", 3, &io) && n.size == OBJECT_PACK_FILE_HEADER);
+   object_pack_close(&pack);
+}
+
+static uint64_t mem_read_short(void *f, uint64_t offset, void *buf, uint64_t len)
+{
+   return mem_read_at(f, offset, buf, len > 512 ? 512 : len);
+}
+
+/* A file that cannot be read is not written over */
+static void not_read(void)
+{
+   static uint8_t is[4096], was[4096];
+   struct mem_file m;
+   struct object_pack_io io;
+   struct object_pack pack;
+   char data[600];
+   uint64_t size;
+
+   memset(&m, 0, sizeof(m));
+   m.bytes = is;
+   memset(data, 7, sizeof(data));
+   mem_io(&io, &m, 0);
+   object_pack_open(&pack, &io);
+   TEST_CHECK(object_pack_add(&pack, "first", 5, data, sizeof(data)) != NULL);
+   object_pack_close(&pack);
+   size = m.size;
+   memcpy(was, is, sizeof(was));
+
+   io.read_at = mem_read_short;
+   object_pack_open(&pack, &io);
+   TEST_CHECK(!object_pack_find(&pack, "first", 5));
+   TEST_CHECK(!object_pack_add(&pack, "second", 6, data, 16));
+   object_pack_close(&pack);
+   TEST_CHECK(m.size == size && !memcmp(was, is, sizeof(was)));
+
+   io.read_at = mem_read_at;
+   object_pack_open(&pack, &io);
+   TEST_CHECK(object_pack_find(&pack, "first", 5) != NULL);
+   object_pack_close(&pack);
+}
+
 int main(void)
 {
+   not_read();
+   left_out();
    records();
    cut_short();
    index_threads();
