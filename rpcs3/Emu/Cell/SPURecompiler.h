@@ -584,6 +584,7 @@ public:
 	// Create recompiler instance (ASMJIT)
 	static std::unique_ptr<spu_recompiler_base> make_asmjit_recompiler();
 
-	// Create recompiler instance (LLVM)
-	static std::unique_ptr<spu_recompiler_base> make_llvm_recompiler(u8 magn = 0);
+	// Create recompiler instance (the core's own on x86-64, LLVM on ARM64). With a number: the
+	// interpreter that LLVM makes, nullptr where there is no LLVM
+	static std::unique_ptr<spu_recompiler_base> make_recompiler(u8 magn = 0);
 };

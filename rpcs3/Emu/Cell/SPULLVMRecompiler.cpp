@@ -31,7 +31,792 @@ const extern spu_decoder<spu_itype> g_spu_itype;
 const extern spu_decoder<spu_iname> g_spu_iname;
 const extern spu_decoder<spu_iflag> g_spu_iflag;
 
-#ifdef LLVM_AVAILABLE
+// What the code of SPU programs calls
+struct spu_code_host
+{
+	union putllc16_or_0_info
+	{
+		enum where : u32
+		{
+			v_const = 0,
+			v_relative = 1,
+			v_reg_offs = 2,
+			v_reg2 = 3,
+		};
+
+		u64 data;
+		bf_t<u64, 32, 18> required_pc;
+		bf_t<u64, 30, 2> type;
+		bf_t<u64, 29, 1> runtime16_select;
+		bf_t<u64, 28, 1> no_notify;
+		bf_t<u64, 18, 8> reg;
+		bf_t<u64, 0, 18> off18;
+		bf_t<u64, 0, 8> reg2;
+	};
+
+	static void exec_putllc_failed(spu_thread* _spu, u32 addr)
+	{
+		if (const u32 raddr = _spu->raddr)
+		{
+			// Last check for event before we clear the reservation
+			if (~_spu->load_events().events & SPU_EVENT_LR)
+			{
+				if (raddr == addr)
+				{
+					_spu->set_events(SPU_EVENT_LR);
+				}
+				else
+				{
+					_spu->get_events(SPU_EVENT_LR);
+				}
+			}
+
+			_spu->raddr = 0;
+		}
+	}
+
+	// PUTLLC of 16 bytes for rsx_accurate_res_access. False: not done
+	static bool exec_putllc16_rsx(spu_thread* _spu, u32 ls_dst, u32 lsa, u32 eal, u32 notify)
+	{
+		const u32 raddr = eal;
+
+		const v128 rdata = read_from_ptr<v128>(_spu->rdata, ls_dst % 0x80);
+		const v128 to_write = _spu->_ref<const nse_t<v128>>(ls_dst);
+
+		const auto dest = raddr | (ls_dst & 127);
+		nse_t<v128>* const _dest = vm::get_super_ptr<nse_t<v128>>(dest);
+
+		if (rdata == to_write || ((lsa ^ ls_dst) & (SPU_LS_SIZE - 128)))
+		{
+			vm::reservation_update(raddr);
+			_spu->ch_atomic_stat.set_value(MFC_PUTLLC_SUCCESS);
+			_spu->raddr = 0;
+			return true;
+		}
+
+		const auto res = vm::reservation_word(eal);
+
+		if (vm::reservation_load(res) % 128)
+		{
+			return false;
+		}
+
+		{
+			rsx::reservation_lock rsx_lock(raddr, 128, rsx_shared_memory_locks(g_cfg.core.rsx_accurate_res_access.get(), raddr));
+
+			// Touch memory
+			utils::trigger_write_page_fault(vm::base(dest ^ (4096 / 2)));
+
+			auto [old_res, ok] = vm::reservation_fetch_op(res, [&](u64& rval)
+			{
+				if (rval % 128)
+				{
+					return false;
+				}
+
+				rval |= 127;
+				return true;
+			});
+
+			if (!ok)
+			{
+				return false;
+			}
+
+			if (!vm::guest_cas(*_dest, rdata, to_write))
+			{
+				vm::reservation_release(res, old_res);
+				return false;
+			}
+
+			// Success
+			vm::reservation_release(res, old_res + 128);
+		}
+
+		_spu->ch_atomic_stat.set_value(MFC_PUTLLC_SUCCESS);
+		_spu->raddr = 0;
+
+		if (notify)
+		{
+			retro_waitaddr_notify_all(res);
+		}
+
+		return true;
+	}
+
+	enum : u32
+	{
+		putllc16_silent = 1, // Nobody waits for it
+		putllc16_or_0 = 2, // Maybe what is written is somewhere else, and nothing of the reservation changes
+	};
+
+	// A PUTLLC that changes 16 bytes at most, those that are at ls_dst: what putllc16_pattern makes, as a function
+	static void exec_putllc16(spu_thread* _spu, u32 ls_dst, u32 how)
+	{
+		const u32 eal = _spu->ch_mfc_cmd.eal & -128;
+		const u32 lsa = _spu->ch_mfc_cmd.lsa & 0x3ff80;
+
+		const auto done = [&]()
+		{
+			if (!eal || _spu->raddr != eal)
+			{
+				return false;
+			}
+
+			if (g_cfg.core.rsx_accurate_res_access)
+			{
+				return exec_putllc16_rsx(_spu, ls_dst, lsa, eal, !(how & putllc16_silent));
+			}
+
+			const auto res = vm::reservation_word(eal);
+			const u64 rtime = _spu->rtime;
+			const u32 diff = ls_dst - lsa;
+
+			if (how & putllc16_or_0 && diff >= 128)
+			{
+				return vm::reservation_cas(res, rtime, rtime + 128);
+			}
+
+			const v128 rdata = read_from_ptr<v128>(_spu->rdata, diff & 0x70);
+			const v128 to_write = _spu->_ref<const nse_t<v128>>(ls_dst);
+
+			// Touch memory (on the opposite side of the page)
+			utils::trigger_write_page_fault(vm::base(eal ^ (4096 / 2)));
+
+			// Lock reservation
+			if (!vm::reservation_cas(res, rtime, rtime | 127))
+			{
+				return false;
+			}
+
+			if (!vm::guest_cas(*vm::get_super_ptr<nse_t<v128>>(eal + diff), rdata, to_write))
+			{
+				vm::reservation_release(res, rtime);
+				return false;
+			}
+
+			vm::reservation_release(res, rtime + 128);
+
+			if (!(how & putllc16_silent) && rdata != to_write)
+			{
+				retro_waitaddr_notify_all(res);
+			}
+
+			return true;
+		}();
+
+		if (done)
+		{
+			_spu->ch_atomic_stat.set_value(MFC_PUTLLC_SUCCESS);
+			_spu->raddr = 0;
+		}
+		else
+		{
+			exec_putllc_failed(_spu, eal);
+			_spu->ch_atomic_stat.set_value(MFC_PUTLLC_FAILURE);
+		}
+	}
+
+	static bool exec_check_state(spu_thread* _spu)
+	{
+		return _spu->check_state();
+	}
+
+	[[noreturn]] static void exec_unk(spu_thread*, u32 op)
+	{
+		fmt::throw_exception("Unknown/Illegal instruction (0x%08x)", op);
+	}
+
+	static void exec_stop(spu_thread* _spu, u32 code)
+	{
+		if (!_spu->stop_and_signal(code) || _spu->state & cpu_flag::again)
+		{
+			spu_runtime::g_escape(_spu);
+		}
+
+		if (_spu->test_stopped())
+		{
+			_spu->pc += 4;
+			spu_runtime::g_escape(_spu);
+		}
+	}
+
+	static u32 exec_rdch(spu_thread* _spu, u32 ch)
+	{
+		const s64 result = _spu->get_ch_value(ch);
+
+		if (result < 0 || _spu->state & cpu_flag::again)
+		{
+			spu_runtime::g_escape(_spu);
+		}
+
+		static_cast<void>(_spu->test_stopped());
+		return static_cast<u32>(result & 0xffffffff);
+	}
+
+	static u32 exec_read_in_mbox(spu_thread* _spu)
+	{
+		// TODO
+		return exec_rdch(_spu, SPU_RdInMbox);
+	}
+
+	static u32 exec_read_dec(spu_thread* _spu)
+	{
+		const u32 res = _spu->read_dec().first;
+
+		if (res > 1500 && g_cfg.core.spu_loop_detection)
+		{
+			// Marked as waiting and checked, as before, with no host yield between
+			_spu->state += cpu_flag::wait;
+			static_cast<void>(_spu->test_stopped());
+		}
+
+		return res;
+	}
+
+	// The decrementer, for a loop that only waits until it has gone down by @enough from @base (spu_delay_loop.h).
+	// Given back when that may be so, or sooner: the loop looks for itself
+	static u32 exec_read_dec_delay(spu_thread* _spu, u32 base, u32 enough)
+	{
+		const u32 res = exec_read_dec(_spu);
+		const u32 passed = base - res;
+
+		if (passed >= enough || _spu->is_dec_frozen)
+		{
+			return res;
+		}
+
+		if (u32 word; libretro_guest_clock_stands(word))
+		{
+			// The guest's time stands still until retro_run grants a frame: nothing ends the loop before
+			const auto old = +_spu->state;
+
+			if (!(old - cpu_flag::wait))
+			{
+				_spu->state += cpu_flag::wait;
+
+				thread_ctrl::wait_on_custom<2>([&](retro_waitaddr_t* list)
+				{
+					list[0] = thread_ctrl::waitaddr(_spu->state, old + cpu_flag::wait);
+					list[1] = {libretro_guest_clock_word(), word};
+				});
+			}
+
+			static_cast<void>(_spu->test_stopped());
+			return _spu->read_dec().first;
+		}
+
+#if defined(ARCH_X64)
+		static const bool can_watch = utils::has_waitpkg() || utils::has_waitx();
+
+		if (can_watch)
+		{
+			// At rest for what is left of it, less what it takes to go on: UMWAIT or MWAITX, on the word the next
+			// frame changes. No longer than 50 us at once, for a thread that wants this one to stop
+			if (const u64 left = libretro_timebase_wait_as_host(enough - passed); left > 2)
+			{
+				const auto& clock = *static_cast<const u32*>(libretro_guest_clock_word());
+				utils::spin_on_cacheline_once(clock, static_cast<u32>(retro_atomic_load_acquire_int(static_cast<retro_atomic_int_t*>(const_cast<void*>(libretro_guest_clock_word())))), std::min<u64>(left - 1, 50));
+				return _spu->read_dec().first;
+			}
+		}
+#endif
+
+		return res;
+	}
+
+	static u32 exec_read_events(spu_thread* _spu)
+	{
+		// TODO
+		return exec_rdch(_spu, SPU_RdEventStat);
+	}
+
+	static u32 exec_rchcnt(spu_thread* _spu, u32 ch)
+	{
+		return _spu->get_ch_count(ch);
+	}
+
+	static u32 exec_get_events(spu_thread* _spu, u32 mask)
+	{
+		return _spu->get_events(mask).count;
+	}
+
+	static u32 exec_wait_channel(spu_thread* _spu, spu_channel* ch, u32 is_read)
+	{
+		if (is_read)
+		{
+			ch->pop_wait(*_spu, false);
+		}
+		else
+		{
+			ch->push_wait(*_spu, 0, false);
+		}
+
+		return ch->get_count();
+	}
+
+	static u32 exec_wait_in_mbox(spu_thread* _spu, spu_channel_4_t* ch)
+	{
+		return ch->pop_wait(*_spu, false), ch->get_count();
+	}
+
+	static void exec_wrch(spu_thread* _spu, u32 ch, u32 value)
+	{
+		if (!_spu->set_ch_value(ch, value) || _spu->state & cpu_flag::again)
+		{
+			spu_runtime::g_escape(_spu);
+		}
+
+		static_cast<void>(_spu->test_stopped());
+	}
+
+	static void exec_list_unstall(spu_thread* _spu, u32 tag)
+	{
+		for (u32 i = 0; i < _spu->mfc_size; i++)
+		{
+			if (_spu->mfc_queue[i].tag == (tag | 0x80))
+			{
+				_spu->mfc_queue[i].tag &= 0x7f;
+			}
+		}
+
+		_spu->do_mfc();
+	}
+
+	template <bool Saveable>
+	static void exec_mfc_cmd(spu_thread* _spu)
+	{
+		if constexpr (!Saveable)
+		{
+			_spu->unsavable = true;
+		}
+
+		if (!_spu->process_mfc_cmd() || _spu->state & cpu_flag::again)
+		{
+			fmt::throw_exception("exec_mfc_cmd(): Should not abort!");
+		}
+
+		static_cast<void>(_spu->test_stopped());
+
+		if constexpr (!Saveable)
+		{
+			_spu->unsavable = false;
+		}
+	}
+
+	static void exec_memcpy(u8* dst, const u8* src, u32 size)
+	{
+		std::memcpy(dst, src, size);
+	}
+
+	// TODO
+	static u32 exec_check_interrupts(spu_thread* _spu, u32 addr)
+	{
+		_spu->set_interrupt_status(true);
+
+		if (_spu->load_events().count)
+		{
+			_spu->interrupts_enabled = false;
+			_spu->srr0 = addr;
+
+			// Test for BR/BRA instructions (they are equivalent at zero pc)
+			const u32 br = _spu->_ref<const u32>(0);
+
+			if ((br & 0xfd80007f) == 0x30000000)
+			{
+				return (br >> 5) & 0x3fffc;
+			}
+
+			return 0;
+		}
+
+		return addr;
+	}
+};
+
+#if defined(ARCH_X64)
+
+// SPU programs as x86-64 code, by the core's own code generator (spu_cg.h)
+class spu_code_recompiler final : public spu_recompiler_base, private spu_code_host
+{
+	// Where the code goes. What it calls is asked for as it is put there
+	jit_compiler m_jit{[this](std::string_view name) { return find_place(name); }, false};
+
+	// (their memory is kept from one program to the next)
+	jit_maker m_maker;
+	std::unique_ptr<spu_cg, decltype(&spu_cg_free)> m_program{ensure(spu_cg_new()), &spu_cg_free};
+	spu_cg_input m_input{};
+
+	// The program's name, and what the profiler has for it
+	std::string m_hash;
+	std::string m_chunk_name;
+
+public:
+	virtual void init() override
+	{
+		if (m_spurt)
+		{
+			return;
+		}
+
+		m_spurt = &g_fxo->get<spu_runtime>();
+
+		spu_cg_input& in = m_input;
+		in.has = jit_compiler::features();
+		in.flags = (in.has & CG_HAS_FMA ? SPU_CG_FMA : 0) | (in.has & CG_HAS_AVX ? SPU_CG_AVX : 0) | (in.has & CG_HAS_AVX512 ? SPU_CG_AVX512 : 0)
+			| (utils::has_avx512_icl() ? SPU_CG_AVX512_ICL : 0) | (in.has & CG_HAS_GFNI ? SPU_CG_GFNI : 0) | (in.has & (CG_HAS_VNNI | CG_HAS_AVXVNNI) ? SPU_CG_VNNI : 0)
+			| (utils::has_fast_vperm2b() ? SPU_CG_FAST_PERMB2 : 0)
+			| (g_cfg.core.use_accurate_dfma ? SPU_CG_EXACT_DFMA : 0)
+			| (g_cfg.core.precise_spu_verification ? SPU_CG_EXACT_CHECK : 0)
+			| (g_cfg.core.spu_accurate_dma ? SPU_CG_EXACT_DMA : 0)
+			| (g_cfg.savestate.compatible_mode ? SPU_CG_SAVE_ANYWHERE : 0)
+			| (g_cfg.core.spu_block_size != spu_block_size_type::safe ? SPU_CG_WHOLE : 0)
+			| (g_cfg.core.spu_xfloat_accuracy == xfloat_accuracy::relaxed ? SPU_CG_LOOSE | SPU_CG_RELAXED : g_cfg.core.spu_xfloat_accuracy == xfloat_accuracy::inaccurate ? SPU_CG_LOOSE :
+				g_cfg.core.spu_xfloat_accuracy == xfloat_accuracy::accurate ? SPU_CG_ACCURATE : 0)
+			| (g_cfg.core.spu_verification ? 0 : SPU_CG_UNCHECKED)
+			| (g_cfg.core.spu_prof || g_cfg.core.spu_debug ? SPU_CG_SAYS_WHERE : 0)
+			| (g_cfg.core.mfc_debug ? SPU_CG_ASKS_DMA : 0);
+
+		in.at[SPU_CG_AT_PC] = ::offset32(&spu_thread::pc);
+		in.at[SPU_CG_AT_STATE] = ::offset32(&spu_thread::state);
+		in.at[SPU_CG_AT_COUNTER] = ::offset32(&spu_thread::block_counter);
+		in.at[SPU_CG_AT_MIRROR] = ::offset32(&spu_thread::stack_mirror);
+		in.at[SPU_CG_AT_FAILURE] = ::offset32(&spu_thread::block_failure);
+		in.at[SPU_CG_AT_GPR] = ::offset32(&spu_thread::gpr);
+		in.at[SPU_CG_AT_UNSAVABLE] = ::offset32(&spu_thread::unsavable);
+		in.at[SPU_CG_AT_MEMORY] = ::offset32(&spu_thread::memory_base_addr);
+		in.at[SPU_CG_AT_MFC_CMD] = ::offset32(&spu_thread::ch_mfc_cmd, &spu_mfc_cmd::cmd);
+		in.at[SPU_CG_AT_MFC_TAG] = ::offset32(&spu_thread::ch_mfc_cmd, &spu_mfc_cmd::tag);
+		in.at[SPU_CG_AT_MFC_SIZE] = ::offset32(&spu_thread::ch_mfc_cmd, &spu_mfc_cmd::size);
+		in.at[SPU_CG_AT_MFC_LSA] = ::offset32(&spu_thread::ch_mfc_cmd, &spu_mfc_cmd::lsa);
+		in.at[SPU_CG_AT_MFC_EAL] = ::offset32(&spu_thread::ch_mfc_cmd, &spu_mfc_cmd::eal);
+		in.at[SPU_CG_AT_QUEUED] = ::offset32(&spu_thread::mfc_size);
+		in.at[SPU_CG_AT_QUEUE] = ::offset32(&spu_thread::mfc_queue);
+		in.at[SPU_CG_AT_FENCE] = ::offset32(&spu_thread::mfc_fence);
+		in.at[SPU_CG_AT_BARRIER] = ::offset32(&spu_thread::mfc_barrier);
+		in.at[SPU_CG_AT_LAST_FADDR] = ::offset32(&spu_thread::last_faddr);
+		in.at[SPU_CG_AT_SRR0] = ::offset32(&spu_thread::srr0);
+		in.at[SPU_CG_AT_TAG_STAT] = ::offset32(&spu_thread::ch_tag_stat);
+		in.at[SPU_CG_AT_TAG_MASK] = ::offset32(&spu_thread::ch_tag_mask);
+		in.at[SPU_CG_AT_TAG_UPD] = ::offset32(&spu_thread::ch_tag_upd);
+		in.at[SPU_CG_AT_ATOMIC_STAT] = ::offset32(&spu_thread::ch_atomic_stat);
+		in.at[SPU_CG_AT_STALL_STAT] = ::offset32(&spu_thread::ch_stall_stat);
+		in.at[SPU_CG_AT_STALL_MASK] = ::offset32(&spu_thread::ch_stall_mask);
+		in.at[SPU_CG_AT_SNR1] = ::offset32(&spu_thread::ch_snr1);
+		in.at[SPU_CG_AT_SNR2] = ::offset32(&spu_thread::ch_snr2);
+		in.at[SPU_CG_AT_IN_MBOX] = ::offset32(&spu_thread::ch_in_mbox);
+		in.at[SPU_CG_AT_OUT_MBOX] = ::offset32(&spu_thread::ch_out_mbox);
+		in.at[SPU_CG_AT_OUT_INTR_MBOX] = ::offset32(&spu_thread::ch_out_intr_mbox);
+		in.at[SPU_CG_AT_EVENTS] = ::offset32(&spu_thread::ch_events);
+		in.at[SPU_CG_AT_INTERRUPTS] = ::offset32(&spu_thread::interrupts_enabled);
+		in.at[SPU_CG_AT_THREAD_TYPE] = ::offset32(&spu_thread::thread_type);
+		in.at[SPU_CG_AT_DEC_START] = ::offset32(&spu_thread::ch_dec_start_timestamp);
+		in.at[SPU_CG_AT_DEC_VALUE] = ::offset32(&spu_thread::ch_dec_value);
+		in.at[SPU_CG_AT_DEC_FROZEN] = ::offset32(&spu_thread::is_dec_frozen);
+		in.at[SPU_CG_AT_WHERE] = ::offset32(&spu_thread::block_hash);
+		static_assert(spu_channel::off_count == 63);
+
+		in.command_size = sizeof(spu_mfc_cmd);
+		in.cmd_tag = ::offset32(&spu_mfc_cmd::tag);
+		in.cmd_size = ::offset32(&spu_mfc_cmd::size);
+		in.cmd_lsa = ::offset32(&spu_mfc_cmd::lsa);
+		in.cmd_eal = ::offset32(&spu_mfc_cmd::eal);
+		in.lut_frest = spu_frest_fraction_lut;
+		in.lut_frsqest = spu_frsqest_fraction_lut;
+
+		// What the analyser found, as it has it
+		in.user = this;
+		in.block = [](void* user, u32 addr, spu_cg_info* info) -> int
+		{
+			const auto self = static_cast<spu_code_recompiler*>(user);
+			const auto found = self->m_bbs.find(addr);
+
+			if (found == self->m_bbs.end())
+			{
+				return 0;
+			}
+
+			const auto& bb = found->second;
+			static_assert(s_reg_max == SPU_CG_REGS && s_reg_mfc_eal == SPU_CG_EAL && s_reg_mfc_lsa == SPU_CG_LSA && s_reg_mfc_tag == SPU_CG_TAG && s_reg_mfc_size == SPU_CG_SIZE);
+			info->inf_preds = bb.preds.data();
+			info->preds_count = ::size32(bb.preds);
+			info->inf_origin = bb.reg_origin.data();
+			return 1;
+		};
+		in.begins = [](void* user, u32 addr) -> int
+		{
+			const auto self = static_cast<spu_code_recompiler*>(user);
+			return addr < SPU_LS_SIZE ? (self->m_block_info[addr / 4] ? 1 : 0) | (self->m_entry_info[addr / 4] ? 2 : 0) : 0;
+		};
+		in.leads = [](void* user, u32 addr, u32 pos) -> int
+		{
+			const auto self = static_cast<spu_code_recompiler*>(user);
+			const auto found = self->m_preds.find(addr);
+			return found != self->m_preds.end() && std::find(found->second.begin(), found->second.end(), pos) != found->second.end();
+		};
+		in.targets = [](void* user, u32 pos, const u32** to) -> u32
+		{
+			const auto self = static_cast<spu_code_recompiler*>(user);
+			const auto found = self->m_targets.find(pos);
+
+			if (found == self->m_targets.end() || found->second.empty())
+			{
+				return 0;
+			}
+
+			*to = &found->second[0];
+			return ::size32(found->second);
+		};
+		in.pattern = [](void* user, u32 pos, spu_cg_writes* writes) -> int
+		{
+			const auto self = static_cast<spu_code_recompiler*>(user);
+			const u32 at = pos - self->m_input.lower;
+
+			switch (self->m_inst_attrs[at / 4])
+			{
+			case inst_attr::none: return SPU_CG_NOTHING;
+			case inst_attr::rchcnt_loop: return SPU_CG_WAITS;
+			case inst_attr::putllc16:
+			{
+				const auto info = std::bit_cast<putllc16_or_0_info>(self->m_patterns.at(at).info);
+
+				static_assert(putllc16_or_0_info::v_const == +SPU_CG_THERE && putllc16_or_0_info::v_relative == +SPU_CG_FROM_PC && putllc16_or_0_info::v_reg_offs == +SPU_CG_FROM_REG);
+				writes->wr_where = static_cast<u32>(info.type);
+				writes->wr_offset = static_cast<u32>(info.off18);
+				writes->wr_reg = static_cast<u32>(info.reg);
+				writes->wr_reg2 = static_cast<u32>(info.reg2);
+				writes->wr_only_at = info.type == putllc16_or_0_info::v_relative && info.required_pc != SPU_LS_SIZE ? static_cast<u32>(info.required_pc) : 0;
+				writes->wr_info = (info.no_notify ? putllc16_silent : 0) | (info.runtime16_select ? putllc16_or_0 : 0);
+				return SPU_CG_WRITES_16;
+			}
+			default: return SPU_CG_NOT_HERE;
+			}
+		};
+	}
+
+	u64 find_place(std::string_view name) const
+	{
+		for (u32 i = 0; i < SPU_CG_HOST_COUNT; i++)
+		{
+			if (name == spu_cg_host_names[i])
+			{
+				return host_place(i);
+			}
+		}
+
+		// Another program, once it is known which: "-pp-" and a number after this one's name
+		if (name.starts_with(m_hash) && name.substr(m_hash.size()).starts_with("-pp-"))
+		{
+			return reinterpret_cast<u64>(m_spurt->make_branch_patchpoint());
+		}
+
+		return 0;
+	}
+
+	// Where what it calls is
+	static u64 host_place(u32 host)
+	{
+		switch (host)
+		{
+		case SPU_CG_ESCAPE: return reinterpret_cast<u64>(spu_runtime::g_escape);
+		case SPU_CG_DISPATCH: return reinterpret_cast<u64>(spu_runtime::tr_dispatch);
+		case SPU_CG_DISPATCHER: return reinterpret_cast<u64>(spu_runtime::tr_all);
+		case SPU_CG_CHECK_STATE: return reinterpret_cast<u64>(&exec_check_state);
+		case SPU_CG_SYSCALL: return reinterpret_cast<u64>(&exec_stop);
+		case SPU_CG_UNKNOWN: return reinterpret_cast<u64>(&exec_unk);
+		case SPU_CG_READ_CHANNEL: return reinterpret_cast<u64>(&exec_rdch);
+		case SPU_CG_READ_IN_MBOX: return reinterpret_cast<u64>(&exec_read_in_mbox);
+		case SPU_CG_READ_DEC: return reinterpret_cast<u64>(&exec_read_dec);
+		case SPU_CG_READ_DEC_DELAY: return reinterpret_cast<u64>(&exec_read_dec_delay);
+		case SPU_CG_READ_EVENTS: return reinterpret_cast<u64>(&exec_read_events);
+		case SPU_CG_READ_COUNT: return reinterpret_cast<u64>(&exec_rchcnt);
+		case SPU_CG_GET_EVENTS: return reinterpret_cast<u64>(&exec_get_events);
+		case SPU_CG_WRITE_CHANNEL: return reinterpret_cast<u64>(&exec_wrch);
+		case SPU_CG_LIST_UNSTALL: return reinterpret_cast<u64>(&exec_list_unstall);
+		case SPU_CG_MFC_CMD: return reinterpret_cast<u64>(&exec_mfc_cmd<false>);
+		case SPU_CG_MFC_CMD_SAVEABLE: return reinterpret_cast<u64>(&exec_mfc_cmd<true>);
+		case SPU_CG_MEMCPY: return reinterpret_cast<u64>(&exec_memcpy);
+		case SPU_CG_TIME: return reinterpret_cast<u64>(&get_timebased_time);
+		case SPU_CG_CHECK_INTERRUPTS: return reinterpret_cast<u64>(&exec_check_interrupts);
+		case SPU_CG_WAIT_CHANNEL: return reinterpret_cast<u64>(&exec_wait_channel);
+		case SPU_CG_WAIT_IN_MBOX: return reinterpret_cast<u64>(&exec_wait_in_mbox);
+		case SPU_CG_PUTLLC16: return reinterpret_cast<u64>(&exec_putllc16);
+		case SPU_CG_FMA_F64: return reinterpret_cast<u64>(static_cast<double (*)(double, double, double)>(&::fma));
+		case SPU_CG_CODE_BASE: return reinterpret_cast<u64>(jit_runtime::alloc(0, 0));
+		default: fmt::throw_exception("Unknown function (%u)", host);
+		}
+	}
+
+	// Makes the program's code and puts it where it is to run
+	bool make(const spu_program& func)
+	{
+		spu_cg& program = *m_program;
+		m_maker.begin();
+
+		m_chunk_name = fmt::format("%s", fmt::base57(be_t<u64>{m_hash_start}));
+		m_input.code = func.data.data();
+		m_input.code_count = ::size32(func.data);
+		m_input.lower = func.lower_bound;
+		m_input.entry = func.entry_point;
+		m_input.name = m_hash.data();
+		m_input.name_length = m_hash.size();
+		m_input.chunk_name = m_chunk_name.data();
+		m_input.chunk_name_length = m_chunk_name.size();
+		m_input.where[0] = static_cast<u32>(m_hash_start & -65536);
+		m_input.where[1] = static_cast<u32>(m_hash_start >> 32);
+
+		if (!spu_cg_translate(&program, &m_maker.object(), &m_input))
+		{
+			return false;
+		}
+
+		for (u32 i = 0; i < spu_cg_count(&program); i++)
+		{
+			u32 symbol = 0;
+			int inside = 0;
+
+			// (the names are the object's already, and who is not to be seen by others is known there)
+			if (cg_function& f = *spu_cg_function(&program, i, &symbol, &inside); !m_maker.compile(f, symbol))
+			{
+				return false;
+			}
+		}
+
+		if (!m_jit.add(m_maker.take()))
+		{
+			return false;
+		}
+
+		m_jit.fin();
+		return true;
+	}
+
+	void put_in_file(spu_cache& cache, const spu_program& func)
+	{
+		if (m_at_once)
+		{
+			write_later(func);
+			return;
+		}
+
+		cache.add(func);
+	}
+
+	virtual spu_function_t compile(spu_program&& _func) override
+	{
+		if (_func.data.empty())
+		{
+			return nullptr;
+		}
+
+		const u32 start0 = _func.entry_point;
+		const auto add_loc = m_spurt->add_empty(std::move(_func));
+
+		if (!add_loc)
+		{
+			return nullptr;
+		}
+
+		const spu_program& func = add_loc->data;
+
+		if (func.entry_point != start0)
+		{
+			// Wait for the duplicate
+			return add_loc->wait_compiled();
+		}
+
+		// Six SPUs can come to the same program at once
+		if (const spu_function_t fn = add_loc->get_compiled())
+		{
+			return fn;
+		}
+
+		if (!spu_item::take_once(add_loc->claimed))
+		{
+			return add_loc->wait_compiled();
+		}
+
+		const usz func_size = func.data.size();
+		auto& cache = g_fxo->get<spu_cache>();
+		bool add_to_file = false;
+
+		if (cache && g_cfg.core.spu_cache && spu_item::take_once(add_loc->cached))
+		{
+			add_to_file = true;
+
+			if (g_cfg.core.spu_debug)
+			{
+				add_to_file = false;
+				cache.add(func);
+				spu_log.success("New SPU block detected (size=%u)", func_size);
+			}
+		}
+
+		{
+			sha1_state ctx;
+			u8 output[20];
+
+			sha1_stream_init(&ctx);
+			sha1_stream_update(&ctx, reinterpret_cast<const u8*>(func.data.data()), func.data.size() * 4);
+			sha1_stream_final(&ctx, output);
+
+			m_hash.clear();
+			fmt::append(m_hash, "__spu-0x%05x-%s", func.entry_point, fmt::base57(output));
+
+			be_t<u64> hash_start;
+			std::memcpy(&hash_start, output, sizeof(hash_start));
+			m_hash_start = hash_start;
+		}
+
+		spu_log.notice("Building function 0x%x... (size %u, %s)", func.entry_point, func.data.size(), m_hash);
+
+		if (g_cfg.core.spu_debug && spu_item::take_once(add_loc->logged))
+		{
+			std::string text;
+			this->dump(func, text);
+
+			if (!fs::write_file(m_spurt->get_cache_path() + "spu.log", fs::write + fs::append, text))
+			{
+				// Fallback: write to main log
+				spu_log.notice("Function %s dump:\n%s", m_hash, text);
+			}
+		}
+
+		if (make(func))
+		{
+			const spu_function_t fn = reinterpret_cast<spu_function_t>(ensure(m_jit.get(m_hash)));
+
+			// Install unconditionally, possibly replacing existing one from spu_fast
+			add_loc->set_compiled(fn);
+			add_loc->notify_compiled();
+
+			// Rebuild trampoline if necessary
+			const bool rebuilt = m_spurt->rebuild_ubertrampoline(func.data[0]);
+
+			if (cache && add_to_file)
+			{
+				put_in_file(cache, func);
+			}
+
+			if (!rebuilt)
+			{
+				return nullptr;
+			}
+
+			spu_log.success("New SPU block compiled successfully (size=%u)", func_size);
+			return fn;
+		}
+
+		fmt::throw_exception("Failed to compile the SPU program %s", m_hash);
+	}
+};
+
+std::unique_ptr<spu_recompiler_base> spu_recompiler_base::make_recompiler(u8 magn)
+{
+	return magn ? nullptr : std::make_unique<spu_code_recompiler>();
+}
+
+#elif defined(LLVM_AVAILABLE)
 
 #include "Emu/CPU/CPUTranslator.h"
 #include "rpcs3_version.h"
@@ -72,7 +857,6 @@ const extern spu_decoder<spu_iflag> g_spu_iflag;
 // Utilities/JITLLVM.cpp: the analyses the function passes run here ask for
 void jit_register_analyses(llvm::LoopAnalysisManager& lam, llvm::FunctionAnalysisManager& fam, llvm::ModuleAnalysisManager& mam);
 
-#ifdef ARCH_ARM64
 #include "Emu/CPU/Backends/AArch64/AArch64JIT.h"
 
 namespace
@@ -84,7 +868,6 @@ void spu_llvm_set_compile_context(spu_llvm_compile_context* context) noexcept
 {
 	g_spu_llvm_compile_context = context;
 }
-#endif
 
 extern const char* const g_cpu_translator_built;
 extern const char* const g_spu_recompiler_base_built;
@@ -92,10 +875,7 @@ extern const char* const g_spu_recompiler_base_built;
 // Functions loaded by their note, with no module built (the tests read it)
 retro_atomic_int_t g_spu_llvm_noted_loads{};
 
-// SPU programs LLVM was asked for: what spu_cg.h does not do (for the tests)
-retro_atomic_int_t g_spu_llvm_asked{};
-
-class spu_llvm_recompiler : public spu_recompiler_base, public cpu_translator
+class spu_llvm_recompiler : public spu_recompiler_base, public cpu_translator, private spu_code_host
 {
 	// JIT Instance
 	jit_compiler m_jit{{}, jit_compiler::cpu(g_cfg.core.llvm_cpu.to_string())};
@@ -777,17 +1557,6 @@ class spu_llvm_recompiler : public spu_recompiler_base, public cpu_translator
 
 		const auto x = m_ir->CreateZExt(val, get_type<u64[4]>());
 
-#ifdef ARCH_X64
-		// Use integer operations here so LLVM can fold the masks into VPTERNLOG
-		if (m_use_avx512)
-		{
-			const auto s = m_ir->CreateAnd(m_ir->CreateShl(x, 32), 0x8000000000000000);
-			const auto m = m_ir->CreateAnd(m_ir->CreateShl(x, 29), 0x0fffffffe0000000);
-			const auto f = m_ir->CreateAdd(m_ir->CreateOr(s, m), splat<u64[4]>(0x3800000000000000).eval(m_ir));
-			const auto e = m_ir->CreateAnd(val, 0x7f800000);
-			return uint64_as_double(m_ir->CreateSelect(m_ir->CreateIsNotNull(e), f, s));
-		}
-#endif
 
 		const auto s = m_ir->CreateShl(m_ir->CreateAnd(x, 0x80000000), 32);
 		const auto a = m_ir->CreateAnd(x, 0x7fffffff);
@@ -802,20 +1571,6 @@ class spu_llvm_recompiler : public spu_recompiler_base, public cpu_translator
 	{
 		ensure(val && val->getType() == get_type<f64[4]>());
 
-#ifdef ARCH_X64
-		// Use integer operations here so LLVM can fold the masks into VPTERNLOG
-		if (m_use_avx512)
-		{
-			const auto d = double_as_uint64(val);
-			const auto smax = splat<u64[4]>(0x47ffffffe0000000).eval(m_ir);
-			const auto smin = splat<u64[4]>(0x3810000000000000).eval(m_ir);
-			const auto a = m_ir->CreateAnd(d, 0x7fffffffe0000000);
-			const auto n = m_ir->CreateICmpUGE(a, smin);
-			const auto c = m_ir->CreateSelect(m_ir->CreateICmpULT(a, smax), a, smax);
-			const auto r = m_ir->CreateOr(c, m_ir->CreateAnd(d, 0x8000000000000000));
-			return uint64_as_double(m_ir->CreateSelect(n, r, splat<u64[4]>(0).eval(m_ir)));
-		}
-#endif
 
 		const auto smax = uint64_as_double(splat<u64[4]>(0x47ffffffe0000000).eval(m_ir));
 		const auto smin = uint64_as_double(splat<u64[4]>(0x3810000000000000).eval(m_ir));
@@ -1230,189 +1985,6 @@ class spu_llvm_recompiler : public spu_recompiler_base, public cpu_translator
 		m_ir->SetInsertPoint(_body);
 	}
 
-	union putllc16_or_0_info
-	{
-		enum where : u32
-		{
-			v_const = 0,
-			v_relative = 1,
-			v_reg_offs = 2,
-			v_reg2 = 3,
-		};
-
-		u64 data;
-		bf_t<u64, 32, 18> required_pc;
-		bf_t<u64, 30, 2> type;
-		bf_t<u64, 29, 1> runtime16_select;
-		bf_t<u64, 28, 1> no_notify;
-		bf_t<u64, 18, 8> reg;
-		bf_t<u64, 0, 18> off18;
-		bf_t<u64, 0, 8> reg2;
-	};
-
-	static void exec_putllc_failed(spu_thread* _spu, u32 addr)
-	{
-	if (const u32 raddr = _spu->raddr)
-	{
-		// Last check for event before we clear the reservation
-		if (~_spu->load_events().events & SPU_EVENT_LR)
-		{
-			if (raddr == addr)
-			{
-				_spu->set_events(SPU_EVENT_LR);
-			}
-			else
-			{
-				_spu->get_events(SPU_EVENT_LR);
-			}
-		}
-
-		_spu->raddr = 0;
-	}
-	}
-
-	// PUTLLC of 16 bytes for rsx_accurate_res_access. False: not done
-	static bool exec_putllc16_rsx(spu_thread* _spu, u32 ls_dst, u32 lsa, u32 eal, u32 notify)
-	{
-		const u32 raddr = eal;
-
-		const v128 rdata = read_from_ptr<v128>(_spu->rdata, ls_dst % 0x80);
-		const v128 to_write = _spu->_ref<const nse_t<v128>>(ls_dst);
-
-		const auto dest = raddr | (ls_dst & 127);
-		nse_t<v128>* const _dest = vm::get_super_ptr<nse_t<v128>>(dest);
-
-		if (rdata == to_write || ((lsa ^ ls_dst) & (SPU_LS_SIZE - 128)))
-		{
-			vm::reservation_update(raddr);
-			_spu->ch_atomic_stat.set_value(MFC_PUTLLC_SUCCESS);
-			_spu->raddr = 0;
-			return true;
-		}
-
-		const auto res = vm::reservation_word(eal);
-
-		if (vm::reservation_load(res) % 128)
-		{
-			return false;
-		}
-
-		{
-			rsx::reservation_lock rsx_lock(raddr, 128, rsx_shared_memory_locks(g_cfg.core.rsx_accurate_res_access.get(), raddr));
-
-			// Touch memory
-			utils::trigger_write_page_fault(vm::base(dest ^ (4096 / 2)));
-
-			auto [old_res, ok] = vm::reservation_fetch_op(res, [&](u64& rval)
-			{
-				if (rval % 128)
-				{
-					return false;
-				}
-
-				rval |= 127;
-				return true;
-			});
-
-			if (!ok)
-			{
-				return false;
-			}
-
-			if (!vm::guest_cas(*_dest, rdata, to_write))
-			{
-				vm::reservation_release(res, old_res);
-				return false;
-			}
-
-			// Success
-			vm::reservation_release(res, old_res + 128);
-		}
-
-		_spu->ch_atomic_stat.set_value(MFC_PUTLLC_SUCCESS);
-		_spu->raddr = 0;
-
-		if (notify)
-		{
-			retro_waitaddr_notify_all(res);
-		}
-
-		return true;
-	}
-
-	enum : u32
-	{
-		putllc16_silent = 1, // Nobody waits for it
-		putllc16_or_0 = 2, // Maybe what is written is somewhere else, and nothing of the reservation changes
-	};
-
-	// A PUTLLC that changes 16 bytes at most, those that are at ls_dst: what putllc16_pattern makes, as a function
-	static void exec_putllc16(spu_thread* _spu, u32 ls_dst, u32 how)
-	{
-		const u32 eal = _spu->ch_mfc_cmd.eal & -128;
-		const u32 lsa = _spu->ch_mfc_cmd.lsa & 0x3ff80;
-
-		const auto done = [&]()
-		{
-			if (!eal || _spu->raddr != eal)
-			{
-				return false;
-			}
-
-			if (g_cfg.core.rsx_accurate_res_access)
-			{
-				return exec_putllc16_rsx(_spu, ls_dst, lsa, eal, !(how & putllc16_silent));
-			}
-
-			const auto res = vm::reservation_word(eal);
-			const u64 rtime = _spu->rtime;
-			const u32 diff = ls_dst - lsa;
-
-			if (how & putllc16_or_0 && diff >= 128)
-			{
-				return vm::reservation_cas(res, rtime, rtime + 128);
-			}
-
-			const v128 rdata = read_from_ptr<v128>(_spu->rdata, diff & 0x70);
-			const v128 to_write = _spu->_ref<const nse_t<v128>>(ls_dst);
-
-			// Touch memory (on the opposite side of the page)
-			utils::trigger_write_page_fault(vm::base(eal ^ (4096 / 2)));
-
-			// Lock reservation
-			if (!vm::reservation_cas(res, rtime, rtime | 127))
-			{
-				return false;
-			}
-
-			if (!vm::guest_cas(*vm::get_super_ptr<nse_t<v128>>(eal + diff), rdata, to_write))
-			{
-				vm::reservation_release(res, rtime);
-				return false;
-			}
-
-			vm::reservation_release(res, rtime + 128);
-
-			if (!(how & putllc16_silent) && rdata != to_write)
-			{
-				retro_waitaddr_notify_all(res);
-			}
-
-			return true;
-		}();
-
-		if (done)
-		{
-			_spu->ch_atomic_stat.set_value(MFC_PUTLLC_SUCCESS);
-			_spu->raddr = 0;
-		}
-		else
-		{
-			exec_putllc_failed(_spu, eal);
-			_spu->ch_atomic_stat.set_value(MFC_PUTLLC_FAILURE);
-		}
-	}
-
 	void putllc16_pattern(const spu_program& /*prog*/, u64 pattern_info)
 	{
 		// Prevent store elimination
@@ -1751,7 +2323,6 @@ public:
 
 			// Initialize transform passes
 			clear_transforms();
-#ifdef ARCH_ARM64
 			{
 				auto should_exclude_function = [](std::string_view fn_name)
 				{
@@ -1773,7 +2344,6 @@ public:
 				// Register it
 				register_transform_pass(ghc_fixup_pass);
 			}
-#endif
 		}
 
 		reset_transforms();
@@ -1786,10 +2356,6 @@ public:
 		m_spu_frsqest_fraction_lut = new llvm::GlobalVariable(*m_module, llvm::ArrayType::get(GetType<u32>(), 64), true, llvm::GlobalValue::PrivateLinkage, llvm::ConstantDataArray::get(m_context, spu_frsqest_fraction_lut));
 	}
 
-#ifdef ARCH_ARM64
-	// (On x86-64 a program is compiled in less time than there is to gain from
-	// keeping what it is compiled to: nothing is.)
-	//
 	// A function's object is kept under a name made from its module, which
 	// has to be built to find it: on a boot with everything in the cache
 	// that was most of the time spent on each function. So a note is kept
@@ -1855,9 +2421,7 @@ public:
 		put(g_cfg.core.precise_spu_verification.get());
 		put(g_cfg.core.mfc_debug.get());
 		// put(g_cfg.core.llvm_cpu): in m_object_target
-#ifdef ARCH_ARM64
 		put(m_use_tbl2);
-#endif
 		put(func.entry_point);
 		put(func.lower_bound);
 
@@ -2009,13 +2573,11 @@ public:
 			m_engine->updateGlobalMapping(symbol, addr);
 		}
 
-#ifdef ARCH_ARM64
 		// An empty module with the object's name: the JIT asks the cache for
 		// its object, finds it, and has nothing to compile
 		std::unique_ptr<llvm::Module> _module = std::make_unique<llvm::Module>(m_note_text, m_context);
 		_module->setTargetTriple(llvm::Triple(jit_compiler::triple2()));
 		_module->setDataLayout(m_jit.get_engine().getTargetMachine()->createDataLayout());
-#endif
 
 #if defined(__APPLE__)
 		pthread_jit_write_protect_np(false);
@@ -2029,7 +2591,6 @@ public:
 		} _jit_guard;
 #endif
 
-#ifdef ARCH_ARM64
 		if (g_spu_llvm_compile_context)
 		{
 			std::string& llvm_error = g_spu_llvm_compile_context->llvm_error;
@@ -2049,26 +2610,14 @@ public:
 			m_jit.add(std::move(_module), dir);
 			m_jit.fin();
 		}
-#else
-		ensure(m_jit.add(dir + m_note_text));
-		m_jit.fin();
-#endif
 
 		retro_atomic_fetch_add_int(&g_spu_llvm_noted_loads, 1);
 		return put_in_place(func, add_loc, add_to_file, func_size);
 	}
 
-#endif
 
 	void put_in_file(spu_cache& cache, const spu_program& func)
 	{
-#ifndef ARCH_ARM64
-		if (m_at_once)
-		{
-			write_later(func);
-			return;
-		}
-#endif
 		cache.add(func);
 	}
 
@@ -2095,11 +2644,9 @@ public:
 			return nullptr;
 		}
 
-#if defined(ARCH_ARM64)
 		// Flush all cache lines after potentially writing executable code
 		asm("ISB");
 		asm("DSB ISH");
-#endif
 
 		if (auto& cache = g_fxo->get<spu_cache>())
 		{
@@ -2114,7 +2661,6 @@ public:
 		return fn;
 	}
 
-#ifdef ARCH_ARM64
 	// Leaves a note of the object, which is in the cache now, for the next boot
 	void put_note(const std::string& dir, const std::string& note, const std::string& object)
 	{
@@ -2129,245 +2675,6 @@ public:
 			jit_compiler::note_put(dir, note, m_note_text);
 		}
 	}
-#else
-	// The program without LLVM (spu_cg.h), as far as that knows it. Its
-	// memory is kept from one to the next
-	std::unique_ptr<spu_cg, decltype(&spu_cg_free)> m_direct{nullptr, &spu_cg_free};
-	std::unique_ptr<cg_object, decltype([](cg_object* object) { cg_object_free(object); delete object; })> m_direct_object;
-	spu_cg_input m_direct_input{};
-	std::string m_direct_chunk_name;
-
-	void init_direct()
-	{
-		m_direct.reset(ensure(spu_cg_new()));
-		m_direct_object.reset(new cg_object);
-		cg_object_init(m_direct_object.get());
-
-		spu_cg_input& in = m_direct_input;
-		in.has = m_jit.code_features();
-		in.flags = (m_use_fma ? SPU_CG_FMA : 0) | (m_use_avx ? SPU_CG_AVX : 0) | (m_use_avx512 ? SPU_CG_AVX512 : 0) | (m_use_avx512_icl ? SPU_CG_AVX512_ICL : 0)
-			| (m_use_gfni ? SPU_CG_GFNI : 0) | (m_use_vnni ? SPU_CG_VNNI : 0)
-#ifdef ARCH_X64
-			| (utils::has_fast_vperm2b() ? SPU_CG_FAST_PERMB2 : 0)
-#endif
-			| (g_cfg.core.use_accurate_dfma ? SPU_CG_EXACT_DFMA : 0)
-			| (g_cfg.core.precise_spu_verification ? SPU_CG_EXACT_CHECK : 0)
-			| (g_cfg.core.spu_accurate_dma ? SPU_CG_EXACT_DMA : 0)
-			| (g_cfg.savestate.compatible_mode ? SPU_CG_SAVE_ANYWHERE : 0)
-			| (g_cfg.core.spu_block_size != spu_block_size_type::safe ? SPU_CG_WHOLE : 0)
-			| (g_cfg.core.spu_xfloat_accuracy == xfloat_accuracy::relaxed ? SPU_CG_LOOSE | SPU_CG_RELAXED : g_cfg.core.spu_xfloat_accuracy == xfloat_accuracy::inaccurate ? SPU_CG_LOOSE :
-				g_cfg.core.spu_xfloat_accuracy == xfloat_accuracy::accurate ? SPU_CG_ACCURATE : 0)
-			| (g_cfg.core.spu_verification ? 0 : SPU_CG_UNCHECKED)
-			| (g_cfg.core.spu_prof || g_cfg.core.spu_debug ? SPU_CG_SAYS_WHERE : 0)
-			| (g_cfg.core.mfc_debug ? SPU_CG_ASKS_DMA : 0);
-
-		in.at[SPU_CG_AT_PC] = ::offset32(&spu_thread::pc);
-		in.at[SPU_CG_AT_STATE] = ::offset32(&spu_thread::state);
-		in.at[SPU_CG_AT_COUNTER] = ::offset32(&spu_thread::block_counter);
-		in.at[SPU_CG_AT_MIRROR] = ::offset32(&spu_thread::stack_mirror);
-		in.at[SPU_CG_AT_FAILURE] = ::offset32(&spu_thread::block_failure);
-		in.at[SPU_CG_AT_GPR] = ::offset32(&spu_thread::gpr);
-		in.at[SPU_CG_AT_UNSAVABLE] = ::offset32(&spu_thread::unsavable);
-		in.at[SPU_CG_AT_MEMORY] = ::offset32(&spu_thread::memory_base_addr);
-		in.at[SPU_CG_AT_MFC_CMD] = ::offset32(&spu_thread::ch_mfc_cmd, &spu_mfc_cmd::cmd);
-		in.at[SPU_CG_AT_MFC_TAG] = ::offset32(&spu_thread::ch_mfc_cmd, &spu_mfc_cmd::tag);
-		in.at[SPU_CG_AT_MFC_SIZE] = ::offset32(&spu_thread::ch_mfc_cmd, &spu_mfc_cmd::size);
-		in.at[SPU_CG_AT_MFC_LSA] = ::offset32(&spu_thread::ch_mfc_cmd, &spu_mfc_cmd::lsa);
-		in.at[SPU_CG_AT_MFC_EAL] = ::offset32(&spu_thread::ch_mfc_cmd, &spu_mfc_cmd::eal);
-		in.at[SPU_CG_AT_QUEUED] = ::offset32(&spu_thread::mfc_size);
-		in.at[SPU_CG_AT_QUEUE] = ::offset32(&spu_thread::mfc_queue);
-		in.at[SPU_CG_AT_FENCE] = ::offset32(&spu_thread::mfc_fence);
-		in.at[SPU_CG_AT_BARRIER] = ::offset32(&spu_thread::mfc_barrier);
-		in.at[SPU_CG_AT_LAST_FADDR] = ::offset32(&spu_thread::last_faddr);
-		in.at[SPU_CG_AT_SRR0] = ::offset32(&spu_thread::srr0);
-		in.at[SPU_CG_AT_TAG_STAT] = ::offset32(&spu_thread::ch_tag_stat);
-		in.at[SPU_CG_AT_TAG_MASK] = ::offset32(&spu_thread::ch_tag_mask);
-		in.at[SPU_CG_AT_TAG_UPD] = ::offset32(&spu_thread::ch_tag_upd);
-		in.at[SPU_CG_AT_ATOMIC_STAT] = ::offset32(&spu_thread::ch_atomic_stat);
-		in.at[SPU_CG_AT_STALL_STAT] = ::offset32(&spu_thread::ch_stall_stat);
-		in.at[SPU_CG_AT_STALL_MASK] = ::offset32(&spu_thread::ch_stall_mask);
-		in.at[SPU_CG_AT_SNR1] = ::offset32(&spu_thread::ch_snr1);
-		in.at[SPU_CG_AT_SNR2] = ::offset32(&spu_thread::ch_snr2);
-		in.at[SPU_CG_AT_IN_MBOX] = ::offset32(&spu_thread::ch_in_mbox);
-		in.at[SPU_CG_AT_OUT_MBOX] = ::offset32(&spu_thread::ch_out_mbox);
-		in.at[SPU_CG_AT_OUT_INTR_MBOX] = ::offset32(&spu_thread::ch_out_intr_mbox);
-		in.at[SPU_CG_AT_EVENTS] = ::offset32(&spu_thread::ch_events);
-		in.at[SPU_CG_AT_INTERRUPTS] = ::offset32(&spu_thread::interrupts_enabled);
-		in.at[SPU_CG_AT_THREAD_TYPE] = ::offset32(&spu_thread::thread_type);
-		in.at[SPU_CG_AT_DEC_START] = ::offset32(&spu_thread::ch_dec_start_timestamp);
-		in.at[SPU_CG_AT_DEC_VALUE] = ::offset32(&spu_thread::ch_dec_value);
-		in.at[SPU_CG_AT_DEC_FROZEN] = ::offset32(&spu_thread::is_dec_frozen);
-		in.at[SPU_CG_AT_WHERE] = ::offset32(&spu_thread::block_hash);
-		static_assert(spu_channel::off_count == 63);
-
-		in.command_size = sizeof(spu_mfc_cmd);
-		in.cmd_tag = ::offset32(&spu_mfc_cmd::tag);
-		in.cmd_size = ::offset32(&spu_mfc_cmd::size);
-		in.cmd_lsa = ::offset32(&spu_mfc_cmd::lsa);
-		in.cmd_eal = ::offset32(&spu_mfc_cmd::eal);
-		in.lut_frest = spu_frest_fraction_lut;
-		in.lut_frsqest = spu_frsqest_fraction_lut;
-
-		// What the analyser found, as it has it
-		in.user = this;
-		in.block = [](void* user, u32 addr, spu_cg_info* info) -> int
-		{
-			const auto self = static_cast<spu_llvm_recompiler*>(user);
-			const auto found = self->m_bbs.find(addr);
-
-			if (found == self->m_bbs.end())
-			{
-				return 0;
-			}
-
-			const auto& bb = found->second;
-			static_assert(s_reg_max == SPU_CG_REGS && s_reg_mfc_eal == SPU_CG_EAL && s_reg_mfc_lsa == SPU_CG_LSA && s_reg_mfc_tag == SPU_CG_TAG && s_reg_mfc_size == SPU_CG_SIZE);
-			info->inf_preds = bb.preds.data();
-			info->preds_count = ::size32(bb.preds);
-			info->inf_origin = bb.reg_origin.data();
-			return 1;
-		};
-		in.begins = [](void* user, u32 addr) -> int
-		{
-			const auto self = static_cast<spu_llvm_recompiler*>(user);
-			return addr < SPU_LS_SIZE ? (self->m_block_info[addr / 4] ? 1 : 0) | (self->m_entry_info[addr / 4] ? 2 : 0) : 0;
-		};
-		in.leads = [](void* user, u32 addr, u32 pos) -> int
-		{
-			const auto self = static_cast<spu_llvm_recompiler*>(user);
-			const auto found = self->m_preds.find(addr);
-			return found != self->m_preds.end() && std::find(found->second.begin(), found->second.end(), pos) != found->second.end();
-		};
-		in.targets = [](void* user, u32 pos, const u32** to) -> u32
-		{
-			const auto self = static_cast<spu_llvm_recompiler*>(user);
-			const auto found = self->m_targets.find(pos);
-
-			if (found == self->m_targets.end() || found->second.empty())
-			{
-				return 0;
-			}
-
-			*to = &found->second[0];
-			return ::size32(found->second);
-		};
-		in.pattern = [](void* user, u32 pos, spu_cg_writes* writes) -> int
-		{
-			const auto self = static_cast<spu_llvm_recompiler*>(user);
-			const u32 at = pos - self->m_direct_input.lower;
-
-			switch (self->m_inst_attrs[at / 4])
-			{
-			case inst_attr::none: return SPU_CG_NOTHING;
-			case inst_attr::rchcnt_loop: return SPU_CG_WAITS;
-			case inst_attr::putllc16:
-			{
-				const auto info = std::bit_cast<putllc16_or_0_info>(self->m_patterns.at(at).info);
-
-				static_assert(putllc16_or_0_info::v_const == +SPU_CG_THERE && putllc16_or_0_info::v_relative == +SPU_CG_FROM_PC && putllc16_or_0_info::v_reg_offs == +SPU_CG_FROM_REG);
-				writes->wr_where = static_cast<u32>(info.type);
-				writes->wr_offset = static_cast<u32>(info.off18);
-				writes->wr_reg = static_cast<u32>(info.reg);
-				writes->wr_reg2 = static_cast<u32>(info.reg2);
-				writes->wr_only_at = info.type == putllc16_or_0_info::v_relative && info.required_pc != SPU_LS_SIZE ? static_cast<u32>(info.required_pc) : 0;
-				writes->wr_info = (info.no_notify ? putllc16_silent : 0) | (info.runtime16_select ? putllc16_or_0 : 0);
-				return SPU_CG_WRITES_16;
-			}
-			default: return SPU_CG_NOT_HERE;
-			}
-		};
-	}
-
-	// Where what it calls is
-	static u64 direct_host(u32 host)
-	{
-		switch (host)
-		{
-		case SPU_CG_ESCAPE: return reinterpret_cast<u64>(spu_runtime::g_escape);
-		case SPU_CG_DISPATCH: return reinterpret_cast<u64>(spu_runtime::tr_dispatch);
-		case SPU_CG_DISPATCHER: return reinterpret_cast<u64>(spu_runtime::tr_all);
-		case SPU_CG_CHECK_STATE: return reinterpret_cast<u64>(&exec_check_state);
-		case SPU_CG_SYSCALL: return reinterpret_cast<u64>(&exec_stop);
-		case SPU_CG_UNKNOWN: return reinterpret_cast<u64>(&exec_unk);
-		case SPU_CG_READ_CHANNEL: return reinterpret_cast<u64>(&exec_rdch);
-		case SPU_CG_READ_IN_MBOX: return reinterpret_cast<u64>(&exec_read_in_mbox);
-		case SPU_CG_READ_DEC: return reinterpret_cast<u64>(&exec_read_dec);
-		case SPU_CG_READ_DEC_DELAY: return reinterpret_cast<u64>(&exec_read_dec_delay);
-		case SPU_CG_READ_EVENTS: return reinterpret_cast<u64>(&exec_read_events);
-		case SPU_CG_READ_COUNT: return reinterpret_cast<u64>(&exec_rchcnt);
-		case SPU_CG_GET_EVENTS: return reinterpret_cast<u64>(&exec_get_events);
-		case SPU_CG_WRITE_CHANNEL: return reinterpret_cast<u64>(&exec_wrch);
-		case SPU_CG_LIST_UNSTALL: return reinterpret_cast<u64>(&exec_list_unstall);
-		case SPU_CG_MFC_CMD: return reinterpret_cast<u64>(&exec_mfc_cmd<false>);
-		case SPU_CG_MFC_CMD_SAVEABLE: return reinterpret_cast<u64>(&exec_mfc_cmd<true>);
-		case SPU_CG_MEMCPY: return reinterpret_cast<u64>(&exec_memcpy);
-		case SPU_CG_TIME: return reinterpret_cast<u64>(&get_timebased_time);
-		case SPU_CG_CHECK_INTERRUPTS: return reinterpret_cast<u64>(&exec_check_interrupts);
-		case SPU_CG_WAIT_CHANNEL: return reinterpret_cast<u64>(&exec_wait_channel);
-		case SPU_CG_WAIT_IN_MBOX: return reinterpret_cast<u64>(&exec_wait_in_mbox);
-		case SPU_CG_PUTLLC16: return reinterpret_cast<u64>(&exec_putllc16);
-		case SPU_CG_FMA_F64: return reinterpret_cast<u64>(static_cast<double (*)(double, double, double)>(&::fma));
-		case SPU_CG_CODE_BASE: return reinterpret_cast<u64>(jit_runtime::alloc(0, 0));
-		default: fmt::throw_exception("Unknown function (%u)", host);
-		}
-	}
-
-	// False: it has to go the other way, and nothing was done
-	bool compile_direct(const spu_program& func)
-	{
-		if (!m_direct)
-		{
-			init_direct();
-		}
-
-		spu_cg& program = *m_direct;
-		cg_object& object = *m_direct_object;
-		cg_object_reset(&object);
-
-		m_direct_chunk_name = fmt::format("%s", fmt::base57(be_t<u64>{m_hash_start}));
-		m_direct_input.code = func.data.data();
-		m_direct_input.code_count = ::size32(func.data);
-		m_direct_input.lower = func.lower_bound;
-		m_direct_input.entry = func.entry_point;
-		m_direct_input.name = m_hash.data();
-		m_direct_input.name_length = m_hash.size();
-		m_direct_input.chunk_name = m_direct_chunk_name.data();
-		m_direct_input.chunk_name_length = m_direct_chunk_name.size();
-		m_direct_input.where[0] = static_cast<u32>(m_hash_start & -65536);
-		m_direct_input.where[1] = static_cast<u32>(m_hash_start >> 32);
-
-		if (!spu_cg_translate(&program, &object, &m_direct_input))
-		{
-			return false;
-		}
-
-		m_engine->clearAllGlobalMappings();
-
-		for (u32 i = 0; i < SPU_CG_HOST_COUNT; i++)
-		{
-			if (spu_cg_calls(&program, i))
-			{
-				const std::string_view host = spu_cg_host_names[i];
-				m_engine->updateGlobalMapping(llvm::StringRef(host.data(), host.size()), direct_host(i));
-			}
-		}
-
-		for (u32 i = 0; i < spu_cg_patchpoints(&program); i++)
-		{
-			m_engine->updateGlobalMapping(fmt::format("%s-pp-%u", m_hash, i), reinterpret_cast<u64>(m_spurt->make_branch_patchpoint()));
-		}
-
-		if (!m_jit.compile_spu(program, object))
-		{
-			// (what is translated is to compile: LLVM makes up for it, and it is not to go unseen)
-			spu_log.error("%s was not compiled as it was translated", m_hash);
-			return false;
-		}
-
-		m_jit.fin();
-		return true;
-	}
-#endif
 
 	virtual spu_function_t compile(spu_program&& _func) override
 	{
@@ -2394,18 +2701,6 @@ public:
 			return add_loc->wait_compiled();
 		}
 
-#ifndef ARCH_ARM64
-		// Six SPUs can come to the same program at once
-		if (const spu_function_t fn = add_loc->get_compiled())
-		{
-			return fn;
-		}
-
-		if (!spu_item::take_once(add_loc->claimed))
-		{
-			return add_loc->wait_compiled();
-		}
-#endif
 
 		bool add_to_file = false;
 
@@ -2437,14 +2732,12 @@ public:
 			m_hash_start = hash_start;
 		}
 
-#ifdef ARCH_ARM64
 		m_use_tbl2 = !g_spu_llvm_compile_context || g_spu_llvm_compile_context->use_tbl2;
 
 		if (g_spu_llvm_compile_context)
 		{
 			g_spu_llvm_compile_context->llvm_error.clear();
 		}
-#endif
 
 		spu_log.notice("Building function 0x%x... (size %u, %s)", func.entry_point, func.data.size(), m_hash);
 
@@ -2499,7 +2792,6 @@ public:
 
 		// With a note of the function's object, the object is all there is
 		// to load (see note_name)
-#ifdef ARCH_ARM64
 		const bool use_notes = !g_cfg.core.spu_debug && g_cfg.core.spu_cache && !m_spurt->get_cache_path().empty();
 		const std::string note = use_notes ? note_name(func) : std::string();
 
@@ -2513,18 +2805,8 @@ public:
 				return noted;
 			}
 		}
-#else
-		if (compile_direct(func))
-		{
-			return put_in_place(func, add_loc, add_to_file, func_size);
-		}
-#endif
 
-		retro_atomic_fetch_add_int(&g_spu_llvm_asked, 1);
-
-#ifdef ARCH_ARM64
 		std::string note_object;
-#endif
 
 		m_engine->clearAllGlobalMappings();
 
@@ -2605,21 +2887,6 @@ public:
 			[[maybe_unused]] u32 elements;
 			[[maybe_unused]] u32 dwords;
 
-#ifdef ARCH_X64
-			if (m_use_avx512)
-			{
-				stride = 64;
-				elements = 16;
-				dwords = 8;
-			}
-			else if (m_use_avx)
-			{
-				stride = 32;
-				elements = 8;
-				dwords = 4;
-			}
-			else
-#endif
 			{
 				stride = 16;
 				elements = 4;
@@ -2630,25 +2897,15 @@ public:
 			llvm::Value* starta_pc = m_ir->CreateAnd(get_pc(starta), 0x3fffc);
 			llvm::Value* data_addr = _ptr(m_lsptr, starta_pc);
 
-#ifndef ARCH_ARM64
-			llvm::Value* acc0 = nullptr;
-			llvm::Value* acc1 = nullptr;
-			bool toggle = true;
-#endif
 
 			// Use a 512bit simple checksum to verify integrity if size is atleast 512b * 3
 			// This code uses a 512bit vector for all hardware to ensure behavior matches.
 			// The checksum path is still faster even on narrow hardware.
 			if ((end - starta) >= 192 && !g_cfg.core.precise_spu_verification)
 			{
-#ifdef ARCH_ARM64
 				// Loop if there is at least 288 bytes of data to checksum on ARM.
 				// Each ARM checksum block consumes 6 NEON vectors: 2 direct adds and 2 UABD accumulates.
 				constexpr u32 checksum_block_size = 96;
-#else
-				// Loop if there is atleast (16 * stride) bytes of data to checksum to save some instruction cache
-				constexpr u32 checksum_block_size = 64;
-#endif
 				constexpr u32 checksum_loop_vectors = 16;
 				const u32 checksum_vectors_per_block = checksum_block_size / stride;
 				const u32 checksum_loop_blocks = (checksum_loop_vectors + checksum_vectors_per_block - 1) / checksum_vectors_per_block;
@@ -2666,142 +2923,6 @@ public:
 					}
 				}
 
-#ifndef ARCH_ARM64
-				if (use_checksum_loop)
-				{
-					const auto acc_init = ConstantAggregateZero::get(get_type<u32[16]>());
-					const auto loop_block = BasicBlock::Create(m_context, "spu_checksum_loop", m_function);
-					const auto loop_next = BasicBlock::Create(m_context, "spu_checksum_next", m_function);
-					const auto loop_preheader = m_ir->GetInsertBlock();
-					m_ir->CreateBr(loop_block);
-
-					m_ir->SetInsertPoint(loop_block);
-					const auto offset = m_ir->CreatePHI(get_type<u32>(), 2);
-					const auto acc0_phi = m_ir->CreatePHI(get_type<u32[16]>(), 2);
-					const auto acc1_phi = m_ir->CreatePHI(get_type<u32[16]>(), 2);
-
-					offset->addIncoming(m_ir->getInt32(0), loop_preheader);
-					acc0_phi->addIncoming(acc_init, loop_preheader);
-					acc1_phi->addIncoming(acc_init, loop_preheader);
-
-					const auto offset64 = m_ir->CreateZExt(offset, get_type<u64>());
-					llvm::Value* next_acc0 = acc0_phi;
-					llvm::Value* next_acc1 = acc1_phi;
-
-					for (u32 block = 0; block < checksum_loop_blocks; block++)
-					{
-						const auto vls = m_ir->CreateAlignedLoad(get_type<u32[16]>(), _ptr(data_addr, m_ir->CreateAdd(offset64, m_ir->getInt64(block * checksum_block_size))), llvm::MaybeAlign{4});
-
-						if (block & 1)
-						{
-							next_acc1 = m_ir->CreateAdd(next_acc1, vls);
-						}
-						else
-						{
-							next_acc0 = m_ir->CreateAdd(next_acc0, vls);
-						}
-					}
-
-					const auto next_offset = m_ir->CreateAdd(offset, m_ir->getInt32(checksum_loop_size));
-					const auto loop_again = m_ir->CreateICmpULT(next_offset, m_ir->getInt32(checksum_loop_end - starta));
-					m_ir->CreateCondBr(loop_again, loop_block, loop_next);
-
-					offset->addIncoming(next_offset, loop_block);
-					acc0_phi->addIncoming(next_acc0, loop_block);
-					acc1_phi->addIncoming(next_acc1, loop_block);
-					acc0 = next_acc0;
-					acc1 = next_acc1;
-
-					check_iterations += (checksum_loop_end - starta) / checksum_block_size;
-
-					m_ir->SetInsertPoint(loop_next);
-				}
-
-				for (u32 j = use_checksum_loop ? checksum_loop_end : starta; j < end; j += checksum_block_size)
-				{
-					int indices[16];
-					bool holes = false;
-					bool data = false;
-
-					for (u32 i = 0; i < 16; i++)
-					{
-						const u32 k = j + i * 4;
-
-						if (k < start || k >= end || !func.data[(k - start) / 4])
-						{
-							indices[i] = 16;
-							holes      = true;
-						}
-						else
-						{
-							indices[i] = i;
-							data       = true;
-						}
-					}
-
-					if (!data)
-					{
-						// Skip full-sized holes
-						continue;
-					}
-
-					llvm::Value* vls = nullptr;
-
-					// Load unaligned code block from LS
-					vls = m_ir->CreateAlignedLoad(get_type<u32[16]>(), _ptr(data_addr, j - starta), llvm::MaybeAlign{4});
-
-					// Mask if necessary
-					if (holes)
-					{
-						vls = m_ir->CreateShuffleVector(vls, ConstantAggregateZero::get(vls->getType()), llvm::ArrayRef(indices, 16));
-					}
-
-					// Interleave accumulators for more performance
-					if (toggle)
-					{
-						acc0 = acc0 ? m_ir->CreateAdd(acc0, vls) : vls;
-					}
-					else
-					{
-						acc1 = acc1 ? m_ir->CreateAdd(acc1, vls) : vls;
-					}
-					toggle = !toggle;
-					check_iterations++;
-				}
-
-				llvm::Value* acc = (acc0 && acc1) ? m_ir->CreateAdd(acc0, acc1): (acc0 ? acc0 : acc1);
-
-				// Create the checksum
-				u32 checksum[16] = {0};
-
-				for (u32 j = 0; j < func.data.size(); j += 16) // Process 16 elements per iteration
-				{
-					for (u32 i = 0; i < 16; i++)
-					{
-						if (j + i < func.data.size())
-						{
-							checksum[i] += func.data[j + i];
-						}
-					}
-				}
-
-				auto* const_vector = ConstantDataVector::get(m_context, llvm::ArrayRef(checksum, 16));
-				acc = m_ir->CreateXor(acc, const_vector);
-
-				// Pattern for PTEST
-				acc = m_ir->CreateBitCast(acc, get_type<u64[8]>());
-
-				llvm::Value* elem = m_ir->CreateExtractElement(acc, u64{0});
-
-				for (u32 i = 1; i < 8; i++)
-				{
-					elem = m_ir->CreateOr(elem, m_ir->CreateExtractElement(acc, i));
-				}
-
-				// Compare result with zero
-				const auto cond = m_ir->CreateICmpNE(elem, m_ir->getInt64(0));
-				m_ir->CreateCondBr(cond, label_diff, label_body, m_md_unlikely);
-#else
 				// Very cursed "checksumming" code
 				// 96 bytes per ARM checksum step
 				//vls[0] -> add
@@ -2972,9 +3093,7 @@ public:
 				// Compare result with zero
 				const auto cond = m_ir->CreateICmpNE(elem, m_ir->getInt64(0));
 				m_ir->CreateCondBr(cond, label_diff, label_body, m_md_unlikely);
-#endif
 			}
-#ifdef ARCH_ARM64
 			else
 			{
 				const auto acc_init = m_use_dotprod ? ConstantAggregateZero::get(get_type<u32[4]>()) : ConstantAggregateZero::get(get_type<s16[8]>());
@@ -3116,110 +3235,6 @@ public:
 					m_ir->CreateCondBr(cond, label_diff, label_body, m_md_unlikely);
 				}
 			}
-#else
-			else
-			{
-				for (u32 j = starta; j < end; j += stride)
-				{
-					int indices[16];
-					bool holes = false;
-					bool data = false;
-
-					for (u32 i = 0; i < elements; i++)
-					{
-						const u32 k = j + i * 4;
-
-						if (k < start || k >= end || !func.data[(k - start) / 4])
-						{
-							indices[i] = elements;
-							holes      = true;
-						}
-						else
-						{
-							indices[i] = i;
-							data       = true;
-						}
-					}
-
-					if (!data)
-					{
-						// Skip full-sized holes
-						continue;
-					}
-
-					llvm::Value* vls = nullptr;
-
-					// Load unaligned code block from LS
-					if (m_use_avx512)
-					{
-						vls = m_ir->CreateAlignedLoad(get_type<u32[16]>(), _ptr(data_addr, j - starta), llvm::MaybeAlign{4});
-					}
-					else if (m_use_avx)
-					{
-						vls = m_ir->CreateAlignedLoad(get_type<u32[8]>(), _ptr(data_addr, j - starta), llvm::MaybeAlign{4});
-					}
-					else
-					{
-						vls = m_ir->CreateAlignedLoad(get_type<u32[4]>(), _ptr(data_addr, j - starta), llvm::MaybeAlign{4});
-					}
-
-					// Mask if necessary
-					if (holes)
-					{
-						vls = m_ir->CreateShuffleVector(vls, ConstantAggregateZero::get(vls->getType()), llvm::ArrayRef(indices, elements));
-					}
-
-					// Perform bitwise comparison and accumulate
-					u32 words[16];
-
-					for (u32 i = 0; i < elements; i++)
-					{
-						const u32 k = j + i * 4;
-						words[i] = k >= start && k < end ? func.data[(k - start) / 4] : 0;
-					}
-
-					vls = m_ir->CreateXor(vls, ConstantDataVector::get(m_context, llvm::ArrayRef(words, elements)));
-
-					// Interleave accumulators for more performance
-					if (toggle)
-					{
-						acc0 = acc0 ? m_ir->CreateAdd(acc0, vls) : vls;
-					}
-					else
-					{
-						acc1 = acc1 ? m_ir->CreateAdd(acc1, vls) : vls;
-					}
-					toggle = !toggle;
-					check_iterations++;
-				}
-				llvm::Value* acc = (acc0 && acc1) ? m_ir->CreateAdd(acc0, acc1): (acc0 ? acc0 : acc1);
-
-				// Pattern for PTEST
-				if (m_use_avx512)
-				{
-					acc = m_ir->CreateBitCast(acc, get_type<u64[8]>());
-				}
-				else if (m_use_avx)
-				{
-					acc = m_ir->CreateBitCast(acc, get_type<u64[4]>());
-				}
-				else
-				{
-					acc = m_ir->CreateBitCast(acc, get_type<u64[2]>());
-				}
-
-				llvm::Value* elem = m_ir->CreateExtractElement(acc, u64{0});
-
-				for (u32 i = 1; i < dwords; i++)
-				{
-					elem = m_ir->CreateOr(elem, m_ir->CreateExtractElement(acc, i));
-				}
-
-				// Compare result with zero
-				const auto cond = m_ir->CreateICmpNE(elem, m_ir->getInt64(0));
-				m_ir->CreateCondBr(cond, label_diff, label_body, m_md_unlikely);
-			}
-#endif
 		}
 
 		// Increase block counter with statistics
@@ -3291,12 +3306,8 @@ public:
 		// Function that executes check_state and escapes if necessary
 		m_test_state = llvm::cast<llvm::Function>(m_module->getOrInsertFunction("spu_test_state", get_ftype<void, u8*>()).getCallee());
 		m_test_state->setLinkage(GlobalValue::InternalLinkage);
-#ifdef ARCH_ARM64
 		// LLVM doesn't support PreserveAll on arm64.
 		m_test_state->setCallingConv(CallingConv::PreserveMost);
-#else
-		m_test_state->setCallingConv(CallingConv::PreserveAll);
-#endif
 		m_ir->SetInsertPoint(BasicBlock::Create(m_context, "", m_test_state));
 		const auto escape_yes = BasicBlock::Create(m_context, "", m_test_state);
 		const auto escape_no = BasicBlock::Create(m_context, "", m_test_state);
@@ -4080,11 +4091,7 @@ public:
 		// name used to be the SPU code's hash alone, which is why upstream
 		// keeps the cache for testing.) When the object is there, the passes
 		// and the verifier are not run on a module nothing will be made of.
-#ifdef ARCH_ARM64
 		const bool use_object_cache = !g_cfg.core.spu_debug && g_cfg.core.spu_cache && !m_spurt->get_cache_path().empty();
-#else
-		constexpr bool use_object_cache = false;
-#endif
 		bool have_object = false;
 
 		if (use_object_cache)
@@ -4120,9 +4127,7 @@ public:
 			have_object = jit_compiler::check(m_spurt->get_cache_path() + "llvm/" + _module->getModuleIdentifier());
 
 			// What the next boot loads the object by, once it is in the cache
-#ifdef ARCH_ARM64
 			note_object = _module->getModuleIdentifier();
-#endif
 		}
 
 		// Helpers nothing calls, which would be compiled all the same
@@ -4135,8 +4140,6 @@ public:
 			}
 		};
 
-		bool made = false;
-
 		if (!have_object)
 		{
 			for (auto& f : *m_module)
@@ -4147,14 +4150,6 @@ public:
 			erase_unused(m_test_state);
 			erase_unused(m_dispatch);
 
-#ifndef ARCH_ARM64
-			// The core's own code generator has an optimizer of its own, and checks what it is given
-			made = !g_cfg.core.spu_debug && m_jit.compile_whole(*_module, use_object_cache ? m_spurt->get_cache_path() + "llvm/" : std::string{});
-#endif
-		}
-
-		if (!have_object && !made)
-		{
 			// Create the analysis managers.
 			// These must be declared in this order so that they are destroyed in the
 			// correct order due to inter-analysis-manager references.
@@ -4210,7 +4205,7 @@ public:
 			print_ir();
 		}
 
-		if (!have_object && !made && verifyModule(*_module, &out))
+		if (!have_object && verifyModule(*_module, &out))
 		{
 			if (!g_cfg.core.spu_debug)
 			{
@@ -4253,7 +4248,6 @@ public:
 #endif
 
 		{
-#ifdef ARCH_ARM64
 			const bool recoverable = !!g_spu_llvm_compile_context;
 
 			if (recoverable)
@@ -4293,34 +4287,13 @@ public:
 
 				m_jit.fin();
 			}
-#else
-			const std::string dir = use_object_cache ? m_spurt->get_cache_path() + "llvm/" : std::string{};
-
-			// (one that is in the cache is only to be loaded)
-			if (made || (have_object ? m_jit.add(dir + std::string(_module->getName())) : m_jit.compile_whole(*_module, dir)))
-			{
-				_module.reset();
-			}
-			else if (use_object_cache)
-			{
-				m_jit.add(std::move(_module), dir);
-			}
-			else
-			{
-				m_jit.add(std::move(_module));
-			}
-
-			m_jit.fin();
-#endif
 		}
 
-#ifdef ARCH_ARM64
 		// The object is in the cache now, made or found: its note with it
 		if (!note_object.empty())
 		{
 			put_note(m_spurt->get_cache_path() + "llvm/", note, note_object);
 		}
-#endif
 
 		// Register function pointer
 		const spu_function_t fn = reinterpret_cast<spu_function_t>(ensure(m_jit.get(m_hash)));
@@ -4352,11 +4325,9 @@ public:
 #if defined(__APPLE__)
 		pthread_jit_write_protect_np(true);
 #endif
-#if defined(ARCH_ARM64)
 		// Flush all cache lines after potentially writing executable code
 		asm("ISB");
 		asm("DSB ISH");
-#endif
 
 		if (auto& cache = g_fxo->get<spu_cache>())
 		{
@@ -4457,11 +4428,7 @@ public:
 
 		// Save host thread's stack pointer
 		const auto native_sp = spu_ptr(&spu_thread::hv_ctx, &rpcs3::hypervisor_context_t::regs);
-#if defined(ARCH_X64)
-		const auto rsp_name = MetadataAsValue::get(m_context, MDNode::get(m_context, {MDString::get(m_context, "rsp")}));
-#elif defined(ARCH_ARM64)
 		const auto rsp_name = MetadataAsValue::get(m_context, MDNode::get(m_context, {MDString::get(m_context, "sp")}));
-#endif
 		m_ir->CreateStore(m_ir->CreateCall(get_intrinsic<u64>(Intrinsic::read_register), {rsp_name}), native_sp);
 
 		// Decode (shift) and load function pointer
@@ -4673,11 +4640,7 @@ public:
 							else if (!(itype & spu_itype::branch))
 							{
 								// Hack: inline ret instruction before final jmp; this is not reliable.
-#ifdef ARCH_X64
-								m_ir->CreateCall(InlineAsm::get(get_ftype<void>(), "ret", "", true, false, InlineAsm::AD_Intel));
-#else
 								m_ir->CreateCall(InlineAsm::get(get_ftype<void>(), "ret", "", true, false));
-#endif
 								fret = ret_func;
 							}
 
@@ -4789,11 +4752,6 @@ public:
 		return spu_runtime::g_interpreter;
 	}
 
-	static bool exec_check_state(spu_thread* _spu)
-	{
-		return _spu->check_state();
-	}
-
 	template <spu_intrp_func_t F>
 	static void exec_fall(spu_thread* _spu, spu_opcode_t op)
 	{
@@ -4818,11 +4776,6 @@ public:
 		call(name, &exec_fall<F>, m_thread, m_ir->getInt32(op.opcode));
 	}
 
-	[[noreturn]] static void exec_unk(spu_thread*, u32 op)
-	{
-		fmt::throw_exception("Unknown/Illegal instruction (0x%08x)", op);
-	}
-
 	void UNK(spu_opcode_t op_unk)
 	{
 		if (m_interp_magn)
@@ -4835,20 +4788,6 @@ public:
 		m_block->block_end = m_ir->GetInsertBlock();
 		update_pc();
 		call("spu_unknown", &exec_unk, m_thread, m_ir->getInt32(op_unk.opcode));
-	}
-
-	static void exec_stop(spu_thread* _spu, u32 code)
-	{
-		if (!_spu->stop_and_signal(code) || _spu->state & cpu_flag::again)
-		{
-			spu_runtime::g_escape(_spu);
-		}
-
-		if (_spu->test_stopped())
-		{
-			_spu->pc += 4;
-			spu_runtime::g_escape(_spu);
-		}
 	}
 
 	void STOP(spu_opcode_t op) //
@@ -4883,90 +4822,6 @@ public:
 		STOP(spu_opcode_t{0x3fff});
 	}
 
-	static u32 exec_rdch(spu_thread* _spu, u32 ch)
-	{
-		const s64 result = _spu->get_ch_value(ch);
-
-		if (result < 0 || _spu->state & cpu_flag::again)
-		{
-			spu_runtime::g_escape(_spu);
-		}
-
-		static_cast<void>(_spu->test_stopped());
-		return static_cast<u32>(result & 0xffffffff);
-	}
-
-	static u32 exec_read_in_mbox(spu_thread* _spu)
-	{
-		// TODO
-		return exec_rdch(_spu, SPU_RdInMbox);
-	}
-
-	static u32 exec_read_dec(spu_thread* _spu)
-	{
-		const u32 res = _spu->read_dec().first;
-
-		if (res > 1500 && g_cfg.core.spu_loop_detection)
-		{
-			// Marked as waiting and checked, as before, with no host yield between
-			_spu->state += cpu_flag::wait;
-			static_cast<void>(_spu->test_stopped());
-		}
-
-		return res;
-	}
-
-	// The decrementer, for a loop that only waits until it has gone down by @enough from @base (spu_delay_loop.h).
-	// Given back when that may be so, or sooner: the loop looks for itself
-	static u32 exec_read_dec_delay(spu_thread* _spu, u32 base, u32 enough)
-	{
-		const u32 res = exec_read_dec(_spu);
-		const u32 passed = base - res;
-
-		if (passed >= enough || _spu->is_dec_frozen)
-		{
-			return res;
-		}
-
-		if (u32 word; libretro_guest_clock_stands(word))
-		{
-			// The guest's time stands still until retro_run grants a frame: nothing ends the loop before
-			const auto old = +_spu->state;
-
-			if (!(old - cpu_flag::wait))
-			{
-				_spu->state += cpu_flag::wait;
-
-				thread_ctrl::wait_on_custom<2>([&](retro_waitaddr_t* list)
-				{
-					list[0] = thread_ctrl::waitaddr(_spu->state, old + cpu_flag::wait);
-					list[1] = {libretro_guest_clock_word(), word};
-				});
-			}
-
-			static_cast<void>(_spu->test_stopped());
-			return _spu->read_dec().first;
-		}
-
-#if defined(ARCH_X64)
-		static const bool can_watch = utils::has_waitpkg() || utils::has_waitx();
-
-		if (can_watch)
-		{
-			// At rest for what is left of it, less what it takes to go on: UMWAIT or MWAITX, on the word the next
-			// frame changes. No longer than 50 us at once, for a thread that wants this one to stop
-			if (const u64 left = libretro_timebase_wait_as_host(enough - passed); left > 2)
-			{
-				const auto& clock = *static_cast<const u32*>(libretro_guest_clock_word());
-				utils::spin_on_cacheline_once(clock, static_cast<u32>(retro_atomic_load_acquire_int(static_cast<retro_atomic_int_t*>(const_cast<void*>(libretro_guest_clock_word())))), std::min<u64>(left - 1, 50));
-				return _spu->read_dec().first;
-			}
-		}
-#endif
-
-		return res;
-	}
-
 	// The instructions around the one at @index of the function's, for spu_delay_loop_at
 	static bool find_delay_loop(std::span<const u32> data, usz index, spu_delay_loop& loop)
 	{
@@ -4980,12 +4835,6 @@ public:
 		}
 
 		return spu_delay_loop_at(code.data(), static_cast<u32>(count), static_cast<u32>(index - first), &loop) != 0;
-	}
-
-	static u32 exec_read_events(spu_thread* _spu)
-	{
-		// TODO
-		return exec_rdch(_spu, SPU_RdEventStat);
 	}
 
 	void ensure_gpr_stores()
@@ -5164,41 +5013,12 @@ public:
 		set_vr(op.rt, insert(splat<u32[4]>(0), 3, res));
 	}
 
-	static u32 exec_rchcnt(spu_thread* _spu, u32 ch)
-	{
-		return _spu->get_ch_count(ch);
-	}
-
-	static u32 exec_get_events(spu_thread* _spu, u32 mask)
-	{
-		return _spu->get_events(mask).count;
-	}
-
 	llvm::Value* get_rchcnt(u32 off, u64 inv = 0)
 	{
 		const auto val = m_ir->CreateLoad(get_type<u64>(), _ptr(m_thread, off));
 		val->setAtomic(llvm::AtomicOrdering::Acquire);
 		const auto shv = m_ir->CreateLShr(val, spu_channel::off_count);
 		return m_ir->CreateTrunc(m_ir->CreateXor(shv, inv), get_type<u32>());
-	}
-
-	static u32 exec_wait_channel(spu_thread* _spu, spu_channel* ch, u32 is_read)
-	{
-		if (is_read)
-		{
-			ch->pop_wait(*_spu, false);
-		}
-		else
-		{
-			ch->push_wait(*_spu, 0, false);
-		}
-
-		return ch->get_count();
-	}
-
-	static u32 exec_wait_in_mbox(spu_thread* _spu, spu_channel_4_t* ch)
-	{
-		return ch->pop_wait(*_spu, false), ch->get_count();
 	}
 
 	llvm::Value* wait_rchcnt(u32 off, u32 inv = 0)
@@ -5387,55 +5207,6 @@ public:
 		}
 
 		set_vr(op.rt, insert(splat<u32[4]>(0), 3, res));
-	}
-
-	static void exec_wrch(spu_thread* _spu, u32 ch, u32 value)
-	{
-		if (!_spu->set_ch_value(ch, value) || _spu->state & cpu_flag::again)
-		{
-			spu_runtime::g_escape(_spu);
-		}
-
-		static_cast<void>(_spu->test_stopped());
-	}
-
-	static void exec_list_unstall(spu_thread* _spu, u32 tag)
-	{
-		for (u32 i = 0; i < _spu->mfc_size; i++)
-		{
-			if (_spu->mfc_queue[i].tag == (tag | 0x80))
-			{
-				_spu->mfc_queue[i].tag &= 0x7f;
-			}
-		}
-
-		_spu->do_mfc();
-	}
-
-	template <bool Saveable>
-	static void exec_mfc_cmd(spu_thread* _spu)
-	{
-		if constexpr (!Saveable)
-		{
-			_spu->unsavable = true;
-		}
-
-		if (!_spu->process_mfc_cmd() || _spu->state & cpu_flag::again)
-		{
-			fmt::throw_exception("exec_mfc_cmd(): Should not abort!");
-		}
-
-		static_cast<void>(_spu->test_stopped());
-
-		if constexpr (!Saveable)
-		{
-			_spu->unsavable = false;
-		}
-	}
-
-	static void exec_memcpy(u8* dst, const u8* src, u32 size)
-	{
-		std::memcpy(dst, src, size);
 	}
 
 	void WRCH(spu_opcode_t op) //
@@ -5744,21 +5515,6 @@ public:
 
 					u32 stride = 16;
 
-#ifdef ARCH_X64
-					// Check if the LS address is constant and 256 bit aligned
-					u64 clsa = umax;
-
-					if (auto ci = llvm::dyn_cast<llvm::ConstantInt>(lsa.value))
-					{
-						clsa = ci->getZExtValue();
-					}
-
-					if (m_use_avx && csize >= 32 && !(clsa % 32))
-					{
-						vtype = get_type<u8[32]>();
-						stride = 32;
-					}
-#endif
 
 					if (csize > 0 && csize <= 16)
 					{
@@ -6289,7 +6045,6 @@ public:
 
 		const auto a = get_vr<s32[4]>(op.ra);
 
-#ifdef ARCH_ARM64
 		// Use dot product instructions with special values to shift then sum results into the preferred slot
 		if (m_use_dotprod)
 		{
@@ -6330,7 +6085,6 @@ public:
 			)));
 			return;
 		}
-#endif
 
 		const auto m = zext<u32>(bitcast<i4>(trunc<bool[4]>(a)));
 		set_vr(op.rt, insert(splat<u32[4]>(0), 3, eval(m)));
@@ -6348,7 +6102,6 @@ public:
 
 		const auto a = get_vr<s16[8]>(op.ra);
 
-#ifdef ARCH_ARM64
 		if (m_use_i8mm)
 		{
 			if (match_vr<s16[8], s32[4], s64[2]>(op.ra, [&](auto c, auto MP)
@@ -6431,7 +6184,6 @@ public:
 			set_vr(op.rt, addp(zeroes, bitcast<u32[4]>(extracted)));
 			return;
 		}
-#endif
 
 		const auto m = zext<u32>(bitcast<u8>(trunc<bool[8]>(a)));
 		set_vr(op.rt, insert(splat<u32[4]>(0), 3, eval(m)));
@@ -6441,7 +6193,6 @@ public:
 	{
 		const auto a = get_vr<u8[16]>(op.ra);
 
-#ifdef ARCH_ARM64
 		if (m_use_i8mm)
 		{
 			if (match_vr<s8[16], s16[8], s32[4], s64[2]>(op.ra, [&](auto c, auto MP)
@@ -6528,7 +6279,6 @@ public:
 			set_vr(op.rt, addp(zeroes16, bitcast<u16[8]>(es)));
 			return;
 		}
-#endif
 
 		if (m_use_gfni)
 		{
@@ -6562,50 +6312,34 @@ public:
 		}
 
 		const auto v = extract(get_vr(op.ra), 3);
-#ifdef ARCH_ARM64
 // Workaround for bad codegen via LLVM
 // More idiomatic version that compiles to 2 neon instructions
 // Remove me when addressed by upstream llvm: https://github.com/llvm/llvm-project/issues/200325 - Whatcookie
 		const auto masks = build<u32[4]>(1, 2, 4, 8);
 		const auto bits = vsplat<u32[4]>(zext<u32>(trunc<i4>(v)));
 		set_vr(op.rt, sext<s32[4]>((bits & masks) == masks));
-#else
-		const auto m = bitcast<bool[4]>(trunc<i4>(v));
-		set_vr(op.rt, sext<s32[4]>(m));
-#endif
 	}
 
 	void FSMH(spu_opcode_t op)
 	{
 		const auto v = extract(get_vr(op.ra), 3);
-#ifdef ARCH_ARM64
 		const auto masks = build<u16[8]>(1, 2, 4, 8, 16, 32, 64, 128);
 		const auto bits = vsplat<u16[8]>(zext<u16>(trunc<u8>(v)));
 		set_vr(op.rt, sext<s16[8]>((bits & masks) == masks));
-#else
-		const auto m = bitcast<bool[8]>(trunc<u8>(v));
-		set_vr(op.rt, sext<s16[8]>(m));
-#endif
 	}
 
 	void FSMB(spu_opcode_t op)
 	{
 		const auto v = extract(get_vr(op.ra), 3);
-#ifdef ARCH_ARM64
 		const auto masks = build<u8[16]>(1, 2, 4, 8, 16, 32, 64, 128, 1, 2, 4, 8, 16, 32, 64, 128);
 		const auto bytes = bitcast<u8[16]>(vsplat<u16[8]>(trunc<u16>(v)));
 		const auto bits = zshuffle(bytes, 0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 1, 1, 1, 1, 1, 1);
 		set_vr(op.rt, sext<s8[16]>((bits & masks) == masks));
-#else
-		const auto m = bitcast<bool[16]>(trunc<u16>(v));
-		set_vr(op.rt, sext<s8[16]>(m));
-#endif
 	}
 
 	template <typename TA>
 	static auto byteswap(TA&& a)
 	{
-#ifdef ARCH_ARM64
 // The byteswap shufflevector is usually transformed into a sequence of rev64 and ext
 // This is nice for saving on constants, but llvm refuses to turn the byteswap into tbl,
 // even when it's being called dozens of times in a loop, where the extra constant needed could easily be justified
@@ -6613,9 +6347,6 @@ public:
 // https://github.com/llvm/llvm-project/issues/223597 - Whatcookie
 		const auto indices = build<u8[16]>(15, 14, 13, 12, 11, 10, 9, 8, 7, 6, 5, 4, 3, 2, 1, 0);
 		return llvm_calli<u8[16], TA, decltype(indices)>{"llvm.aarch64.neon.tbl1.v16i8", {std::forward<TA>(a), indices}};
-#else
-		return zshuffle(std::forward<TA>(a), 15, 14, 13, 12, 11, 10, 9, 8, 7, 6, 5, 4, 3, 2, 1, 0);
-#endif
 	}
 
 	static auto rotqby_reverse_base()
@@ -6630,31 +6361,19 @@ public:
 
 	static auto rotqby_zero_base()
 	{
-#ifdef ARCH_ARM64
 		return rotqby_forward_base();
-#else
-		return build<u8[16]>(112, 113, 114, 115, 116, 117, 118, 119, 120, 121, 122, 123, 124, 125, 126, 127);
-#endif
 	}
 
 	static auto rotqby_reverse_zero_base()
 	{
-#ifdef ARCH_ARM64
 		return rotqby_reverse_base();
-#else
-		return build<u8[16]>(127, 126, 125, 124, 123, 122, 121, 120, 119, 118, 117, 116, 115, 114, 113, 112);
-#endif
 	}
 
 	// For use in rotqby family of instructions only
 	template <typename T, typename U>
 	auto pshufb_for_x86_and_tbl_for_aarch64(T&& a, U&& b)
 	{
-#ifdef ARCH_ARM64
 		return tbl(std::forward<T>(a), std::forward<U>(b));
-#else
-		return pshufb(std::forward<T>(a), std::forward<U>(b));
-#endif
 	}
 
 	template <typename T, typename U>
@@ -6676,24 +6395,12 @@ public:
 				const auto sc = rotqby_reverse_base();
 				const auto sh = sc + (splat_scalar(b) >> 3);
 
-#ifdef ARCH_X64
-				if (m_use_avx512_icl)
-				{
-					return eval(vpermb(as, sh));
-				}
-#endif
 
 				return eval(pshufb_for_x86_and_tbl_for_aarch64(as, (sh & 0xf)));
 			}
 			const auto sc = rotqby_forward_base();
 			const auto sh = sc - (splat_scalar(b) >> 3);
 
-#ifdef ARCH_X64
-			if (m_use_avx512_icl)
-			{
-				return eval(vpermb(a, sh));
-			}
-#endif
 
 			return eval(pshufb_for_x86_and_tbl_for_aarch64(a, (sh & 0xf)));
 		});
@@ -6875,31 +6582,12 @@ public:
 		set_vr(op.rt, fshl(a, zshuffle(a, 4, 0, 1, 2), b));
 	}
 
-#if defined(ARCH_X64)
-	static __m128i exec_rotqby(__m128i a, u8 b)
-	{
-		alignas(32) const __m128i buf[2]{a, a};
-		return _mm_loadu_si128(reinterpret_cast<const __m128i*>(reinterpret_cast<const u8*>(buf) + (16 - (b & 0xf))));
-	}
-#elif defined(ARCH_ARM64)
-#else
-#error "Unimplemented"
-#endif
 
 	void ROTQBY(spu_opcode_t op)
 	{
 		const auto a = get_vr<u8[16]>(op.ra);
 		const auto b = get_vr<u8[16]>(op.rb);
 
-#if defined(ARCH_X64)
-		if (!m_use_ssse3)
-		{
-			value_t<u8[16]> r;
-			r.value = call<u8[16]>("spu_rotqby", &exec_rotqby, a.value, eval(extract(b, 12)).value);
-			set_vr(op.rt, r);
-			return;
-		}
-#endif
 
 		// Data with swapped endian from a load instruction
 		if (auto [ok, as] = match_expr(a, byteswap(match<u8[16]>())); ok)
@@ -6907,13 +6595,6 @@ public:
 			const auto sc = rotqby_reverse_base();
 			const auto sh = eval(sc + splat_scalar(b));
 
-#ifdef ARCH_X64
-			if (m_use_avx512_icl)
-			{
-				set_vr(op.rt, vpermb(as, sh));
-				return;
-			}
-#endif
 
 			set_vr(op.rt, pshufb_for_x86_and_tbl_for_aarch64(as, (sh & 0xf)));
 			return;
@@ -6922,13 +6603,6 @@ public:
 		const auto sc = rotqby_forward_base();
 		const auto sh = eval(sc - splat_scalar(b));
 
-#ifdef ARCH_X64
-		if (m_use_avx512_icl)
-		{
-			set_vr(op.rt, vpermb(a, sh));
-			return;
-		}
-#endif
 
 		set_vr(op.rt, pshufb_for_x86_and_tbl_for_aarch64(a, (sh & 0xf)));
 	}
@@ -7123,43 +6797,14 @@ public:
 
 	void SUMB(spu_opcode_t op)
 	{
-#ifdef ARCH_X64
-		if (m_use_avx512)
-		{
-			const auto [a, b] = get_vrs<u8[16]>(op.ra, op.rb);
-			const auto zeroes = splat<u8[16]>(0);
 
-			if (op.ra == op.rb && !m_interp_magn)
-			{
-				set_vr(op.rt, vdbpsadbw(a, zeroes, 0));
-				return;
-			}
-
-			const auto ax = vdbpsadbw(a, zeroes, 0);
-			const auto bx = vdbpsadbw(b, zeroes, 0);
-			set_vr(op.rt, shuffle2(ax, bx, 0, 9, 2, 11, 4, 13, 6, 15));
-			return;
-		}
-#endif
-
-#ifdef ARCH_ARM64
 		if (m_use_dotprod)
-#else
-		if (m_use_vnni)
-#endif
 		{
 			const auto zeroes = splat<u32[4]>(0);
-#ifdef ARCH_ARM64
 			const auto [a, b] = get_vrs<u8[16]>(op.ra, op.rb);
 			const auto ones = splat<u8[16]>(0x01);
 			const auto ax = bitcast<u16[8]>(udot(zeroes, a, ones));
 			const auto bx = bitcast<u16[8]>(udot(zeroes, b, ones));
-#else
-			const auto [a, b] = get_vrs<u32[4]>(op.ra, op.rb);
-			const auto ones = splat<u32[4]>(0x01010101);
-			const auto ax = bitcast<u16[8]>(vpdpbusd(zeroes, a, ones));
-			const auto bx = bitcast<u16[8]>(vpdpbusd(zeroes, b, ones));
-#endif
 			set_vr(op.rt, shuffle2(ax, bx, 0, 8, 2, 10, 4, 12, 6, 14));
 			return;
 		}
@@ -7174,30 +6819,7 @@ public:
 
 	void CLZ(spu_opcode_t op)
 	{
-#ifdef ARCH_ARM64
 		set_vr(op.rt, ctlz(get_vr(op.ra)));
-#else
-		if (m_use_avx512)
-		{
-			set_vr(op.rt, ctlz(get_vr(op.ra)));
-			return;
-		}
-
-		// Implement manually since LLVM can't take advantage of round-towards-zero.
-		// Helpful as when converting to a float the exponent is always floor(ilog2)
-
-		constexpr u32 exp_bias = 127;
-		value_t<f32[4]> flt;
-
-		const auto a = get_vr(op.ra);
-		flt.value = m_ir->CreateSIToFP(a.value, get_type<f32[4]>()); // only correct with round-towards-zero!
-		const auto exp = bitcast<u32[4]>(flt) >> 23;
-
-		// "Negative" values cause saturation due to float's sign bit
-		const auto offset = select(a == 0, splat<u32[4]>(32), splat<u32[4]>(exp_bias + 31));
-		const auto lzcnt = sub_sat(bitcast<u16[8]>(offset), bitcast<u16[8]>(exp));
-		set_vr(op.rt, bitcast<u32[4]>(lzcnt));
-#endif
 	}
 
 	void XSWD(spu_opcode_t op)
@@ -7252,7 +6874,6 @@ public:
 
 	void MPYHHU(spu_opcode_t op)
 	{
-#ifdef ARCH_ARM64
 		const auto [a, b] = get_vrs<u32[4]>(op.ra, op.rb);
 
 		if (m_use_sve2_128)
@@ -7260,7 +6881,6 @@ public:
 			set_vr(op.rt, sve_umullt(bitcast<u16[8]>(a), bitcast<u16[8]>(b)));
 			return;
 		}
-#endif
 		set_vr(op.rt, (get_vr(op.ra) >> 16) * (get_vr(op.rb) >> 16));
 	}
 
@@ -7291,7 +6911,6 @@ public:
 
 	void MPYHHA(spu_opcode_t op)
 	{
-#ifdef ARCH_ARM64
 		const auto [a, b] = get_vrs<s32[4]>(op.ra, op.rb);
 
 		if (m_use_sve2_128)
@@ -7299,13 +6918,11 @@ public:
 			set_vr(op.rt, sve_smlalt(get_vr<s32[4]>(op.rt), bitcast<s16[8]>(a), bitcast<s16[8]>(b)));
 			return;
 		}
-#endif
 		set_vr(op.rt, (get_vr<s32[4]>(op.ra) >> 16) * (get_vr<s32[4]>(op.rb) >> 16) + get_vr<s32[4]>(op.rt));
 	}
 
 	void MPYHHAU(spu_opcode_t op)
 	{
-#ifdef ARCH_ARM64
 		const auto [a, b] = get_vrs<u32[4]>(op.ra, op.rb);
 
 		if (m_use_sve2_128)
@@ -7313,13 +6930,11 @@ public:
 			set_vr(op.rt, sve_umlalt(get_vr<u32[4]>(op.rt), bitcast<u16[8]>(a), bitcast<u16[8]>(b)));
 			return;
 		}
-#endif
 		set_vr(op.rt, (get_vr(op.ra) >> 16) * (get_vr(op.rb) >> 16) + get_vr(op.rt));
 	}
 
 	void MPY(spu_opcode_t op)
 	{
-#ifdef ARCH_ARM64
 		const auto [a, b] = get_vrs<s32[4]>(op.ra, op.rb);
 
 		if (m_use_sve2_128)
@@ -7330,9 +6945,6 @@ public:
 		{
 			set_vr(op.rt, smull(zshuffle(bitcast<s16[8]>(a), 0, 2, 4, 6), zshuffle(bitcast<s16[8]>(b), 0, 2, 4, 6)));
 		}
-#else
-		set_vr(op.rt, (get_vr<s32[4]>(op.ra) << 16 >> 16) * (get_vr<s32[4]>(op.rb) << 16 >> 16));
-#endif
 	}
 
 	void MPYH(spu_opcode_t op)
@@ -7342,7 +6954,6 @@ public:
 
 	void MPYHH(spu_opcode_t op)
 	{
-#ifdef ARCH_ARM64
 		const auto [a, b] = get_vrs<s32[4]>(op.ra, op.rb);
 
 		if (m_use_sve2_128)
@@ -7350,13 +6961,11 @@ public:
 			set_vr(op.rt, sve_smullt(bitcast<s16[8]>(a), bitcast<s16[8]>(b)));
 			return;
 		}
-#endif
 		set_vr(op.rt, (get_vr<s32[4]>(op.ra) >> 16) * (get_vr<s32[4]>(op.rb) >> 16));
 	}
 
 	void MPYS(spu_opcode_t op)
 	{
-#ifdef ARCH_ARM64
 		const auto [a, b] = get_vrs<s32[4]>(op.ra, op.rb);
 
 		if (m_use_sve2_128)
@@ -7367,9 +6976,6 @@ public:
 		{
 			set_vr(op.rt, smull(zshuffle(bitcast<s16[8]>(a), 0, 2, 4, 6), zshuffle(bitcast<s16[8]>(b), 0, 2, 4, 6)) >> 16);
 		}
-#else
-		set_vr(op.rt, (get_vr<s32[4]>(op.ra) << 16 >> 16) * (get_vr<s32[4]>(op.rb) << 16 >> 16) >> 16);
-#endif
 	}
 
 	void CEQH(spu_opcode_t op)
@@ -7379,7 +6985,6 @@ public:
 
 	void MPYU(spu_opcode_t op)
 	{
-#ifdef ARCH_ARM64
 		const auto [a, b] = get_vrs<u32[4]>(op.ra, op.rb);
 
 		if (m_use_sve2_128)
@@ -7390,9 +6995,6 @@ public:
 		{
 			set_vr(op.rt, umull(zshuffle(bitcast<u16[8]>(a), 0, 2, 4, 6), zshuffle(bitcast<u16[8]>(b), 0, 2, 4, 6)));
 		}
-#else
-		set_vr(op.rt, mpyu(get_vr(op.ra), get_vr(op.rb)));
-#endif
 	}
 
 	void CEQB(spu_opcode_t op)
@@ -7402,15 +7004,10 @@ public:
 
 	void FSMBI(spu_opcode_t op)
 	{
-#ifdef ARCH_ARM64
 		const auto masks = build<u8[16]>(1, 2, 4, 8, 16, 32, 64, 128, 1, 2, 4, 8, 16, 32, 64, 128);
 		const auto bytes = bitcast<u8[16]>(vsplat<u16[8]>(get_imm<u16>(op.i16)));
 		const auto bits = zshuffle(bytes, 0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 1, 1, 1, 1, 1, 1);
 		set_vr(op.rt, sext<s8[16]>((bits & masks) == masks));
-#else
-		const auto m = bitcast<bool[16]>(get_imm<u16>(op.i16));
-		set_vr(op.rt, sext<s8[16]>(m));
-#endif
 	}
 
 	void IL(spu_opcode_t op)
@@ -7541,7 +7138,6 @@ public:
 
 	void MPYI(spu_opcode_t op)
 	{
-#ifdef ARCH_ARM64
 		if (m_use_sve2_128)
 		{
 			set_vr(op.rt, sve_smullb(bitcast<s16[8]>(get_vr<s32[4]>(op.ra)), get_imm<s16[8]>(op.si10)));
@@ -7550,14 +7146,10 @@ public:
 		{
 			set_vr(op.rt, smull(zshuffle(bitcast<s16[8]>(get_vr<s32[4]>(op.ra)), 0, 2, 4, 6), get_imm<s16[4]>(op.si10)));
 		}
-#else
-		set_vr(op.rt, (get_vr<s32[4]>(op.ra) << 16 >> 16) * get_imm<s32[4]>(op.si10));
-#endif
 	}
 
 	void MPYUI(spu_opcode_t op)
 	{
-#ifdef ARCH_ARM64
 		if (m_use_sve2_128)
 		{
 			set_vr(op.rt, sve_umullb(bitcast<u16[8]>(get_vr<u32[4]>(op.ra)), get_imm<u16[8]>(op.si10)));
@@ -7566,9 +7158,6 @@ public:
 		{
 			set_vr(op.rt, umull(zshuffle(bitcast<u16[8]>(get_vr<u32[4]>(op.ra)), 0, 2, 4, 6), get_imm<u16[4]>(op.si10)));
 		}
-#else
-		set_vr(op.rt, (get_vr(op.ra) << 16 >> 16) * (get_imm(op.si10) & 0xffff));
-#endif
 	}
 
 	void CEQI(spu_opcode_t op)
@@ -8014,7 +7603,6 @@ public:
 		const u8 sp_b = b_is_splat ? b_data._u8[0] : 0;
 		const auto splat_lut = build<u8[16]>(sp_a, sp_b, sp_a, sp_b, sp_a, sp_b, sp_a, sp_b, 0x00, 0x00, 0x00, 0x00, 0xff, 0xff, 0x80, 0x80);
 
-#ifdef ARCH_ARM64
 
 		// NOTE: LLVM doesn't emit BCAX	(llvm-project/issues/200699)
 		//		 Verify if `(x ^ 0x0F) & 0x?F` is reassociated when upstreamed
@@ -8099,118 +7687,10 @@ public:
 		const auto cm = eval(cv & 0x9f);
 		set_vr(op.rt4, tbx2(idx_consts, av, bv, cm));
 		return;
-#else
-
-		// Calculate shuffle
-
-		bool or_combine_safe = false;
-
-		value_t<u8[16]> ab_shuf;
-		if (consts_only)
-		{
-			// NOP to avoid doing any shuffles
-			ab_shuf = value_t<u8[16]>();
-		}
-		else if (single_src)
-		{
-			if (only_src_is_splat)
-			{
-				ab_shuf = single_src.value();
-			}
-			else
-			{
-				ab_shuf = eval(pshufb(single_src.value(), cv));
-				or_combine_safe = true;
-			}
-		}
-		else if (a_is_splat && b_is_splat)
-		{
-			if (perm_only)
-			{
-				set_vr(op.rt4, eval(select_by_bit4(c, av, bv)));
-				return;
-			}
-
-			// Low index selects the element within a vector, which are all the same
-			if (m_use_avx512_icl)
-				set_vr(op.rt4, vpermb(splat_lut, bitcast<u8[16]>(bitcast<u16[8]>(c) >> 4)));
-			else
-				set_vr(op.rt4, eval(pshufb(splat_lut, (c >> 4))));
-			return;
-		}
-		else if (m_use_avx512_icl)
-		{
-			// TODO: Swap source order to allow for a memory operand using a XOR (when free)
-			ab_shuf = vperm2b(av, bv, cv);
-		}
-		else
-		{
-			const auto a_shuf = a_is_splat ? av : eval(pshufb(av, cv));
-			const auto b_shuf = b_is_splat ? bv : eval(pshufb(bv, cv));
-			ab_shuf = eval(select_by_bit4(c, a_shuf, b_shuf));
-
-			// pshufb zeros when the MSB is set
-			or_combine_safe = !(a_is_splat || b_is_splat);
-		}
-
-		if (perm_only)
-		{
-			set_vr(op.rt4, ab_shuf);
-			return;
-		}
-
-		// Calculate special index constants
-
-		value_t<u8[16]> idx_consts;
-		if (perm_or_zero_only)
-		{
-			idx_consts = eval(splat<u8[16]>(0));
-		}
-		else if (consts_never_msb)
-		{
-			// Saves on a constant + prevents pessimation where kmask implementation has worse latency than GFNI
-			if (or_combine_safe)
-				idx_consts = eval(bitcast<u8[16]>(sext<s8[16]>(c >= 0xc0)));
-			else
-				idx_consts = eval(bitcast<u8[16]>(noncast<s8[16]>(c + c) >> 7));
-		}
-		else if (consts_never_allones)
-		{
-			idx_consts = eval(sub_sat(c, splat<u8[16]>(0x60)) & 0x80);
-		}
-		else if (m_use_gfni && !(or_combine_safe && !m_use_avx512))
-		{
-			// Keep OR combine due to slow blend on later Intel (AVX512 uses faster kmask method)
-			const auto gfni = gf2p8affineqb(c, build<u8[16]>(0x40, 0x20, 0x20, 0x20, 0x20, 0x20, 0x20, 0x20, 0x40, 0x20, 0x20, 0x20, 0x20, 0x20, 0x20, 0x20), 0x7f);
-			idx_consts = eval(select(noncast<s8[16]>(gfni) >= 0, splat<u8[16]>(0), gfni));
-			
-			// Logic assumes that the MSB is always set
-			or_combine_safe = false;
-		}
-		else
-		{
-			const auto pshufb_lut = build<u8[16]>(0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0xff, 0xff, 0x80, 0x80);
-			idx_consts = eval(pshufb(pshufb_lut, (c >> 4)));
-		}
-
-		if (consts_only)
-		{
-			set_vr(op.rt4, idx_consts);
-			return;
-		}
-
-		// Combine shuffle and special index constants
-
-		if (or_combine_safe)
-			set_vr(op.rt4, ab_shuf | idx_consts);
-		else
-			set_vr(op.rt4, select(noncast<s8[16]>(c) >= 0, ab_shuf, idx_consts));
-#endif
 	}
 
 	void MPYA(spu_opcode_t op)
 	{
-#ifdef ARCH_ARM64
 		const auto [a, b] = get_vrs<s32[4]>(op.ra, op.rb);
 
 		if (m_use_sve2_128)
@@ -8221,9 +7701,6 @@ public:
 		{
 			set_vr(op.rt4, smull(zshuffle(bitcast<s16[8]>(a), 0, 2, 4, 6), zshuffle(bitcast<s16[8]>(b), 0, 2, 4, 6)) + get_vr<s32[4]>(op.rc));
 		}
-#else
-		set_vr(op.rt4, (get_vr<s32[4]>(op.ra) << 16 >> 16) * (get_vr<s32[4]>(op.rb) << 16 >> 16) + get_vr<s32[4]>(op.rc));
-#endif
 	}
 
 	void FSCRRD(spu_opcode_t op) //
@@ -8346,15 +7823,6 @@ public:
 	{
 		const auto known = known_opt.value_or(get_known_fp_class<3>(v, llvm::FPClassTest::fcNan | llvm::FPClassTest::fcInf));
 
-#ifdef ARCH_X64
-		// Avoid pessimation when full clamping isn't needed
-		if (m_use_avx512 && !(known.isKnownNeverNaN() && (known.isKnownNeverPosInfinity() || known.isKnownNeverNegInfinity())))
-		{
-			// Fails to clamp SNaN
-			// Normally doesn't cause issues as SNaN frequently gets quieted beforehand
-			return eval(vrangeps(v, fsplat<f32[4]>(std::bit_cast<f32, u32>(0x7f7fffff)), 0x2, 0xff));
-		}
-#endif
 
 		return eval(clamp_positive_smax(clamp_negative_smax(v, known), known));
 	}
@@ -8378,18 +7846,6 @@ public:
 			const auto a_sign = (a & splat<u32[4]>(0x80000000));
 			value_t<u32[4]> final_result = eval(splat<u32[4]>(0));
 
-#ifdef ARCH_X64
-			if (m_use_avx512)
-			{
-				value_t<u32[16]> lo_lut;
-				value_t<u32[16]> hi_lut;
-				lo_lut.value = llvm::ConstantDataVector::get(m_context, llvm::ArrayRef(spu_frest_fraction_lut, 16));
-				hi_lut.value = llvm::ConstantDataVector::get(m_context, llvm::ArrayRef(spu_frest_fraction_lut + 16, 16));
-
-				final_result = vperm2d128From512(lo_lut, a_fraction, hi_lut);
-			}
-			else
-#endif
 			{
 				for (u32 i = 0; i < 4; i++)
 				{
@@ -8503,7 +7959,6 @@ public:
 // Awful workaround to some awful LLVM codegen via inline assembly
 // Once it is solved upstream we should remove it - Whatcookie
 // https://github.com/llvm/llvm-project/issues/197360
-#if defined(ARCH_ARM64)
 			const auto select_bsl = [&](auto mask, auto t, auto f)
 			{
 				const auto asm_type = llvm::FunctionType::get(get_type<s32[4]>(), {get_type<s32[4]>(), get_type<s32[4]>(), get_type<s32[4]>()}, false);
@@ -8513,9 +7968,6 @@ public:
 			};
 
 			return eval(sext<s32[4]>(fcmp_uno(a != b)) & select_bsl((ai & bi) >= 0, ai > bi, ai < bi));
-#else
-			return eval(sext<s32[4]>(fcmp_uno(a != b) & select((ai & bi) >= 0, ai > bi, ai < bi)));
-#endif		
 		};
 
 		set_vr(op.rt, fcgt(get_vr<f32[4]>(op.ra), get_vr<f32[4]>(op.rb)));
@@ -9027,16 +8479,6 @@ public:
 					return eval(select(fcmp_uno(b != fsplat<f32[4]>(0.)), normal_fma, c));
 				}
 
-#ifdef ARCH_X64
-				// Same number of operations well preventing a serial predicate chain pessimization
-				if (m_use_avx512)
-				{
-					// 0/denormals -> +0, else 1st operand
-					const auto ca = vfixupimmps(a, b, splat<u32[4]>(0x00000800u), 0, 0xff);
-					const auto cb = vfixupimmps(b, a, splat<u32[4]>(0x00000800u), 0, 0xff);
-					return fma32x4(ca, cb, c, a_known, b_known);
-				}
-#endif
 
 				const auto normal_fma = fma32x4(a, b, c, a_known, b_known);
 				const auto a_cmp = fcmp_uno(a != fsplat<f32[4]>(0.));
@@ -9049,21 +8491,6 @@ public:
 			}
 		});
 
-#ifdef ARCH_X64
-		if (m_use_avx512)
-		{
-			register_intrinsic("spu_re_acc", [&](llvm::CallInst* ci)
-			{
-				const auto div = value<f32[4]>(ci->getOperand(0));
-				const auto the_one = value<f32[4]>(ci->getOperand(1));
-
-				const auto div_result = the_one / div;
-
-				return vfixupimmps(div_result, div_result, splat<u32[4]>(0x00220088u), 0, 0xff);
-			});
-		}
-		else
-#endif
 		{
 			register_intrinsic("spu_re_acc", [&](llvm::CallInst* ci)
 			{
@@ -9315,14 +8742,12 @@ public:
 
 			if (g_cfg.core.spu_xfloat_accuracy == xfloat_accuracy::approximate)
 			{
-#ifdef ARCH_ARM64
 				if (m_use_sve2_128)
 				{
 					const auto ca = eval(clamp_smax(a));
 					const auto cb = eval(clamp_smax(b));
 					return value<f32[4]>(sve_fnmls(c.value, ca.value, cb.value));
 				}
-#endif
 
 				constexpr auto interested_classes = llvm::FPClassTest::fcNan | llvm::FPClassTest::fcInf | spu_zero_fp_classes;
 				const auto a_known = get_known_fp_class<4>(a, interested_classes);
@@ -9335,12 +8760,10 @@ public:
 			}
 			else
 			{
-#ifdef ARCH_ARM64
 				if (m_use_sve2_128)
 				{
 					return value<f32[4]>(sve_fnmls(c.value, a.value, b.value));
 				}
-#endif
 
 				return fma32x4(a, b, eval(-c));
 			}
@@ -9405,18 +8828,6 @@ public:
 				const auto a_sign = (a & splat<u32[4]>(0x80000000));
 				value_t<u32[4]> b = eval(splat<u32[4]>(0));
 
-#ifdef ARCH_X64
-				if (m_use_avx512)
-				{
-					value_t<u32[16]> lo_lut;
-					value_t<u32[16]> hi_lut;
-					lo_lut.value = llvm::ConstantDataVector::get(m_context, llvm::ArrayRef(spu_frest_fraction_lut, 16));
-					hi_lut.value = llvm::ConstantDataVector::get(m_context, llvm::ArrayRef(spu_frest_fraction_lut + 16, 16));
-
-					b = vperm2d128From512(lo_lut, a_fraction, hi_lut);
-				}
-				else
-#endif
 				{
 					for (u32 i = 0; i < 4; i++)
 					{
@@ -9567,12 +8978,8 @@ public:
 			}
 
 			r.value = m_ir->CreateFPToSI(a.value, get_type<s32[4]>());
-#if defined(ARCH_ARM64)
 			set_vr(op.rt, select(fcmp_ord(a >= fsplat<f64[4]>(std::exp2(31.f))), splat<s32[4]>(0x7fffffff),
 				select(fcmp_ord(a < fsplat<f64[4]>(-std::exp2(31.f))), splat<s32[4]>(0x80000000), r)));
-#else
-			set_vr(op.rt, r ^ sext<s32[4]>(fcmp_ord(a >= fsplat<f64[4]>(std::exp2(31.f)))));
-#endif
 		}
 		else
 		{
@@ -9587,12 +8994,8 @@ public:
 
 			value_t<s32[4]> r;
 			r.value = m_ir->CreateFPToSI(a.value, get_type<s32[4]>());
-#if defined(ARCH_ARM64)
 			const auto sat_hi = bitcast<s32[4]>(a) > splat<s32[4]>(((31 + 127) << 23) - 1);
 			set_vr(op.rt, select(sat_hi, splat<s32[4]>(0x7fffffff), select(fcmp_uno(a != a), splat<s32[4]>(0x80000000), r)));
-#else
-			set_vr(op.rt, r ^ sext<s32[4]>(bitcast<s32[4]>(a) > splat<s32[4]>(((31 + 127) << 23) - 1)));
-#endif
 		}
 	}
 
@@ -9666,15 +9069,6 @@ public:
 
 			value_t<s32[4]> r;
 
-#ifdef ARCH_X64
-			if (m_use_avx512)
-			{
-				const auto sc = eval(bitcast<f32[4]>(max(bitcast<s32[4]>(a),splat<s32[4]>(0x0))));
-				r.value = m_ir->CreateFPToUI(sc.value, get_type<s32[4]>());
-				set_vr(op.rt, r);
-				return;
-			}
-#endif
 
 			r.value = m_ir->CreateFPToUI(a.value, get_type<s32[4]>());
 			set_vr(op.rt, select(bitcast<s32[4]>(a) > splat<s32[4]>(((32 + 127) << 23) - 1), splat<s32[4]>(-1), r & ~(bitcast<s32[4]>(a) >> 31)));
@@ -10000,30 +9394,6 @@ public:
 		// TODO: use the hint.
 	}
 
-	// TODO
-	static u32 exec_check_interrupts(spu_thread* _spu, u32 addr)
-	{
-		_spu->set_interrupt_status(true);
-
-		if (_spu->load_events().count)
-		{
-			_spu->interrupts_enabled = false;
-			_spu->srr0 = addr;
-
-			// Test for BR/BRA instructions (they are equivalent at zero pc)
-			const u32 br = _spu->_ref<const u32>(0);
-
-			if ((br & 0xfd80007f) == 0x30000000)
-			{
-				return (br >> 5) & 0x3fffc;
-			}
-
-			return 0;
-		}
-
-		return addr;
-	}
-
 	llvm::BasicBlock* add_block_indirect(spu_opcode_t op, value_t<u32> addr, bool ret = true)
 	{
 		if (m_interp_magn)
@@ -10198,29 +9568,6 @@ public:
 		}
 
 
-#ifdef ARCH_X64
-		// Check sign bit instead (optimization)
-		if (match_vr<s32[4], s64[2]>(op.rt, [&](auto c, auto MP)
-		{
-			using VT = typename decltype(MP)::type;
-
-			if (auto [ok, x] = match_expr(c, sext<VT>(match<bool[std::extent_v<VT>]>())); ok)
-			{
-				const auto a = get_vr<s8[16]>(op.rt);
-				const auto cond = eval(bitcast<s16>(trunc<bool[16]>(a)) >= 0);
-				const auto addr = eval(extract(get_vr(op.ra), 3) & 0x3fffc);
-				const auto target = add_block_indirect(op, addr);
-				m_ir->CreateCondBr(cond.value, target, add_block_next());
-				return true;
-			}
-
-			return false;
-		}))
-		{
-			return;
-		}
-
-#endif
 		const auto cond = eval(extract(get_vr(op.rt), 3) == 0);
 		const auto addr = eval(extract(get_vr(op.ra), 3) & 0x3fffc);
 		const auto target = add_block_indirect(op, addr);
@@ -10261,29 +9608,6 @@ public:
 		}
 
 
-#ifdef ARCH_X64
-		// Check sign bit instead (optimization)
-		if (match_vr<s32[4], s64[2]>(op.rt, [&](auto c, auto MP)
-		{
-			using VT = typename decltype(MP)::type;
-
-			if (auto [ok, x] = match_expr(c, sext<VT>(match<bool[std::extent_v<VT>]>())); ok)
-			{
-				const auto a = get_vr<s8[16]>(op.rt);
-				const auto cond = eval(bitcast<s16>(trunc<bool[16]>(a)) < 0);
-				const auto addr = eval(extract(get_vr(op.ra), 3) & 0x3fffc);
-				const auto target = add_block_indirect(op, addr);
-				m_ir->CreateCondBr(cond.value, target, add_block_next());
-				return true;
-			}
-
-			return false;
-		}))
-		{
-			return;
-		}
-
-#endif
 		const auto cond = eval(extract(get_vr(op.rt), 3) != 0);
 		const auto addr = eval(extract(get_vr(op.ra), 3) & 0x3fffc);
 		const auto target = add_block_indirect(op, addr);
@@ -10294,29 +9618,6 @@ public:
 	{
 		if (m_block) m_block->block_end = m_ir->GetInsertBlock();
 
-#ifdef ARCH_X64
-		// Check sign bits of 2 vector elements (optimization)
-		if (match_vr<s8[16], s16[8], s32[4], s64[2]>(op.rt, [&](auto c, auto MP)
-		{
-			using VT = typename decltype(MP)::type;
-
-			if (auto [ok, x] = match_expr(c, sext<VT>(match<bool[std::extent_v<VT>]>())); ok)
-			{
-				const auto a = get_vr<s8[16]>(op.rt);
-				const auto cond = eval((bitcast<s16>(trunc<bool[16]>(a)) & 0x3000) == 0);
-				const auto addr = eval(extract(get_vr(op.ra), 3) & 0x3fffc);
-				const auto target = add_block_indirect(op, addr);
-				m_ir->CreateCondBr(cond.value, target, add_block_next());
-				return true;
-			}
-
-			return false;
-		}))
-		{
-			return;
-		}
-
-#endif
 		const auto cond = eval(extract(get_vr<u16[8]>(op.rt), 6) == 0);
 		const auto addr = eval(extract(get_vr(op.ra), 3) & 0x3fffc);
 		const auto target = add_block_indirect(op, addr);
@@ -10327,29 +9628,6 @@ public:
 	{
 		if (m_block) m_block->block_end = m_ir->GetInsertBlock();
 
-#ifdef ARCH_X64
-		// Check sign bits of 2 vector elements (optimization)
-		if (match_vr<s8[16], s16[8], s32[4], s64[2]>(op.rt, [&](auto c, auto MP)
-		{
-			using VT = typename decltype(MP)::type;
-
-			if (auto [ok, x] = match_expr(c, sext<VT>(match<bool[std::extent_v<VT>]>())); ok)
-			{
-				const auto a = get_vr<s8[16]>(op.rt);
-				const auto cond = eval((bitcast<s16>(trunc<bool[16]>(a)) & 0x3000) != 0);
-				const auto addr = eval(extract(get_vr(op.ra), 3) & 0x3fffc);
-				const auto target = add_block_indirect(op, addr);
-				m_ir->CreateCondBr(cond.value, target, add_block_next());
-				return true;
-			}
-
-			return false;
-		}))
-		{
-			return;
-		}
-
-#endif
 		const auto cond = eval(extract(get_vr<u16[8]>(op.rt), 6) != 0);
 		const auto addr = eval(extract(get_vr(op.ra), 3) & 0x3fffc);
 		const auto target = add_block_indirect(op, addr);
@@ -10526,31 +9804,6 @@ public:
 		}
 
 
-#ifdef ARCH_X64
-		// Check sign bit instead (optimization)
-		if (match_vr<s32[4], s64[2]>(op.rt, [&](auto c, auto MP)
-		{
-			using VT = typename decltype(MP)::type;
-
-			if (auto [ok, x] = match_expr(c, sext<VT>(match<bool[std::extent_v<VT>]>())); ok)
-			{
-				if (target != m_pos + 4)
-				{
-					m_block->block_end = m_ir->GetInsertBlock();
-					const auto a = get_vr<s8[16]>(op.rt);
-					const auto cond = eval(bitcast<s16>(trunc<bool[16]>(a)) >= 0);
-					m_ir->CreateCondBr(cond.value, add_block(target), add_block(m_pos + 4));
-					return true;
-				}
-			}
-
-			return false;
-		}))
-		{
-			return;
-		}
-
-#endif
 		if (target != m_pos + 4)
 		{
 			m_block->block_end = m_ir->GetInsertBlock();
@@ -10603,31 +9856,6 @@ public:
 			}
 		}
 
-#ifdef ARCH_X64
-		// Check sign bit instead (optimization)
-		if (match_vr<s32[4], s64[2]>(op.rt, [&](auto c, auto MP)
-		{
-			using VT = typename decltype(MP)::type;
-
-			if (auto [ok, x] = match_expr(c, sext<VT>(match<bool[std::extent_v<VT>]>())); ok)
-			{
-				if (target != m_pos + 4)
-				{
-					m_block->block_end = m_ir->GetInsertBlock();
-					const auto a = get_vr<s8[16]>(op.rt);
-					const auto cond = eval(bitcast<s16>(trunc<bool[16]>(a)) < 0);
-					m_ir->CreateCondBr(cond.value, add_block(target), add_block(m_pos + 4));
-					return true;
-				}
-			}
-
-			return false;
-		}))
-		{
-			return;
-		}
-
-#endif
 		if (target != m_pos + 4)
 		{
 			m_block->block_end = m_ir->GetInsertBlock();
@@ -10649,31 +9877,6 @@ public:
 
 		const u32 target = spu_branch_target(m_pos, op.i16);
 
-#ifdef ARCH_X64
-		// Check sign bits of 2 vector elements (optimization)
-		if (match_vr<s8[16], s16[8], s32[4], s64[2]>(op.rt, [&](auto c, auto MP)
-		{
-			using VT = typename decltype(MP)::type;
-
-			if (auto [ok, x] = match_expr(c, sext<VT>(match<bool[std::extent_v<VT>]>())); ok)
-			{
-				if (target != m_pos + 4)
-				{
-					m_block->block_end = m_ir->GetInsertBlock();
-					const auto a = get_vr<s8[16]>(op.rt);
-					const auto cond = eval((bitcast<s16>(trunc<bool[16]>(a)) & 0x3000) == 0);
-					m_ir->CreateCondBr(cond.value, add_block(target), add_block(m_pos + 4));
-					return true;
-				}
-			}
-
-			return false;
-		}))
-		{
-			return;
-		}
-
-#endif
 		if (target != m_pos + 4)
 		{
 			m_block->block_end = m_ir->GetInsertBlock();
@@ -10695,31 +9898,6 @@ public:
 
 		const u32 target = spu_branch_target(m_pos, op.i16);
 
-#ifdef ARCH_X64
-		// Check sign bits of 2 vector elements (optimization)
-		if (match_vr<s8[16], s16[8], s32[4], s64[2]>(op.rt, [&](auto c, auto MP)
-		{
-			using VT = typename decltype(MP)::type;
-
-			if (auto [ok, x] = match_expr(c, sext<VT>(match<bool[std::extent_v<VT>]>())); ok)
-			{
-				if (target != m_pos + 4)
-				{
-					m_block->block_end = m_ir->GetInsertBlock();
-					const auto a = get_vr<s8[16]>(op.rt);
-					const auto cond = eval((bitcast<s16>(trunc<bool[16]>(a)) & 0x3000) != 0);
-					m_ir->CreateCondBr(cond.value, add_block(target), add_block(m_pos + 4));
-					return true;
-				}
-			}
-
-			return false;
-		}))
-		{
-			return;
-		}
-
-#endif
 		if (target != m_pos + 4)
 		{
 			m_block->block_end = m_ir->GetInsertBlock();
@@ -10837,7 +10015,7 @@ public:
 	static decltype(&spu_llvm_recompiler::UNK) decode(u32 op);
 };
 
-std::unique_ptr<spu_recompiler_base> spu_recompiler_base::make_llvm_recompiler(u8 magn)
+std::unique_ptr<spu_recompiler_base> spu_recompiler_base::make_recompiler(u8 magn)
 {
 	return std::make_unique<spu_llvm_recompiler>(magn);
 }
@@ -10851,7 +10029,7 @@ decltype(&spu_llvm_recompiler::UNK) spu_llvm_recompiler::decode(u32 op)
 
 #else
 
-std::unique_ptr<spu_recompiler_base> spu_recompiler_base::make_llvm_recompiler(u8 magn)
+std::unique_ptr<spu_recompiler_base> spu_recompiler_base::make_recompiler(u8 magn)
 {
 	if (magn)
 	{

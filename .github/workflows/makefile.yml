@@ -1,7 +1,6 @@
 name: Makefile build
 
-# The core built with the Makefile instead of CMake (Linux x86_64, GCC, LLVM
-# built from the sources in the repository into the core), then
+# The core built with the Makefile instead of CMake (Linux x86_64, GCC), then
 # loaded with every symbol resolved and asked what it is, and in-memory save
 # states written and read through RPCS3's serializer (make check).
 on:
@@ -33,16 +32,9 @@ on:
 
 jobs:
   makefile:
-    # Also without LLVM, as a build finds itself where there is no LLVM to
-    # link: the interpreters take the place of the LLVM recompilers
-    # (test_decoders), where a game stopped at its first PPU module
-    name: Makefile build (Linux x86_64${{ matrix.llvm == '0' && ', no LLVM' || '' }})
+    name: Makefile build (Linux x86_64)
     runs-on: ubuntu-24.04
     timeout-minutes: 150
-    strategy:
-      fail-fast: false
-      matrix:
-        llvm: ['1', '0']
     steps:
       - name: Checkout repository
         uses: actions/checkout@main
@@ -53,20 +45,8 @@ jobs:
       - name: Dependencies
         run: sudo apt-get install -y -q zlib1g-dev unzip libvulkan1 mesa-vulkan-drivers >/dev/null
 
-      # LLVM from the sources in the repository (3rdparty/llvm/llvm), built
-      # by the Makefile into the core. Its objects and TableGen's output are
-      # kept between runs: they change only with those sources or the lists
-      # and headers they are built from.
-      - name: LLVM objects
-        if: matrix.llvm == '1'
-        uses: actions/cache@v4
-        with:
-          path: rpcs3/libretro/generated/llvm
-          key: llvm-objects-${{ hashFiles('3rdparty/llvm/**', 'rpcs3/libretro/make/llvm/**') }}-${{ github.sha }}
-          restore-keys: llvm-objects-${{ hashFiles('3rdparty/llvm/**', 'rpcs3/libretro/make/llvm/**') }}-
-
       - name: Build
-        run: make -j"$(nproc)" HAVE_LLVM=${{ matrix.llvm }}
+        run: make -j"$(nproc)"
 
       # Nothing to install for OpenGL or Vulkan, and no library of theirs or
       # of a window system needed by the core: GL comes from the frontend,
@@ -81,7 +61,6 @@ jobs:
       # modules to glslang's when it is given one, so one is built here, at
       # the commit the core last had
       - name: Reference glslang
-        if: matrix.llvm == '1'
         run: |
           git init -q "$RUNNER_TEMP/glslang"
           git -C "$RUNNER_TEMP/glslang" fetch -q --depth 1 https://github.com/KhronosGroup/glslang.git f0bd0257c308b9a26562c1a30c4748a0219cc951
@@ -91,11 +70,11 @@ jobs:
           echo "SHADER_CORPUS_GLSLANG=$RUNNER_TEMP/glslang/build/StandAlone/glslang" >> "$GITHUB_ENV"
 
       - name: Load
-        run: make check HAVE_LLVM=${{ matrix.llvm }}
+        run: make check
 
       # Twice: the second finds the generated folder gone, and must still
       # succeed without an error from make
       - name: Clean
         run: |
-          for i in 1 2; do make clean HAVE_LLVM=${{ matrix.llvm }} 2>&1 | tee clean.log; ! grep -q 'Error' clean.log; done
+          for i in 1 2; do make clean 2>&1 | tee clean.log; ! grep -q 'Error' clean.log; done
           test -z "$(find Utilities rpcs3/Emu -maxdepth 1 -name '*.o' | head -1)"

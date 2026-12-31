@@ -2037,8 +2037,7 @@ static void index_expand()
 	CHECK(n == 6 && lo == 10 && hi == 13);
 
 	std::fill(std::begin(dst), std::end(dst), u16{0});
-	const std::span<std::byte> loop{ reinterpret_cast<std::byte*>(dst), sizeof(src) };
-	std::tie(lo, hi, n) = write_index_array_data_to_buffer(loop, in, rsx::index_array_type::u16, rsx::primitive_type::line_loop, false, 0, true);
+	std::tie(lo, hi, n) = write_index_array_data_to_buffer(out, in, rsx::index_array_type::u16, rsx::primitive_type::line_loop, false, 0, true);
 	CHECK(dst[0] == 10 && dst[3] == 13 && dst[4] == 10);
 	std::printf("test_shader_corpus: indexed draws expanded where the renderer asks, as a bool; ok\n");
 }

@@ -1,7 +1,5 @@
 /* PPU code as functions of the core's own code generator (Emu/CPU/cg_ir.h),
- * straight from its instructions: what PPUTranslator makes, without LLVM in
- * between. What it does not know it says, and the function goes the other
- * way. C89. */
+ * straight from its instructions. C89. */
 
 #ifndef PPU_CG_H
 #define PPU_CG_H
@@ -16,8 +14,8 @@
 extern "C" {
 #endif
 
-/* What is known of the CPU by its name, and the settings that decide which
- * code is made */
+/* What the CPU has beside `has`, and the settings that decide which code is
+ * made */
 #define PPU_CG_FMA          1u    /* a vector's a * c + b is rounded once */
 #define PPU_CG_AVX512       2u
 #define PPU_CG_AVX512_ICL   4u
@@ -64,9 +62,12 @@ struct ppu_cg_input
    int (*mmio_offset)(void *user, uint32_t offset, int write);
    /* The name of what does a syscall, its length */
    size_t (*syscall_name)(void *user, uint32_t number, char *name, size_t room);
+   /* Something is to be filled in, at bytes after code, that nothing here
+    * knows of: it is left as it is. Can be NULL */
+   void (*rel_unused)(void *user, uint32_t at, uint32_t type);
 };
 
-/* 0: something is in it that this does not do, or no memory */
+/* 0: no memory, or it is no code */
 int ppu_cg_translate(struct cg_function *f, struct cg_object *object, const struct ppu_cg_input *in);
 
 /* void __resolve_symbols(exec, seg0): puts the functions at these addresses,

@@ -340,68 +340,176 @@ inline FT build_function_asm(std::string_view name, F&& builder, ::jit_runtime* 
 	return reinterpret_cast<FT>(uptr(result));
 }
 
-#if defined(__INTELLISENSE__) && !defined(LLVM_AVAILABLE)
-#define LLVM_AVAILABLE
+// The recompilers are there: with the core's own code generator (Emu/CPU/cg_ir.h)
+// on x86-64, where LLVM has no part in it, and with LLVM on ARM64
+#if defined(ARCH_X64)
+#ifdef LLVM_AVAILABLE
+#error "LLVM is only used on ARM64"
+#endif
+#define JIT_AVAILABLE
+#elif defined(LLVM_AVAILABLE)
+#define JIT_AVAILABLE
 #endif
 
-#ifdef LLVM_AVAILABLE
-
-#include "Emu/CPU/cg_link.h"
+#ifdef JIT_AVAILABLE
 
 #include <memory>
 #include <vector>
 
-namespace llvm
+struct object_pack_image;
+
+// An object file in memory: lent from a pack's image, which it holds, or of
+// its own (from malloc)
+class jit_object final
 {
-	class LLVMContext;
-	class ExecutionEngine;
-	class MemoryBuffer;
-	class Function;
-	class Module;
-	class RTDyldMemoryManager;
-	class StringRef;
-}
+	const u8* m_data = nullptr;
+	u64 m_size = 0;
+	object_pack_image* m_image = nullptr;
 
-enum class thread_state : u32;
+public:
+	jit_object() noexcept = default;
 
-// Temporary compiler interface
-class jit_compiler;
+	jit_object(const u8* data, u64 size, object_pack_image* image = nullptr) noexcept
+		: m_data(data)
+		, m_size(size)
+		, m_image(image)
+	{
+	}
 
-// compile_plain a function at a time, as each is made and before the next is:
-// nothing of one has to be kept for when all are there. What it takes is kept
-// from one module to the next. For one thread
-struct ppu_cg_input;
-struct spu_cg;
+	jit_object(jit_object&& other) noexcept
+		: m_data(std::exchange(other.m_data, nullptr))
+		, m_size(std::exchange(other.m_size, 0))
+		, m_image(std::exchange(other.m_image, nullptr))
+	{
+	}
+
+	jit_object& operator=(const jit_object&) = delete;
+
+	~jit_object();
+
+	const u8* data() const { return m_data; }
+	u64 size() const { return m_size; }
+	explicit operator bool() const { return m_data != nullptr; }
+};
+
+#ifndef LLVM_AVAILABLE
+
+#include "Emu/CPU/cg_link.h"
+
+struct cg_function;
 struct cg_object;
 
-class jit_plain final
+// Loads the objects that jit_maker makes
+class jit_compiler final
+{
+public:
+	// Where something the objects call is, that is in none of them. 0: not known
+	using find_t = std::function<u64(std::string_view)>;
+
+private:
+	cg_linker m_linker{};
+
+	// (each is there while it may be asked for a name)
+	std::vector<jit_object> m_linked;
+
+	find_t m_find;
+
+	// Where the code goes, when it goes with this: how much is used, and how
+	// much the system was asked for
+	u8* m_code = nullptr;
+	u64 m_code_used = 0;
+	u64 m_code_had = 0;
+	const bool m_own_room;
+
+	u8* room_for(u64 size);
+
+public:
+	// own_room: the code goes when this does. Else it is there for good, near
+	// all other code of its kind (jit_runtime)
+	jit_compiler(find_t find, bool own_room) noexcept;
+	jit_compiler(const jit_compiler&) = delete;
+	jit_compiler& operator=(const jit_compiler&) = delete;
+	~jit_compiler() noexcept;
+
+	// What the code generator is told the processor has: CG_HAS_, CG_WINDOWS
+	static u32 features();
+
+	// The same for the name of what is stored: code for another processor has another
+	static std::string target();
+
+	// One more object; false when it is none. fin makes it ready
+	bool add(jit_object&& file);
+
+	// The same of one that is stored (its directory and name)
+	bool add(const std::string& path);
+
+	// All that were added since the last time are ready to run. A name of an
+	// object is only sure to be found (get) until the next one is added after this
+	void fin();
+
+	// Where a function is, or 0
+	u64 get(std::string_view name) const;
+
+	// Check object file
+	static bool check(const std::string& path);
+
+	// Opens the directory's objects, those whose names begin with `current`
+	// being all there is to come from them: the others are another version's,
+	// and when they are much of the file it is written anew without them.
+	// (Not when it was open already.)
+	static void open_objects(const std::string& dir, std::string_view current);
+
+	// How many names objects asked for that nothing placed, each given a
+	// function that says so when called
+	static u32 null_functions();
+
+	// Closes the object packs the cache directories were read from (one file
+	// of objects a directory). While nothing is compiling or loading objects;
+	// objects already lent stay valid.
+	static void close_object_packs();
+};
+
+// Makes objects, a function at a time. What it takes is kept from one object
+// to the next. For one thread
+class jit_maker final
 {
 	struct state;
 	std::unique_ptr<state> m_state;
 
 public:
-	jit_plain() noexcept;
-	~jit_plain() noexcept;
+	jit_maker() noexcept;
+	~jit_maker() noexcept;
 
-	// For a module that this compiler is to have
-	void begin(const jit_compiler& jit);
+	// For another object
+	void begin();
 
-	// False: LLVM has to. True: its code is there, its body is not needed any more
-	bool compile(llvm::Function& func);
+	// For who makes a function: it is made here and given to compile
+	cg_function& function();
 
-	// The same of PPU code itself, no LLVM being asked (Emu/Cell/ppu_cg.h).
-	// False: it has to come as a function above, and counts when it does
-	bool compile(ppu_cg_input& input);
+	// The names in it are the object's (cg_object_name)
+	cg_object& object();
 
-	// And of what tells the PPU where these are, all count of them
-	bool compile_resolver(const ppu_cg_input& input, const u32* addrs, u32 count);
+	// f's code goes into the object. False: that could not be done
+	bool compile(cg_function& f, u32 symbol);
+	bool compile(cg_function& f, std::string_view name);
 
-	// How many functions of the module it did not do
-	u32 left() const;
+	// The object, to be loaded from where it was made
+	jit_object take();
 
-	// Stores the object of what was done. False: that could not be done
-	bool finish(jit_compiler& jit, const std::string& name, const std::string& path);
+	// Puts it into the directory's pack
+	bool store(const std::string& dir, std::string_view name);
 };
+
+#else
+
+namespace llvm
+{
+	class LLVMContext;
+	class ExecutionEngine;
+	class Module;
+}
+
+enum class thread_state : u32;
 
 class jit_compiler final
 {
@@ -410,20 +518,6 @@ class jit_compiler final
 
 	// Execution instance
 	std::unique_ptr<llvm::ExecutionEngine> m_engine{};
-
-	// Where code goes and names are looked for: the engine's own
-	llvm::RTDyldMemoryManager* m_memory = nullptr;
-
-	// Loads the objects of the core's own code generator, which the engine
-	// has nothing to do with, and their files while they may be asked for a name
-	cg_linker m_linker{};
-	std::vector<std::unique_ptr<llvm::MemoryBuffer>> m_linked;
-
-	// There is something the engine compiled or loaded
-	bool m_engine_used = false;
-
-	// What is loaded is announced (jit_announce)
-	bool m_announced = false;
 
 	// Arch
 	std::string m_cpu{};
@@ -447,15 +541,6 @@ public:
 		return *m_engine;
 	}
 
-private:
-	// The object of the core's own code generator, placed: fin makes it ready.
-	// False when it is another's; then it is still there
-	bool link_object(std::unique_ptr<llvm::MemoryBuffer>& file);
-
-	// All that was placed since the last time
-	void link_all();
-
-public:
 	// Add module (path to obj cache dir)
 	void add(std::unique_ptr<llvm::Module> _module, const std::string& path);
 
@@ -468,29 +553,8 @@ public:
 	// Returns false after LLVM fatal recovery. The compiler must be discarded.
 	bool try_add(std::unique_ptr<llvm::Module> _module, std::string& error);
 
-	// Compiles what the core's own code generator can (Emu/CPU/cg_ir.h) of a
-	// module. True: that was all of it, and its object is the module's. Else
-	// add is to be given the module next, for what is left in it, and there
-	// can be an object with the rest beside the one that makes
-	bool compile_plain(llvm::Module& _module, const std::string& path);
-
-	// What LLVM is left with after that: optimized as the rest was
-	static void optimize_left(llvm::Module& _module);
-
-	// The same of a module that it can do all of, which is then loaded as
-	// after add, and stored when there is a path. The module is not needed
-	// any more. False: nothing was done
-	bool compile_whole(llvm::Module& _module, const std::string& path);
-
-	// What the code generator is told the processor has: CG_HAS_, CG_WINDOWS
-	u32 code_features() const;
-
-	// The functions of an SPU program (Emu/Cell/spu_cg.h) whose names are in
-	// object, which is then loaded. False: nothing was done
-	bool compile_spu(spu_cg& program, cg_object& object);
-
-	// Add object (path to obj file), and the one compile_plain made beside it
-	bool add(const std::string& path, bool with_plain = false);
+	// Add object (path to obj file)
+	bool add(const std::string& path);
 
 	// Update global mapping for a single value
 	void update_global_mapping(const std::string& name, u64 addr);
@@ -513,17 +577,16 @@ public:
 	// function that says so when called
 	static u32 null_functions();
 
+	// Closes the object packs the cache directories were read from (one file
+	// of objects a directory). While nothing is compiling or loading objects;
+	// objects already lent stay valid.
+	static void close_object_packs();
+
 	// The names a cached object leaves for the JIT to link, as the object
 	// has them; false when the object is not there or cannot be read
 	static bool undefined_symbols(const std::string& path, std::vector<std::string>& names);
 
-	// Closes the object packs the cache directories were read from (one file
-	// of objects a directory). While nothing is compiling or loading objects;
-	// objects already lent to an engine stay valid.
-	static void close_object_packs();
-
-	// Finalize. A name of an object is only sure to be found (get) until the
-	// next one is added after this
+	// Finalize
 	void fin();
 
 	// Returns false after LLVM fatal recovery. The compiler must be discarded.
@@ -548,6 +611,8 @@ const char *fallback_cpu_detection();
 
 #endif // LLVM_AVAILABLE
 
-// jit_compiler::close_object_packs(), for code built without LLVM's headers;
-// does nothing in a build without LLVM
+#endif // JIT_AVAILABLE
+
+// jit_compiler::close_object_packs(), or nothing in a build
+// without recompilers
 void jit_close_object_packs();

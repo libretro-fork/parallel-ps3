@@ -1,7 +1,5 @@
 /* SPU code as functions of the core's own code generator (Emu/CPU/cg_ir.h),
- * straight from its instructions: what SPULLVMRecompiler makes, without LLVM
- * in between. What it does not know it says, and the program goes the other
- * way. C89. */
+ * straight from its instructions. C89. */
 
 #ifndef SPU_CG_H
 #define SPU_CG_H

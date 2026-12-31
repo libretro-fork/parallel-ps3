@@ -1,7 +1,8 @@
-if(WITH_LLVM)
-	check_cxx_compiler_flag("-msse -msse2 -mcx16" COMPILER_X86)
-	check_cxx_compiler_flag("-march=armv8-a+lse" COMPILER_ARM)
+check_cxx_compiler_flag("-msse -msse2 -mcx16" COMPILER_X86)
+check_cxx_compiler_flag("-march=armv8-a+lse" COMPILER_ARM)
 
+# On x86-64 the recompilers have a code generator of their own (rpcs3/Emu/CPU/cg_ir.h)
+if(WITH_LLVM AND NOT COMPILER_X86)
 	if(BUILD_LLVM)
 		# LLVM's sources are in this repository (llvm/): the part of LLVM the
 		# core is built from, without LLVM's own CMake. The core's Makefile

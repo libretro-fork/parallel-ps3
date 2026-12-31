@@ -567,9 +567,37 @@ void VKFragmentDecompilerThread::insertGlobalFunctions(fmt::text_writer &OS)
 		// Direct3D samples no integers, which the stencil is: it is read by
 		// texel. Its view has it in green
 		OS <<
+			"int _zs_texel(const in float coord, const in int size) { return int(clamp(coord, 0., 0.999999) * float(size)); }\n"
+			"ivec2 _zs_texel(const in vec2 coord, const in ivec2 size) { return ivec2(clamp(coord, vec2(0.), vec2(0.999999)) * vec2(size)); }\n"
+			"ivec3 _zs_texel(const in vec3 coord, const in ivec3 size) { return ivec3(clamp(coord, vec3(0.), vec3(0.999999)) * vec3(size)); }\n"
 			"#undef ZS_READ\n"
-			"#define ZS_READ(index, coord) vec2(texture(TEX_NAME(index), coord).r, float(texelFetch(TEX_NAME_STENCIL(index), "
-			"ivec2(clamp(coord, vec2(0.), vec2(0.999999)) * vec2(textureSize(TEX_NAME_STENCIL(index), 0))), 0).y))\n\n";
+			"#define ZS_READ(index, coord) vec2(texture(TEX_NAME(index), coord).r, _zs_stencil_##index(coord))\n";
+
+		for (const ParamType& PT : m_parr.params[PF_PARAM_UNIFORM])
+		{
+			if (!PT.type.starts_with("sampler"))
+			{
+				continue;
+			}
+
+			for (const ParamItem& PI : PT.items)
+			{
+				// (a cube's faces have no texels by number: it is without)
+				const int index = vk::get_texture_index(PI.name);
+				OS << "#define _zs_stencil_" << index << "(coord) ";
+
+				if (PT.type == "samplerCube")
+				{
+					OS << "0.\n";
+				}
+				else
+				{
+					OS << "float(texelFetch(TEX_NAME_STENCIL(" << index << "), _zs_texel(coord, textureSize(TEX_NAME_STENCIL(" << index << "), 0)), 0).y)\n";
+				}
+			}
+		}
+
+		OS << "\n";
 	}
 }
 

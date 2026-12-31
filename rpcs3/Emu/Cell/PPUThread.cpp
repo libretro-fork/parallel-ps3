@@ -35,7 +35,9 @@
 #include "lv2/sys_spu.h"
 #include "spu_plain_word.h"
 
-#ifdef LLVM_AVAILABLE
+#ifndef LLVM_AVAILABLE
+#include "ppu_cg.h"
+#else
 #ifdef _MSC_VER
 #pragma warning(push, 0)
 #else
@@ -172,7 +174,6 @@ bool serialize<ppu_thread::cr_bits>(utils::serial& ar, typename ppu_thread::cr_b
 extern void ppu_initialize();
 extern void ppu_finalize(const ppu_module<lv2_obj>& info, bool force_mem_release = false);
 extern bool ppu_initialize(const ppu_module<lv2_obj>& info, bool check_only = false, u64 file_size = 0);
-static bool ppu_initialize2(class jit_compiler& jit, class jit_plain* plain, const ppu_module<lv2_obj>& module_part, const std::string& cache_path, const std::string& obj_name);
 extern bool ppu_load_exec(const ppu_exec_object&, bool virtual_load, const std::string&, utils::serial* = nullptr);
 extern std::pair<shared_ptr<lv2_overlay>, CellError> ppu_load_overlay(const ppu_exec_object&, bool virtual_load, const std::string& path, s64 file_offset, utils::serial* = nullptr);
 extern void ppu_unload_prx(const lv2_prx&);
@@ -4080,7 +4081,7 @@ struct jit_core_held
 	}
 };
 
-#ifdef LLVM_AVAILABLE
+#ifdef JIT_AVAILABLE
 namespace
 {
 	// Compiled PPU module info
@@ -4178,7 +4179,11 @@ namespace
 					{
 						for (auto& jit : mod.second.pjit)
 						{
+#ifdef LLVM_AVAILABLE
 							*jit = s;
+#else
+							jit.reset();
+#endif
 						}
 					}
 				}
@@ -4336,7 +4341,7 @@ extern void ppu_finalize(const ppu_module<lv2_obj>& info, bool force_mem_release
 	const auto filename = (last_sep != std::string::npos) ? info.path.substr(last_sep + 1) : info.path;
 	fmt::append(cache_path, "ppu-%s-%s/", fmt::base57(info.sha1), filename);
 
-#ifdef LLVM_AVAILABLE
+#ifdef JIT_AVAILABLE
 	g_fxo->get<jit_module_manager>().remove(cache_path + "_" + std::to_string(std::bit_cast<usz>(info.segs[0].ptr)));
 #endif
 }
@@ -5139,6 +5144,389 @@ struct ppu_cement_map
 	ppu_cement_map& operator=(const ppu_cement_map&) = delete;
 };
 
+#ifndef LLVM_AVAILABLE
+#ifdef JIT_AVAILABLE
+// Whether the code of an instruction has to know of it
+static bool ppu_reloc_matters(const ppu_module<lv2_obj>& info, const ppu_reloc& rel)
+{
+	const auto caddr = info.segs[0].addr;
+	const auto cend = caddr + info.segs[0].size;
+
+	if (rel.addr < caddr || rel.addr >= cend)
+	{
+		return false;
+	}
+
+	// Check relocation type
+	switch (rel.type)
+	{
+	// Ignore relative relocations, they are handled in emitted code
+	// Comment out types we haven't confirmed as used and working
+	case 10:
+	case 11:
+	// case 12:
+	// case 13:
+	// case 26:
+	// case 28:
+	{
+		ppu_log.notice("Ignoring relative relocation at 0x%x (%u)", rel.addr, rel.type);
+		return false;
+	}
+
+	// Ignore 64-bit relocations
+	case 20:
+	case 22:
+	case 38:
+	case 43:
+	case 44:
+	case 45:
+	case 46:
+	case 51:
+	case 68:
+	case 73:
+	case 78:
+	{
+		ppu_log.error("Ignoring 64-bit relocation at 0x%x (%u)", rel.addr, rel.type);
+		return false;
+	}
+	default: return true;
+	}
+}
+
+bool ppu_test_address_may_be_mmio(std::span<const be_t<u32>> insts);
+
+// Whether what is around an instruction looks like it works with a device
+static bool ppu_mmio_around(const ppu_module<lv2_obj>& info, u32 addr)
+{
+	struct instructions_to_test
+	{
+		be_t<u32> insts[128];
+	};
+
+	const auto ptr = info.get_ptr<instructions_to_test>(std::max<u32>(info.segs[0].addr, addr));
+	return ptr && ppu_test_address_may_be_mmio(std::span(ptr->insts));
+}
+
+// A module's functions as ppu_cg_translate takes them
+class ppu_cg_source final
+{
+	const ppu_module<lv2_obj>& m_info;
+
+	// Where instructions are filled in when the module is loaded, in the order of their addresses
+	std::vector<ppu_cg_reloc> m_relocs;
+	std::vector<ppu_cg_reloc> m_function_relocs;
+
+	ppu_cg_input m_input{};
+
+public:
+	explicit ppu_cg_source(const ppu_module<lv2_obj>& info);
+	ppu_cg_source(const ppu_cg_source&) = delete;
+	ppu_cg_source& operator=(const ppu_cg_source&) = delete;
+
+	// (it is there until the next one is asked for)
+	ppu_cg_input& get(const ppu_function& func);
+
+	// As the functions are, with no code
+	const ppu_cg_input& get() const
+	{
+		return m_input;
+	}
+};
+
+ppu_cg_source::ppu_cg_source(const ppu_module<lv2_obj>& info)
+	: m_info(info)
+{
+	const auto& cfg = g_cfg.core;
+	const auto& seg = info.segs[0];
+
+	m_input.relocatable = info.is_relocatable;
+	m_input.seg_base = info.is_relocatable ? seg.addr : 0;
+	m_input.seg_first = seg.addr;
+	m_input.seg_last = seg.addr + seg.size - 1;
+	m_input.has = jit_compiler::features();
+	m_input.flags = (m_input.has & CG_HAS_FMA ? PPU_CG_FMA : 0)
+		| (m_input.has & CG_HAS_AVX512 ? PPU_CG_AVX512 : 0)
+		| (utils::has_avx512_icl() ? PPU_CG_AVX512_ICL : 0)
+		| (utils::has_fast_vperm2b() ? PPU_CG_FAST_PERMB2 : 0)
+		| (cfg.use_accurate_dfma ? PPU_CG_EXACT_DFMA : 0)
+		| (cfg.ppu_128_reservations_loop_max_length ? PPU_CG_RESERVE_LOOP : 0)
+		| (cfg.accurate_cache_line_stores ? PPU_CG_EXACT_DCBZ : 0)
+		| (cfg.ppu_fix_vnan ? PPU_CG_FIX_VNAN : 0)
+		| (cfg.set_daz_and_ftz ? PPU_CG_DAZ_FTZ : 0)
+		| (info.attr & ppu_attr::has_mfvscr ? PPU_CG_SAT : 0);
+	m_input.ctx_state = ::offset32(&ppu_thread::state);
+	m_input.ctx_gpr = ::offset32(&ppu_thread::gpr);
+
+	// (where the others are from there on is part of ppu_cg.c)
+	ensure(::offset32(&ppu_thread::cr) - m_input.ctx_gpr == 1024 && ::offset32(&ppu_thread::lr) - m_input.ctx_gpr == 1088);
+	ensure(::offset32(&ppu_thread::cia) - m_input.ctx_gpr == 1108 && ::offset32(&ppu_thread::jm_mask) - m_input.ctx_gpr == 1136);
+
+	m_input.state_wait = (+cpu_flag::wait).operator u32();
+	m_input.state_leave = static_cast<u32>(cpu_flag::again + cpu_flag::exit);
+	m_input.exec_seg_offset = vm::g_exec_addr_seg_offset;
+	m_input.user = const_cast<ppu_module<lv2_obj>*>(&info);
+
+	m_input.may_be_mmio = [](void* user, u32 addr) -> int
+	{
+		return ppu_mmio_around(*static_cast<const ppu_module<lv2_obj>*>(user), utils::sub_saturate<u32>(addr, 256));
+	};
+
+	m_input.mmio_offset = [](void*, u32 offset, int write) -> int
+	{
+		return spu_thread::test_is_problem_state_register_offset(offset, !write, !!write);
+	};
+
+	m_input.syscall_name = [](void*, u32 number, char* name, usz room) -> usz
+	{
+		const std::string text = fmt::format("%s", ppu_syscall_code(number));
+		std::memcpy(name, text.data(), std::min<usz>(text.size(), room));
+		return text.size();
+	};
+
+	m_input.rel_unused = [](void*, u32 at, u32 type)
+	{
+		ppu_log.error("Unsupported relocation (%u) in an instruction (at +0x%x of its function)", type, at);
+	};
+
+	for (const auto& rel : info.get_relocs())
+	{
+		if (ppu_reloc_matters(info, rel))
+		{
+			m_relocs.push_back({rel.addr & ~3, rel.type});
+		}
+	}
+
+	// (of two in one place it is the first)
+	const auto before = [](const ppu_cg_reloc& a, const ppu_cg_reloc& b) { return a.rel_at < b.rel_at; };
+
+	if (!std::is_sorted(m_relocs.begin(), m_relocs.end(), before))
+	{
+		std::stable_sort(m_relocs.begin(), m_relocs.end(), before);
+	}
+
+	m_relocs.erase(std::unique(m_relocs.begin(), m_relocs.end(), [](const ppu_cg_reloc& a, const ppu_cg_reloc& b) { return a.rel_at == b.rel_at; }), m_relocs.end());
+}
+
+ppu_cg_input& ppu_cg_source::get(const ppu_function& func)
+{
+	m_input.code = reinterpret_cast<const u8*>(ensure(m_info.get_ptr<u32>(func.addr, func.size)));
+	m_input.code_size = func.size;
+	m_input.code_after = m_info.get_ptr<u32>(func.addr + func.size, 12) ? 12 : 0;
+	m_input.addr = func.addr - m_input.seg_base;
+
+	m_function_relocs.clear();
+
+	for (auto it = std::lower_bound(m_relocs.begin(), m_relocs.end(), func.addr, [](const ppu_cg_reloc& rel, u32 addr) { return rel.rel_at < addr; }); it != m_relocs.end() && it->rel_at < func.addr + func.size; it++)
+	{
+		m_function_relocs.push_back({it->rel_at - func.addr, it->rel_type});
+	}
+
+	m_input.relocs = m_function_relocs.data();
+	m_input.relocs_count = ::size32(m_function_relocs);
+	return m_input;
+}
+
+// Compiles what a stored object is made of. False: it is not there
+static bool ppu_initialize2(jit_maker& maker, const ppu_module<lv2_obj>& module_part, const std::string& cache_path, const std::string& obj_name)
+{
+	const auto excluded = [&](const ppu_function& func)
+	{
+		return std::count(module_part.excluded_funcs.begin(), module_part.excluded_funcs.end(), func.addr) != 0;
+	};
+
+	maker.begin();
+
+	cg_function& f = maker.function();
+	cg_object& object = maker.object();
+	ppu_cg_source source(module_part);
+
+	for (const auto& func : module_part.get_funcs())
+	{
+		if (Emu.IsStopped())
+		{
+			ppu_log.success("Compilation cancelled");
+			return false;
+		}
+
+		if (!func.size || excluded(func))
+		{
+			continue;
+		}
+
+		const ppu_cg_input& input = source.get(func);
+
+		char name[16] = "__0x";
+		const auto end = std::to_chars(name + 4, std::end(name), input.addr, 16).ptr;
+
+		if (!ppu_cg_translate(&f, &object, &input) || !maker.compile(f, std::string_view(name, end - name)))
+		{
+			ppu_log.fatal("Failed to compile the function at 0x%x of %s", func.addr, obj_name);
+			return false;
+		}
+	}
+
+	if (module_part.jit_bounds)
+	{
+		std::vector<u32> addrs;
+
+		for (const auto& func : module_part.get_funcs(false, true))
+		{
+			if (func.size && !excluded(func))
+			{
+				addrs.push_back(func.addr - source.get().seg_base);
+			}
+		}
+
+		if (!ppu_cg_resolver(&f, &object, &source.get(), addrs.data(), ::size32(addrs)) || !maker.compile(f, "__resolve_symbols"))
+		{
+			ppu_log.fatal("Failed to compile the table of functions of %s", obj_name);
+			return false;
+		}
+	}
+
+	return maker.store(cache_path, obj_name);
+}
+#endif
+#else
+static void ppu_initialize2(jit_compiler& jit, const ppu_module<lv2_obj>& module_part, const std::string& cache_path, const std::string& obj_name)
+{
+	using namespace llvm;
+
+	const auto excluded = [&](const ppu_function& func)
+	{
+		return std::count(module_part.excluded_funcs.begin(), module_part.excluded_funcs.end(), func.addr) != 0;
+	};
+
+	// Names of values are for who reads the logs
+	jit.get_context().setDiscardValueNames(!g_cfg.core.llvm_logs);
+
+	// Create LLVM module
+	std::unique_ptr<Module> _module = std::make_unique<Module>(obj_name, jit.get_context());
+
+	// Initialize target
+	_module->setTargetTriple(Triple(jit_compiler::triple1()));
+	_module->setDataLayout(jit.get_engine().getTargetMachine()->createDataLayout());
+
+	// Initialize translator
+	PPUTranslator translator(jit.get_context(), _module.get(), module_part, jit.get_engine());
+
+	// Define some types
+	const auto _func = FunctionType::get(translator.get_type<void>(), {
+		translator.get_type<u8*>(), // Exec base
+		translator.get_type<u8*>(), // PPU context
+		translator.get_type<u64>(), // Segment address (for PRX)
+		translator.get_type<u8*>(), // Memory base
+		translator.get_type<u64>(), // r0
+		translator.get_type<u64>(), // r1
+		translator.get_type<u64>(), // r2
+		}, false);
+
+	// Difference between function name and current location
+	const u32 reloc = module_part.is_relocatable ? ::at32(module_part.segs, 0).addr : 0;
+
+	// Initialize function list
+	for (const auto& func : module_part.get_funcs())
+	{
+		if (func.size)
+		{
+			if (excluded(func))
+			{
+				continue;
+			}
+
+			const auto f = cast<Function>(_module->getOrInsertFunction(fmt::format("__0x%x", func.addr - reloc), _func).getCallee());
+			f->setCallingConv(CallingConv::GHC);
+			f->addParamAttr(1, llvm::Attribute::NoAlias);
+			f->addFnAttr(Attribute::NoUnwind);
+		}
+	}
+
+	{
+		if (g_cfg.core.ppu_debug)
+		{
+			translator.build_interpreter();
+		}
+
+		u32 guest_code_size = 0;
+		u32 min_addr = umax;
+		u32 max_addr = 0;
+		u32 num_func = 0;
+
+		// Translate functions
+		// Start with the lowest bound of the module, function list is sorted
+		for (const auto& mod_func : module_part.get_funcs())
+		{
+			if (Emu.IsStopped())
+			{
+				ppu_log.success("LLVM: Translation cancelled");
+				return;
+			}
+
+			if (!mod_func.size || excluded(mod_func))
+			{
+				continue;
+			}
+
+			num_func++;
+			guest_code_size += mod_func.size;
+			max_addr = std::max<u32>(max_addr, mod_func.addr + mod_func.size);
+			min_addr = std::min<u32>(min_addr, mod_func.addr);
+
+			// Translate
+			const auto func = translator.Translate(mod_func);
+
+			if (!func)
+			{
+				Emu.Pause();
+				return;
+			}
+		}
+
+		// Run this only in one module for all functions compiled
+		if (module_part.jit_bounds)
+		{
+			const auto func = translator.GetSymbolResolver(module_part);
+
+			if (!func)
+			{
+				Emu.Pause();
+				return;
+			}
+		}
+
+		//legacy::PassManager mpm;
+
+		// Remove unused functions, structs, global variables, etc
+		//mpm.add(createStripDeadPrototypesPass());
+		//mpm.add(createFunctionInliningPass());
+		//mpm.add(createDeadInstEliminationPass());
+		//mpm.run(*module);
+
+		std::string result;
+		raw_string_ostream out(result);
+
+		if (g_cfg.core.llvm_logs)
+		{
+			out << *_module; // print IR
+			fs::write_file(cache_path + obj_name + ".log", fs::rewrite, out.str());
+			result.clear();
+		}
+
+		if (verifyModule(*_module, &out))
+		{
+			out.flush();
+			ppu_log.error("LLVM: Verification failed for %s:\n%s", obj_name, result);
+			Emu.CallFromMainThread([]{ Emu.GracefulShutdown(false, true); });
+			return;
+		}
+
+		ppu_log.notice("LLVM: %zu functions generated (code_size=0x%x, num_func=%d, max_addr(-)min_addr=0x%x)", _module->getFunctionList().size(), guest_code_size, num_func, max_addr - min_addr);
+	}
+
+	jit.add(std::move(_module), cache_path);
+}
+#endif
+
 bool ppu_initialize(const ppu_module<lv2_obj>& info, bool check_only, u64 file_size)
 {
 	ppu_log.notice("Entering ppu_initialize(const ppu_module&..)");
@@ -5246,7 +5634,7 @@ bool ppu_initialize(const ppu_module<lv2_obj>& info, bool check_only, u64 file_s
 	// Get cache path for this executable
 	// What the names of compiled modules begin with: another one whenever what
 	// is made of the same code is not the same any more
-	constexpr std::string_view c_object_version = "v11-kusa-";
+	constexpr std::string_view c_object_version = "v12-kusa-";
 
 	std::string cache_path;
 
@@ -5270,7 +5658,7 @@ bool ppu_initialize(const ppu_module<lv2_obj>& info, bool check_only, u64 file_s
 		}
 	}
 
-#ifdef LLVM_AVAILABLE
+#ifdef JIT_AVAILABLE
 	std::optional<scoped_progress_dialog> progress_dialog;
 
 	if (!check_only)
@@ -5371,16 +5759,16 @@ bool ppu_initialize(const ppu_module<lv2_obj>& info, bool check_only, u64 file_s
 	const auto full_sample = make_shared<retro_atomic_64_t>();
 	retro_atomic_store_release_64(full_sample.get(), 0);
 
-	auto symbols_cement = [runtime = shared_runtime, reloc, seg0 = info.segs[0].addr, bound = info.segs[0].addr + info.segs[0].size - reloc, func_map = shared_map, full_sample](const std::string& name) -> u64
+	auto symbols_cement = [runtime = shared_runtime, reloc, seg0 = info.segs[0].addr, bound = info.segs[0].addr + info.segs[0].size - reloc, func_map = shared_map, full_sample](std::string_view name) -> u64
 	{
 		u32 func_addr = umax;
 
 		if (name.starts_with("__0x"))
 		{
 			u32 addr = umax;
-			auto res = std::from_chars(name.c_str() + 4, name.c_str() + name.size(), addr, 16);
+			auto res = std::from_chars(name.data() + 4, name.data() + name.size(), addr, 16);
 
-			if (res.ec == std::errc() && res.ptr == name.c_str() + name.size() && addr < bound)
+			if (res.ec == std::errc() && res.ptr == name.data() + name.size() && addr < bound)
 			{
 				func_addr = addr + reloc;
 			}
@@ -5866,7 +6254,13 @@ bool ppu_initialize(const ppu_module<lv2_obj>& info, bool check_only, u64 file_s
 				settings += ppu_settings::daz_and_ftz;
 
 			// Write version, hash, CPU, settings
-			fmt::append(obj_name, "%s%s-%s-%s.obj", c_object_version, fmt::base57(output, 16), fmt::base57(settings), jit_compiler::cpu(g_cfg.core.llvm_cpu.to_string()));
+			fmt::append(obj_name, "%s%s-%s-%s.obj", c_object_version, fmt::base57(output, 16), fmt::base57(settings),
+#ifdef LLVM_AVAILABLE
+				jit_compiler::cpu(g_cfg.core.llvm_cpu.to_string())
+#else
+				jit_compiler::target()
+#endif
+			);
 		}
 
 		if (cpu ? cpu->state.all_of(cpu_flag::exit) : Emu.IsStopped())
@@ -5886,7 +6280,7 @@ bool ppu_initialize(const ppu_module<lv2_obj>& info, bool check_only, u64 file_s
 		{
 			if (!is_being_used_in_emulation && !check_only)
 			{
-				ppu_log.success("LLVM: Module exists: %s", obj_name);
+				ppu_log.success("PPU: Module exists: %s", obj_name);
 				link_workload.pop_back();
 			}
 
@@ -6004,8 +6398,10 @@ bool ppu_initialize(const ppu_module<lv2_obj>& info, bool check_only, u64 file_s
 #ifdef __APPLE__
 				pthread_jit_write_protect_np(false);
 #endif
+#ifndef LLVM_AVAILABLE
 				// (its memory serves all modules)
-				jit_plain plain;
+				jit_maker maker;
+#endif
 
 				for (usz i = static_cast<usz>(retro_atomic_fetch_add_64(work_cv, 1)); i < workload.size(); i = static_cast<usz>(retro_atomic_fetch_add_64(work_cv, 1)), retro_atomic_fetch_add_64(work_done, 1), progr_add(g_progr_pdone, 1))
 				{
@@ -6017,21 +6413,19 @@ bool ppu_initialize(const ppu_module<lv2_obj>& info, bool check_only, u64 file_s
 					// Keep allocating workload
 					const auto& [obj_name, part] = std::as_const(workload)[i];
 
-					ppu_log.warning("LLVM: Compiling module %s%s", cache_path, obj_name);
+					ppu_log.warning("PPU: Compiling module %s%s", cache_path, obj_name);
 
 					{
+#ifdef LLVM_AVAILABLE
 						// Use another JIT instance
 						jit_compiler jit2({}, g_cfg.core.llvm_cpu.to_string(), 0x1);
-
-						if (!ppu_initialize2(jit2, &plain, part, cache_path, obj_name))
-						{
-							// What was compiled could not be kept: once more, all of it by LLVM
-							jit_compiler jit3({}, g_cfg.core.llvm_cpu.to_string(), 0x1);
-							ppu_initialize2(jit3, nullptr, part, cache_path, obj_name);
-						}
+						ppu_initialize2(jit2, part, cache_path, obj_name);
+#else
+						ppu_initialize2(maker, part, cache_path, obj_name);
+#endif
 					}
 
-					ppu_log.success("LLVM: Compiled module %s", obj_name);
+					ppu_log.success("PPU: Compiled module %s", obj_name);
 				}
 
 				if (std::exchange(holds, false))
@@ -6091,6 +6485,7 @@ bool ppu_initialize(const ppu_module<lv2_obj>& info, bool check_only, u64 file_s
 	// Initialize compiler instance
 	while (jits.size() < utils::aligned_div<u64>(module_counter, c_modules_per_jit) && is_being_used_in_emulation)
 	{
+#ifdef LLVM_AVAILABLE
 		jits.emplace_back(std::make_shared<jit_compiler>(s_link_table, g_cfg.core.llvm_cpu.to_string(), 0, symbols_cement));
 
 		struct mapping { jit_compiler* jit; u32 reloc; };
@@ -6100,6 +6495,18 @@ bool ppu_initialize(const ppu_module<lv2_obj>& info, bool check_only, u64 file_s
 			const mapping& m = *static_cast<const mapping*>(ud);
 			m.jit->update_global_mapping(fmt::format("__0x%x", static_cast<u32>(key - 1) - m.reloc), func);
 		}, &m);
+#else
+		jits.emplace_back(std::make_shared<jit_compiler>([symbols_cement](std::string_view name) -> u64
+		{
+			if (name.starts_with("__0x"))
+			{
+				return symbols_cement(name);
+			}
+
+			const auto found = s_link_table.find(std::string(name));
+			return found == s_link_table.end() ? 0 : found->second;
+		}, true));
+#endif
 	}
 
 	if (jit_mod.symbol_resolvers.empty() && is_being_used_in_emulation)
@@ -6135,9 +6542,9 @@ bool ppu_initialize(const ppu_module<lv2_obj>& info, bool check_only, u64 file_s
 				break;
 			}
 
-			if (!failed_to_load && !jits[mod_index / c_modules_per_jit]->add(cache_path + obj_name, true))
+			if (!failed_to_load && !jits[mod_index / c_modules_per_jit]->add(cache_path + obj_name))
 			{
-				ppu_log.error("LLVM: Failed to load module %s", obj_name);
+				ppu_log.error("PPU: Failed to load module %s", obj_name);
 				failed_to_load = true;
 			}
 
@@ -6154,7 +6561,7 @@ bool ppu_initialize(const ppu_module<lv2_obj>& info, bool check_only, u64 file_s
 
 			if (!is_compiled)
 			{
-				ppu_log.success("LLVM: Loaded module #%u %s", mod_index, obj_name);
+				ppu_log.success("PPU: Loaded module #%u %s", mod_index, obj_name);
 			}
 		}
 	}
@@ -6284,245 +6691,4 @@ bool ppu_initialize(const ppu_module<lv2_obj>& info, bool check_only, u64 file_s
 #else
 	fmt::throw_exception("LLVM is not available in this build.");
 #endif
-}
-
-// False: nothing was kept of what plain compiled, which is gone
-static bool ppu_initialize2(jit_compiler& jit, jit_plain* plain, const ppu_module<lv2_obj>& module_part, const std::string& cache_path, const std::string& obj_name)
-{
-#ifdef LLVM_AVAILABLE
-	using namespace llvm;
-
-	if (plain)
-	{
-		plain->begin(jit);
-	}
-
-	const auto excluded = [&](const ppu_function& func)
-	{
-		return std::count(module_part.excluded_funcs.begin(), module_part.excluded_funcs.end(), func.addr) != 0;
-	};
-
-	// What has to be made by the translator: with no LLVM in between everything the code generator can take from the
-	// PPU's code itself is done here, which is most of a module and often all
-	std::vector<const ppu_function*> left;
-	bool resolver_left = !!module_part.jit_bounds;
-
-	{
-		const bool direct = plain && !g_cfg.core.llvm_logs && !g_cfg.core.ppu_prof && !g_cfg.core.ppu_debug;
-		std::optional<ppu_cg_source> source;
-
-		if (direct)
-		{
-			source.emplace(module_part, jit.get_context(), jit.get_engine());
-		}
-
-		for (const auto& func : module_part.get_funcs())
-		{
-			if (Emu.IsStopped())
-			{
-				ppu_log.success("LLVM: Translation cancelled");
-				return true;
-			}
-
-			if (func.size && !excluded(func) && !(direct && plain->compile(source->get(func))))
-			{
-				left.push_back(&func);
-			}
-		}
-
-		if (direct && resolver_left)
-		{
-			std::vector<u32> addrs;
-
-			for (const auto& func : module_part.get_funcs(false, true))
-			{
-				if (func.size && !excluded(func))
-				{
-					addrs.push_back(func.addr - source->get().seg_base);
-				}
-			}
-
-			resolver_left = !plain->compile_resolver(source->get(), addrs.data(), ::size32(addrs));
-		}
-	}
-
-	bool finished = false;
-
-	if (plain && left.empty() && !resolver_left)
-	{
-		if (!plain->finish(jit, obj_name, cache_path))
-		{
-			return false;
-		}
-
-		if (!plain->left())
-		{
-			return true;
-		}
-
-		// (an object of LLVM's has to be there all the same, with nothing in it)
-		finished = true;
-	}
-
-	// Names of values are for who reads the logs
-	jit.get_context().setDiscardValueNames(!g_cfg.core.llvm_logs);
-
-	// Create LLVM module
-	std::unique_ptr<Module> _module = std::make_unique<Module>(obj_name, jit.get_context());
-
-	// Initialize target
-	_module->setTargetTriple(Triple(jit_compiler::triple1()));
-	_module->setDataLayout(jit.get_engine().getTargetMachine()->createDataLayout());
-
-	// Initialize translator
-	PPUTranslator translator(jit.get_context(), _module.get(), module_part, jit.get_engine());
-
-	// Compiles a function that is ready, and lets go of what it was made from
-	const auto compile = [&](Function* func)
-	{
-		if (plain && !g_cfg.core.llvm_logs && plain->compile(*func))
-		{
-			func->deleteBody();
-		}
-	};
-
-	// Define some types
-	const auto _func = FunctionType::get(translator.get_type<void>(), {
-		translator.get_type<u8*>(), // Exec base
-		translator.get_type<u8*>(), // PPU context
-		translator.get_type<u64>(), // Segment address (for PRX)
-		translator.get_type<u8*>(), // Memory base
-		translator.get_type<u64>(), // r0
-		translator.get_type<u64>(), // r1
-		translator.get_type<u64>(), // r2
-		}, false);
-
-	// Difference between function name and current location
-	const u32 reloc = module_part.is_relocatable ? ::at32(module_part.segs, 0).addr : 0;
-
-	// Initialize function list
-	for (const auto& func : module_part.get_funcs())
-	{
-		if (func.size)
-		{
-			if (excluded(func))
-			{
-				continue;
-			}
-
-			const auto f = cast<Function>(_module->getOrInsertFunction(fmt::format("__0x%x", func.addr - reloc), _func).getCallee());
-			f->setCallingConv(CallingConv::GHC);
-			f->addParamAttr(1, llvm::Attribute::NoAlias);
-			f->addFnAttr(Attribute::NoUnwind);
-		}
-	}
-
-	{
-		if (g_cfg.core.ppu_debug)
-		{
-			translator.build_interpreter();
-		}
-
-		u32 guest_code_size = 0;
-		u32 min_addr = umax;
-		u32 max_addr = 0;
-		u32 num_func = 0;
-
-		// Translate functions
-		// Start with the lowest bound of the module, function list is sorted
-		for (const ppu_function* const each_func : left)
-		{
-			const auto& mod_func = *each_func;
-
-			if (Emu.IsStopped())
-			{
-				ppu_log.success("LLVM: Translation cancelled");
-				return true;
-			}
-
-			num_func++;
-			guest_code_size += mod_func.size;
-			max_addr = std::max<u32>(max_addr, mod_func.addr + mod_func.size);
-			min_addr = std::min<u32>(min_addr, mod_func.addr);
-
-			// Translate
-			const auto func = translator.Translate(mod_func);
-
-			if (!func)
-			{
-				Emu.Pause();
-				return true;
-			}
-
-			compile(func);
-		}
-
-		// Run this only in one module for all functions compiled
-		if (resolver_left)
-		{
-			const auto func = translator.GetSymbolResolver(module_part);
-
-			if (!func)
-			{
-				Emu.Pause();
-				return true;
-			}
-
-			compile(func);
-		}
-
-		//legacy::PassManager mpm;
-
-		// Remove unused functions, structs, global variables, etc
-		//mpm.add(createStripDeadPrototypesPass());
-		//mpm.add(createFunctionInliningPass());
-		//mpm.add(createDeadInstEliminationPass());
-		//mpm.run(*module);
-
-		std::string result;
-		raw_string_ostream out(result);
-
-		if (g_cfg.core.llvm_logs)
-		{
-			out << *_module; // print IR
-			fs::write_file(cache_path + obj_name + ".log", fs::rewrite, out.str());
-			result.clear();
-		}
-
-		if (plain && g_cfg.core.llvm_logs)
-		{
-			// (written as it was before)
-			for (Function& func : *_module)
-			{
-				if (!func.isDeclaration() && plain->compile(func))
-				{
-					func.deleteBody();
-				}
-			}
-		}
-
-		// What is left for LLVM, mostly nothing. The code generator looks at what it is given itself
-		if (std::any_of(_module->begin(), _module->end(), [](const Function& func) { return !func.isDeclaration(); }) && verifyModule(*_module, &out))
-		{
-			out.flush();
-			ppu_log.error("LLVM: Verification failed for %s:\n%s", obj_name, result);
-			Emu.CallFromMainThread([]{ Emu.GracefulShutdown(false, true); });
-			return true;
-		}
-
-		ppu_log.notice("LLVM: %zu functions generated (code_size=0x%x, num_func=%d, max_addr(-)min_addr=0x%x)", _module->getFunctionList().size(), guest_code_size, num_func, max_addr - min_addr);
-	}
-
-	if (plain && !finished && !plain->finish(jit, obj_name, cache_path))
-	{
-		return false;
-	}
-
-	if (!plain || plain->left())
-	{
-		jit_compiler::optimize_left(*_module);
-		jit.add(std::move(_module), cache_path);
-	}
-#endif // LLVM_AVAILABLE
-	return true;
 }

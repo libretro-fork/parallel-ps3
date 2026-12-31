@@ -1800,7 +1800,7 @@ void spu_thread::init_spu_decoder()
 	if (spu_decoder == spu_decoder_type::llvm)
 	{
 #if defined(ARCH_ARM64)
-		jit = spu_recompiler_base::make_llvm_recompiler();
+		jit = spu_recompiler_base::make_recompiler();
 #else
 		// Lent when there is something to compile (spu_runtime::take_compiler)
 #endif

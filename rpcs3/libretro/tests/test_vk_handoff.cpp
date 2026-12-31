@@ -92,15 +92,15 @@ int main()
 	check_submit_lock();
 
 	// Frames in order, a third overtakes the oldest
-	frame_ready(1);
-	frame_ready(2);
-	frame_ready(3);
+	frame_ready(1, 0);
+	frame_ready(2, 0);
+	frame_ready(3, 0);
 	CHECK(take_frame(index) && index == 2);
 	CHECK(take_frame(index) && index == 3);
 	CHECK(!take_frame(index));
-	frame_ready(4);
+	frame_ready(4, 0);
 	CHECK(take_frame(index) && index == 4);
-	frame_ready(5);
+	frame_ready(5, 0);
 	drop_pending_frames();
 	CHECK(!take_frame(index));
 
@@ -109,9 +109,9 @@ int main()
 	s_counting = true;
 	for (u32 i = 0; i < 1000; i++)
 	{
-		frame_ready(i % 4);
-		frame_ready((i + 1) % 4);
-		frame_ready((i + 2) % 4);
+		frame_ready(i % 4, 0);
+		frame_ready((i + 1) % 4, 0);
+		frame_ready((i + 2) % 4, 0);
 		take_frame(index);
 		take_frame(index);
 	}
@@ -121,18 +121,18 @@ int main()
 
 	// Two threads: every frame taken newer than the last
 	{
-		// Image indices go 0..199 over and over, the renderer never more
-		// than 50 frames past the last one taken, so each taken index says
-		// how far on it is
+		// Image indices go 0..7 over and over, the renderer never more than
+		// 6 frames past the last one taken, so each taken index says how far
+		// on it is
 		std::atomic<bool> done{false};
 		std::atomic<u32> taken_seq{0};
 		std::thread renderer([&]
 		{
 			for (u32 i = 1; i <= 200000; i++)
 			{
-				while (i - taken_seq.load() > 50)
+				while (i - taken_seq.load() > 6)
 					std::this_thread::yield();
-				frame_ready(i % 200);
+				frame_ready(i % 8, 0);
 			}
 			done = true;
 		});
@@ -147,8 +147,8 @@ int main()
 					break;
 				continue;
 			}
-			const u32 ahead = (index + 200 - seq % 200) % 200;
-			if (ahead == 0 || ahead > 50)
+			const u32 ahead = (index + 8 - seq % 8) % 8;
+			if (ahead == 0 || ahead > 6)
 				wrong++;
 			seq += ahead;
 			taken_seq = seq;
@@ -168,7 +168,7 @@ int main()
 		std::thread renderer([&]
 		{
 			for (u32 i = 0; i < 100; i++)
-				frame_ready(i % 8);
+				frame_ready(i % 8, 0);
 			done = true;
 		});
 		const auto until = std::chrono::steady_clock::now() + std::chrono::milliseconds(500);

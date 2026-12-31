@@ -73,16 +73,20 @@ struct retro_core_option_v2_definition option_defs_us[] = {
     // ==================== CPU ====================
     {
         "rpcs3_ppu_decoder", "PPU Decoder", NULL,
-        "PPU (main CPU) decoder. LLVM Recompiler is fastest.",
+        "PPU (main CPU) decoder. The recompiler is fastest.",
         NULL, "cpu",
-        { {"llvm", "Recompiler (LLVM)"}, {"interpreter", "Interpreter (static)"}, {NULL, NULL} },
+        { {"llvm", "Recompiler"}, {"interpreter", "Interpreter (static)"}, {NULL, NULL} },
         "llvm"
     },
     {
         "rpcs3_spu_decoder", "SPU Decoder", NULL,
-        "SPU (co-processor) decoder. LLVM Recompiler is fastest.",
+        "SPU (co-processor) decoder. The recompiler is fastest.",
         NULL, "cpu",
-        { {"llvm", "Recompiler (LLVM)"}, {"asmjit", "Recompiler (ASMJIT)"}, {"dynamic", "Interpreter (dynamic)"}, {"interpreter", "Interpreter (static)"}, {NULL, NULL} },
+        { {"llvm", "Recompiler"}, {"asmjit", "Recompiler (ASMJIT)"},
+#if defined(__aarch64__) || defined(_M_ARM64)
+          {"dynamic", "Interpreter (dynamic)"},
+#endif
+          {"interpreter", "Interpreter (static)"}, {NULL, NULL} },
         "llvm"
     },
     {
@@ -163,7 +167,7 @@ struct retro_core_option_v2_definition option_defs_us[] = {
         "disabled"
     },
     {
-        "rpcs3_llvm_precompilation", "PPU/SPU LLVM Precompilation", NULL,
+        "rpcs3_llvm_precompilation", "PPU/SPU Precompilation", NULL,
         "Precompile PPU modules at boot for faster subsequent loads.",
         NULL, "cpu",
         { {"enabled", NULL}, {"disabled", NULL}, {NULL, NULL} },
@@ -424,8 +428,8 @@ struct retro_core_option_v2_definition option_defs_us[] = {
         "disabled"
     },
     {
-        "rpcs3_llvm_threads", "PPU/SPU LLVM Compiler Threads", NULL,
-        "How many threads compile PPU and SPU code with LLVM, as RPCS3's Max LLVM Compile Threads. Auto uses every core; fewer keeps a phone cooler and uses less memory while a game is compiled, and makes it take longer. On ARM CPUs with efficiency cores (most phones, some ARM laptops) the default leaves those out.",
+        "rpcs3_llvm_threads", "PPU/SPU Compiler Threads", NULL,
+        "How many threads compile PPU and SPU code. Auto uses every core; fewer keeps a phone cooler and uses less memory while a game is compiled, and makes it take longer. On ARM CPUs with efficiency cores (most phones, some ARM laptops) the default leaves those out.",
         NULL, "threads",
         { {"0", "Auto"}, {"1", NULL}, {"2", NULL}, {"3", NULL}, {"4", NULL}, {"6", NULL}, {"8", NULL}, {NULL, NULL} },
         "0"

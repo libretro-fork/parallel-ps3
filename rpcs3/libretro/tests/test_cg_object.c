@@ -2,7 +2,7 @@
  * and COFF, taken apart again here: every function's code is where its
  * symbol says, every place an address goes to names what it was called
  * with, also with more of them than COFF counts in its header. Loading one
- * and running it is test_llvm_jit's. */
+ * and running it is test_jit's. */
 
 #include <string.h>
 

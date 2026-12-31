@@ -1,6 +1,6 @@
-# The core without CMake: make and a compiler. LLVM is built from the
-# 3rdparty/llvm sources into the core, the GL and Vulkan headers are in
-# the tree. What it builds is what the CMake
+# The core without CMake: make and a compiler. The GL and Vulkan headers are
+# in the tree, as is LLVM (3rdparty/llvm), which is built into the core on
+# ARM64: on x86-64 the recompilers have a code generator of their own. What it builds is what the CMake
 # build (BUILD_LIBRETRO_CORE_ONLY, as .ci/build-libretro.sh configures it)
 # builds, from the same sources with the same flags: Makefile.common has
 # the lists.
@@ -8,7 +8,7 @@
 #   make -j$(nproc)                     the core for this machine
 #   make platform=osx                   macOS (arm64 or x86_64)
 #   make platform=win                   Windows, with MinGW-w64
-#   make HAVE_LLVM=0                    without the LLVM recompilers
+#   make HAVE_LLVM=0                    ARM64: without the recompilers
 #   make SYSTEM_LLVM=1                  the system's LLVM (llvm-config, 21 or
 #                                       newer) instead of the tree's
 #   make EMBED_PATCHES=0                without downloading patch.yml
@@ -63,6 +63,8 @@ ifneq (,$(filter aarch64 arm64,$(arch)))
    IS_ARM64 := 1
 else
    IS_X86 := 1
+   # (there is nothing in the core that would use it)
+   override HAVE_LLVM := 0
 endif
 
 include Makefile.common
@@ -145,7 +147,7 @@ else
    WARNINGS_RPCS3 += $(WARNINGS_GCC)
 endif
 
-# LLVM, for the PPU and SPU recompilers. By default the LLVM the core needs is
+# LLVM, for the PPU and SPU recompilers of ARM64. By default the LLVM the core needs is
 # built from the sources in 3rdparty/llvm/llvm, which are part of this
 # repository, and linked into the core: nothing to install or fetch. The lists it is
 # built from, and the headers LLVM's configuration would write, are in
@@ -930,18 +932,17 @@ $(CRYPTO_CORE_TEST): $(OBJ_CRYPTO_CORE_TEST) $(OBJ_LIBRETRO) $(ARCHIVES)
 	$(SAY) LINK $@
 	$(Q)$(CXX) -o $@ $(OBJ_CRYPTO_CORE_TEST) $(OBJ_LIBRETRO) $(GROUP_START) $(ARCHIVES) $(GROUP_END) $(LDFLAGS) $(LIBS)
 
-# LLVM, as the core is built with it, compiling and running code through
-# RPCS3's JIT; only when the core has LLVM
-LLVM_JIT_TEST := $(if $(filter 1,$(HAVE_LLVM)),$(GEN_DIR)/test_llvm_jit)
-OBJ_LLVM_JIT_TEST := $(CORE_DIR)/rpcs3/libretro/tests/test_llvm_jit.o
-$(OBJ_LLVM_JIT_TEST): FLAGS := $(FLAGS_LIBRETRO)
-$(OBJ_LLVM_JIT_TEST): | $(LLVM_TBLGEN_OUT)
+# The recompilers' JIT compiling and running code, when the core has them
+JIT_TEST := $(if $(filter 1,$(HAVE_LLVM) $(IS_X86)),$(GEN_DIR)/test_jit)
+OBJ_JIT_TEST := $(CORE_DIR)/rpcs3/libretro/tests/test_jit.o
+$(OBJ_JIT_TEST): FLAGS := $(FLAGS_LIBRETRO)
+$(OBJ_JIT_TEST): | $(LLVM_TBLGEN_OUT)
 
-$(GEN_DIR)/test_llvm_jit: $(OBJ_LLVM_JIT_TEST) $(OBJ_LIBRETRO) $(ARCHIVES)
+$(GEN_DIR)/test_jit: $(OBJ_JIT_TEST) $(OBJ_LIBRETRO) $(ARCHIVES)
 	$(SAY) LINK $@
-	$(Q)$(CXX) -o $@ $(OBJ_LLVM_JIT_TEST) $(OBJ_LIBRETRO) $(GROUP_START) $(ARCHIVES) $(GROUP_END) $(LDFLAGS) $(LIBS)
+	$(Q)$(CXX) -o $@ $(OBJ_JIT_TEST) $(OBJ_LIBRETRO) $(GROUP_START) $(ARCHIVES) $(GROUP_END) $(LDFLAGS) $(LIBS)
 
-check: $(TARGET) $(SAVESTATE_TEST) $(DECODERS_TEST) $(PATCHES_TEST) $(AUDIO_TEST) $(VK_HANDOFF_TEST) $(VK_NEGOTIATION_TEST) $(PAD_HANDOFF_TEST) $(PAD_GUEST_TEST) $(PAD_BUTTONS_TEST) $(GEM_SHARED_TEST) $(MOUSE_HANDOFF_TEST) $(SYS_IO_GATE_TEST) $(LV2_EVENTS_TEST) $(IDM_TEST) $(PLAIN_QUEUES_TEST) $(HELD_QUEUES_TEST) $(VDEC_FRAMES_TEST) $(RSXAUDIO_RING_TEST) $(SHADER_CORPUS_TEST) $(EMU_WAITS_TEST) $(FAILED_BOOT_TEST) $(GUEST_CLOCK_TEST) $(VFS_POSITIONAL_TEST) $(GL_CONTEXTS_TEST) $(LLVM_JIT_TEST) $(CRYPTO_CORE_TEST)
+check: $(TARGET) $(SAVESTATE_TEST) $(DECODERS_TEST) $(PATCHES_TEST) $(AUDIO_TEST) $(VK_HANDOFF_TEST) $(VK_NEGOTIATION_TEST) $(PAD_HANDOFF_TEST) $(PAD_GUEST_TEST) $(PAD_BUTTONS_TEST) $(GEM_SHARED_TEST) $(MOUSE_HANDOFF_TEST) $(SYS_IO_GATE_TEST) $(LV2_EVENTS_TEST) $(IDM_TEST) $(PLAIN_QUEUES_TEST) $(HELD_QUEUES_TEST) $(VDEC_FRAMES_TEST) $(RSXAUDIO_RING_TEST) $(SHADER_CORPUS_TEST) $(EMU_WAITS_TEST) $(FAILED_BOOT_TEST) $(GUEST_CLOCK_TEST) $(VFS_POSITIONAL_TEST) $(GL_CONTEXTS_TEST) $(JIT_TEST) $(CRYPTO_CORE_TEST)
 	@$(MAKE) -q $(EMBED_STAMPS) || { echo "check: the embedded sources are made again on every build"; exit 1; }
 	@for f in $(EMBED_STAMPS:.stamp=.cpp); do [ -f $$f ] || { echo "check: $$f was deleted after the build"; exit 1; }; done
 	@# the Vulkan renderer's fixed shaders in the tree are what they make now
@@ -973,9 +974,9 @@ check: $(TARGET) $(SAVESTATE_TEST) $(DECODERS_TEST) $(PATCHES_TEST) $(AUDIO_TEST
 	$(GUEST_CLOCK_TEST)
 	$(VFS_POSITIONAL_TEST)
 	$(if $(GL_CONTEXTS_TEST),$(GL_CONTEXTS_TEST))
-	$(if $(LLVM_JIT_TEST),$(LLVM_JIT_TEST))
+	$(if $(JIT_TEST),$(JIT_TEST))
 
--include $(OBJECTS:.o=.d) $(OBJ_SAVESTATE_TEST:.o=.d) $(OBJ_DECODERS_TEST:.o=.d) $(OBJ_PATCHES_TEST:.o=.d) $(OBJ_AUDIO_TEST:.o=.d) $(OBJ_VK_HANDOFF_TEST:.o=.d) $(OBJ_VK_NEGOTIATION_TEST:.o=.d) $(OBJ_PAD_HANDOFF_TEST:.o=.d) $(OBJ_PAD_GUEST_TEST:.o=.d) $(OBJ_PAD_BUTTONS_TEST:.o=.d) $(OBJ_GEM_SHARED_TEST:.o=.d) $(OBJ_MOUSE_HANDOFF_TEST:.o=.d) $(OBJ_SYS_IO_GATE_TEST:.o=.d) $(OBJ_LV2_EVENTS_TEST:.o=.d) $(OBJ_IDM_TEST:.o=.d) $(OBJ_PLAIN_QUEUES_TEST:.o=.d) $(OBJ_HELD_QUEUES_TEST:.o=.d) $(OBJ_VDEC_FRAMES_TEST:.o=.d) $(OBJ_RSXAUDIO_RING_TEST:.o=.d) $(OBJ_SHADER_CORPUS_TEST:.o=.d) $(OBJ_EMU_WAITS_TEST:.o=.d) $(OBJ_FAILED_BOOT_TEST:.o=.d) $(OBJ_GUEST_CLOCK_TEST:.o=.d) $(OBJ_VFS_POSITIONAL_TEST:.o=.d) $(OBJ_GL_CONTEXTS_TEST:.o=.d) $(OBJ_LLVM_JIT_TEST:.o=.d) $(OBJ_CRYPTO_CORE_TEST:.o=.d)
+-include $(OBJECTS:.o=.d) $(OBJ_SAVESTATE_TEST:.o=.d) $(OBJ_DECODERS_TEST:.o=.d) $(OBJ_PATCHES_TEST:.o=.d) $(OBJ_AUDIO_TEST:.o=.d) $(OBJ_VK_HANDOFF_TEST:.o=.d) $(OBJ_VK_NEGOTIATION_TEST:.o=.d) $(OBJ_PAD_HANDOFF_TEST:.o=.d) $(OBJ_PAD_GUEST_TEST:.o=.d) $(OBJ_PAD_BUTTONS_TEST:.o=.d) $(OBJ_GEM_SHARED_TEST:.o=.d) $(OBJ_MOUSE_HANDOFF_TEST:.o=.d) $(OBJ_SYS_IO_GATE_TEST:.o=.d) $(OBJ_LV2_EVENTS_TEST:.o=.d) $(OBJ_IDM_TEST:.o=.d) $(OBJ_PLAIN_QUEUES_TEST:.o=.d) $(OBJ_HELD_QUEUES_TEST:.o=.d) $(OBJ_VDEC_FRAMES_TEST:.o=.d) $(OBJ_RSXAUDIO_RING_TEST:.o=.d) $(OBJ_SHADER_CORPUS_TEST:.o=.d) $(OBJ_EMU_WAITS_TEST:.o=.d) $(OBJ_FAILED_BOOT_TEST:.o=.d) $(OBJ_GUEST_CLOCK_TEST:.o=.d) $(OBJ_VFS_POSITIONAL_TEST:.o=.d) $(OBJ_GL_CONTEXTS_TEST:.o=.d) $(OBJ_JIT_TEST:.o=.d) $(OBJ_CRYPTO_CORE_TEST:.o=.d)
 
 clean:
 	@$(REMOVE_OBJECTS)

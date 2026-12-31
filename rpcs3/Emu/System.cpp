@@ -294,15 +294,15 @@ void init_fxo_for_exec(utils::serial* ar, bool full = false)
 }
 
 // Some settings are not allowed with certain conditions
-// A build without LLVM has no LLVM recompilers, and a game that reached one
-// stopped at its first PPU module with "LLVM is not available in this build"
-// (the libretro core, built by its Makefile where it found no LLVM, froze on
-// "Scanning PPU Modules"): the PPU interpreter in their place, and for the SPU
-// the ASMJIT recompiler, or the dynamic interpreter where there is none.
-// Nothing changes in a build with LLVM.
+// The recompilers ("llvm", as they are called in the settings) are the core's
+// own on x86-64, and LLVM's on ARM64. A build for ARM64 without LLVM has none,
+// and a game that reached one stopped at its first PPU module: the
+// interpreters in their place. The dynamic SPU interpreter is made by LLVM:
+// the static one where that is not.
 void fixup_decoders_without_llvm()
 {
 #ifndef LLVM_AVAILABLE
+#ifndef ARCH_X64
 	if (g_cfg.core.ppu_decoder == ppu_decoder_type::llvm)
 	{
 		sys_log.warning("The PPU decoder '%s' is not available in a build without LLVM and will therefore be set to '%s'.", g_cfg.core.ppu_decoder.get(), ppu_decoder_type::_static);
@@ -311,13 +311,15 @@ void fixup_decoders_without_llvm()
 
 	if (g_cfg.core.spu_decoder == spu_decoder_type::llvm)
 	{
-#if defined(ARCH_X64)
-		constexpr spu_decoder_type spu_fallback = spu_decoder_type::asmjit;
-#else
-		constexpr spu_decoder_type spu_fallback = spu_decoder_type::dynamic;
+		sys_log.warning("The SPU decoder '%s' is not available in a build without LLVM and will therefore be set to '%s'.", g_cfg.core.spu_decoder.get(), spu_decoder_type::_static);
+		g_cfg.core.spu_decoder.set(spu_decoder_type::_static);
+	}
 #endif
-		sys_log.warning("The SPU decoder '%s' is not available in a build without LLVM and will therefore be set to '%s'.", g_cfg.core.spu_decoder.get(), spu_fallback);
-		g_cfg.core.spu_decoder.set(spu_fallback);
+
+	if (g_cfg.core.spu_decoder == spu_decoder_type::dynamic)
+	{
+		sys_log.warning("The SPU decoder '%s' is not available in a build without LLVM and will therefore be set to '%s'.", g_cfg.core.spu_decoder.get(), spu_decoder_type::_static);
+		g_cfg.core.spu_decoder.set(spu_decoder_type::_static);
 	}
 #endif
 }
@@ -467,10 +469,12 @@ extern void dump_executable(std::span<const u8> data, const ppu_module<lv2_obj>*
 
 void Emulator::Init()
 {
-	// Log LLVM version
+	// Log what the recompilers are
 	if (static bool logged_llvm = false; !logged_llvm)
 	{
-#ifndef LLVM_AVAILABLE
+#if defined(ARCH_X64)
+		sys_log.always()("Recompilers: for %s", jit_compiler::target());
+#elif !defined(LLVM_AVAILABLE)
 		sys_log.always()("LLVM version: Compiled without LLVM");
 #elif defined (LLVM_VERSION_STRING)
 		sys_log.always()("LLVM version: %s", LLVM_VERSION_STRING);

@@ -197,6 +197,66 @@ bool utils::has_avx512_vnni()
 #endif
 }
 
+bool utils::has_avx512_vbmi()
+{
+#if defined(ARCH_X64)
+	static const bool g_value = has_avx512() && get_cpuid(7, 0)[2] & 0x2;
+	return g_value;
+#else
+	return false;
+#endif
+}
+
+bool utils::has_avx_vnni()
+{
+#if defined(ARCH_X64)
+	static const bool g_value = has_avx2() && get_cpuid(7, 0)[0] >= 1 && get_cpuid(7, 1)[0] & 0x10;
+	return g_value;
+#else
+	return false;
+#endif
+}
+
+bool utils::has_gfni()
+{
+#if defined(ARCH_X64)
+	static const bool g_value = has_sse41() && get_cpuid(0, 0)[0] >= 0x7 && get_cpuid(7, 0)[2] & 0x100;
+	return g_value;
+#else
+	return false;
+#endif
+}
+
+bool utils::has_movbe()
+{
+#if defined(ARCH_X64)
+	static const bool g_value = get_cpuid(0, 0)[0] >= 0x1 && get_cpuid(1, 0)[2] & 0x400000;
+	return g_value;
+#else
+	return false;
+#endif
+}
+
+bool utils::has_bmi2()
+{
+#if defined(ARCH_X64)
+	static const bool g_value = get_cpuid(0, 0)[0] >= 0x7 && get_cpuid(7, 0)[1] & 0x100;
+	return g_value;
+#else
+	return false;
+#endif
+}
+
+bool utils::has_lzcnt()
+{
+#if defined(ARCH_X64)
+	static const bool g_value = get_cpuid(0x80000000, 0)[0] >= 0x80000001 && get_cpuid(0x80000001, 0)[2] & 0x20;
+	return g_value;
+#else
+	return false;
+#endif
+}
+
 bool utils::has_avx10()
 {
 #if defined(ARCH_X64)

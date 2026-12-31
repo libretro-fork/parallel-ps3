@@ -27,6 +27,18 @@ namespace utils
 
 	bool has_avx512_vnni();
 
+	bool has_avx512_vbmi();
+
+	bool has_avx_vnni();
+
+	bool has_gfni();
+
+	bool has_movbe();
+
+	bool has_bmi2();
+
+	bool has_lzcnt();
+
 	bool has_avx10();
 
 	u32 avx10_isa_version();

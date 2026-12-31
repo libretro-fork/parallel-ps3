@@ -117,7 +117,7 @@ static spu_function_t compile_spu_llvm_with_retry(std::unique_ptr<spu_recompiler
 	// LLVM fatal recovery does not unwind MCJIT state. Abandon the failed
 	// compiler and retry from a fresh analysis/JIT instance.
 	static_cast<void>(compiler.release());
-	compiler = spu_recompiler_base::make_llvm_recompiler();
+	compiler = spu_recompiler_base::make_recompiler();
 	compiler->init();
 
 	const auto retry_program = analyse_spu_llvm_program(*compiler, program);
@@ -908,7 +908,7 @@ void spu_cache::initialize(bool build_existing_cache)
 
 	if (g_cfg.core.spu_decoder == spu_decoder_type::dynamic)
 	{
-		if (auto compiler = spu_recompiler_base::make_llvm_recompiler(11))
+		if (auto compiler = spu_recompiler_base::make_recompiler(11))
 		{
 			compiler->init();
 
@@ -975,7 +975,7 @@ void spu_cache::initialize(bool build_existing_cache)
 		}
 		else if (g_cfg.core.spu_decoder == spu_decoder_type::llvm)
 		{
-			compiler = spu_recompiler_base::make_llvm_recompiler();
+			compiler = spu_recompiler_base::make_recompiler();
 		}
 		else
 		{
@@ -984,7 +984,7 @@ void spu_cache::initialize(bool build_existing_cache)
 #elif defined(ARCH_ARM64)
 		if (g_cfg.core.spu_decoder == spu_decoder_type::llvm)
 		{
-			compiler = spu_recompiler_base::make_llvm_recompiler();
+			compiler = spu_recompiler_base::make_recompiler();
 		}
 		else
 		{
@@ -2226,7 +2226,7 @@ std::unique_ptr<spu_recompiler_base> spu_runtime::take_compiler()
 		}
 	}
 
-	auto compiler = spu_recompiler_base::make_llvm_recompiler();
+	auto compiler = spu_recompiler_base::make_recompiler();
 	compiler->init();
 	return compiler;
 }

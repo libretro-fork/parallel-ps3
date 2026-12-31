@@ -506,8 +506,8 @@ static void libretro_limit_disk_cache()
         rpcs3::cache::limit_cache_size();
 }
 
-// Without LLVM in the build, what Emulator::Load puts in place of the LLVM
-// recompilers (fixup_settings) - here too, as options changed while a game
+// What Emulator::Load puts in place of the decoders the build does not have
+// (fixup_settings) - here too, as options changed while a game
 // runs, or its database settings put back on top of them, would set them
 // again for the SPU threads it starts
 extern void fixup_decoders_without_llvm();
@@ -1148,7 +1148,7 @@ namespace
 {
     // The first error an emulation thread stopped on, for retro_run to show:
     // a thread that ends on one leaves the picture where it was, and nothing
-    // said why (a build without LLVM froze on "Scanning PPU Modules"). The
+    // said why (a build with no recompilers froze on "Scanning PPU Modules"). The
     // thread that claims the slot writes the text, then publishes it; the
     // frontend's thread shows it once.
     retro_atomic_int_t s_fatal_claims; // the first to add to it writes the text
@@ -1224,7 +1224,7 @@ namespace
 // longer mapped - on Windows, about a second after closing content.
 static bool s_logs_hooked = false;
 
-// Utilities/JIT.h, which brings LLVM's headers with it
+// Utilities/JIT.h
 void jit_close_object_packs();
 static std::unique_ptr<logs::listener> s_file_logger;
 static std::string s_log_path;

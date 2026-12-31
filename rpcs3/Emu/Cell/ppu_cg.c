@@ -36,7 +36,6 @@ struct pcg
 
    int      side;                       /* in a block that is left */
    int      ended;
-   int      left;                       /* something is not done here */
    int      mmio;                       /* as far as is known */
    int      calls_ctr, calls_lr;         /* somewhere */
 
@@ -424,13 +423,6 @@ static uint32_t pcg_here(struct pcg *p, uint32_t add)
 
 /* ---- ways out ---- */
 
-/* The function is for somebody else */
-static int pcg_not_done(struct pcg *p)
-{
-   p->left = 1;
-   return 1;
-}
-
 static void pcg_return(struct pcg *p)
 {
    cg_add(p->f, CG_RET, CG_VOID, CG_NO, 0, 0);
@@ -783,8 +775,6 @@ static int pcg_branch(struct pcg *p)
    const uint32_t bo = PCG_RD(p->op);
    uint32_t cond;
 
-   if ((p->op & 2) && p->in->relocatable)
-      return pcg_not_done(p);
    pcg_link(p);
    cond = pcg_branch_condition(p, bo, PCG_RA(p->op));
    pcg_only_if(p, cond, pcg_branch_rare(bo));
@@ -833,6 +823,8 @@ static int pcg_syscall(struct pcg *p)
    const uint32_t level = p->op >> 5 & 0x7F;
    uint32_t number;
    uint64_t known;
+   char     name[128];
+   size_t   length = 0;
 
    if ((p->op & ~0x20u) != 0x44000002u)
       return 0;
@@ -840,13 +832,9 @@ static int pcg_syscall(struct pcg *p)
    pcg_set(p, PCG_CIA, pcg_trunc(p, CG_I32, pcg_here(p, 0)));
    pcg_flush(p);
    if (!level && pcg_known(p, number, &known) && known < 1024)
-   {
-      char name[128];
-      const size_t length = p->in->syscall_name(p->in->user, (uint32_t)known, name, sizeof(name));
-      if (!length || length >= sizeof(name))
-         return pcg_not_done(p);
+      length = p->in->syscall_name(p->in->user, (uint32_t)known, name, sizeof(name));
+   if (length && length < sizeof(name))
       cg_call(p->f, CG_VOID, CG_CALL_C, 0, cg_object_name(p->object, name, length), 0, &p->thread, 1);
-   }
    else
       pcg_call(p, CG_VOID, level ? "__lv1call" : "__syscall", p->thread, number, CG_NO);
    pcg_return(p);
@@ -1730,7 +1718,7 @@ static uint32_t pcg_vdouble(struct pcg *p, uint32_t v, uint32_t upper)
 static int pcg_vmultiply_add(struct pcg *p, int minus)
 {
    const uint32_t op = p->op, a = pcg_vr(p, PCG_RA(op)), b = pcg_vr(p, PCG_RB(op)), c = pcg_vr(p, PCG_RC(op));
-   const int fma = (p->in->flags & PPU_CG_FMA) != 0;
+   const int fma = (p->in->flags & PPU_CG_FMA) && (p->in->has & CG_HAS_FMA);
    uint32_t v, word, x, y, z;
 
    if (pcg_vsame(p, b, &word) && word == (minus ? 0 : 0x80000000u))
@@ -1749,8 +1737,6 @@ static int pcg_vmultiply_add(struct pcg *p, int minus)
    }
    else if (fma)
    {
-      if (!(p->in->has & CG_HAS_FMA))
-         return pcg_not_done(p);
       if (minus)
          v = pcg_v2(p, CG_XOR_X, b, pcg_splat(p, 0x80000000u));
       else
@@ -3052,8 +3038,6 @@ static int pcg_instruction(struct pcg *p)
       case 16: return pcg_branch(p);
       case 17: return pcg_syscall(p);
       case 18:
-         if ((op & 2) && p->in->relocatable)
-            return pcg_not_done(p);
          if (op & 1)
             pcg_set(p, PCG_LR, pcg_here(p, 4));
          pcg_flush(p);
@@ -3184,8 +3168,8 @@ int ppu_cg_translate(struct cg_function *f, struct cg_object *object, const stru
       p->rel = p->rel_next < in->relocs_count && in->relocs[p->rel_next].rel_at == p->at ? &in->relocs[p->rel_next] : NULL;
       if (!pcg_instruction(p))
          pcg_unknown(p);
-      if (p->left || p->rel)
-         return 0;
+      if (p->rel && p->in->rel_unused)
+         p->in->rel_unused(p->in->user, p->at, p->rel->rel_type);
    }
    if (!p->ended)
    {

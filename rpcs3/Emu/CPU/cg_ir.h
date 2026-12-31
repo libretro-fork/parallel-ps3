@@ -3,7 +3,7 @@
  * instruction of the processor can do at once. Whole numbers, addresses,
  * floating point and vectors.
  *
- * What it cannot do it says, and the function is left to LLVM.
+ * What it cannot do it says.
  *
  * All memory is the function's and is used again for the next one. C89. */
 

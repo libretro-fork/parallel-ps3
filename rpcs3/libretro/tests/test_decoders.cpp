@@ -1,10 +1,9 @@
 // The PPU and SPU decoders a build gives a game (fixup_decoders_without_llvm,
 // which Emulator::Load runs on every configuration it loads and the core on
-// its options): in a build without LLVM the LLVM recompilers, which stopped a
-// game at its first PPU module ("LLVM is not available in this build"), are
-// replaced - the PPU interpreter, and ASMJIT for the SPU (the dynamic
-// interpreter on a CPU ASMJIT has no SPU recompiler for); in a build with
-// LLVM nothing changes. Other choices are left alone either way.
+// its options): the recompilers stay where the build has them - on x86-64,
+// where they are the core's own, and on ARM64 with LLVM - and are replaced by
+// the interpreters where it does not; the dynamic SPU interpreter, which is
+// LLVM's, by the static one without LLVM. Other choices are left alone.
 //
 // Built by `make check` from the core's own objects and archives, the same
 // link as the core's with this main, and run there.
@@ -26,23 +25,26 @@ int main()
 	g_cfg.core.spu_decoder.set(spu_decoder_type::llvm);
 	fixup_decoders_without_llvm();
 
-#ifdef LLVM_AVAILABLE
+#if defined(LLVM_AVAILABLE) || defined(ARCH_X64)
 	CHECK(g_cfg.core.ppu_decoder == ppu_decoder_type::llvm);
 	CHECK(g_cfg.core.spu_decoder == spu_decoder_type::llvm);
-	std::printf("test_decoders: built with LLVM: the LLVM recompilers stay\n");
+	std::printf("test_decoders: the recompilers stay\n");
 #else
 	CHECK(g_cfg.core.ppu_decoder == ppu_decoder_type::_static);
-#if defined(ARCH_X64)
-	CHECK(g_cfg.core.spu_decoder == spu_decoder_type::asmjit);
-#else
-	CHECK(g_cfg.core.spu_decoder == spu_decoder_type::dynamic);
+	CHECK(g_cfg.core.spu_decoder == spu_decoder_type::_static);
+	std::printf("test_decoders: built without recompilers: the interpreters\n");
 #endif
-	std::printf("test_decoders: built without LLVM: the PPU interpreter and %s for the SPU\n",
-		g_cfg.core.spu_decoder == spu_decoder_type::asmjit ? "ASMJIT" : "the dynamic interpreter");
+
+	g_cfg.core.spu_decoder.set(spu_decoder_type::dynamic);
+	fixup_decoders_without_llvm();
+#ifdef LLVM_AVAILABLE
+	CHECK(g_cfg.core.spu_decoder == spu_decoder_type::dynamic);
+#else
+	CHECK(g_cfg.core.spu_decoder == spu_decoder_type::_static);
 #endif
 
 	// The others as they were
-	for (const spu_decoder_type spu : {spu_decoder_type::_static, spu_decoder_type::dynamic, spu_decoder_type::asmjit})
+	for (const spu_decoder_type spu : {spu_decoder_type::_static, spu_decoder_type::asmjit})
 	{
 		g_cfg.core.ppu_decoder.set(ppu_decoder_type::_static);
 		g_cfg.core.spu_decoder.set(spu);

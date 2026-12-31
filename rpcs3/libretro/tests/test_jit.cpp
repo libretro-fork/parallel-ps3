@@ -1,12 +1,11 @@
-// The LLVM the core is built with (by default the Makefile's, from the
-// 3rdparty/llvm submodule) compiling and running code through RPCS3's own
-// JIT (Utilities/JITLLVM.cpp's jit_compiler, as the PPU and SPU recompilers
-// use it): the native target found and initialised, a module of a few
-// functions - arithmetic, a loop, a call between them, vector maths -
-// optimised, compiled for this CPU and called, each answer checked.
+// The recompilers' JIT (Utilities/JITLLVM.cpp's jit_compiler): code compiled,
+// loaded and run, objects stored and found again, SPU programs analysed and
+// compiled, and - on x86-64, where the core's own code generator makes the
+// code - every PPU instruction against the interpreter. On ARM64 the code is
+// LLVM's, whose tables that several threads use are gone through too.
 //
 // Built by `make check` from the core's own objects and archives, the same
-// link as the core's with this main, when the core has LLVM.
+// link as the core's with this main, when the core has recompilers.
 
 #include "stdafx.h"
 #include "Utilities/JIT.h"
@@ -39,6 +38,9 @@
 #include <unistd.h>
 #include <sys/mman.h>
 
+#include <thread>
+
+#ifdef LLVM_AVAILABLE
 #ifdef _MSC_VER
 #pragma warning(push, 0)
 #else
@@ -50,7 +52,6 @@
 #pragma GCC diagnostic ignored "-Wsuggest-override"
 #pragma GCC diagnostic ignored "-Wcast-qual"
 #endif
-#include <llvm/AsmParser/Parser.h>
 #include <llvm/IR/GlobalVariable.h>
 #include <llvm/IR/IRBuilder.h>
 #include <llvm/IR/Module.h>
@@ -60,13 +61,11 @@
 #include <llvm/Support/DynamicLibrary.h>
 #include <llvm/Support/Hash.h>
 #include <llvm/Support/MD5.h>
-#include <llvm/Support/SourceMgr.h>
 #include <llvm/ADT/StableHashing.h>
 #include <llvm/ADT/StringMap.h>
 #include <llvm/ExecutionEngine/ExecutionEngine.h>
 #include <llvm/Target/TargetMachine.h>
 
-#include <thread>
 #ifdef _MSC_VER
 #pragma warning(pop)
 #else
@@ -91,15 +90,17 @@ extern "C"
 	// it is in (unlinked.txt); there and empty with an installed one
 	extern test_jit_descriptor __jit_debug_descriptor __attribute__((weak));
 }
+#endif
 
 static int failures = 0;
 
 #define CHECK(cond) do { if (!(cond)) { std::fprintf(stderr, "%s:%d: check failed: %s\n", __FILE__, __LINE__, #cond); failures++; } } while (0)
 
+#ifdef LLVM_AVAILABLE
 // The test's module, made in a compiler's context
 static std::unique_ptr<llvm::Module> make_module(llvm::LLVMContext& ctx)
 {
-	auto mod = std::make_unique<llvm::Module>("test_llvm_jit", ctx);
+	auto mod = std::make_unique<llvm::Module>("test_jit", ctx);
 	llvm::IRBuilder<> b(ctx);
 	llvm::Type* const i64 = b.getInt64Ty();
 
@@ -147,6 +148,55 @@ static std::unique_ptr<llvm::Module> make_module(llvm::LLVMContext& ctx)
 	CHECK(!llvm::verifyModule(*mod, &llvm::errs()));
 	return mod;
 }
+
+#else
+// The test's functions, made by the core's own code generator
+static void make_functions(jit_maker& maker)
+{
+	cg_function& f = maker.function();
+	cg_object& object = maker.object();
+	maker.begin();
+
+	// mul_add(a, b) = a * b + 7
+	cg_reset(&f, CG_CALL_C);
+	u32 block = cg_block_new(&f);
+	cg_block_begin(&f, block);
+	u32 a = cg_add(&f, CG_ARG, CG_I64, 0, 0, 0);
+	u32 b = cg_add(&f, CG_ARG, CG_I64, 1, 0, 0);
+	cg_add(&f, CG_RET, CG_VOID, cg_add(&f, CG_ADD, CG_I64, cg_add(&f, CG_MUL, CG_I64, a, b, 0), cg_const(&f, CG_I64, 7), 0), 0, 0);
+	cg_block_finish(&f, block);
+	CHECK(maker.compile(f, "mul_add"));
+
+	// sum_mul_add(n) = the sum of mul_add(i, i) for i below n: a loop and a call
+	cg_reset(&f, CG_CALL_C);
+	block = cg_block_new(&f);
+	const u32 loop = cg_block_new(&f), done = cg_block_new(&f);
+	cg_block_begin(&f, block);
+	const u32 n = cg_add(&f, CG_ARG, CG_I64, 0, 0, 0);
+	const u32 zero = cg_const(&f, CG_I64, 0);
+	cg_add(&f, CG_CONDBR, CG_VOID, cg_add_aux(&f, CG_ICMP, CG_SGT, CG_I1, n, zero, 0), loop, done);
+	cg_block_finish(&f, block);
+	cg_block_begin(&f, loop);
+	const u32 i = cg_phi(&f, CG_I64, 2), sum = cg_phi(&f, CG_I64, 2);
+	const u32 args[2]{i, i};
+	const u32 called = cg_call(&f, CG_I64, CG_CALL_C, 0, cg_object_name(&object, "mul_add", 7), 0, args, 2);
+	const u32 next_sum = cg_add(&f, CG_ADD, CG_I64, sum, called, 0);
+	const u32 next_i = cg_add(&f, CG_ADD, CG_I64, i, cg_const(&f, CG_I64, 1), 0);
+	cg_add(&f, CG_CONDBR, CG_VOID, cg_add_aux(&f, CG_ICMP, CG_SLT, CG_I1, next_i, n, 0), loop, done);
+	cg_block_finish(&f, loop);
+	cg_phi_set(&f, i, 0, block, zero);
+	cg_phi_set(&f, i, 1, loop, next_i);
+	cg_phi_set(&f, sum, 0, block, zero);
+	cg_phi_set(&f, sum, 1, loop, next_sum);
+	cg_block_begin(&f, done);
+	const u32 result = cg_phi(&f, CG_I64, 2);
+	cg_add(&f, CG_RET, CG_VOID, result, 0, 0);
+	cg_block_finish(&f, done);
+	cg_phi_set(&f, result, 0, block, zero);
+	cg_phi_set(&f, result, 1, loop, next_sum);
+	CHECK(maker.compile(f, "sum_mul_add"));
+}
+#endif
 
 // SPU programs to compile: straight runs of the arithmetic a game's SPU code
 // is mostly made of, each ending in a return (bi $lr)
@@ -239,8 +289,6 @@ static spu_program spu_pattern_function(u32 which)
 
 static double stopwatch();
 
-extern retro_atomic_int_t g_spu_llvm_asked;
-
 // A program with branches in it: conditional and plain branches forwards
 // and backwards within it, calls within it and returns in the middle, so
 // that it analyses into many blocks, some reached from several places,
@@ -292,10 +340,9 @@ static u32 spu_analysis(const std::string& cache, spu_block_size_type size, u32&
 	g_fxo->init<spu_cache>();
 	g_fxo->init<spu_runtime>();
 
-	const auto compiler = spu_recompiler_base::make_llvm_recompiler();
+	const auto compiler = spu_recompiler_base::make_recompiler();
 	compiler->init();
 
-	const int asked = retro_atomic_load_acquire_int(&g_spu_llvm_asked);
 	u32 crc = 0;
 	compiled = 0;
 	std::string text;
@@ -312,7 +359,6 @@ static u32 spu_analysis(const std::string& cache, spu_block_size_type size, u32&
 		compiled += !!compiler->compile(std::move(found));
 	}
 
-	CHECK(retro_atomic_load_acquire_int(&g_spu_llvm_asked) == asked);
 
 	// Analysis alone, timed
 	if (analyse_ms)
@@ -350,7 +396,7 @@ static void ppu_analysis()
 		elf = f.to_vector<u8>();
 	if (elf.size() < 0x40 || std::memcmp(elf.data(), "\x7f" "ELF\x02\x02", 6) != 0)
 	{
-		std::printf("test_llvm_jit: PPU_ANALYSE_ELF is not a big-endian ELF64\n");
+		std::printf("test_jit: PPU_ANALYSE_ELF is not a big-endian ELF64\n");
 		return;
 	}
 
@@ -395,7 +441,7 @@ static void ppu_analysis()
 
 		if (mod.segs.empty())
 		{
-			std::printf("test_llvm_jit: PPU_ANALYSE_ELF has no segments to load\n");
+			std::printf("test_jit: PPU_ANALYSE_ELF has no segments to load\n");
 			return;
 		}
 
@@ -437,7 +483,7 @@ static void ppu_analysis()
 			}
 		}
 
-		std::printf("test_llvm_jit: PPU analysis %s: %zu functions, %zu blocks, crc32 %08x, %.0f ms\n", done ? "done" : "refused", mod.funcs.size(), blocks, crc, ms);
+		std::printf("test_jit: PPU analysis %s: %zu functions, %zu blocks, crc32 %08x, %.0f ms\n", done ? "done" : "refused", mod.funcs.size(), blocks, crc, ms);
 	}
 }
 
@@ -458,11 +504,10 @@ static double spu_functions(const std::string& cache)
 	g_fxo->init<spu_cache>();
 	g_fxo->init<spu_runtime>();
 
-	const auto compiler = spu_recompiler_base::make_llvm_recompiler();
+	const auto compiler = spu_recompiler_base::make_recompiler();
 	compiler->init();
 
 	constexpr u32 count = 200;
-	const int asked = retro_atomic_load_acquire_int(&g_spu_llvm_asked);
 	const double a = stopwatch();
 	u32 made = 0;
 	for (u32 i = 0; i < count; i++)
@@ -477,7 +522,6 @@ static double spu_functions(const std::string& cache)
 	}
 	const double b = stopwatch();
 	CHECK(made == count);
-	CHECK(retro_atomic_load_acquire_int(&g_spu_llvm_asked) == asked);
 	return b - a;
 }
 
@@ -532,7 +576,7 @@ struct spu_found : spu_recompiler_base
 	}
 };
 
-// Patterns are found, and done without LLVM
+// Patterns are found, and compiled
 static void spu_patterns()
 {
 	g_fxo->reset();
@@ -540,9 +584,8 @@ static void spu_patterns()
 	g_fxo->init<spu_cache>();
 	g_fxo->init<spu_runtime>();
 
-	const auto compiler = spu_recompiler_base::make_llvm_recompiler();
+	const auto compiler = spu_recompiler_base::make_recompiler();
 	compiler->init();
-	const int asked = retro_atomic_load_acquire_int(&g_spu_llvm_asked);
 
 	// (of 16 bytes only where the rest of a reservation is not looked at)
 	const bool accurate = g_cfg.core.spu_accurate_reservations.get();
@@ -558,7 +601,6 @@ static void spu_patterns()
 	}
 
 	g_cfg.core.spu_accurate_reservations.set(accurate);
-	CHECK(retro_atomic_load_acquire_int(&g_spu_llvm_asked) == asked);
 }
 
 // How many objects a directory's pack holds
@@ -572,6 +614,7 @@ static usz pack_records(const std::string& pack)
 	return count;
 }
 
+#ifdef LLVM_AVAILABLE
 // LLVM's process-wide tables have no lock (3rdparty/llvm: the pass
 // registry, the statics made on first use, call_once, the symbols and
 // libraries of DynamicLibrary), so that recompiler threads never wait on
@@ -747,643 +790,7 @@ static void llvm_hashes()
 	CHECK(map.size() == 1000 && map.lookup("123") == 123 && map.lookup("999") == 999 && !map.count("1000"));
 }
 
-// What the core's own code generator makes of a module
-// (jit_compiler::compile_plain) and what LLVM makes of the rest of it, two
-// objects in the cache, loaded into one engine: they call each other, and
-// each function gives what it gives with LLVM alone
-// Functions with nothing in them that the core's own code generator leaves to
-// LLVM: what it needs more than one instruction for, and tables
-static std::unique_ptr<llvm::Module> plain_module(jit_compiler& jit, const char* name)
-{
-	using namespace llvm;
-
-	LLVMContext& ctx = jit.get_context();
-	auto mod = std::make_unique<Module>(name, ctx);
-	mod->setTargetTriple(Triple(jit_compiler::triple1()));
-	mod->setDataLayout(jit.get_engine().getTargetMachine()->createDataLayout());
-	IRBuilder<> b(ctx);
-	Type* const i32 = b.getInt32Ty();
-	Type* const i64 = b.getInt64Ty();
-	Type* const v2 = FixedVectorType::get(i64, 2);
-	Type* const v4 = FixedVectorType::get(i32, 4);
-	Type* const v8 = FixedVectorType::get(b.getInt16Ty(), 8);
-	Type* const v16 = FixedVectorType::get(b.getInt8Ty(), 16);
-	Type* const v4f = FixedVectorType::get(b.getFloatTy(), 4);
-	const auto type = FunctionType::get(i64, {i64, i64}, false);
-	std::vector<Constant*> functions;
-
-	for (u32 n = 0; n < 12; n++)
-	{
-		const auto func = Function::Create(type, Function::ExternalLinkage, "whole_function_" + std::to_string(n), *mod);
-		b.SetInsertPoint(BasicBlock::Create(ctx, "", func));
-		Value* const x = func->getArg(0);
-		Value* const y = func->getArg(1);
-		Value* const none = PoisonValue::get(v2);
-		Value* const v = b.CreateShuffleVector(b.CreateInsertElement(none, x, b.getInt64(0)), b.CreateInsertElement(none, y, b.getInt64(0)), ArrayRef<int>{0, 2});
-		Value* const w = b.CreateShuffleVector(v, v, ArrayRef<int>{1, 0});
-		Value* r = v;
-
-		switch (n)
-		{
-		case 0: r = b.CreateIntrinsic(Intrinsic::sadd_sat, {v4}, {b.CreateBitCast(v, v4), b.CreateBitCast(w, v4)}); break;
-		case 1: r = b.CreateIntrinsic(Intrinsic::ssub_sat, {v4}, {b.CreateBitCast(v, v4), b.CreateBitCast(w, v4)}); break;
-		case 2: r = b.CreateIntrinsic(Intrinsic::fshl, {v4}, {b.CreateBitCast(v, v4), b.CreateBitCast(v, v4), b.CreateBitCast(w, v4)}); break;
-		case 3: r = b.CreateIntrinsic(Intrinsic::fshl, {v8}, {b.CreateBitCast(v, v8), b.CreateBitCast(w, v8), b.CreateBitCast(w, v8)}); break;
-		case 4: r = b.CreateIntrinsic(Intrinsic::fshr, {v16}, {b.CreateBitCast(v, v16), b.CreateBitCast(w, v16), b.CreateBitCast(v, v16)}); break;
-		case 5: r = b.CreateUIToFP(b.CreateBitCast(v, v4), v4f); break;
-		case 6: r = b.CreateFPToUI(b.CreateUIToFP(b.CreateLShr(b.CreateBitCast(v, v4), 1), v4f), v4); r = b.CreateXor(r, b.CreateFPToUI(b.CreateFMul(b.CreateUIToFP(b.CreateBitCast(v, v4), v4f), ConstantFP::get(v4f, 0.75)), v4)); break;
-		case 7:
-		{
-			Value* const each = b.CreateAnd(b.CreateBitCast(w, v16), ConstantInt::get(v16, 7));
-			r = b.CreateXor(b.CreateAShr(b.CreateBitCast(v, v16), each), b.CreateXor(b.CreateShl(b.CreateBitCast(v, v16), each), b.CreateLShr(b.CreateBitCast(w, v16), each)));
-			break;
-		}
-		case 8:
-		{
-			// One of the parts, by a number that is not known yet
-			Value* one = b.CreateExtractElement(b.CreateBitCast(v, v4), b.CreateAnd(x, 3));
-			// (and 128 bits by another)
-			Type* const i128 = b.getInt128Ty();
-			Value* const both = b.CreateAShr(b.CreateOr(b.CreateShl(b.CreateZExt(x, i128), 64), b.CreateZExt(y, i128)), b.CreateZExt(b.CreateAnd(b.CreateLShr(y, 20), 127), i128));
-			Value* const two = b.CreateExtractElement(b.CreateBitCast(v, v8), b.CreateAnd(b.CreateTrunc(y, i32), 7));
-			Value* const three = b.CreateExtractElement(b.CreateBitCast(v, v16), b.CreateAnd(x, 15));
-			one = b.CreateXor(b.CreateZExt(one, i64), b.CreateShl(b.CreateZExt(two, i64), 32));
-			b.CreateRet(b.CreateAdd(b.CreateXor(one, b.CreateShl(b.CreateZExt(three, i64), 48)), b.CreateXor(b.CreateExtractElement(v, b.CreateAnd(y, 1)), b.CreateXor(b.CreateTrunc(both, i64), b.CreateMul(b.CreateTrunc(b.CreateLShr(both, 64), i64), b.getInt64(7))))));
-			r = nullptr;
-			break;
-		}
-		case 9:
-		{
-			// Memory: as much as is worth its own instructions, and more
-			static u8 s_memory[1024];
-			Value* const at = b.CreateAdd(b.CreateAnd(x, 63), b.getInt64(reinterpret_cast<u64>(&s_memory[0])));
-			const auto past = [&](Value* n) { return b.CreateIntToPtr(b.CreateAdd(at, n), b.getPtrTy()); };
-			b.CreateMemSet(past(b.getInt64(0)), b.CreateTrunc(y, b.getInt8Ty()), 200, MaybeAlign(1));
-			b.CreateMemSet(past(b.getInt64(5)), b.getInt8(0x5a), 23, MaybeAlign(1));
-			b.CreateMemSet(past(b.getInt64(40)), b.getInt8(0), b.CreateAnd(b.CreateLShr(x, 7), 127), MaybeAlign(1));
-			b.CreateMemCpy(past(b.getInt64(256)), MaybeAlign(1), past(b.getInt64(1)), MaybeAlign(1), 79);
-			b.CreateMemCpy(past(b.getInt64(356)), MaybeAlign(1), past(b.getInt64(0)), MaybeAlign(1), 200);
-			Value* const one = b.CreateAlignedLoad(i64, past(b.CreateAdd(b.CreateAnd(y, 63), b.getInt64(256))), MaybeAlign(1));
-			Value* const two = b.CreateAlignedLoad(i64, past(b.CreateAdd(b.CreateAnd(y, 127), b.getInt64(356))), MaybeAlign(1));
-			b.CreateRet(b.CreateXor(one, b.CreateMul(two, b.getInt64(5))));
-			r = nullptr;
-			break;
-		}
-		case 10:
-		{
-			// A table of numbers
-			std::vector<u32> numbers(4096);
-			for (u32 i = 0; i < numbers.size(); i++)
-				numbers[i] = i * 2654435761u;
-			const auto table = ConstantDataArray::get(ctx, numbers);
-			const auto global = new GlobalVariable(*mod, table->getType(), true, GlobalValue::PrivateLinkage, table);
-			Value* const at = b.CreateGEP(table->getType(), global, {b.getInt64(0), b.CreateAnd(x, 4095)});
-			b.CreateRet(b.CreateXor(b.CreateZExt(b.CreateLoad(i32, at), i64), y));
-			r = nullptr;
-			break;
-		}
-		default:
-		{
-			// One of the others, by its number
-			const auto array = ArrayType::get(b.getPtrTy(), functions.size());
-			const auto global = new GlobalVariable(*mod, array, true, GlobalValue::PrivateLinkage, ConstantArray::get(array, functions));
-			Value* const at = b.CreateGEP(array, global, {b.getInt64(0), b.CreateURem(b.CreateAnd(x, 255), b.getInt64(functions.size()))});
-			b.CreateRet(b.CreateXor(b.CreateCall(type, b.CreateLoad(b.getPtrTy(), at), {y, x}), x));
-			r = nullptr;
-			break;
-		}
-		}
-
-		if (r)
-		{
-			r = b.CreateBitCast(r, v2);
-			b.CreateRet(b.CreateAdd(b.CreateExtractElement(r, b.getInt64(1)), b.CreateMul(b.CreateExtractElement(r, b.getInt64(0)), b.getInt64(3))));
-		}
-		functions.push_back(func);
-	}
-
-	CHECK(!verifyModule(*mod, &errs()));
-	return mod;
-}
-
-// (cpu: as for a processor that has less than this one, or "" for this one)
-static void plain_functions(const std::string& cpu)
-{
-	const std::string dir = (std::filesystem::temp_directory_path() / ("test_llvm_jit_plain." + std::to_string(::getpid()))).string() + "/";
-	std::filesystem::create_directories(dir);
-
-	const auto make = [](jit_compiler& jit, const char* name)
-	{
-		llvm::LLVMContext& ctx = jit.get_context();
-		auto mod = std::make_unique<llvm::Module>(name, ctx);
-		mod->setTargetTriple(llvm::Triple(jit_compiler::triple1()));
-		mod->setDataLayout(jit.get_engine().getTargetMachine()->createDataLayout());
-		llvm::IRBuilder<> b(ctx);
-		llvm::Type* const i64 = b.getInt64Ty();
-		const auto type = llvm::FunctionType::get(i64, {i64, i64}, false);
-		llvm::Function* before = nullptr;
-
-		// Each calls the one before it. Some have floating point in them,
-		// and every fifth something that is LLVM's to do
-		for (u32 n = 0; n < 40; n++)
-		{
-			const auto func = llvm::Function::Create(type, llvm::Function::ExternalLinkage, "plain_function_" + std::to_string(n), *mod);
-			b.SetInsertPoint(llvm::BasicBlock::Create(ctx, "", func));
-			llvm::Value* x = b.CreateAdd(b.CreateMul(func->getArg(0), b.getInt64(n * 77 + 3)), func->getArg(1));
-			llvm::Value* const y = b.CreateXor(b.CreateLShr(func->getArg(1), n % 60 + 1), func->getArg(0));
-			if (n % 5 == 4)
-				x = b.CreateAdd(x, b.CreateFPToSI(b.CreateFMul(b.CreateUIToFP(b.CreateAnd(y, 0xffff), b.getDoubleTy()), llvm::ConstantFP::get(b.getDoubleTy(), 2.5)), i64));
-			if (n % 5 == 2)
-				x = b.CreateAdd(x, b.CreateFPToSI(b.CreateFMul(b.CreateSIToFP(b.CreateAnd(y, 0xffff), b.getDoubleTy()), llvm::ConstantFP::get(b.getDoubleTy(), 1.5)), i64));
-			if (n % 5 == 1)
-			{
-				// Doubles by four, and shifts of each part by its own, which
-				// are one instruction or many by what the processor has
-				llvm::Type* const v4f32 = llvm::FixedVectorType::get(b.getFloatTy(), 4);
-				llvm::Type* const v4f64 = llvm::FixedVectorType::get(b.getDoubleTy(), 4);
-				llvm::Value* const none = llvm::PoisonValue::get(llvm::FixedVectorType::get(i64, 2));
-				llvm::Value* v = b.CreateShuffleVector(b.CreateInsertElement(none, x, b.getInt64(0)), b.CreateInsertElement(none, y, b.getInt64(0)), llvm::ArrayRef<int>{0, 2});
-				llvm::Value* const parts = b.CreateBitCast(v, llvm::FixedVectorType::get(b.getInt16Ty(), 8));
-				llvm::Value* const shifts = b.CreateAnd(b.CreateMul(parts, llvm::ConstantInt::get(parts->getType(), 7)), llvm::ConstantInt::get(parts->getType(), 15));
-				llvm::Value* const words = b.CreateBitCast(v, llvm::FixedVectorType::get(b.getInt32Ty(), 4));
-				llvm::Value* wide = b.CreateFPExt(b.CreateSIToFP(words, v4f32), v4f64);
-				wide = b.CreateIntrinsic(llvm::Intrinsic::fmuladd, {v4f64}, {wide, wide, llvm::ConstantFP::get(v4f64, 0.75)});
-				llvm::Value* const low = b.CreateSIToFP(b.CreateTrunc(x, b.getInt32Ty()), b.getDoubleTy());
-				llvm::Value* const once = b.CreateIntrinsic(llvm::Intrinsic::fma, {b.getDoubleTy()}, {b.CreateFDiv(low, llvm::ConstantFP::get(b.getDoubleTy(), 3.0)), low, llvm::ConstantFP::get(b.getDoubleTy(), 1.0 / 7)});
-				v = b.CreateBitCast(b.CreateFPTrunc(wide, v4f32), v->getType());
-				v = b.CreateXor(v, b.CreateBitCast(n % 2 ? b.CreateLShr(parts, shifts) : n % 4 ? b.CreateAShr(parts, shifts) : b.CreateShl(parts, shifts), v->getType()));
-				x = b.CreateAdd(b.CreateExtractElement(v, b.getInt64(1)), b.CreateXor(b.CreateExtractElement(v, b.getInt64(0)), b.CreateBitCast(once, i64)));
-			}
-			if (before)
-				x = b.CreateXor(b.CreateCall(before, {x, y}), y);
-			b.CreateRet(b.CreateSelect(b.CreateICmpSLT(x, y), x, b.CreateSub(y, x)));
-			before = func;
-		}
-
-		CHECK(!llvm::verifyModule(*mod, &llvm::errs()));
-		return mod;
-	};
-
-	const auto bodies = [](const llvm::Module& mod)
-	{
-		return std::count_if(mod.begin(), mod.end(), [](const llvm::Function& f) { return !f.isDeclaration(); });
-	};
-
-	{
-		jit_compiler writer({}, jit_compiler::cpu(cpu), 0x1);
-		auto mod = make(writer, "mixed.obj");
-#ifdef ARCH_X64
-		CHECK(!writer.compile_plain(*mod, dir));
-		// (without SSE4.1 floating point is LLVM's too)
-		CHECK(bodies(*mod) == (utils::has_sse41() ? 8 : 24));
-#else
-		CHECK(!writer.compile_plain(*mod, dir));
-		CHECK(bodies(*mod) == 40);
 #endif
-		writer.add(std::move(mod), dir);
-		writer.add(make(writer, "llvm.obj"), dir);
-
-		// One with nothing for LLVM is an object of its own
-		auto whole = plain_module(writer, "whole.obj");
-#ifdef ARCH_X64
-		if (utils::has_sse41())
-		{
-			CHECK(writer.compile_plain(*whole, dir) && !bodies(*whole));
-			CHECK(jit_compiler::check(dir + "whole.obj") && !jit_compiler::check(dir + "whole.obj+"));
-			// (but not beside what another run left)
-			auto again = plain_module(writer, "mixed.obj");
-			CHECK(!writer.compile_plain(*again, dir) && !bodies(*again));
-		}
-		else
-#endif
-			writer.add(std::move(whole), dir);
-		writer.add(plain_module(writer, "whole_llvm.obj"), dir);
-	}
-
-	{
-		jit_compiler plain({}, jit_compiler::cpu(cpu), 0x1), llvms({}, jit_compiler::cpu(cpu), 0x1);
-		CHECK(plain.add(dir + "whole.obj", true));
-		CHECK(llvms.add(dir + "whole_llvm.obj", true));
-		plain.fin();
-		llvms.fin();
-
-		for (u32 n = 0; n < 12; n++)
-		{
-			const std::string name = "whole_function_" + std::to_string(n);
-			const auto a = reinterpret_cast<u64 (*)(u64, u64)>(plain.get(name));
-			const auto b = reinterpret_cast<u64 (*)(u64, u64)>(llvms.get(name));
-			CHECK(a && b && a != b);
-
-			u64 x = n + 1;
-			for (u32 i = 0; a && b && i < 500; i++)
-			{
-				x = x * 0x9E3779B97F4A7C15ull + i;
-				if (a(x, x << 17 ^ x >> (i % 64)) != b(x, x << 17 ^ x >> (i % 64)))
-				{
-					std::fprintf(stderr, "whole_function_%u for \"%s\"\n", n, cpu.c_str());
-					CHECK(false);
-					break;
-				}
-			}
-		}
-	}
-
-	// (what was put beside it above is not what is to be looked at below)
-	{
-		jit_compiler writer({}, jit_compiler::cpu(cpu), 0x1);
-		auto mod = make(writer, "mixed.obj");
-		writer.compile_plain(*mod, dir);
-		writer.add(std::move(mod), dir);
-	}
-
-	jit_compiler mixed({}, jit_compiler::cpu(cpu), 0x1), llvm_only({}, jit_compiler::cpu(cpu), 0x1);
-	CHECK(mixed.add(dir + "mixed.obj", true));
-	CHECK(llvm_only.add(dir + "llvm.obj", true));
-	mixed.fin();
-	llvm_only.fin();
-
-	for (u32 n = 0; n < 40; n++)
-	{
-		const std::string name = "plain_function_" + std::to_string(n);
-		const auto a = reinterpret_cast<u64 (*)(u64, u64)>(mixed.get(name));
-		const auto b = reinterpret_cast<u64 (*)(u64, u64)>(llvm_only.get(name));
-		CHECK(a && b && a != b);
-
-		u64 x = n + 1;
-		for (u32 i = 0; a && b && i < 200; i++)
-		{
-			x = x * 0x9E3779B97F4A7C15ull + i;
-			CHECK(a(x, x >> (i % 64)) == b(x, x >> (i % 64)));
-		}
-	}
-
-	jit_compiler::close_object_packs();
-	std::filesystem::remove_all(dir);
-}
-
-// A module as the SPU recompiler makes them: vectors that go around a loop,
-// a function of its own that keeps every register, whole numbers of 256 and
-// 512 bits that are checked against others, and parts put into vectors and
-// taken out. All of it is the core's own code generator's to do
-static const char* const s_vector_module = R"(
-declare void @vector_test_seen(ptr)
-declare <16 x i8> @llvm.x86.ssse3.pshuf.b.128(<16 x i8>, <16 x i8>)
-declare <16 x i8> @llvm.ctpop.v16i8(<16 x i8>)
-
-define internal preserve_allcc void @keeps_all(ptr %p) {
-  %a = load i32, ptr %p, align 4
-  %c = icmp eq i32 %a, 0
-  br i1 %c, label %one, label %two
-one:
-  notail call void @vector_test_seen(ptr %p)
-  ret void
-two:
-  ret void
-}
-
-; around, with a call to that seldom
-define void @vector_function_0(ptr %p, i32 %n) {
-  %out = getelementptr i8, ptr %p, i64 256
-  %flag = getelementptr i8, ptr %p, i64 508
-  %x = load <4 x i32>, ptr %p, align 16
-  %at = getelementptr i8, ptr %p, i64 16
-  %y = load <4 x i32>, ptr %at, align 16
-  %many = and i32 %n, 15
-  br label %loop
-loop:
-  %a = phi <4 x i32> [ %x, %0 ], [ %b2, %next ]
-  %b = phi <4 x i32> [ %y, %0 ], [ %a2, %next ]
-  %k = phi i32 [ 0, %0 ], [ %k2, %next ]
-  %f = load volatile i32, ptr %flag, align 4
-  %z = icmp eq i32 %f, 0
-  br i1 %z, label %next, label %rare, !prof !0
-rare:
-  call void @keeps_all(ptr %flag)
-  br label %next
-next:
-  %a2 = add <4 x i32> %a, %b
-  %u = icmp ugt <4 x i32> %a, splat (i32 1000)
-  %us = sext <4 x i1> %u to <4 x i32>
-  %un = xor <4 x i32> %us, splat (i32 -1)
-  %w = icmp ult <4 x i32> %b, splat (i32 77)
-  %ws = sext <4 x i1> %w to <4 x i32>
-  %b1 = xor <4 x i32> %b, %un
-  %b2 = sub <4 x i32> %b1, %ws
-  %k2 = add i32 %k, 1
-  %t = trunc <4 x i32> %b2 to <4 x i1>
-  %ti = bitcast <4 x i1> %t to i4
-  %tz = zext i4 %ti to i32
-  %tp = getelementptr i32, ptr %out, i32 %tz
-  store i32 %k2, ptr %tp, align 4
-  %e = icmp ult i32 %k2, %many
-  br i1 %e, label %loop, label %done
-done:
-  %o2 = getelementptr i8, ptr %out, i64 64
-  store <4 x i32> %a2, ptr %o2, align 16
-  %o3 = getelementptr i8, ptr %out, i64 80
-  store <4 x i32> %b2, ptr %o3, align 16
-  ret void
-}
-
-; is what is there what it was
-define void @vector_function_1(ptr %p, i32 %n) {
-  %out = getelementptr i8, ptr %p, i64 256
-  %a = load <16 x i32>, ptr %p, align 4
-  %p1 = getelementptr i8, ptr %p, i64 64
-  %b = load <16 x i32>, ptr %p1, align 4
-  %bz = shufflevector <16 x i32> %b, <16 x i32> zeroinitializer, <16 x i32> <i32 0, i32 1, i32 2, i32 16, i32 4, i32 5, i32 6, i32 7, i32 8, i32 9, i32 10, i32 11, i32 12, i32 13, i32 30, i32 31>
-  %s = add <16 x i32> %a, %bz
-  %q = and i32 %n, 1
-  %zero = icmp eq i32 %q, 0
-  %sx = xor <16 x i32> %s, %s
-  br i1 %zero, label %same, label %join
-same:
-  br label %join
-join:
-  %v = phi <16 x i32> [ %s, %0 ], [ %sx, %same ]
-  %w = bitcast <16 x i32> %v to <8 x i64>
-  %e0 = extractelement <8 x i64> %w, i64 0
-  %e1 = extractelement <8 x i64> %w, i64 1
-  %e2 = extractelement <8 x i64> %w, i64 2
-  %e3 = extractelement <8 x i64> %w, i64 3
-  %e4 = extractelement <8 x i64> %w, i64 4
-  %e5 = extractelement <8 x i64> %w, i64 5
-  %e6 = extractelement <8 x i64> %w, i64 6
-  %e7 = extractelement <8 x i64> %w, i64 7
-  %o1 = or i64 %e0, %e1
-  %o2 = or i64 %o1, %e2
-  %o3 = or i64 %o2, %e3
-  %o4 = or i64 %o3, %e4
-  %o5 = or i64 %o4, %e5
-  %o6 = or i64 %o5, %e6
-  %o7 = or i64 %o6, %e7
-  %c = icmp ne i64 %o7, 0
-  %r = zext i1 %c to i64
-  store i64 %r, ptr %out, align 8
-  %x0 = xor i64 %e5, %e2
-  %t1 = getelementptr i8, ptr %out, i64 8
-  store i64 %x0, ptr %t1, align 8
-  %h = load <8 x i32>, ptr %p1, align 4
-  %hx = sub <8 x i32> %h, <i32 1, i32 2, i32 3, i32 4, i32 5, i32 6, i32 7, i32 -8>
-  %t2 = getelementptr i8, ptr %out, i64 32
-  store <8 x i32> %hx, ptr %t2, align 4
-  ret void
-}
-
-; parts of vectors
-define void @vector_function_2(ptr %p, i32 %n) {
-  %out = getelementptr i8, ptr %p, i64 256
-  %a = load <4 x i32>, ptr %p, align 16
-  %p1 = getelementptr i8, ptr %p, i64 16
-  %b = load <8 x i16>, ptr %p1, align 16
-  %p2 = getelementptr i8, ptr %p, i64 32
-  %c = load <16 x i8>, ptr %p2, align 16
-  %p3 = getelementptr i8, ptr %p, i64 48
-  %d = load <4 x i32>, ptr %p3, align 16
-  %i3 = and i32 %n, 3
-  %i7 = and i32 %n, 7
-  %i15 = and i32 %n, 15
-  %d3 = extractelement <4 x i32> %d, i32 3
-  %a1 = insertelement <4 x i32> %a, i32 %n, i32 2
-  %a2 = insertelement <4 x i32> %a1, i32 %d3, i32 %i3
-  %a3 = extractelement <4 x i32> %a, i32 1
-  %a4 = insertelement <4 x i32> %a2, i32 %a3, i32 %i3
-  store <4 x i32> %a4, ptr %out, align 16
-  %b6 = extractelement <8 x i16> %b, i32 6
-  %b1 = insertelement <8 x i16> %b, i16 %b6, i32 %i7
-  %b2 = insertelement <8 x i16> %b1, i16 7, i32 1
-  %o1 = getelementptr i8, ptr %out, i64 16
-  store <8 x i16> %b2, ptr %o1, align 16
-  %c9 = extractelement <16 x i8> %c, i32 9
-  %c1 = insertelement <16 x i8> %c, i8 %c9, i32 %i15
-  %c2 = insertelement <16 x i8> %c1, i8 %c9, i32 0
-  %o2 = getelementptr i8, ptr %out, i64 32
-  store <16 x i8> %c2, ptr %o2, align 16
-  %k = insertelement <4 x i32> <i32 269554195, i32 336926231, i32 404298267, i32 471670303>, i32 66051, i32 %i3
-  %o3 = getelementptr i8, ptr %out, i64 48
-  store <4 x i32> %k, ptr %o3, align 16
-  %z = insertelement <4 x i32> zeroinitializer, i32 %n, i32 3
-  %o4 = getelementptr i8, ptr %out, i64 64
-  store <4 x i32> %z, ptr %o4, align 16
-  %pc = call <16 x i8> @llvm.ctpop.v16i8(<16 x i8> %c)
-  %o5 = getelementptr i8, ptr %out, i64 80
-  store <16 x i8> %pc, ptr %o5, align 16
-  %low = trunc i32 %n to i4
-  %m = bitcast i4 %low to <4 x i1>
-  %ms = sext <4 x i1> %m to <4 x i32>
-  %o6 = getelementptr i8, ptr %out, i64 96
-  store <4 x i32> %ms, ptr %o6, align 16
-  %half = trunc i32 %n to i16
-  %mb = bitcast i16 %half to <16 x i1>
-  %mc = sext <16 x i1> %mb to <16 x i8>
-  %o7 = getelementptr i8, ptr %out, i64 112
-  store <16 x i8> %mc, ptr %o7, align 16
-  ret void
-}
-
-; doubles, and the sign of 64 bits
-define void @vector_function_3(ptr %p, i32 %n) {
-  %out = getelementptr i8, ptr %p, i64 256
-  %a = load <4 x i32>, ptr %p, align 16
-  %p1 = getelementptr i8, ptr %p, i64 16
-  %b = load <2 x i64>, ptr %p1, align 16
-  %lo = shufflevector <4 x i32> %a, <4 x i32> zeroinitializer, <4 x i32> <i32 0, i32 4, i32 1, i32 5>
-  %x = sitofp <4 x i32> %lo to <4 x float>
-  %y = shufflevector <4 x float> %x, <4 x float> zeroinitializer, <2 x i32> <i32 0, i32 2>
-  %d = fpext <2 x float> %y to <2 x double>
-  %e = fmul <2 x double> %d, splat (double 1.5)
-  %f = fsub <2 x double> %e, <double 3.0, double -7.0>
-  %g = fadd <2 x double> %f, %d
-  store <2 x double> %g, ptr %out, align 16
-  %s = ashr <2 x i64> %b, splat (i64 32)
-  %o1 = getelementptr i8, ptr %out, i64 16
-  store <2 x i64> %s, ptr %o1, align 16
-  %s2 = ashr <2 x i64> %b, splat (i64 7)
-  %o2 = getelementptr i8, ptr %out, i64 32
-  store <2 x i64> %s2, ptr %o2, align 16
-  %sb = bitcast <2 x i64> %b to <16 x i8>
-  %se = ashr <16 x i8> %sb, splat (i8 3)
-  %o3 = getelementptr i8, ptr %out, i64 48
-  store <16 x i8> %se, ptr %o3, align 16
-  %tb = trunc <16 x i8> %sb to <16 x i1>
-  %ti = bitcast <16 x i1> %tb to i16
-  %neg = icmp slt i16 %ti, 0
-  %nz = zext i1 %neg to i32
-  %o4 = getelementptr i8, ptr %out, i64 64
-  store i32 %nz, ptr %o4, align 4
-  %q = icmp eq i32 %n, 3
-  br i1 %q, label %go, label %end
-go:
-  tail call void @vector_function_2(ptr %p, i32 %n)
-  br label %end
-end:
-  ret void
-}
-
-!0 = !{!"branch_weights", i32 999, i32 1}
-)";
-
-static u32 s_vector_seen = 0;
-
-static void vector_test_seen(u8* p)
-{
-	s_vector_seen += p[0] + 1;
-#if defined(ARCH_X64) && !defined(_WIN32)
-	// (nothing is left of what it need not keep)
-	__asm__ volatile("pcmpeqd %%xmm0, %%xmm0\n movaps %%xmm0, %%xmm1\n movaps %%xmm0, %%xmm2\n movaps %%xmm0, %%xmm3\n movaps %%xmm0, %%xmm4\n"
-		"movaps %%xmm0, %%xmm5\n movaps %%xmm0, %%xmm6\n movaps %%xmm0, %%xmm7\n movaps %%xmm0, %%xmm8\n movaps %%xmm0, %%xmm9\n"
-		"mov $-1, %%rcx\n mov %%rcx, %%rdx\n mov %%rcx, %%rsi\n mov %%rcx, %%rdi\n mov %%rcx, %%r8\n mov %%rcx, %%r9\n mov %%rcx, %%r10"
-		: : : "rcx", "rdx", "rsi", "rdi", "r8", "r9", "r10", "xmm0", "xmm1", "xmm2", "xmm3", "xmm4", "xmm5", "xmm6", "xmm7", "xmm8", "xmm9");
-#endif
-}
-
-static void vector_functions(const std::string& cpu)
-{
-#ifdef ARCH_X64
-	const std::string dir = (std::filesystem::temp_directory_path() / ("test_llvm_jit_vector." + std::to_string(::getpid()))).string() + "/";
-	std::filesystem::create_directories(dir);
-
-	using function = void (*)(u8*, u32);
-	std::array<function, 4> functions[3]{};
-	std::unique_ptr<jit_compiler> jits[3];
-
-	for (u32 n = 0; n < 3; n++)
-	{
-		jits[n] = std::make_unique<jit_compiler>(std::unordered_map<std::string, u64>{}, jit_compiler::cpu(cpu), 0x1);
-		jit_compiler& jit = *jits[n];
-		jit.update_global_mapping("vector_test_seen", reinterpret_cast<u64>(&vector_test_seen));
-
-		llvm::SMDiagnostic error;
-		auto mod = llvm::parseAssemblyString(s_vector_module, error, jit.get_context());
-		CHECK(mod);
-		if (!mod)
-		{
-			error.print("vector_module", llvm::errs());
-			return;
-		}
-		mod->setModuleIdentifier(n ? "vector.obj" : "vector_llvm.obj");
-		mod->setTargetTriple(llvm::Triple(jit_compiler::triple1()));
-		mod->setDataLayout(jit.get_engine().getTargetMachine()->createDataLayout());
-
-		if (n == 1)
-		{
-			// All of it, stored; and only what it calls is asked for when it is loaded
-			std::vector<std::string> names;
-			CHECK(jit.compile_whole(*mod, dir));
-			CHECK(jit_compiler::check(dir + "vector.obj"));
-			CHECK(jit_compiler::undefined_symbols(dir + "vector.obj", names) && names.size() == 1);
-		}
-		else
-		{
-			// By LLVM; or found there
-			jit.add(std::move(mod), dir);
-		}
-		jit.fin();
-		for (u32 i = 0; i < 4; i++)
-			CHECK((functions[n][i] = reinterpret_cast<function>(jit.get("vector_function_" + std::to_string(i)))));
-	}
-
-	u64 x = 1;
-	for (u32 i = 0; i < 4 * 3000; i++)
-	{
-		alignas(32) u8 start[512], got[3][512];
-		u32 seen[3]{};
-		for (u32 k = 0; k < 512; k += 4)
-		{
-			x = x * 0x9E3779B97F4A7C15ull + k + 1;
-			const u32 word = static_cast<u32>(x >> 32) >> (x % 3 * 11);
-			std::memcpy(start + k, &word, 4);
-		}
-		if (i & 8)
-			std::memset(start + 508, 0, 4);
-		if (i & 16)
-			std::memset(start + 64, 0, 64), std::memset(start, 0, i & 32 ? 64 : 0);
-		for (u32 n = 0; n < 3; n++)
-		{
-			alignas(32) static u8 memory[512];
-			std::memcpy(memory, start, 512);
-			s_vector_seen = 0;
-			if (functions[n][i % 4])
-				functions[n][i % 4](memory, static_cast<u32>(x >> 40));
-			seen[n] = s_vector_seen;
-			std::memcpy(got[n], memory, 512);
-		}
-		if (std::memcmp(got[0], got[1], 512) || std::memcmp(got[1], got[2], 512) || seen[0] != seen[1] || seen[1] != seen[2])
-		{
-			std::fprintf(stderr, "vector_function_%u for \"%s\"\n", i % 4, cpu.c_str());
-			CHECK(false);
-			break;
-		}
-	}
-
-	for (auto& jit : jits)
-		jit.reset();
-	jit_compiler::close_object_packs();
-	std::filesystem::remove_all(dir);
-#endif
-}
-
-// Leaves something on the stack for who does not say what is there
-static __attribute__((noinline)) void used_stack()
-{
-	volatile f64 there[4096];
-	for (usz i = 0; i < std::size(there); i++)
-		there[i] = 1234.5;
-}
-
-// Nothing added, to four doubles at once: all of it is to be nothing
-static void zero_constant()
-{
-#ifdef ARCH_X64
-	if (!utils::has_avx2() || !utils::has_fma3())
-		return;
-
-	jit_compiler jit({}, jit_compiler::cpu("haswell"), 0x1);
-	llvm::SMDiagnostic error;
-	auto mod = llvm::parseAssemblyString(R"(
-declare <4 x double> @llvm.fmuladd.v4f64(<4 x double>, <4 x double>, <4 x double>)
-define void @zero_added(ptr %p) {
-  %f = load <4 x float>, ptr %p, align 16
-  %d = fpext <4 x float> %f to <4 x double>
-  %r = call <4 x double> @llvm.fmuladd.v4f64(<4 x double> %d, <4 x double> %d, <4 x double> zeroinitializer)
-  %g = fptrunc <4 x double> %r to <4 x float>
-  store <4 x float> %g, ptr %p, align 16
-  ret void
-}
-define i32 @dead_way(i32 %a) {
-  %c = icmp ult i32 %a, 9
-  br i1 %c, label %small, label %join
-small:
-  br label %join
-never:
-  %n = add i32 %a, 77
-  br label %join
-join:
-  %r = phi i32 [ %a, %0 ], [ 5, %small ], [ %n, %never ]
-  ret i32 %r
-}
-)", error, jit.get_context());
-	CHECK(mod);
-	if (!mod)
-		return;
-	mod->setModuleIdentifier("zero.obj");
-	mod->setTargetTriple(llvm::Triple(jit_compiler::triple1()));
-	mod->setDataLayout(jit.get_engine().getTargetMachine()->createDataLayout());
-	used_stack();
-	CHECK(jit.compile_whole(*mod, ""));
-	jit.fin();
-	const auto zero_added = reinterpret_cast<void (*)(f32*)>(jit.get("zero_added"));
-	CHECK(zero_added);
-	alignas(16) f32 four[4]{1, 2, 3, 4};
-	if (zero_added)
-		zero_added(four);
-	CHECK(four[0] == 1 && four[1] == 4 && four[2] == 9 && four[3] == 16);
-
-	// A block nothing leads to, which a value is said to come from
-	const auto dead_way = reinterpret_cast<u32 (*)(u32)>(jit.get("dead_way"));
-	CHECK(dead_way && dead_way(3) == 5 && dead_way(30) == 30);
-#endif
-}
 
 #ifdef ARCH_X64
 // Every instruction the PPU has through the core's own code generator
@@ -1668,9 +1075,9 @@ static void ppu_against_the_interpreter()
 	}
 
 	for (const auto& text : wrong)
-		std::printf("test_llvm_jit: PPU: %s\n", text.c_str());
+		std::printf("test_jit: PPU: %s\n", text.c_str());
 	CHECK(wrong.empty());
-	std::printf("test_llvm_jit: %zu PPU instructions looked for, %zu run as the interpreter does\n", seen, compared);
+	std::printf("test_jit: %zu PPU instructions looked for, %zu run as the interpreter does\n", seen, compared);
 
 	g_cfg.core.ppu_set_sat_bit.set(set_sat);
 	g_cfg.core.ppu_fix_vnan.set(fix_vnan);
@@ -1680,24 +1087,6 @@ static void ppu_against_the_interpreter()
 
 int main()
 {
-	plain_functions("");
-	zero_constant();
-	vector_functions("");
-#ifdef ARCH_X64
-	if (utils::has_sse41())
-	{
-		plain_functions("nehalem");
-		vector_functions("nehalem");
-	}
-	if (utils::has_avx())
-	{
-		plain_functions("sandybridge");
-		vector_functions("sandybridge");
-	}
-	if (utils::has_avx2())
-		vector_functions("haswell");
-#endif
-
 #ifdef ARCH_X64
 	ppu_against_the_interpreter();
 #endif
@@ -1706,6 +1095,7 @@ int main()
 	if (std::getenv("PPU_ANALYSE_ONLY"))
 		return failures != 0;
 
+#ifdef LLVM_AVAILABLE
 	llvm_hashes();
 	threads_in_llvm();
 
@@ -1742,6 +1132,21 @@ int main()
 		CHECK(z[0] == 2.0f && z[1] == 0.0f && z[2] == 2.0f && z[3] == 8.0f);
 	}
 
+#else
+	jit_maker maker;
+	jit_compiler jit({}, false);
+	make_functions(maker);
+	CHECK(jit.add(maker.take()));
+	jit.fin();
+	{
+		const auto f_mul_add = reinterpret_cast<s64 (*)(s64, s64)>(jit.get("mul_add"));
+		const auto f_sum = reinterpret_cast<s64 (*)(s64)>(jit.get("sum_mul_add"));
+		CHECK(f_mul_add && f_mul_add(6, 7) == 49 && f_mul_add(-3, 5) == -8);
+		CHECK(f_sum && f_sum(1000) == 332840500 && f_sum(0) == 0);
+	}
+	std::printf("test_jit: compiled for %s\n", jit_compiler::target().c_str());
+#endif
+
 	// Names a module calls that nothing placed get a null function each
 	// (JITLLVM.cpp, make_null_function), one per name however many modules
 	// ask for it at once: four compilers on four threads, each calling one
@@ -1753,6 +1158,7 @@ int main()
 		{
 			compilers[t] = std::thread([t]()
 			{
+#ifdef LLVM_AVAILABLE
 				jit_compiler unplaced({}, jit_compiler::cpu(""));
 				llvm::LLVMContext& ctx = unplaced.get_context();
 				auto m = std::make_unique<llvm::Module>("test_null_functions", ctx);
@@ -1767,6 +1173,22 @@ int main()
 				b.CreateRetVoid();
 				CHECK(!llvm::verifyModule(*m, &llvm::errs()));
 				unplaced.add(std::move(m));
+#else
+				jit_compiler unplaced({}, t & 1);
+				jit_maker calls;
+				calls.begin();
+				cg_function& f = calls.function();
+				cg_reset(&f, CG_CALL_C);
+				const u32 block = cg_block_new(&f);
+				const std::string own = fmt::format("test_unplaced_%u", t);
+				cg_block_begin(&f, block);
+				cg_call(&f, CG_VOID, CG_CALL_C, 0, cg_object_name(&calls.object(), "test_unplaced_shared", 20), 0, nullptr, 0);
+				cg_call(&f, CG_VOID, CG_CALL_C, 0, cg_object_name(&calls.object(), own.data(), own.size()), 0, nullptr, 0);
+				cg_add(&f, CG_RET, CG_VOID, CG_NO, 0, 0);
+				cg_block_finish(&f, block);
+				CHECK(calls.compile(f, "calls_unplaced"));
+				CHECK(unplaced.add(calls.take()));
+#endif
 				unplaced.fin();
 				// Linked (to null functions, never called)
 				CHECK(unplaced.get("calls_unplaced") != 0);
@@ -1774,7 +1196,7 @@ int main()
 		}
 		for (auto& compiler : compilers)
 			compiler.join();
-		std::printf("test_llvm_jit: unplaced names: %u null functions made for 5 names from 4 threads\n", jit_compiler::null_functions() - before);
+		std::printf("test_jit: unplaced names: %u null functions made for 5 names from 4 threads\n", jit_compiler::null_functions() - before);
 		CHECK(jit_compiler::null_functions() == before + 5);
 	}
 
@@ -1787,15 +1209,25 @@ int main()
 	// loads, moves into the pack and its file goes; a pack cut short counts
 	// up to there and is written on from there.
 	{
-		const std::string dir = fmt::format("%s/test_llvm_jit_%u/", std::filesystem::temp_directory_path().string(), static_cast<u32>(getpid()));
+		const std::string dir = fmt::format("%s/test_jit_%u/", std::filesystem::temp_directory_path().string(), static_cast<u32>(getpid()));
 		std::filesystem::create_directories(dir);
+		// Stores the test's functions under a name
+		const auto put = [&](const char* name)
 		{
+#ifdef LLVM_AVAILABLE
 			jit_compiler writer({}, jit_compiler::cpu(""));
-			writer.add(make_module(writer.get_context()), dir);
+			auto stored = make_module(writer.get_context());
+			stored->setModuleIdentifier(name);
+			writer.add(std::move(stored), dir);
 			writer.fin();
-		}
+#else
+			make_functions(maker);
+			CHECK(maker.store(dir, name));
+#endif
+		};
+		put("test_jit");
 
-		const std::string object = dir + "test_llvm_jit";
+		const std::string object = dir + "test_jit";
 		const std::string pack = dir + "objects.pack";
 		CHECK(fs::is_file(pack));
 		CHECK(!fs::is_file(object));
@@ -1805,7 +1237,11 @@ int main()
 
 		const auto runs = [&](const std::string& path)
 		{
+#ifdef LLVM_AVAILABLE
 			jit_compiler reader({}, jit_compiler::cpu(""));
+#else
+			jit_compiler reader({}, true);
+#endif
 			if (!reader.add(path))
 				return false;
 			reader.fin();
@@ -1828,7 +1264,7 @@ int main()
 				const object_pack_entry& last = entries[count - 1];
 				CHECK(last.offset + last.size <= valid);
 				bytes.assign(image.data() + entries[0].offset, image.data() + entries[0].offset + entries[0].size);
-				CHECK(std::string_view(entries[0].name, entries[0].name_len) == "test_llvm_jit");
+				CHECK(std::string_view(entries[0].name, entries[0].name_len) == "test_jit");
 			}
 			return count;
 		};
@@ -1844,7 +1280,11 @@ int main()
 		jit_compiler::close_object_packs();
 		CHECK(jit_compiler::check(object));
 		{
+#ifdef LLVM_AVAILABLE
 			jit_compiler reader({}, jit_compiler::cpu(""));
+#else
+			jit_compiler reader({}, true);
+#endif
 			CHECK(reader.add(object));
 			jit_compiler::close_object_packs();
 			reader.fin();
@@ -1880,13 +1320,7 @@ int main()
 		CHECK(records() == 2);
 		CHECK(jit_compiler::check(object) && jit_compiler::check(dir + "old"));
 		CHECK(!jit_compiler::check(dir + "loose"));
-		{
-			jit_compiler writer({}, jit_compiler::cpu(""));
-			auto again = make_module(writer.get_context());
-			again->setModuleIdentifier("again");
-			writer.add(std::move(again), dir);
-			writer.fin();
-		}
+		put("again");
 		CHECK(runs(dir + "again"));
 		jit_compiler::close_object_packs();
 		CHECK(records() == 3);
@@ -1898,13 +1332,7 @@ int main()
 		jit_compiler::open_objects(dir, "again");
 		CHECK(runs(dir + "again") && !jit_compiler::check(object));
 		CHECK(!fs::is_file(pack + ".new"));
-		{
-			jit_compiler writer({}, jit_compiler::cpu(""));
-			auto more = make_module(writer.get_context());
-			more->setModuleIdentifier("again-more");
-			writer.add(std::move(more), dir);
-			writer.fin();
-		}
+		put("again-more");
 		jit_compiler::close_object_packs();
 		CHECK(!jit_compiler::check(object) && jit_compiler::check(dir + "again-more"));
 		jit_compiler::close_object_packs();
@@ -1933,15 +1361,16 @@ int main()
 		const auto accuracy = g_cfg.core.spu_xfloat_accuracy.get();
 		for (const auto other : {xfloat_accuracy::accurate, xfloat_accuracy::approximate, xfloat_accuracy::relaxed, xfloat_accuracy::inaccurate})
 		{
-			// None of them needs LLVM (which is checked there)
 			g_cfg.core.spu_xfloat_accuracy.set(other);
 			spu_functions(dir);
 		}
 		g_cfg.core.spu_xfloat_accuracy.set(accuracy);
 
-		std::printf("test_llvm_jit: 200 SPU functions compiled in %.0f ms, and by 6 threads that all want each of them in %.0f ms\n", first, at_once);
+		std::printf("test_jit: 200 SPU functions compiled in %.0f ms, and by 6 threads that all want each of them in %.0f ms\n", first, at_once);
+#ifdef LLVM_AVAILABLE
 		// Nor does a debugger hear of them
 		CHECK(!&__jit_debug_descriptor || __jit_debug_descriptor.first_entry == nullptr);
+#endif
 
 		// The analyser's tables by address (blocks, functions, targets,
 		// predecessors): what it makes of programs with branches, at each
@@ -1952,12 +1381,11 @@ int main()
 			const u32 mega = spu_analysis(dir, spu_block_size_type::mega, made_mega);
 			double giga_ms = 0;
 			const u32 giga = spu_analysis(dir, spu_block_size_type::giga, made_giga, &giga_ms);
-			std::printf("test_llvm_jit: 300 branching SPU programs analysed: crc32 %08x safe, %08x mega, %08x giga; compiled %u, %u, %u; 3000 analyses by function in %.0f ms\n", safe, mega, giga, made_safe, made_mega, made_giga, giga_ms);
+			std::printf("test_jit: 300 branching SPU programs analysed: crc32 %08x safe, %08x mega, %08x giga; compiled %u, %u, %u; 3000 analyses by function in %.0f ms\n", safe, mega, giga, made_safe, made_mega, made_giga, giga_ms);
 			CHECK(safe == 0x137a08bfu && mega == 0x52de2a20u && giga == 0x232d31ebu);
 			CHECK(made_safe == 300 && made_mega == 300 && made_giga == 300);
 
-			// Nor is it asked with what is there to look into programs
-			// (which is checked there)
+			// With what is there to look into programs
 			for (cfg::_bool* one : {&g_cfg.core.spu_prof, &g_cfg.core.mfc_debug, &g_cfg.core.spu_debug, &g_cfg.core.spu_verification})
 			{
 				u32 made = 0;
@@ -1974,9 +1402,9 @@ int main()
 
 	if (failures)
 	{
-		std::fprintf(stderr, "test_llvm_jit: %d check(s) failed\n", failures);
+		std::fprintf(stderr, "test_jit: %d check(s) failed\n", failures);
 		return 1;
 	}
-	std::printf("test_llvm_jit: LLVM %s compiled and ran code for %s, ok\n", LLVM_VERSION_STRING, jit_compiler::cpu("").c_str());
+	std::printf("test_jit: ok\n");
 	return 0;
 }

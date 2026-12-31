@@ -4,6 +4,23 @@ What changed in the libretro core of this fork, newest first. Changes that come 
 
 ## Unreleased
 
+- LLVM is no longer part of the core on x86-64 processors: PPU and SPU code is
+  compiled, stored, loaded and run by the core's own code only. The core is
+  about half the size, and there is no LLVM to build first. The setting
+  `HAVE_LLVM` of the Makefile and `WITH_LLVM` of CMake have a meaning only on
+  ARM64, where the recompilers still are LLVM's. PPU code is compiled once
+  more after this update.
+- The SPU decoder "Interpreter (dynamic)" was made by LLVM and is there on
+  ARM64 only. Where it was chosen on x86-64, the static interpreter is used.
+- What compiled PPU code is stored for is what the processor has, not its
+  name: a processor that is new to the core is no longer taken for an older
+  one, and with another one that has the same nothing is compiled again.
+- Direct3D 11 and 12: a fragment program that reads a depth and stencil
+  buffer as a texture of one or three dimensions, or as a cube, could not be
+  compiled, which ended the game. A cube is read without its stencil.
+- Vulkan: three compute shaders that were compiled when first used are kept
+  ready in the core again.
+
 - The core's own code generator can make ARM64 code (cg_a64.c, C89), of all
   PPU and SPU code, and its object files and their loader know ARM64. The
   core does not use it there yet: PPU and SPU code on ARM64 is still LLVM's.

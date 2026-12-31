@@ -29,6 +29,7 @@ static struct cg_object   obj;
 static uint32_t           called;
 static uint64_t           segment;      /* r12 as that was */
 static uint32_t           mmio_asked;
+static uint32_t           unused_at;
 static int                mmio_is;
 
 static union { uint64_t align[CTX_SIZE / 8]; uint8_t at[CTX_SIZE]; } ctx;
@@ -177,6 +178,12 @@ static void stub(uint8_t *to, uint32_t id)
 #endif
 
 static struct ppu_cg_input input;
+
+static void rel_is_unused(void *user, uint32_t at, uint32_t type)
+{
+   (void)user;
+   unused_at = type == 4 ? at : 0;
+}
 
 static const char *last_called(void)
 {
@@ -392,9 +399,11 @@ static void loads_and_stores(void)
    set_gpr(4, 0x20);
    TEST_CHECK(RUN(moved));
    TEST_CHECK(gpr(3) == 8 && gpr(5) == 77);
-   /* one of a kind it does not know */
+   /* one of a kind it does not know: what is there stays, and it is said */
    relocs[1].rel_type = 4;
-   TEST_CHECK(!RUN(moved));
+   input.rel_unused   = rel_is_unused;
+   TEST_CHECK(RUN(moved) && unused_at == 4 && !gpr(5));
+   input.rel_unused   = NULL;
    input.relocs_count = 0;
    input.addr         = 0x1000;
 }
@@ -405,6 +414,7 @@ static void branches(void)
    static const uint32_t either[] = { 0x2C030001, 0x40820020 };
    /* li r4, 5; li r5, 6; bl +0x100 */
    static const uint32_t always[] = { 0x38800005, 0x38A00006, 0x48000101 };
+   static const uint32_t absolute[] = { 0x4800110A };
    /* bdnz -0x10 */
    static const uint32_t counted[] = { 0x4200FFF0 };
    static const uint32_t returns[] = { 0x4E800020 };
@@ -464,6 +474,9 @@ static void branches(void)
    TEST_CHECK(RUN(always));
    memcpy(&v, ctx.at + CTX_GPR + AT_LR, 8);
    TEST_CHECK(!strcmp(last_called(), "__0x1108") && v == 0x4100C);
+   /* (one that is not from where it is stays as it is written) */
+   TEST_CHECK(RUN(absolute));
+   TEST_CHECK(!strcmp(last_called(), "__0x1108"));
    input.relocatable = 0;
    input.seg_base    = 0;
    input.seg_first   = 0;
