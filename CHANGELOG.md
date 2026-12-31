@@ -4,6 +4,8 @@ What changed in the libretro core of this fork, newest first. Changes that come 
 
 ## Unreleased
 
+- 3rdparty/unordered_dense is no longer in the repository: nothing used it.
+
 - Compiled PPU code uses the processor's rotate instructions, and on ARM64
   the instructions that shift, invert, widen or multiply an operand on the
   way. The PPU code of a game is compiled once more after this update.

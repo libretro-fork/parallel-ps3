@@ -8,7 +8,6 @@
 #include <retro_atomic.h>
 #include <rthreads/retro_waitaddr.h>
 #include "Common/bitfield.hpp"
-#include "Common/unordered_map.hpp"
 #include "Emu/System.h"
 #include "Emu/cache_utils.hpp"
 #include "Emu/Memory/vm.h"
