@@ -11299,10 +11299,21 @@ void D3D12GSRender::flip(const rsx::display_flip_info_t& info)
 
 		const bool show = draw->frames_lack.shown(info);
 
+		if (lr_d3d12_device_shared() && !lr_d3d11_frames_draw_free())
+		{
+			// The GPU is to wait for the frontend before this frame goes
+			// into the texture: not with all that was drawn for it, too
+			draw->run();
+		}
+
 		auto* list = draw->commands.commands_list;
 		D3D12_CPU_DESCRIPTOR_HANDLE target{};
 
-		if (lr_d3d12_device_shared())
+		if (!list)
+		{
+			// (Direct3D refused it)
+		}
+		else if (lr_d3d12_device_shared())
 		{
 			// A texture of the frontend's device, which is the frontend's
 			// to read once the queue is past this list

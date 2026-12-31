@@ -56,7 +56,7 @@ static retro_atomic_size_t s_drawn_fence;
 static retro_atomic_size_t s_shown_fence;
 
 /* The renderer's side */
-static uint64_t s_draw_waited;
+static uint64_t s_draw_waited, s_draw_asked;
 static unsigned s_makes;
 
 /* retro_run's side */
@@ -95,6 +95,14 @@ static void op_draw_wait(void *ud, uint64_t value)
    /* never for a value the frontend's side has not signalled */
    TEST_CHECK((uint64_t)retro_atomic_load_acquire_size(&s_shown_fence) >= value);
    s_draw_waited = value;
+}
+
+/* Now and then the GPU is behind */
+static bool op_draw_past(void *ud, uint64_t value)
+{
+   (void)ud;
+   s_draw_asked = value;
+   return (value & 3) != 0;
 }
 
 static bool op_show_open(void *ud, unsigned slot)
@@ -148,10 +156,12 @@ static void *renderer(void *arg)
       TEST_CHECK(t->width == width);
 
       /* The frontend has shown this one since the renderer last drew into
-       * it: the renderer's context was told to wait for the end of its reads */
+       * it: the renderer's context was told to wait for the end of its
+       * reads, unless they are over */
       if (t->shown)
       {
-         TEST_CHECK(s_draw_waited == t->shown);
+         TEST_CHECK(s_draw_asked == t->shown);
+         TEST_CHECK((s_draw_waited == t->shown) == !(t->shown & 3));
          t->shown = 0;
       }
 
@@ -171,15 +181,18 @@ static void *renderer(void *arg)
 int main(void)
 {
    static const struct lr_d3d11_frames_ops ops = {
-      op_draw_make, op_draw_signal, op_draw_wait,
+      op_draw_make, op_draw_signal, op_draw_wait, op_draw_past,
       op_show_open, op_show_wait, op_show_signal
    };
    pthread_t thread;
    int last = 0, shown = 0, refused = 0, width = 0, height = 0;
    int round;
 
-   for (round = 0; round < 2; round++)
+   for (round = 0; round < 3; round++)
    {
+      /* the last time the frontend says that it is done with each: nobody
+       * signals, and nobody waits */
+      const int says = round == 2;
       int finished = 0;
       /* one texture at the frontend at a time, then three */
       unsigned holders = round ? 3 : 1;
@@ -216,6 +229,8 @@ int main(void)
          if (shown == 500 && !refused)
             s_fail_open = 1;
 
+         if (says)
+            lr_d3d11_frames_done(s_holder);
          slot = holders == 1 ? lr_d3d11_frames_take(&width, &height)
             : lr_d3d11_frames_take_for(s_holder, &width, &height);
          if (slot == -1)
@@ -270,6 +285,7 @@ int main(void)
 
       /* the last frame drawn is the last shown */
       TEST_CHECK(last == FRAMES);
+      TEST_CHECK(!says || (!s_draw_waited && !retro_atomic_load_acquire_size(&s_shown_fence)));
       TEST_CHECK(lr_d3d11_frames_take(&width, &height) == -1);
 
       /* and over again from the start */
@@ -278,7 +294,7 @@ int main(void)
       retro_atomic_store_release_size(&s_drawn_fence, 0);
       retro_atomic_store_release_size(&s_shown_fence, 0);
       retro_atomic_store_release_int(&s_done, 0);
-      s_draw_waited = s_show_waited = 0;
+      s_draw_waited = s_draw_asked = s_show_waited = 0;
       s_show_slot   = -1;
       last          = 0;
    }
@@ -291,6 +307,6 @@ int main(void)
    TEST_CHECK(s_device >= 1);
 
    printf("test_d3d11_frames: %d frames shown of %d drawn, each whole and after its fence; %u textures made, %u opened on %u devices, %d refused: %s\n",
-         shown, FRAMES * 2, s_makes, s_opens, s_device + 1, refused, test_failures ? "FAIL" : "ok");
+         shown, FRAMES * 3, s_makes, s_opens, s_device + 1, refused, test_failures ? "FAIL" : "ok");
    return test_failures ? 1 : 0;
 }

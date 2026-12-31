@@ -4,6 +4,11 @@ What changed in the libretro core of this fork, newest first. Changes that come 
 
 ## Unreleased
 
+- Direct3D 12: the GPU no longer holds back all of the game's next frame
+  until the frontend's display is done with an earlier one. This may be why
+  Direct3D 12 was less smooth than Vulkan; not confirmed on real hardware
+  yet. Direct3D 11 waits later, and for less.
+
 - 3rdparty/unordered_dense is no longer in the repository: nothing used it.
 
 - Compiled PPU code uses the processor's rotate instructions, and on ARM64

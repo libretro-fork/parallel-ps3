@@ -20,6 +20,13 @@ static void draw(int number)
    lr_d3d11_frames_publish();
 }
 
+static bool past(void *ud, uint64_t value)
+{
+   (void)ud;
+   (void)value;
+   return true;
+}
+
 int main(void)
 {
    struct lr_d3d11_frames_ops ops;
@@ -28,6 +35,7 @@ int main(void)
    ops.draw_make   = make;
    ops.draw_signal = tell;
    ops.draw_wait   = tell;
+   ops.draw_past   = past;
    ops.show_open   = open_slot;
    ops.show_wait   = tell;
    ops.show_signal = tell;

@@ -69,12 +69,28 @@ void lr_d3d11_frames_set_ops(const struct lr_d3d11_frames_ops *ops, void *ud)
       d3d11_frames_start();
 }
 
+bool lr_d3d11_frames_draw_free(void)
+{
+   struct d3d11_frame *f = &s_frames[s_draw];
+   if (f->shown && s_ops.draw_past(s_ops_ud, f->shown))
+      f->shown = 0;
+   return !f->shown;
+}
+
 int lr_d3d11_frames_draw_slot(int width, int height)
 {
    struct d3d11_frame *f = &s_frames[s_draw];
 
    if (width <= 0 || height <= 0)
       return -1;
+
+   /* The GPU waits, not this thread, and only with what goes into the slot.
+    * (A frame the frontend never took has nothing to wait for.) */
+   if (!lr_d3d11_frames_draw_free())
+   {
+      s_ops.draw_wait(s_ops_ud, f->shown);
+      f->shown = 0;
+   }
 
    if (!f->made || f->made_width != width || f->made_height != height)
    {
@@ -108,16 +124,6 @@ void lr_d3d11_frames_publish(void)
 
    retro_atomic_store_release_int(&s_due[s_draw], lr_frame_due_of());
    s_draw = lr_frame_queue_publish(&s_queue, s_draw);
-
-   /* The next frame is drawn into this one once the frontend is past it:
-    * the GPU waits, not this thread. (A frame the frontend never took has
-    * nothing to wait for.) */
-   f = &s_frames[s_draw];
-   if (f->shown)
-   {
-      s_ops.draw_wait(s_ops_ud, f->shown);
-      f->shown = 0;
-   }
 }
 
 int lr_d3d11_frames_take(int *width, int *height)
@@ -172,6 +178,12 @@ int lr_d3d11_frames_take_for(unsigned holder, int *width, int *height)
    *width            = f->width;
    *height           = f->height;
    return (int)s_show[holder];
+}
+
+void lr_d3d11_frames_done(unsigned holder)
+{
+   if (holder < LR_D3D11_FRAMES_HOLDERS)
+      s_showing[holder] = false;
 }
 
 void lr_d3d11_frames_show_again(void)

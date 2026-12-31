@@ -27,6 +27,8 @@ static struct retro_hw_render_context_negotiation_interface_d3d12 lr_d3d12_prese
 static const struct retro_hw_render_interface_d3d12 *lr_d3d12_present_iface;
 /* Version 2: a frame is given with its fence, a holder for each sync index */
 static bool lr_d3d12_present_v2;
+/* the last holder is of more than one of the frontend's indices */
+static bool lr_d3d12_present_shares;
 /* Which holder a sync index is: how many indices the frontend has below it */
 static unsigned char lr_d3d12_present_holder[32];
 
@@ -110,6 +112,7 @@ int lr_d3d12_present_reset(retro_environment_t environ_cb)
             holders++;
          }
       }
+      lr_d3d12_present_shares = holders > LR_D3D11_FRAMES_HOLDERS;
    }
    return 1;
 }
@@ -149,6 +152,9 @@ bool lr_d3d12_present_frame(retro_video_refresh_t video_cb, unsigned *width, uns
       /* The frontend is done with what it was last given for this index:
        * that texture can go back to the renderer */
       iface->wait_sync_index(iface->handle);
+      /* (on the GPU too, unless more than one index shares the holder) */
+      if (holder < LR_D3D11_FRAMES_HOLDERS - 1 || !lr_d3d12_present_shares)
+         lr_d3d11_frames_done(holder);
    }
 
    slot = lr_d3d11_frames_take_for(holder, &w, &h);

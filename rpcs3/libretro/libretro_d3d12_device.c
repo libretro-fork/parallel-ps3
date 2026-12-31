@@ -123,6 +123,12 @@ static void lr_d3d12_op_draw_wait(void *ud, uint64_t value)
    ID3D12CommandQueue_Wait(lr_d3d12.own_queue, lr_d3d12.shown, (UINT64)value);
 }
 
+static bool lr_d3d12_op_draw_past(void *ud, uint64_t value)
+{
+   (void)ud;
+   return ID3D12Fence_GetCompletedValue(lr_d3d12.shown) >= (UINT64)value;
+}
+
 static bool lr_d3d12_op_show_open(void *ud, unsigned slot)
 {
    /* one device: the texture is the frontend's to read as it is */
@@ -150,7 +156,7 @@ static bool lr_d3d12_open_rest(void)
 {
    static const struct lr_d3d11_frames_ops ops =
    {
-      lr_d3d12_op_draw_make, lr_d3d12_op_draw_signal, lr_d3d12_op_draw_wait,
+      lr_d3d12_op_draw_make, lr_d3d12_op_draw_signal, lr_d3d12_op_draw_wait, lr_d3d12_op_draw_past,
       lr_d3d12_op_show_open, lr_d3d12_op_show_wait, lr_d3d12_op_show_signal
    };
    D3D12_COMMAND_QUEUE_DESC queue;

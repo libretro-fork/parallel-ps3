@@ -59,6 +59,8 @@ struct lr_d3d11_frames_ops
     * renderer's context waits (the GPU, not the thread) for the shown fence
     * to reach value */
    void (*draw_wait)(void *ud, uint64_t value);
+   /* Whether the shown fence has reached value */
+   bool (*draw_past)(void *ud, uint64_t value);
 
    /* --- retro_run's thread, with the frontend's context its own --------- */
 
@@ -77,8 +79,16 @@ struct lr_d3d11_frames_ops
  * lr_d3d11_frames_reset. ops is copied. */
 void lr_d3d11_frames_set_ops(const struct lr_d3d11_frames_ops *ops, void *ud);
 
+/* The renderer's thread: whether the frontend is past the slot that
+ * lr_d3d11_frames_draw_slot will give. When it is not, that call has the
+ * GPU wait: what was drawn for the frame so far, elsewhere, should be on its
+ * way before it, as it need not wait. */
+bool lr_d3d11_frames_draw_free(void);
+
 /* The renderer's thread: the slot to draw the next frame into, width x
- * height; -1 when its texture cannot be had */
+ * height; -1 when its texture cannot be had. The GPU waits for the frontend
+ * from here on, if it has to: only what is drawn into the slot is to come
+ * after this, not all of the frame. */
 int lr_d3d11_frames_draw_slot(int width, int height);
 
 /* The renderer's thread: the frame drawn since lr_d3d11_frames_draw_slot is
@@ -101,6 +111,12 @@ int lr_d3d11_frames_take(int *width, int *height);
  * frontend is to be done with that one (wait_sync_index, for the holder's
  * sync index) before this is called. lr_d3d11_frames_take is holder 0's. */
 int lr_d3d11_frames_take_for(unsigned holder, int *width, int *height);
+
+/* retro_run, before that: the frontend is done with what the holder has, on
+ * the GPU as well, so nobody has to wait for it. (A signal would come after
+ * all that the frontend's queue has by now - newer frames, and the display
+ * they wait for.) */
+void lr_d3d11_frames_done(unsigned holder);
 
 /* retro_run, where the frontend has another device or driver than it was given
  * the frames so far on, with the renderer's thread running all the while: no

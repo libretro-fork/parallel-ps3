@@ -154,6 +154,12 @@ static void lr_d3d11_op_draw_wait(void *ud, uint64_t value)
       ID3D11DeviceContext4_Wait(lr_d3d11.own_context4, lr_d3d11.shown_own, value);
 }
 
+static bool lr_d3d11_op_draw_past(void *ud, uint64_t value)
+{
+   (void)ud;
+   return !lr_d3d11.shown_own || ID3D11Fence_GetCompletedValue(lr_d3d11.shown_own) >= value;
+}
+
 static bool lr_d3d11_op_show_open(void *ud, unsigned slot)
 {
    struct lr_d3d11_slot *s = &lr_d3d11.slots[slot];
@@ -240,7 +246,7 @@ bool lr_d3d11_device_open(ID3D11Device *frontend_device, ID3D11DeviceContext *fr
 {
    static const D3D_FEATURE_LEVEL levels[] = { D3D_FEATURE_LEVEL_11_1, D3D_FEATURE_LEVEL_11_0 };
    static const struct lr_d3d11_frames_ops ops = {
-      lr_d3d11_op_draw_make, lr_d3d11_op_draw_signal, lr_d3d11_op_draw_wait,
+      lr_d3d11_op_draw_make, lr_d3d11_op_draw_signal, lr_d3d11_op_draw_wait, lr_d3d11_op_draw_past,
       lr_d3d11_op_show_open, lr_d3d11_op_show_wait, lr_d3d11_op_show_signal
    };
    lr_d3d11_create_device_t create;
