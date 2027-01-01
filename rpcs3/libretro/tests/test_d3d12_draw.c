@@ -183,6 +183,8 @@ int main(void)
       return 1;
 
    TEST_CHECK(rsx_d3d12_commands_make(&c, lr_d3d12_device(), lr_d3d12_device_queue()));
+   if (getenv("D3D12_RECORD"))
+      TEST_CHECK(rsx_d3d12_commands_record_apart(&c));
    TEST_CHECK(rsx_d3d12_heap_make(&constants, lr_d3d12_device(), D3D12_HEAP_TYPE_UPLOAD, 65536, 1));
    TEST_CHECK(rsx_d3d12_heap_make(&parameters, lr_d3d12_device(), D3D12_HEAP_TYPE_UPLOAD, 16384, 1));
    TEST_CHECK(rsx_d3d12_heap_make(&stream, lr_d3d12_device(), D3D12_HEAP_TYPE_UPLOAD, 4096, 1));

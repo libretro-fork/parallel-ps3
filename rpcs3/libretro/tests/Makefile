@@ -18,7 +18,7 @@ LRC_DEFS := -DHAVE_DYLIB -DHAVE_SSL -DHAVE_RETROSSL -DHAVE_CRYPTO \
 	-DHAVE_RWAV -DHAVE_RFLAC -DHAVE_RVORBIS -DHAVE_ROPUS -DHAVE_RMP3 -DHAVE_RAAC \
 	-DHAVE_RMP4 -DHAVE_RAC3 -DHAVE_RWMA -DHAVE_RWEBM -DHAVE_RATRAC3 -DHAVE_RATRAC3P
 
-TESTS := test_zstd test_deflate test_rxml test_png_rows test_images test_jpg_rows test_http test_bcn test_tls_duplex test_yaml test_font test_np2 test_rsx_scale test_vpost test_atracx test_vdec test_media test_record test_config_database test_vblank_list test_video_sink test_video_sink_tsan test_vk_images test_vk_images_tsan test_sw_frames test_sw_frames_tsan test_gl_frames test_gl_fallback test_d3d11_frames test_d3d11_frames_tsan test_pad_values test_input_poll test_audio_handover test_audio_ring test_audio_ring_tsan test_audio_mix test_cell_sync_line test_cell_sync_line_tsan test_rsx_fp_patch test_vk_defer test_vk_defer_tsan test_vk_readback_wait test_vk_readback_wait_tsan test_object_pack test_object_pack_tsan test_eeprom_table test_eeprom_table_tsan test_lf_u64_map test_lf_u64_map_tsan test_lf_item_pool test_lf_item_pool_tsan test_lf_block_slots test_lf_block_slots_tsan test_lf_sig_table test_lf_sig_table_tsan test_cpu_slots test_cpu_slots_tsan test_cpu_guard test_cpu_guard_tsan test_build_word test_build_word_tsan test_gl_state_table test_vk_sampler_table test_key_list test_ptr_list test_node_list test_page_words test_pc_lists test_pc_slots test_spu_flow test_addr_sizes test_view_cache test_slot_registry test_ptr_table test_addr_map test_pair_list test_block_bits test_vm_range_locks test_vm_range_locks_tsan test_spu_pc_table test_spu_pc_table_tsan test_jit_bump test_jit_bump_tsan test_rw_word test_rw_word_tsan test_yaml_value test_patch_db test_patch_options test_guest_atomic test_guest_atomic_tsan test_init_word test_init_word_tsan test_owner_calls test_owner_calls_tsan test_hle_service test_hle_service_tsan test_lf_hazard test_lf_hazard_tsan test_dma_views test_dma_views_tsan test_guest_page_locks test_guest_page_locks_tsan test_guest_faults test_guest_faults_tsan test_vk_interp_uploads test_vk_interp_dynamic test_crypto_hashes test_vk_heap test_vk_heap_tsan test_np_pool test_np_pool_tsan test_lf_post test_timer_ctrl test_lv2_waitset test_lv2_countq test_lv2_ownq test_lv2_flagq test_lv2_rwq test_lv2_lwq test_gcm_io_pages test_lv2_evq test_lv2_sched test_jit_cores test_rpcn_signal test_rsx_wake test_rsx_wake_tsan test_call_workers test_call_workers_tsan test_rsx_hold test_rsx_hold_tsan test_rsx_timestamp test_rpcn_reply_slots test_rpcn_reply_slots_tsan test_hle_module test_hle_libraries test_osk_text test_osk_text_tsan test_game_text_patch test_edge_inflate test_net_wake test_vk_loader test_tsc_cpuid test_tsc_perf test_spu_ref test_edge_geom test_draw_history test_image_copy test_range_list test_byte_cover test_drawn_memory test_shared_memory test_rsx_frames_lack test_edat_lz test_url_parse test_cg test_cg_object test_cg_link test_ppu_cg test_spu_cg test_index_expand test_word_swap test_texture_table test_frame_due test_frame_queue test_query_slots test_block_ranges test_texture_rows test_spu_delay_loop test_spu_wait_pace test_spu_lock_poll test_spu_plain_word test_spu_plain_word_tsan test_program_ucode test_texture_formats test_texture_layout test_texture_texels test_tiled_rows test_vertex_ranges test_draw_merge test_swizzle_part test_upscaler
+TESTS := test_zstd test_deflate test_rxml test_png_rows test_images test_jpg_rows test_http test_bcn test_tls_duplex test_yaml test_font test_np2 test_rsx_scale test_vpost test_atracx test_vdec test_media test_record test_config_database test_vblank_list test_video_sink test_video_sink_tsan test_vk_images test_vk_images_tsan test_sw_frames test_sw_frames_tsan test_gl_frames test_gl_fallback test_d3d11_frames test_d3d11_frames_tsan test_pad_values test_input_poll test_audio_handover test_audio_ring test_audio_ring_tsan test_audio_mix test_cell_sync_line test_cell_sync_line_tsan test_rsx_fp_patch test_vk_defer test_vk_defer_tsan test_call_ring test_call_ring_tsan test_vk_readback_wait test_vk_readback_wait_tsan test_object_pack test_object_pack_tsan test_eeprom_table test_eeprom_table_tsan test_lf_u64_map test_lf_u64_map_tsan test_lf_item_pool test_lf_item_pool_tsan test_lf_block_slots test_lf_block_slots_tsan test_lf_sig_table test_lf_sig_table_tsan test_cpu_slots test_cpu_slots_tsan test_cpu_guard test_cpu_guard_tsan test_build_word test_build_word_tsan test_gl_state_table test_vk_sampler_table test_key_list test_ptr_list test_node_list test_page_words test_pc_lists test_pc_slots test_spu_flow test_addr_sizes test_view_cache test_slot_registry test_ptr_table test_addr_map test_pair_list test_block_bits test_vm_range_locks test_vm_range_locks_tsan test_spu_pc_table test_spu_pc_table_tsan test_jit_bump test_jit_bump_tsan test_rw_word test_rw_word_tsan test_yaml_value test_patch_db test_patch_options test_guest_atomic test_guest_atomic_tsan test_init_word test_init_word_tsan test_owner_calls test_owner_calls_tsan test_hle_service test_hle_service_tsan test_lf_hazard test_lf_hazard_tsan test_dma_views test_dma_views_tsan test_guest_page_locks test_guest_page_locks_tsan test_guest_faults test_guest_faults_tsan test_vk_interp_uploads test_vk_interp_dynamic test_crypto_hashes test_vk_heap test_vk_heap_tsan test_np_pool test_np_pool_tsan test_lf_post test_timer_ctrl test_lv2_waitset test_lv2_countq test_lv2_ownq test_lv2_flagq test_lv2_rwq test_lv2_lwq test_gcm_io_pages test_lv2_evq test_lv2_sched test_jit_cores test_rpcn_signal test_rsx_wake test_rsx_wake_tsan test_call_workers test_call_workers_tsan test_rsx_hold test_rsx_hold_tsan test_rsx_timestamp test_rpcn_reply_slots test_rpcn_reply_slots_tsan test_hle_module test_hle_libraries test_osk_text test_osk_text_tsan test_game_text_patch test_edge_inflate test_net_wake test_vk_loader test_tsc_cpuid test_tsc_perf test_spu_ref test_edge_geom test_draw_history test_image_copy test_range_list test_byte_cover test_drawn_memory test_shared_memory test_rsx_frames_lack test_edat_lz test_url_parse test_cg test_cg_object test_cg_link test_ppu_cg test_spu_cg test_index_expand test_word_swap test_texture_table test_frame_due test_frame_queue test_query_slots test_block_ranges test_texture_rows test_spu_delay_loop test_spu_wait_pace test_spu_lock_poll test_spu_plain_word test_spu_plain_word_tsan test_program_ucode test_texture_formats test_texture_layout test_texture_texels test_tiled_rows test_vertex_ranges test_draw_merge test_swizzle_part test_upscaler
 
 test_zstd_LRC := \
 	$(LRC)/encodings/encoding_rzstd.c \
@@ -589,11 +589,17 @@ test_d3d12_device: test_d3d12_device.c test_common.h ../libretro_d3d12_device.c 
 	$(CC) $(CFLAGS) $(TEST_STD) -Wno-long-long -DHAVE_DYLIB -o $@ test_d3d12_device.c ../libretro_d3d12_device.c ../libretro_d3d11_frames.c ../libretro_frame_queue.c ../libretro_sw_frames.c ../libretro_frame_due.c \
 		$(LRC)/dynamic/dylib.c $(LRC)/encodings/encoding_utf.c $(LRC)/compat/compat_strl.c $(LDFLAGS) -ld3d12 -ldxguid
 
+# What the lists need with a thread of their own. Each of the tests below
+# records so when the environment has D3D12_RECORD=1
+D3D12_RECORDER_RING := ../../Emu/RSX/D3D12/d3d12_recorder.c ../../Emu/RSX/Common/call_ring.c
+D3D12_RECORDER_LRC  := $(LRC)/rthreads/retro_waitaddr.c $(LRC)/rthreads/retro_eventcount.c $(LRC)/rthreads/rthreads.c
+D3D12_RECORDER_SRC  := $(D3D12_RECORDER_RING) $(D3D12_RECORDER_LRC)
+
 # The Direct3D 12 renderer's command lists on a Direct3D 12 driver. Windows
 # only, and not part of `check`:
 #   make test_d3d12_commands && ./test_d3d12_commands.exe
 test_d3d12_commands: test_d3d12_commands.c test_common.h ../../Emu/RSX/D3D12/d3d12_commands.c ../../Emu/RSX/D3D12/d3d12_commands.h ../libretro_d3d12_device.c $(D3D11_FRAMES_DEPS)
-	$(CC) $(CFLAGS) $(TEST_STD) -Wno-long-long -DHAVE_DYLIB -o $@ test_d3d12_commands.c ../../Emu/RSX/D3D12/d3d12_commands.c ../libretro_d3d12_device.c \
+	$(CC) $(CFLAGS) $(TEST_STD) -Wno-long-long -DHAVE_DYLIB -DHAVE_THREADS -o $@ test_d3d12_commands.c ../../Emu/RSX/D3D12/d3d12_commands.c $(D3D12_RECORDER_SRC) ../libretro_d3d12_device.c \
 		../libretro_d3d11_frames.c ../libretro_frame_queue.c ../libretro_sw_frames.c ../libretro_frame_due.c \
 		$(LRC)/dynamic/dylib.c $(LRC)/encodings/encoding_utf.c $(LRC)/compat/compat_strl.c $(LDFLAGS) -ld3d12
 
@@ -601,7 +607,7 @@ test_d3d12_commands: test_d3d12_commands.c test_common.h ../../Emu/RSX/D3D12/d3d
 # not part of `check`:
 #   make test_d3d12_heap && ./test_d3d12_heap.exe
 test_d3d12_heap: test_d3d12_heap.c test_common.h ../../Emu/RSX/D3D12/d3d12_heap.c ../../Emu/RSX/D3D12/d3d12_heap.h ../../Emu/RSX/D3D12/d3d12_commands.c ../libretro_d3d12_device.c $(D3D11_FRAMES_DEPS)
-	$(CC) $(CFLAGS) $(TEST_STD) -Wno-long-long -DHAVE_DYLIB -o $@ test_d3d12_heap.c ../../Emu/RSX/D3D12/d3d12_heap.c ../../Emu/RSX/D3D12/d3d12_commands.c \
+	$(CC) $(CFLAGS) $(TEST_STD) -Wno-long-long -DHAVE_DYLIB -DHAVE_THREADS -o $@ test_d3d12_heap.c ../../Emu/RSX/D3D12/d3d12_heap.c ../../Emu/RSX/D3D12/d3d12_commands.c $(D3D12_RECORDER_SRC) \
 		../libretro_d3d12_device.c ../libretro_d3d11_frames.c ../libretro_frame_queue.c ../libretro_sw_frames.c ../libretro_frame_due.c \
 		$(LRC)/dynamic/dylib.c $(LRC)/encodings/encoding_utf.c $(LRC)/compat/compat_strl.c $(LDFLAGS) -ld3d12
 
@@ -609,7 +615,7 @@ test_d3d12_heap: test_d3d12_heap.c test_common.h ../../Emu/RSX/D3D12/d3d12_heap.
 # Windows only, and not part of `check`:
 #   make test_d3d12_bind && ./test_d3d12_bind.exe
 test_d3d12_bind: test_d3d12_bind.c test_common.h ../../Emu/RSX/D3D12/d3d12_bind.c ../../Emu/RSX/D3D12/d3d12_bind.h ../../Emu/RSX/D3D12/d3d12_commands.c ../libretro_d3d12_device.c $(D3D11_FRAMES_DEPS)
-	$(CC) $(CFLAGS) $(TEST_STD) -Wno-long-long -DHAVE_DYLIB -o $@ test_d3d12_bind.c ../../Emu/RSX/D3D12/d3d12_bind.c ../../Emu/RSX/D3D12/d3d12_commands.c \
+	$(CC) $(CFLAGS) $(TEST_STD) -Wno-long-long -DHAVE_DYLIB -DHAVE_THREADS -o $@ test_d3d12_bind.c ../../Emu/RSX/D3D12/d3d12_bind.c ../../Emu/RSX/D3D12/d3d12_commands.c $(D3D12_RECORDER_SRC) \
 		../libretro_d3d12_device.c ../libretro_d3d11_frames.c ../libretro_frame_queue.c ../libretro_sw_frames.c ../libretro_frame_due.c \
 		$(LRC)/dynamic/dylib.c $(LRC)/encodings/encoding_utf.c $(LRC)/compat/compat_strl.c $(LDFLAGS) -ld3d12
 
@@ -618,8 +624,8 @@ test_d3d12_bind: test_d3d12_bind.c test_common.h ../../Emu/RSX/D3D12/d3d12_bind.
 # only, and not part of `check`:
 #   make test_d3d12_target && ./test_d3d12_target.exe
 test_d3d12_target: test_d3d12_target.c test_common.h ../../Emu/RSX/D3D12/d3d12_target.c ../../Emu/RSX/D3D12/d3d12_target.h ../../Emu/RSX/Common/image_copy.c ../../Emu/RSX/Common/image_copy.h ../../Emu/RSX/D3D12/d3d12_commands.c ../libretro_d3d12_device.c $(D3D11_FRAMES_DEPS)
-	$(CC) $(CFLAGS) $(TEST_STD) -Wno-long-long -DHAVE_DYLIB -o $@ test_d3d12_target.c ../../Emu/RSX/D3D12/d3d12_target.c ../../Emu/RSX/Common/image_copy.c \
-		../../Emu/RSX/D3D12/d3d12_commands.c ../libretro_d3d12_device.c ../libretro_d3d11_frames.c ../libretro_frame_queue.c ../libretro_sw_frames.c ../libretro_frame_due.c \
+	$(CC) $(CFLAGS) $(TEST_STD) -Wno-long-long -DHAVE_DYLIB -DHAVE_THREADS -o $@ test_d3d12_target.c ../../Emu/RSX/D3D12/d3d12_target.c ../../Emu/RSX/Common/image_copy.c \
+		../../Emu/RSX/D3D12/d3d12_commands.c $(D3D12_RECORDER_SRC) ../libretro_d3d12_device.c ../libretro_d3d11_frames.c ../libretro_frame_queue.c ../libretro_sw_frames.c ../libretro_frame_due.c \
 		$(LRC)/dynamic/dylib.c $(LRC)/encodings/encoding_utf.c $(LRC)/compat/compat_strl.c $(LDFLAGS) -ld3d12 -ld3d11
 
 # The Direct3D 12 renderer's textures and samplers on a Direct3D 12 driver:
@@ -628,9 +634,9 @@ test_d3d12_target: test_d3d12_target.c test_common.h ../../Emu/RSX/D3D12/d3d12_t
 #   make test_d3d12_texture && ./test_d3d12_texture.exe
 D3D12_TEXTURE_SRC := ../../Emu/RSX/D3D12/d3d12_texture.c ../../Emu/RSX/D3D12/d3d12_heap.c ../../Emu/RSX/D3D12/d3d12_commands.c \
 	../../Emu/RSX/D3D11/d3d11_texture.c ../../Emu/RSX/D3D11/d3d11_state.c ../../Emu/RSX/Common/image_copy.c ../../Emu/RSX/Common/texture_table.c \
-	../../Emu/RSX/D3D12/d3d12_texture_memory.c ../../Emu/RSX/Common/block_ranges.c ../../Emu/RSX/Common/drawn_memory.c $(LRC)/rthreads/rthreads.c
+	../../Emu/RSX/D3D12/d3d12_texture_memory.c ../../Emu/RSX/Common/block_ranges.c ../../Emu/RSX/Common/drawn_memory.c $(D3D12_RECORDER_SRC)
 test_d3d12_texture: test_d3d12_texture.c test_common.h $(D3D12_TEXTURE_SRC) ../../Emu/RSX/D3D12/d3d12_texture.h ../libretro_d3d12_device.c $(D3D11_FRAMES_DEPS)
-	$(CC) $(CFLAGS) $(TEST_STD) -Wno-long-long -DHAVE_DYLIB -o $@ test_d3d12_texture.c $(D3D12_TEXTURE_SRC) \
+	$(CC) $(CFLAGS) $(TEST_STD) -Wno-long-long -DHAVE_DYLIB -DHAVE_THREADS -o $@ test_d3d12_texture.c $(D3D12_TEXTURE_SRC) \
 		../libretro_d3d12_device.c ../libretro_d3d11_frames.c ../libretro_frame_queue.c ../libretro_sw_frames.c ../libretro_frame_due.c \
 		$(LRC)/dynamic/dylib.c $(LRC)/encodings/encoding_utf.c $(LRC)/compat/compat_strl.c $(LDFLAGS) -ld3d12 -ld3d11
 
@@ -640,7 +646,7 @@ test_d3d12_texture: test_d3d12_texture.c test_common.h $(D3D12_TEXTURE_SRC) ../.
 #   make test_d3d12_draw && ./test_d3d12_draw.exe
 D3D12_DRAW_SRC := ../../Emu/RSX/D3D12/d3d12_commands.c ../../Emu/RSX/D3D12/d3d12_heap.c ../../Emu/RSX/D3D12/d3d12_bind.c \
 	../../Emu/RSX/D3D12/d3d12_pipeline.c ../../Emu/RSX/D3D11/d3d11_state.c \
-	../../Emu/RSX/Common/rsx_wake.c $(LRC)/rthreads/retro_waitaddr.c $(LRC)/rthreads/retro_eventcount.c $(LRC)/rthreads/rthreads.c
+	../../Emu/RSX/Common/rsx_wake.c $(D3D12_RECORDER_SRC)
 test_d3d12_draw: test_d3d12_draw.c test_common.h $(D3D12_DRAW_SRC) ../libretro_d3d12_device.c $(D3D11_HEAP_RSLC) $(D3D11_FRAMES_DEPS)
 	$(CC) $(CFLAGS) $(LRC_STD) -w -DRSLC_EXTENDED -DRSLC_NO_TEXT -c $(D3D11_HEAP_RSLC)
 	$(CC) $(CFLAGS) $(TEST_STD) -Wno-long-long -DHAVE_DYLIB -DHAVE_THREADS -o $@ test_d3d12_draw.c $(D3D12_DRAW_SRC) \
@@ -1375,6 +1381,12 @@ test_vk_readback_wait_tsan: $(VK_RBWAIT_DEPS)
 VK_DEFER_DEPS := test_vk_defer.c test_common.h ../../Emu/RSX/VK/vk_defer.c ../../Emu/RSX/VK/vk_defer.h
 VK_DEFER_LRC  := $(LRC)/rthreads/retro_waitaddr.c $(LRC)/rthreads/retro_eventcount.c $(LRC)/rthreads/rthreads.c
 
+test_call_ring: test_call_ring.c test_common.h ../../Emu/RSX/Common/call_ring.c ../../Emu/RSX/Common/call_ring.h
+	$(CC) $(CFLAGS) -std=gnu89 $(SANITIZE) -o $@ test_call_ring.c ../../Emu/RSX/Common/call_ring.c -x c -std=gnu99 -DHAVE_THREADS $(VK_DEFER_LRC) $(LDFLAGS) $(LDLIBS) -lpthread
+
+test_call_ring_tsan: test_call_ring.c test_common.h ../../Emu/RSX/Common/call_ring.c ../../Emu/RSX/Common/call_ring.h
+	$(CC) $(CFLAGS) -std=gnu89 -fsanitize=thread -o $@ test_call_ring.c ../../Emu/RSX/Common/call_ring.c -x c -std=gnu99 -DHAVE_THREADS $(VK_DEFER_LRC) $(LDFLAGS) $(LDLIBS) -lpthread
+
 test_vk_defer: $(VK_DEFER_DEPS)
 	$(CC) $(CFLAGS) -std=gnu89 -I../../../3rdparty/Vulkan-Headers/include $(SANITIZE) -o $@ test_vk_defer.c ../../Emu/RSX/VK/vk_defer.c -x c -std=gnu99 -DHAVE_THREADS $(VK_DEFER_LRC) $(LDFLAGS) $(LDLIBS) -lpthread
 
@@ -1534,6 +1546,8 @@ check: all
 	./test_rsx_fp_patch
 	./test_vk_defer
 	./test_vk_defer_tsan
+	./test_call_ring
+	./test_call_ring_tsan
 	./test_vk_readback_wait
 	./test_vk_readback_wait_tsan
 	./test_lf_block_slots

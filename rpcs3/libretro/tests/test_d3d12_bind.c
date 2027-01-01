@@ -44,6 +44,8 @@ int main(void)
       return 0;
    }
    TEST_CHECK(rsx_d3d12_commands_make(&c, lr_d3d12_device(), lr_d3d12_device_queue()));
+   if (getenv("D3D12_RECORD"))
+      TEST_CHECK(rsx_d3d12_commands_record_apart(&c));
    TEST_CHECK(rsx_d3d12_bind_make(&tables, lr_d3d12_device()));
 
    memset(&desc, 0, sizeof(desc));

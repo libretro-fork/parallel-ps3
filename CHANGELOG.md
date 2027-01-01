@@ -4,6 +4,11 @@ What changed in the libretro core of this fork, newest first. Changes that come 
 
 ## Unreleased
 
+- Direct3D 12: the recording of the draws into the graphics driver's command
+  lists, and the giving of those to the GPU, can be done by a thread of its
+  own, as for Vulkan. The core option is the same one, now called "Recording
+  Thread", and is on by default.
+
 - Direct3D 12: a fast GPU is no longer given a command list every 64 draws.
   The renderer did that whenever the GPU had nothing left to do, which one
   that keeps up with the game nearly always has: each list takes the system

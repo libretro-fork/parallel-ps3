@@ -62,6 +62,11 @@ void lr_d3d12_device_close(void);
 /* The device, NULL before it is open */
 ID3D12Device       *lr_d3d12_device(void);
 
+/* The renderer's thread: whether lr_d3d12_device_queue is about to change
+ * queues, which it does to both of them: what is to run on the last one is to
+ * be there before */
+bool                lr_d3d12_device_queue_moved(void);
+
 /* The renderer's thread: the queue its lists go to, NULL before it is open.
  * Asked for at each frame, as it is another one once the frontend is there
  * again (lr_d3d12_device_front_again); what runs there then comes after what

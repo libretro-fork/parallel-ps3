@@ -82,6 +82,9 @@ void NullGSRender::end()
 #include "Utilities/object_pack.h"
 #include "Utilities/File.h"
 
+// The recording of the draws on a thread of its own (libretro_core.cpp)
+extern bool g_libretro_record_thread;
+
 namespace
 {
 	// The game's programs as Direct3D runs them: what the Vulkan renderer's
@@ -10554,6 +10557,11 @@ void D3D12GSRender::on_init_thread()
 		rsx_d3d12_heap_make(&draw->instance_lookup, draw->device, D3D12_HEAP_TYPE_UPLOAD, 0x200000u, 1) &&
 		rsx_d3d12_heap_make(&draw->instance_constants, draw->device, D3D12_HEAP_TYPE_UPLOAD, 0x800000u, 1);
 
+	if (draw->ready && g_libretro_record_thread && !rsx_d3d12_commands_record_apart(&draw->commands))
+	{
+		rsx_log.warning("Direct3D 12: no thread for the recording of command lists; the renderer's own does it");
+	}
+
 	if (!draw->ready)
 	{
 		rsx_log.error("Direct3D 12: what the renderer draws with could not be made; nothing will be drawn");
@@ -10697,6 +10705,7 @@ void D3D12GSRender::on_exit()
 		// The queue past everything this thread gave it, before what it
 		// drew with is let go of
 		rsx_d3d12_commands_wait(&draw->commands, draw->commands.commands_value);
+		rsx_d3d12_commands_drain(&draw->commands);
 		draw->overlay_free();
 		rsx_d3d12_upscaler_free(&draw->upscaler, nullptr);
 		rsx_draw_history_free(&draw->history);
@@ -11257,6 +11266,11 @@ void D3D12GSRender::flip(const rsx::display_flip_info_t& info)
 	if (draw)
 	{
 		// (another one, when the frontend made its driver anew)
+		if (lr_d3d12_device_queue_moved())
+		{
+			rsx_d3d12_commands_drain(&draw->commands);
+		}
+
 		draw->commands.commands_queue = lr_d3d12_device_queue();
 		rsx_vertex_ranges_next(&draw->vertex_ranges);
 	}
@@ -11317,6 +11331,7 @@ void D3D12GSRender::flip(const rsx::display_flip_info_t& info)
 			// The GPU is to wait for the frontend before this frame goes
 			// into the texture: not with all that was drawn for it, too
 			draw->run();
+			rsx_d3d12_commands_drain(&draw->commands);
 		}
 
 		auto* list = draw->commands.commands_list;
@@ -11364,7 +11379,10 @@ void D3D12GSRender::flip(const rsx::display_flip_info_t& info)
 
 				draw->upscaler_flip(slot, info.buffer, frame_width, frame_height, !written);
 
+				// What the frontend does with it, on the same queue, is to
+				// come after
 				draw->run_frame();
+				rsx_d3d12_commands_drain(&draw->commands);
 				if (show)
 				{
 					lr_d3d11_frames_publish();
@@ -11398,6 +11416,7 @@ void D3D12GSRender::flip(const rsx::display_flip_info_t& info)
 			}
 
 			draw->run_frame();
+			rsx_d3d12_commands_drain(&draw->commands);
 			if (show)
 			{
 				lr_d3d12_device_readback_publish();

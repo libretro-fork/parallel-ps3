@@ -275,6 +275,11 @@ D3D12_RESOURCE_STATES lr_d3d12_device_frame_state(void) { return lr_d3d12.frame_
 ID3D12Fence          *lr_d3d12_device_drawn_fence(void) { return lr_d3d12.drawn; }
 UINT64                lr_d3d12_device_drawn_value(void) { return lr_d3d12.drawn_value; }
 
+bool lr_d3d12_device_queue_moved(void)
+{
+   return retro_atomic_load_acquire_ptr(&lr_d3d12.next_queue) != NULL;
+}
+
 ID3D12CommandQueue *lr_d3d12_device_queue(void)
 {
    ID3D12CommandQueue *next = (ID3D12CommandQueue*)retro_atomic_load_acquire_ptr(&lr_d3d12.next_queue);

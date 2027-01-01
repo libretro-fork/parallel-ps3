@@ -105,6 +105,8 @@ int main(void)
    memset(&textures, 0, sizeof(textures));
    textures.textures_release = on_release;
    TEST_CHECK(rsx_d3d12_commands_make(&c, lr_d3d12_device(), lr_d3d12_device_queue()));
+   if (getenv("D3D12_RECORD"))
+      TEST_CHECK(rsx_d3d12_commands_record_apart(&c));
    TEST_CHECK(rsx_d3d12_textures_make(&textures, lr_d3d12_device()));
 
    memset(&heap, 0, sizeof(heap));

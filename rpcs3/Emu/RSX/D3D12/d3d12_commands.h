@@ -32,7 +32,9 @@ struct rsx_d3d12_commands
 {
    ID3D12CommandQueue        *commands_queue;
    ID3D12Device              *commands_device;
-   ID3D12GraphicsCommandList *commands_list;       /* open, on commands_allocators[commands_now] */
+   ID3D12GraphicsCommandList *commands_list;       /* open, on commands_allocators[commands_now]; or the recorder's */
+   ID3D12GraphicsCommandList *commands_list_real;
+   struct rsx_d3d12_recorder *commands_recorder;  /* NULL: the calls are made where they are */
    ID3D12Fence               *commands_fence;
    HANDLE                     commands_event;
    ID3D12CommandAllocator    *commands_allocators[RSX_D3D12_COMMANDS_ALLOCATORS];
@@ -52,6 +54,16 @@ struct rsx_d3d12_commands
 
 /* An open list on the queue. False, with nothing kept, when it cannot be had. */
 bool rsx_d3d12_commands_make(struct rsx_d3d12_commands *c, ID3D12Device *device, ID3D12CommandQueue *queue);
+
+/* The lists' calls made on a thread of its own from now on
+ * (d3d12_recorder.h). False when it cannot be had: they are made by the
+ * caller's as before. */
+bool rsx_d3d12_commands_record_apart(struct rsx_d3d12_commands *c);
+
+/* Until every call so far is made: before anything else is done to the
+ * queue that is to come after the lists run, and before what was recorded
+ * is let go of. At once without a thread for them. */
+void rsx_d3d12_commands_drain(struct rsx_d3d12_commands *c);
 
 /* The queue idle or about to be released: everything let go of */
 void rsx_d3d12_commands_free(struct rsx_d3d12_commands *c);

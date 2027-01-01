@@ -12,7 +12,7 @@
 #include "vk_defer.h"
 
 // The core option "Vulkan Recording Thread" (libretro_core.cpp)
-extern bool g_libretro_vk_record_thread;
+extern bool g_libretro_record_thread;
 #include "VKLibretro.h"
 #include "VKHelpers.h"
 #include "VKRenderPass.h"
@@ -1377,7 +1377,7 @@ void VKGSRender::on_init_thread()
 	}
 
 	// The draws' command recording on a thread of its own (vk_defer.h): this thread's command buffers
-	if (g_libretro_vk_record_thread)
+	if (g_libretro_record_thread)
 	{
 		const vk_defer_ext_t ext =
 		{

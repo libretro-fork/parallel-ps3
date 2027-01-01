@@ -46,6 +46,8 @@ static int heap_run(bool fast)
       return 0;
    }
    TEST_CHECK(rsx_d3d12_commands_make(&c, lr_d3d12_device(), lr_d3d12_device_queue()));
+   if (getenv("D3D12_RECORD"))
+      TEST_CHECK(rsx_d3d12_commands_record_apart(&c));
    type = rsx_d3d12_heap_type(lr_d3d12_device(), fast);
    TEST_CHECK(fast || type == D3D12_HEAP_TYPE_UPLOAD);
    TEST_CHECK(!rsx_d3d12_heap_make(&heap, lr_d3d12_device(), type, 1000, 1));

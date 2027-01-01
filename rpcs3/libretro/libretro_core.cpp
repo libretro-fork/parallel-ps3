@@ -572,8 +572,8 @@ static void libretro_apply_vblank_option(bool at_load = false)
 // The "HLE cellSync" core option (cellSync.cpp)
 extern bool g_hle_cellsync;
 
-// "Vulkan Recording Thread", read by the renderer as its thread starts (VKGSRender.cpp)
-bool g_libretro_vk_record_thread = false;
+// "Recording Thread", read by the renderer as its thread starts (VKGSRender.cpp, NullGSRender.cpp)
+bool g_libretro_record_thread = false;
 
 // A temporal upscaler in the frontend was on as the game started
 static bool s_upscaler_at_start = false;
@@ -907,7 +907,7 @@ static void libretro_apply_core_options()
     if (!game_loaded)
     {
         g_cfg.video.multithreaded_rsx.set(get_option_value("rpcs3_multithreaded_rsx", "disabled") == "enabled");
-        g_libretro_vk_record_thread = enabled("rpcs3_vk_record_thread", "enabled");
+        g_libretro_record_thread = enabled("rpcs3_vk_record_thread", "enabled");
     }
 
     libretro_apply_vblank_option();

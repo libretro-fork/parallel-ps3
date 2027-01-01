@@ -71,6 +71,8 @@ int main(void)
    memset(&targets, 0, sizeof(targets));
    targets.targets_release = on_release;
    TEST_CHECK(rsx_d3d12_commands_make(&c, lr_d3d12_device(), lr_d3d12_device_queue()));
+   if (getenv("D3D12_RECORD"))
+      TEST_CHECK(rsx_d3d12_commands_record_apart(&c));
    TEST_CHECK(rsx_d3d12_targets_make(&targets, lr_d3d12_device()));
 
    /* what a buffer is copied out to, as a frame is, and where the copies

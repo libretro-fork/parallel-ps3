@@ -42,6 +42,8 @@ int main(void)
    }
    TEST_CHECK(!rsx_d3d12_commands_make(&c, NULL, NULL));
    TEST_CHECK(rsx_d3d12_commands_make(&c, lr_d3d12_device(), lr_d3d12_device_queue()));
+   if (getenv("D3D12_RECORD"))
+      TEST_CHECK(rsx_d3d12_commands_record_apart(&c));
    TEST_CHECK(lr_d3d12_device_readback_target(32, 32, &target) != NULL);
 
    for (i = 1; i <= LISTS && c.commands_list; i++)

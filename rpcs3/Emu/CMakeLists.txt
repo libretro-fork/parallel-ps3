@@ -523,6 +523,7 @@ target_sources(rpcs3_emu PRIVATE
     RSX/Common/guest_page_locks.c
     RSX/Common/draw_history.c
     RSX/Common/draw_merge.c
+    RSX/Common/call_ring.c
     RSX/Common/image_copy.c
     RSX/Common/drawn_memory.c
     RSX/Common/shared_memory.c

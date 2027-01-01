@@ -13,6 +13,7 @@
 #include <string.h>
 
 #include "d3d12_commands.h"
+#include "d3d12_recorder.h"
 
 /* The interface identifiers, defined in libretro_d3d12_device.c */
 EXTERN_C const GUID IID_ID3D12CommandAllocator;
@@ -43,12 +44,30 @@ bool rsx_d3d12_commands_make(struct rsx_d3d12_commands *c, ID3D12Device *device,
          || FAILED(ID3D12Device_CreateFence(device, 0, D3D12_FENCE_FLAG_NONE, &IID_ID3D12Fence, (void**)&c->commands_fence))
          || !rsx_d3d12_commands_add(c)
          || FAILED(ID3D12Device_CreateCommandList(device, 0, D3D12_COMMAND_LIST_TYPE_DIRECT,
-               c->commands_allocators[0], NULL, &IID_ID3D12GraphicsCommandList, (void**)&c->commands_list)))
+               c->commands_allocators[0], NULL, &IID_ID3D12GraphicsCommandList, (void**)&c->commands_list_real)))
    {
       rsx_d3d12_commands_free(c);
       return false;
    }
+   c->commands_list = c->commands_list_real;
    return true;
+}
+
+bool rsx_d3d12_commands_record_apart(struct rsx_d3d12_commands *c)
+{
+   if (!c->commands_list || c->commands_recorder)
+      return false;
+   c->commands_recorder = rsx_d3d12_recorder_make(c->commands_device, c->commands_list_real, c->commands_fence);
+   if (!c->commands_recorder)
+      return false;
+   c->commands_list = rsx_d3d12_recorder_list(c->commands_recorder);
+   return true;
+}
+
+void rsx_d3d12_commands_drain(struct rsx_d3d12_commands *c)
+{
+   if (c->commands_recorder)
+      rsx_d3d12_recorder_drain(c->commands_recorder);
 }
 
 /* What the GPU is past, let go of */
@@ -110,12 +129,13 @@ void rsx_d3d12_commands_retire(struct rsx_d3d12_commands *c, IUnknown *object)
 void rsx_d3d12_commands_free(struct rsx_d3d12_commands *c)
 {
    uint32_t i;
+   rsx_d3d12_recorder_free(c->commands_recorder);
    /* the queue is idle: all of it */
    rsx_d3d12_commands_retired_poll(c, ~(UINT64)0);
    free(c->commands_retired);
    free(c->commands_retired_at);
-   if (c->commands_list)
-      ID3D12GraphicsCommandList_Release(c->commands_list);
+   if (c->commands_list_real)
+      ID3D12GraphicsCommandList_Release(c->commands_list_real);
    for (i = 0; i < c->commands_count; i++)
       ID3D12CommandAllocator_Release(c->commands_allocators[i]);
    if (c->commands_fence)
@@ -146,7 +166,12 @@ UINT64 rsx_d3d12_commands_run(struct rsx_d3d12_commands *c)
 
    if (!c->commands_list)
       return 0;
-   if (FAILED(ID3D12GraphicsCommandList_Close(c->commands_list)))
+   if (c->commands_recorder)
+   {
+      value = ++c->commands_value;
+      rsx_d3d12_recorder_run(c->commands_recorder, c->commands_queue, value);
+   }
+   else if (FAILED(ID3D12GraphicsCommandList_Close(c->commands_list)))
    {
       /* a list Direct3D refuses is not run; the next starts clean */
       value = c->commands_value;
@@ -190,10 +215,19 @@ UINT64 rsx_d3d12_commands_run(struct rsx_d3d12_commands *c)
    }
 
    c->commands_now = next;
+   if (c->commands_recorder)
+   {
+      if (rsx_d3d12_recorder_lost(c->commands_recorder))
+      {
+         c->commands_list = NULL;
+         return 0;
+      }
+      rsx_d3d12_recorder_open(c->commands_recorder, c->commands_allocators[next]);
+      return value;
+   }
    if (     FAILED(ID3D12CommandAllocator_Reset(c->commands_allocators[next]))
          || FAILED(ID3D12GraphicsCommandList_Reset(c->commands_list, c->commands_allocators[next], NULL)))
    {
-      ID3D12GraphicsCommandList_Release(c->commands_list);
       c->commands_list = NULL;
       return 0;
    }
