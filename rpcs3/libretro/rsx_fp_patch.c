@@ -220,39 +220,54 @@ void rsx_fp_patch_refresh(const void *ucode, size_t length, struct rsx_fp_action
       rsx_fp_patch_actions(ucode, length, actions);
 }
 
-void rsx_fp_patch_apply(const struct rsx_fp_actions *actions, const uint32_t *offsets,
-      size_t count, float *constants, unsigned resolution_percent)
+void rsx_fp_patch_apply(const struct rsx_fp_actions *actions, const void *ucode,
+      const uint32_t *offsets, size_t count, float *constants, unsigned resolution_percent)
 {
    const float res = resolution_percent ? 100.0f / (float)resolution_percent : 1.0f;
-   unsigned i;
+   unsigned i, j, k;
 
    for (i = 0; i < actions->count; i++)
    {
-      const struct rsx_fp_action *a = &actions->a[i];
+      const uint32_t offset = actions->a[i].offset;
+      uint32_t words[4];
+      float v[4];
       size_t c;
 
-      for (c = 0; c < count; c++)
+      /* done with the first action of the same constant */
+      for (j = 0; j < i && actions->a[j].offset != offset; j++) { }
+      if (j < i)
+         continue;
+      for (c = 0; c < count && offsets[c] != offset; c++) { }
+      if (c == count)
+         continue;
+
+      /* as an upload has it: halfwords in place, bytes turned, and no NaN */
+      memcpy(words, (const uint8_t*)ucode + offset, 16);
+      for (k = 0; k < 4; k++)
       {
-         unsigned k;
+         words[k] = ((words[k] & 0x00FF00FFu) << 8) | ((words[k] >> 8) & 0x00FF00FFu);
+         if ((words[k] & 0x7FFFFFFFu) > 0x7F800000u)
+            words[k] = 0;
+      }
+      memcpy(v, words, 16);
 
-         if (offsets[c] != a->offset)
+      for (j = i; j < actions->count; j++)
+      {
+         const struct rsx_fp_action *a = &actions->a[j];
+         if (a->offset != offset)
             continue;
-
          for (k = 0; k < 4; k++)
          {
-            float *v = &constants[c * 4 + k];
-
             if (!(a->mask & (1u << k)))
                continue;
-
             if (a->op == RSX_FP_SET)
-               *v = a->value;
+               v[k] = a->value;
             else if (a->op == RSX_FP_MUL)
-               *v *= a->value;
+               v[k] *= a->value;
             else
-               *v *= a->value * res;
+               v[k] *= a->value * res;
          }
-         break;
       }
+      memcpy(&constants[c * 4], v, 16);
    }
 }

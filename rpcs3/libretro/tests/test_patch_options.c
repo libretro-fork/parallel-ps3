@@ -409,8 +409,7 @@ int main(void)
       rsx_fp_patch_refresh(u, sizeof(u), &acts);
       TEST_CHECK(acts.count == 1);
       TEST_CHECK(rsx_fp_patch_shadow_filter_now() == 3);
-      c[0] = 2.0f; c[1] = 0.0f; c[2] = -2.0f; c[3] = 1.0f;
-      rsx_fp_patch_apply(&acts, &off, 1, c, 100);
+      rsx_fp_patch_apply(&acts, u, &off, 1, c, 100);
       TEST_CHECK(c[0] == 1.0f && c[1] == 0.0f && c[2] == -1.0f && c[3] == 1.0f);
 
       /* The other's renderer entries count too, though it has memory ones */

@@ -1106,7 +1106,7 @@ void GLGSRender::load_program_env()
 		rsx_fp_patch_refresh(current_fragment_program.get_data(), current_fragment_program.ucode_length, &m_fragment_prog->patch_actions);
 		if (m_fragment_prog->patch_actions.count)
 		{
-			rsx_fp_patch_apply(&m_fragment_prog->patch_actions, m_fragment_prog->constant_offsets.data(), m_fragment_prog->constant_offsets.size(), reinterpret_cast<float*>(buf), g_cfg.video.resolution_scale_percent);
+			rsx_fp_patch_apply(&m_fragment_prog->patch_actions, current_fragment_program.get_data(), m_fragment_prog->constant_offsets.data(), m_fragment_prog->constant_offsets.size(), reinterpret_cast<float*>(buf), g_cfg.video.resolution_scale_percent);
 		}
 
 		m_fragment_constants_buffer->bind_range(GL_FRAGMENT_CONSTANT_BUFFERS_BIND_SLOT, mapping.second, fragment_constants_size);

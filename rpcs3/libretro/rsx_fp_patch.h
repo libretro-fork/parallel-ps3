@@ -83,9 +83,11 @@ void rsx_fp_patch_actions(const void *ucode, size_t length, struct rsx_fp_action
 void rsx_fp_patch_refresh(const void *ucode, size_t length, struct rsx_fp_actions *actions);
 
 /* Applies them to the constants as uploaded: @count of them, constant c at
- * offset @offsets[c] and at @constants[c * 4] */
-void rsx_fp_patch_apply(const struct rsx_fp_actions *actions, const uint32_t *offsets,
-      size_t count, float *constants, unsigned resolution_percent);
+ * offset @offsets[c] of @ucode and at @constants[c * 4]. Those the actions
+ * change are worked out from the ucode and written again: @constants is not
+ * read, as it can be memory that is slow to read (the GPU's). */
+void rsx_fp_patch_apply(const struct rsx_fp_actions *actions, const void *ucode,
+      const uint32_t *offsets, size_t count, float *constants, unsigned resolution_percent);
 
 #ifdef __cplusplus
 }

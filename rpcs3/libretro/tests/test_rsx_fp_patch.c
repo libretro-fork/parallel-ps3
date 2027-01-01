@@ -84,10 +84,30 @@ int main(void)
 
    offsets[0] = 0x30; offsets[1] = 0x10; /* the decompiler's order */
    for (i = 0; i < 8; i++)
-      c[i] = 2.0f;
-   rsx_fp_patch_apply(&acts, offsets, 2, c, 100);
-   TEST_CHECK(c[0] == 2.0f && c[1] == 7.0f && c[2] == 7.0f && c[3] == 2.0f);
-   TEST_CHECK(c[4] == 1.0f && c[5] == 2.0f && c[6] == 2.0f && c[7] == 2.0f);
+      c[i] = 99.0f; /* (what is there is not read) */
+   rsx_fp_patch_apply(&acts, u1, offsets, 2, c, 100);
+   TEST_CHECK(c[0] == 2.0f && c[1] == 7.0f && c[2] == 7.0f && c[3] == 0.0f);
+   TEST_CHECK(c[4] == 0.5f && c[5] == -1.0f && c[6] == 0.0f && c[7] == 0.0f);
+   /* one the actions are not of is left alone */
+   offsets[1] = 0x50;
+   c[4] = c[5] = 99.0f;
+   rsx_fp_patch_apply(&acts, u1, offsets, 2, c, 100);
+   TEST_CHECK(c[4] == 99.0f && c[5] == 99.0f);
+
+   /* Two actions of one constant, one after the other; a NaN is none */
+   rsx_fp_patch_begin();
+   rsx_fp_patch_program(h);
+   TEST_CHECK(rsx_fp_patch_add(RSX_FP_SET, 0x10, 0x3, 6.0f));
+   TEST_CHECK(rsx_fp_patch_add(RSX_FP_MUL, 0x10, 0x5, 0.5f));
+   rsx_fp_patch_commit();
+   rsx_fp_patch_refresh(u1, 64, &acts);
+   TEST_CHECK(acts.count == 2);
+   memcpy(u2, u1, 64);
+   put_word(u2 + 24, 0x7FC00000u);
+   put_word(u2 + 28, 0xFFC00000u);
+   offsets[0] = 0x10;
+   rsx_fp_patch_apply(&acts, u2, offsets, 1, c, 100);
+   TEST_CHECK(c[0] == 3.0f && c[1] == 6.0f && c[2] == 0.0f && c[3] == 0.0f);
 
    /* By value, in any program: x and y of the constant at 0x10 hold 1 and
     * -1, its z and w 0; over a resolution scale of 200% they halve */
@@ -99,10 +119,10 @@ int main(void)
    TEST_CHECK(acts.count == 1);
    TEST_CHECK(acts.a[0].offset == 0x10 && acts.a[0].mask == 0x3);
    offsets[0] = 0x10; offsets[1] = 0x30;
-   c[0] = 1.0f; c[1] = -1.0f; c[2] = 0.0f; c[3] = 4.0f;
-   c[4] = 1.0f; c[5] = 1.0f; c[6] = 1.0f; c[7] = 1.0f;
-   rsx_fp_patch_apply(&acts, offsets, 2, c, 200);
-   TEST_CHECK(c[0] == 0.5f && c[1] == -0.5f && c[2] == 0.0f && c[3] == 4.0f);
+   for (i = 0; i < 8; i++)
+      c[i] = 1.0f;
+   rsx_fp_patch_apply(&acts, u1, offsets, 2, c, 200);
+   TEST_CHECK(c[0] == 0.5f && c[1] == -0.5f && c[2] == 0.0f && c[3] == 0.0f);
    TEST_CHECK(c[4] == 1.0f && c[5] == 1.0f);
 
    /* An empty set drops them; with no new set, nothing is worked out again */

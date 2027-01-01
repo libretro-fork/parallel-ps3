@@ -7304,7 +7304,7 @@ void D3DGSRender::d3d_load_program_env(Backend& backend)
 				rsx_fp_patch_refresh(current_fragment_program.get_data(), current_fragment_program.ucode_length, &fragment_program.patch_actions);
 				if (fragment_program.patch_actions.count)
 				{
-					rsx_fp_patch_apply(&fragment_program.patch_actions, fragment_program.constant_offsets.data(),
+					rsx_fp_patch_apply(&fragment_program.patch_actions, current_fragment_program.get_data(), fragment_program.constant_offsets.data(),
 						fragment_program.constant_offsets.size(), reinterpret_cast<float*>(buf), resolution_scaling_config.scale_percent);
 				}
 
@@ -7324,18 +7324,20 @@ void D3DGSRender::d3d_load_program_env(Backend& backend)
 		{
 			if (auto buf = draw->env_alloc(d3d_env::texture_params, d3d_texture_params_size))
 			{
-				current_fragment_program.texture_params.write_to(buf, current_fp_metadata.referenced_textures_mask);
-
 				// The order each texture's channels are read in, above the
-				// remap word's own bits
+				// remap word's own bits: put there before the block is
+				// written, whose memory is never read - it can be the
+				// GPU's own, over the bus
 				for (u32 i = 0; i < 16; ++i)
 				{
 					if (current_fp_metadata.referenced_textures_mask & (1u << i))
 					{
-						auto* remap = reinterpret_cast<u32*>(static_cast<u8*>(buf) + i * 48u + 40u);
-						*remap = (*remap & 0x000FFFFFu) | draw->swizzles[i];
+						u32& remap = current_fragment_program.texture_params[i].remap;
+						remap = (remap & 0x000FFFFFu) | draw->swizzles[i];
 					}
 				}
+
+				current_fragment_program.texture_params.write_to(buf, current_fp_metadata.referenced_textures_mask);
 			}
 		}
 	}

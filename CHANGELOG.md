@@ -4,6 +4,12 @@ What changed in the libretro core of this fork, newest first. Changes that come 
 
 ## Unreleased
 
+- Direct3D 11 and 12: the core no longer reads back memory it writes for the
+  GPU. It did for the textures of every draw that changed them, and since
+  the last Direct3D 12 change each of those reads went over the bus and back.
+  The same for a game's shader patches, on every renderer. Whether it is
+  smoother is not confirmed on real hardware yet.
+
 - 34 of the console's system libraries are C modules. They are tables of
   their functions, entered through one function, where each had a function
   made by C++ templates and another made at every start. The core is 420 KB
