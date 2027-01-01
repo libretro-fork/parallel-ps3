@@ -110,6 +110,26 @@ struct syscache_info
 		}
 	}
 
+	// Before any of the emulator's objects goes: what the game wrote to a
+	// cache that stays is put on disk here, while there is a table of its
+	// files. (The destructor did this. The table, made after this object, had
+	// gone before it, and it read what was left of it.)
+	syscache_info& operator=(thread_state state) noexcept
+	{
+		if (state == thread_state::destroying_context && retain_caches && !cache_id.empty())
+		{
+			idm::select<lv2_fs_object, lv2_file>([](u32 /*id*/, lv2_file& file)
+			{
+				if (file.file && file.mp->flags & lv2_mp_flag::cache && file.flags & CELL_FS_O_ACCMODE)
+				{
+					file.file.sync();
+				}
+			});
+		}
+
+		return *this;
+	}
+
 	~syscache_info() noexcept
 	{
 		if (cache_id.empty())
@@ -122,14 +142,6 @@ struct syscache_info
 			vfs::host::remove_all(cache_root + cache_id, cache_root, &g_mp_sys_dev_hdd1, true, false, true);
 			return;
 		}
-
-		idm::select<lv2_fs_object, lv2_file>([](u32 /*id*/, lv2_file& file)
-		{
-			if (file.file && file.mp->flags & lv2_mp_flag::cache && file.flags & CELL_FS_O_ACCMODE)
-			{
-				file.file.sync();
-			}
-		});
 
 		fs::remove_file(get_syscache_state_corruption_indicator_file_path(cache_root + cache_id));
 	}

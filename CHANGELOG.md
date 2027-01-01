@@ -4,6 +4,10 @@ What changed in the libretro core of this fork, newest first. Changes that come 
 
 ## Unreleased
 
+- Save states: the core could crash right after saving one, with a game that
+  uses the console's system cache. Seen with Dark Souls on Linux; not
+  confirmed on Windows yet.
+
 - Direct3D 12: what every draw reads (its constants and parameters) is in
   video memory where the driver offers it mapped, with "Use Re-BAR Memory for
   GPU Uploads" on, as it is on Vulkan.
