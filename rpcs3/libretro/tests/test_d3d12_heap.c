@@ -29,8 +29,9 @@
 #define BLOCKS 3000
 #define PAGE   65536u
 
-int main(void)
+static int heap_run(bool fast)
 {
+   D3D12_HEAP_TYPE type;
    struct rsx_d3d12_commands c;
    struct rsx_d3d12_heap heap;
    D3D12_HEAP_PROPERTIES props;
@@ -39,15 +40,16 @@ int main(void)
    uint32_t *read = NULL;
    uint32_t offset = 0, i, wrong = 0;
 
-   setvbuf(stdout, NULL, _IONBF, 0);
    if (!lr_d3d12_device_open_alone())
    {
       printf("test_d3d12_heap: no Direct3D 12 device here: skipped\n");
       return 0;
    }
    TEST_CHECK(rsx_d3d12_commands_make(&c, lr_d3d12_device(), lr_d3d12_device_queue()));
-   TEST_CHECK(!rsx_d3d12_heap_make(&heap, lr_d3d12_device(), 1000, 1));
-   TEST_CHECK(rsx_d3d12_heap_make(&heap, lr_d3d12_device(), PAGE, 1));
+   type = rsx_d3d12_heap_type(lr_d3d12_device(), fast);
+   TEST_CHECK(fast || type == D3D12_HEAP_TYPE_UPLOAD);
+   TEST_CHECK(!rsx_d3d12_heap_make(&heap, lr_d3d12_device(), type, 1000, 1));
+   TEST_CHECK(rsx_d3d12_heap_make(&heap, lr_d3d12_device(), type, PAGE, 1));
    TEST_CHECK(heap.heap_count == 1);
    TEST_CHECK(!rsx_d3d12_heap_alloc(&heap, &c, PAGE + 256, 256, &offset));
 
@@ -96,11 +98,20 @@ int main(void)
       TEST_CHECK(wrong == 0);
    }
 
-   printf("test_d3d12_heap: %d blocks through %u pages, started over %u times, %u read wrong by the GPU: %s\n",
-         BLOCKS, (unsigned)heap.heap_count, (unsigned)heap.heap_epoch, (unsigned)wrong, test_failures ? "FAIL" : "ok");
+   printf("test_d3d12_heap: memory of type %d: %d blocks through %u pages, started over %u times, %u read wrong by the GPU: %s\n",
+         (int)type, BLOCKS, (unsigned)heap.heap_count, (unsigned)heap.heap_epoch, (unsigned)wrong, test_failures ? "FAIL" : "ok");
    ID3D12Resource_Release(out);
    rsx_d3d12_heap_free(&heap);
    rsx_d3d12_commands_free(&c);
    lr_d3d12_device_close();
    return test_failures ? 1 : 0;
+}
+
+int main(void)
+{
+   int failed;
+   setvbuf(stdout, NULL, _IONBF, 0);
+   failed  = heap_run(false);
+   failed |= heap_run(true);
+   return failed;
 }

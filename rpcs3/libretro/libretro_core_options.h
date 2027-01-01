@@ -365,7 +365,7 @@ struct retro_core_option_v2_definition option_defs_us[] = {
     },
     {
         "rpcs3_use_rebar", "Use Re-BAR Memory for GPU Uploads", NULL,
-        "Uploads to the GPU through resizable BAR memory where the Vulkan driver offers it, as in RPCS3 (on by default there too). Turn off if it causes problems.",
+        "Uploads to the GPU through resizable BAR memory where the driver offers it (Vulkan, Direct3D 12), as in RPCS3 (on by default there too). Turn off if it causes problems.",
         NULL, "gpu",
         { {"enabled", NULL}, {"disabled", NULL}, {NULL, NULL} },
         "enabled"

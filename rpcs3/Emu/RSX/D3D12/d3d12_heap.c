@@ -15,6 +15,29 @@
 /* The interface identifier, defined in libretro_d3d12_device.c */
 EXTERN_C const GUID IID_ID3D12Resource;
 
+/* Named here, as <d3d12.h> has them only from the Agility SDK 1.613 on. The
+ * values are the API's. */
+#define RSX_D3D12_HEAP_TYPE_GPU_UPLOAD   ((D3D12_HEAP_TYPE)5)
+#define RSX_D3D12_HEAP_FEATURE_OPTIONS16 ((D3D12_FEATURE)45)
+
+struct rsx_d3d12_heap_options16
+{
+   BOOL options_dynamic_depth_bias;
+   BOOL options_gpu_upload_heap;
+};
+
+D3D12_HEAP_TYPE rsx_d3d12_heap_type(ID3D12Device *device, bool fast)
+{
+   struct rsx_d3d12_heap_options16 options;
+   memset(&options, 0, sizeof(options));
+   /* (a runtime from before the question refuses it) */
+   if (     fast && device
+         && SUCCEEDED(ID3D12Device_CheckFeatureSupport(device, RSX_D3D12_HEAP_FEATURE_OPTIONS16, &options, sizeof(options)))
+         && options.options_gpu_upload_heap)
+      return RSX_D3D12_HEAP_TYPE_GPU_UPLOAD;
+   return D3D12_HEAP_TYPE_UPLOAD;
+}
+
 static bool rsx_d3d12_heap_add(struct rsx_d3d12_heap *heap)
 {
    D3D12_HEAP_PROPERTIES props;
@@ -22,11 +45,12 @@ static bool rsx_d3d12_heap_add(struct rsx_d3d12_heap *heap)
    D3D12_RANGE none;
    uint32_t at = heap->heap_count;
    void *mapped = NULL;
+   HRESULT hr;
 
    if (at >= RSX_D3D12_HEAP_PAGES)
       return false;
    memset(&props, 0, sizeof(props));
-   props.Type = D3D12_HEAP_TYPE_UPLOAD;
+   props.Type = heap->heap_type;
    memset(&desc, 0, sizeof(desc));
    desc.Dimension        = D3D12_RESOURCE_DIMENSION_BUFFER;
    desc.Width            = heap->heap_size;
@@ -35,9 +59,19 @@ static bool rsx_d3d12_heap_add(struct rsx_d3d12_heap *heap)
    desc.MipLevels        = 1;
    desc.SampleDesc.Count = 1;
    desc.Layout           = D3D12_TEXTURE_LAYOUT_ROW_MAJOR;
-   if (FAILED(ID3D12Device_CreateCommittedResource(heap->heap_device, &props, D3D12_HEAP_FLAG_NONE, &desc,
-               D3D12_RESOURCE_STATE_GENERIC_READ, NULL, &IID_ID3D12Resource, (void**)&heap->heap_pages[at])))
+   hr = ID3D12Device_CreateCommittedResource(heap->heap_device, &props, D3D12_HEAP_FLAG_NONE, &desc,
+         D3D12_RESOURCE_STATE_GENERIC_READ, NULL, &IID_ID3D12Resource, (void**)&heap->heap_pages[at]);
+   if (FAILED(hr) && heap->heap_type != D3D12_HEAP_TYPE_UPLOAD)
+   {
+      props.Type = D3D12_HEAP_TYPE_UPLOAD;
+      hr         = ID3D12Device_CreateCommittedResource(heap->heap_device, &props, D3D12_HEAP_FLAG_NONE, &desc,
+            D3D12_RESOURCE_STATE_GENERIC_READ, NULL, &IID_ID3D12Resource, (void**)&heap->heap_pages[at]);
+   }
+   if (FAILED(hr))
+   {
+      heap->heap_pages[at] = NULL;
       return false;
+   }
    /* written only: nothing of it is read here */
    none.Begin = none.End = 0;
    if (FAILED(ID3D12Resource_Map(heap->heap_pages[at], 0, &none, &mapped)) || !mapped)
@@ -53,12 +87,13 @@ static bool rsx_d3d12_heap_add(struct rsx_d3d12_heap *heap)
    return true;
 }
 
-bool rsx_d3d12_heap_make(struct rsx_d3d12_heap *heap, ID3D12Device *device, uint32_t size, uint32_t pages)
+bool rsx_d3d12_heap_make(struct rsx_d3d12_heap *heap, ID3D12Device *device, D3D12_HEAP_TYPE type, uint32_t size, uint32_t pages)
 {
    memset(heap, 0, sizeof(*heap));
    if (!device || !size || (size & 255u))
       return false;
    heap->heap_device = device;
+   heap->heap_type   = type;
    heap->heap_size   = size;
    while (heap->heap_count < pages && rsx_d3d12_heap_add(heap)) { }
    if (!heap->heap_count)

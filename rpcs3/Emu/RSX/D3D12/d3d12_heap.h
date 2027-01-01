@@ -2,7 +2,9 @@
  * vertex data, its constants, its parameters, its indices - written one
  * after another into large buffers the GPU reads in place.
  *
- * A heap is pages of upload memory, each mapped for as long as it lives. A
+ * A heap is pages of memory this thread writes and the GPU reads, each mapped
+ * for as long as it lives: upload memory, or video memory where the whole of
+ * that can be mapped (rsx_d3d12_heap_type). A
  * page is written from its start to its end without waiting for the GPU;
  * when it is full the heap goes on in another page, one the GPU is past -
  * each page has the fence value of the last list that read it
@@ -45,6 +47,7 @@ struct rsx_d3d12_heap
 {
    ID3D12Device             *heap_device;
    ID3D12Resource           *heap_pages[RSX_D3D12_HEAP_PAGES];
+   D3D12_HEAP_TYPE           heap_type;
    uint8_t                  *heap_mapped[RSX_D3D12_HEAP_PAGES];
    D3D12_GPU_VIRTUAL_ADDRESS heap_addresses[RSX_D3D12_HEAP_PAGES];
    UINT64                    heap_read[RSX_D3D12_HEAP_PAGES];   /* the fence's value once the last list that reads the page has run */
@@ -57,10 +60,16 @@ struct rsx_d3d12_heap
    uint32_t                  heap_epoch;
 };
 
+/* The memory of a heap that every draw reads: video memory where the device
+ * offers it mapped (resizable BAR, a GPU upload heap), so that the GPU does
+ * not go over the bus for it; upload memory elsewhere, and with fast false */
+D3D12_HEAP_TYPE rsx_d3d12_heap_type(ID3D12Device *device, bool fast);
+
 /* A heap of pages of size bytes (a multiple of 256), so many made now - as
  * many as the frames the GPU is behind by fill, for none to be made in the
- * middle of the game. False when not one can be made. */
-bool rsx_d3d12_heap_make(struct rsx_d3d12_heap *heap, ID3D12Device *device, uint32_t size, uint32_t pages);
+ * middle of the game. A page that video memory has no room for is upload
+ * memory. False when not one can be made. */
+bool rsx_d3d12_heap_make(struct rsx_d3d12_heap *heap, ID3D12Device *device, D3D12_HEAP_TYPE type, uint32_t size, uint32_t pages);
 
 /* The queue past every list that read it */
 void rsx_d3d12_heap_free(struct rsx_d3d12_heap *heap);

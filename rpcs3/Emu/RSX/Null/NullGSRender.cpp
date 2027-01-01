@@ -10534,19 +10534,23 @@ void D3D12GSRender::on_init_thread()
 	// Threads that read what is drawn ask this one for it from here on
 	rsx_guest_faults_open();
 
+	// What every draw reads anew. Its vertices and indices are not: most of
+	// them are read once, and written faster where they are (as for Vulkan)
+	const D3D12_HEAP_TYPE every_draw = rsx_d3d12_heap_type(draw->device, g_cfg.video.vk.use_rebar_upload_heap.get());
+
 	draw->ready =
 		rsx_d3d12_commands_make(&draw->commands, draw->device, lr_d3d12_device_queue()) &&
 		rsx_d3d12_bind_make(&draw->bind, draw->device) &&
 		rsx_d3d12_pipelines_make(&draw->pipelines, draw->device, draw->bind.bind_root) &&
 		rsx_d3d12_targets_make(&draw->targets, draw->device) &&
 		rsx_d3d12_textures_make(&draw->textures, draw->device) &&
-		rsx_d3d12_heap_make(&draw->attributes, draw->device, 0x1000000u, 4) &&
-		rsx_d3d12_heap_make(&draw->parameters, draw->device, 168u * 0x2000u, 2) &&
-		rsx_d3d12_heap_make(&draw->indices, draw->device, 0x800000u, 2) &&
-		rsx_d3d12_heap_make(&draw->constants, draw->device, 0x100000u, 8) &&
-		rsx_d3d12_heap_make(&draw->stipple, draw->device, 0x10000u, 1) &&
-		rsx_d3d12_heap_make(&draw->instance_lookup, draw->device, 0x200000u, 1) &&
-		rsx_d3d12_heap_make(&draw->instance_constants, draw->device, 0x800000u, 1);
+		rsx_d3d12_heap_make(&draw->attributes, draw->device, D3D12_HEAP_TYPE_UPLOAD, 0x1000000u, 4) &&
+		rsx_d3d12_heap_make(&draw->parameters, draw->device, every_draw, 168u * 0x2000u, 2) &&
+		rsx_d3d12_heap_make(&draw->indices, draw->device, D3D12_HEAP_TYPE_UPLOAD, 0x800000u, 2) &&
+		rsx_d3d12_heap_make(&draw->constants, draw->device, every_draw, 0x100000u, 8) &&
+		rsx_d3d12_heap_make(&draw->stipple, draw->device, every_draw, 0x10000u, 1) &&
+		rsx_d3d12_heap_make(&draw->instance_lookup, draw->device, D3D12_HEAP_TYPE_UPLOAD, 0x200000u, 1) &&
+		rsx_d3d12_heap_make(&draw->instance_constants, draw->device, D3D12_HEAP_TYPE_UPLOAD, 0x800000u, 1);
 
 	if (!draw->ready)
 	{

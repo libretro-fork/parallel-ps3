@@ -4,6 +4,10 @@ What changed in the libretro core of this fork, newest first. Changes that come 
 
 ## Unreleased
 
+- Direct3D 12: what every draw reads (its constants and parameters) is in
+  video memory where the driver offers it mapped, with "Use Re-BAR Memory for
+  GPU Uploads" on, as it is on Vulkan.
+
 - Direct3D 12: a finished frame goes to the frontend before the renderer
   waits for a GPU that is behind, not after it.
 
