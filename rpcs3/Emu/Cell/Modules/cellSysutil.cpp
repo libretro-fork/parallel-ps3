@@ -5,6 +5,7 @@
 #include "Emu/IdManager.h"
 #include "Emu/VFS.h"
 #include "Emu/Cell/PPUModule.h"
+#include "Emu/Cell/hle_module.h"
 #include "Emu/Cell/Modules/cellGame.h"
 
 #include "Emu/Cell/lv2/sys_game.h"
@@ -282,6 +283,17 @@ extern void sysutil_unregister_cb_with_id_internal(usz call_id)
 extern void sysutil_register_cb(std::function<s32(ppu_thread&)>&& cb)
 {
 	sysutil_register_cb_with_id_internal(std::move(cb), umax);
+}
+
+extern "C" void hle_sysutil_callback(hle_callback_t run, const u64* args, unsigned count)
+{
+	std::array<u64, HLE_CALL_ARGS> kept{};
+	std::copy_n(args, std::min<usz>(count, kept.size()), kept.begin());
+
+	sysutil_register_cb([run, kept](ppu_thread& ppu) -> s32
+	{
+		return run(&ppu, kept.data());
+	});
 }
 
 extern s32 sysutil_send_system_cmd(u64 status, u64 param)

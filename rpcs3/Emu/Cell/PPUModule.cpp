@@ -101,9 +101,19 @@ ppu_static_module::ppu_static_module(const char* name)
 	ppu_module_manager::register_module(this);
 }
 
+// The libraries in C that keep something
+static void (*s_hle_resets[16])();
+static u32 s_hle_resets_count;
+
 ppu_static_module::ppu_static_module(const hle_module_info& library, const logs::channel& log)
 	: ppu_static_module(library.hle_module_name)
 {
+	if (library.hle_reset)
+	{
+		ensure(s_hle_resets_count < std::size(s_hle_resets));
+		s_hle_resets[s_hle_resets_count++] = library.hle_reset;
+	}
+
 	for (u32 i = 0; i < library.hle_count; i++)
 	{
 		const auto& line = library.hle_functions[i];
@@ -155,6 +165,12 @@ HLE_LIBRARY(cellRemotePlay, cellRemotePlay);
 HLE_LIBRARY(cellSpudll, cellSpudll);
 HLE_LIBRARY(libmedi, libmedi);
 HLE_LIBRARY(libsnd3, libsnd3);
+HLE_LIBRARY(cellKey2char, cellKey2char);
+HLE_LIBRARY(cellSysutilNpEula, cellSysutilNpEula);
+HLE_LIBRARY(cellUsbd, cellUsbd);
+HLE_LIBRARY(cellVideoUpload, cellVideoUpload);
+HLE_LIBRARY(sceNpUtil, sceNpUtil);
+HLE_LIBRARY(sys_crashdump, sys_crashdump);
 
 void ppu_static_module::add_init_func(void(*func)(ppu_static_module*))
 {
@@ -351,6 +367,12 @@ static void ppu_initialize_modules(ppu_linkage_info* link, utils::serial* ar = n
 	if (!link->modules.empty())
 	{
 		return;
+	}
+
+	// What the libraries in C keep is of one start of a game
+	for (u32 i = 0; i < s_hle_resets_count; i++)
+	{
+		s_hle_resets[i]();
 	}
 
 	// A new boot's modules: the last boot's exports are gone

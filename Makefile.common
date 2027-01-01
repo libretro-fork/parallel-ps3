@@ -258,7 +258,7 @@ SOURCES_RPCS3 := \
 	$(CORE_DIR)/rpcs3/Emu/Cell/Modules/cellJpgDec.cpp \
 	$(CORE_DIR)/rpcs3/Emu/Cell/Modules/cellJpgEnc.c \
 	$(CORE_DIR)/rpcs3/Emu/Cell/Modules/cellKb.cpp \
-	$(CORE_DIR)/rpcs3/Emu/Cell/Modules/cellKey2char.cpp \
+	$(CORE_DIR)/rpcs3/Emu/Cell/Modules/cellKey2char.c \
 	$(CORE_DIR)/rpcs3/Emu/Cell/Modules/cellL10n.cpp \
 	$(CORE_DIR)/rpcs3/Emu/Cell/Modules/cellLibprof.c \
 	$(CORE_DIR)/rpcs3/Emu/Cell/Modules/cellMic.cpp \
@@ -313,8 +313,8 @@ SOURCES_RPCS3 := \
 	$(CORE_DIR)/rpcs3/Emu/Cell/Modules/cellSysutilAvc2.cpp \
 	$(CORE_DIR)/rpcs3/Emu/Cell/Modules/cellSysutilAvcExt.cpp \
 	$(CORE_DIR)/rpcs3/Emu/Cell/Modules/cellSysutilMisc.cpp \
-	$(CORE_DIR)/rpcs3/Emu/Cell/Modules/cellSysutilNpEula.cpp \
-	$(CORE_DIR)/rpcs3/Emu/Cell/Modules/cellUsbd.cpp \
+	$(CORE_DIR)/rpcs3/Emu/Cell/Modules/cellSysutilNpEula.c \
+	$(CORE_DIR)/rpcs3/Emu/Cell/Modules/cellUsbd.c \
 	$(CORE_DIR)/rpcs3/Emu/Cell/Modules/cellUsbpspcm.c \
 	$(CORE_DIR)/rpcs3/Emu/Cell/Modules/cellUserInfo.cpp \
 	$(CORE_DIR)/rpcs3/Emu/Cell/Modules/cellVdec.cpp \
@@ -322,7 +322,7 @@ SOURCES_RPCS3 := \
 	$(CORE_DIR)/rpcs3/Emu/Cell/Modules/cellVideoExport.cpp \
 	$(CORE_DIR)/rpcs3/Emu/Cell/Modules/cellVideoOut.cpp \
 	$(CORE_DIR)/rpcs3/Emu/Cell/Modules/cellVideoPlayerUtility.c \
-	$(CORE_DIR)/rpcs3/Emu/Cell/Modules/cellVideoUpload.cpp \
+	$(CORE_DIR)/rpcs3/Emu/Cell/Modules/cellVideoUpload.c \
 	$(CORE_DIR)/rpcs3/Emu/Cell/Modules/cellVoice.cpp \
 	$(CORE_DIR)/rpcs3/Emu/Cell/Modules/cellVpost.cpp \
 	$(CORE_DIR)/rpcs3/Emu/Cell/Modules/cellAudio_mix.c \
@@ -354,9 +354,9 @@ SOURCES_RPCS3 := \
 	$(CORE_DIR)/rpcs3/Emu/Cell/Modules/sceNpSns.cpp \
 	$(CORE_DIR)/rpcs3/Emu/Cell/Modules/sceNpTrophy.cpp \
 	$(CORE_DIR)/rpcs3/Emu/Cell/Modules/sceNpTus.cpp \
-	$(CORE_DIR)/rpcs3/Emu/Cell/Modules/sceNpUtil.cpp \
+	$(CORE_DIR)/rpcs3/Emu/Cell/Modules/sceNpUtil.c \
 	$(CORE_DIR)/rpcs3/Emu/Cell/Modules/sysPrxForUser.cpp \
-	$(CORE_DIR)/rpcs3/Emu/Cell/Modules/sys_crashdump.cpp \
+	$(CORE_DIR)/rpcs3/Emu/Cell/Modules/sys_crashdump.c \
 	$(CORE_DIR)/rpcs3/Emu/Cell/Modules/sys_game_.cpp \
 	$(CORE_DIR)/rpcs3/Emu/Cell/Modules/sys_heap.cpp \
 	$(CORE_DIR)/rpcs3/Emu/Cell/Modules/sys_io_.cpp \

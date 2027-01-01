@@ -56,6 +56,34 @@ static INLINE void hle_store64(const struct hle_caller *call, uint32_t addr, uin
    hle_store32(call, addr + 4, (uint32_t)value);
 }
 
+static INLINE uint32_t hle_load16(const struct hle_caller *call, uint32_t addr)
+{
+   const uint8_t *from = call->hle_memory + addr;
+   return ((uint32_t)from[0] << 8) | from[1];
+}
+
+/* ---- what a library can ask of the emulator ---- */
+
+#define HLE_CALL_ARGS 8
+
+/* A function of the game's, at func, called with these arguments (at most
+ * HLE_CALL_ARGS, none of them floating-point) on the thread that is in the
+ * library now. Gives back what it left in r3. */
+uint64_t hle_guest_call(struct ppu_thread *thread, uint32_t func, const uint64_t *args, unsigned count);
+
+/* Zeroed memory of the game's on that thread's stack, and that much of it
+ * given back: *taken is how much, which the second is to be told */
+uint32_t hle_stack_push(uint32_t size, uint32_t align, uint32_t *taken);
+void hle_stack_pop(uint32_t addr, uint32_t taken);
+
+/* Has run called with a copy of args when the game next looks for the
+ * system's callbacks (cellSysutilCheckCallback), on the thread that does */
+typedef int32_t (*hle_callback_t)(struct ppu_thread *thread, const uint64_t *args);
+void hle_sysutil_callback(hle_callback_t run, const uint64_t *args, unsigned count);
+
+/* The console's time, in microseconds */
+uint64_t hle_guest_time(void);
+
 enum hle_function_flags
 {
    /* returns nothing: r3 stays */
@@ -92,6 +120,9 @@ struct hle_module_info
    const char                     *hle_module_name;
    const struct hle_function_info *hle_functions;
    uint32_t                        hle_count;
+   /* Before each start of a game: what the library keeps is as at first.
+    * NULL: it keeps nothing */
+   void                          (*hle_reset)(void);
 };
 
 /* One that is not there yet: it says so, and that all is well */
@@ -108,7 +139,11 @@ struct hle_module_info
 
 /* The library of that name, as hle_<name> */
 #define HLE_MODULE(name, functions) \
-   const struct hle_module_info hle_##name = { #name, functions, (uint32_t)(sizeof(functions) / sizeof((functions)[0])) }
+   const struct hle_module_info hle_##name = { #name, functions, (uint32_t)(sizeof(functions) / sizeof((functions)[0])), NULL }
+
+/* The same for one that keeps something from call to call */
+#define HLE_MODULE_STATE(name, functions, reset) \
+   const struct hle_module_info hle_##name = { #name, functions, (uint32_t)(sizeof(functions) / sizeof((functions)[0])), reset }
 
 /* The text at a game's address, at most size - 1 bytes of it, ended by a 0:
  * false when there is no memory to read there */

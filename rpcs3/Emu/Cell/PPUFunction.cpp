@@ -6,6 +6,7 @@
 #include "util/serialization.hpp"
 
 #include "PPUModule.h"
+#include "timers.hpp"
 #include "PPUInterpreter.h"
 
 // Get function name by FNID
@@ -2082,6 +2083,43 @@ static void ppu_hle_call(ppu_thread& ppu, ppu_opcode_t, be_t<u32>* this_op, ppu_
 		ppu.cia = static_cast<u32>(ppu.lr) & ~3;
 	else
 		ppu.current_module = hle.library;
+}
+
+extern "C" u64 hle_guest_call(ppu_thread* thread, u32 func, const u64* args, unsigned count)
+{
+	auto& ppu = *thread;
+	const u64 old_r1 = ppu.gpr[1];
+	const auto& opd = vm::_ref<ppu_func_opd_t>(func);
+	const u32 pc = opd.addr;
+	const u32 rtoc = opd.rtoc;
+
+	for (unsigned i = 0; i < count && i < HLE_CALL_ARGS; i++)
+	{
+		ppu.gpr[3 + i] = args[i];
+	}
+
+	// (as ppu_cb_detail::_func_caller has it)
+	ppu.gpr[1] = (old_r1 & -16) - 0x70;
+	ppu.fast_call(pc, rtoc);
+	ppu.gpr[1] = old_r1;
+	return ppu.gpr[3];
+}
+
+extern "C" u32 hle_stack_push(u32 size, u32 align, u32* taken)
+{
+	const auto [addr, count] = ppu_thread::stack_push(size, align);
+	*taken = count;
+	return static_cast<u32>(addr);
+}
+
+extern "C" void hle_stack_pop(u32 addr, u32 taken)
+{
+	ppu_thread::stack_pop_verbose(addr, taken);
+}
+
+extern "C" u64 hle_guest_time(void)
+{
+	return get_guest_system_time();
 }
 
 u32 ppu_function_manager::register_hle_function(const hle_module_info& library, u32 at, const logs::channel& log)

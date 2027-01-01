@@ -299,7 +299,7 @@ target_sources(rpcs3_emu PRIVATE
     Cell/hle_module.c
     Cell/Modules/osk_text.c
     Cell/lv2/sys_net/net_wake.c
-    Cell/Modules/cellKey2char.cpp
+    Cell/Modules/cellKey2char.c
     Cell/Modules/cellL10n.cpp
     Cell/Modules/cellLibprof.c
     Cell/Modules/cellMic.cpp
@@ -354,8 +354,8 @@ target_sources(rpcs3_emu PRIVATE
     Cell/Modules/cellSysutilAvcExt.cpp
     Cell/Modules/cellSysutil.cpp
     Cell/Modules/cellSysutilMisc.cpp
-    Cell/Modules/cellSysutilNpEula.cpp
-    Cell/Modules/cellUsbd.cpp
+    Cell/Modules/cellSysutilNpEula.c
+    Cell/Modules/cellUsbd.c
     Cell/Modules/cellUsbpspcm.c
     Cell/Modules/cellUserInfo.cpp
     Cell/Modules/cellVdec.cpp
@@ -363,7 +363,7 @@ target_sources(rpcs3_emu PRIVATE
     Cell/Modules/cellVideoExport.cpp
     Cell/Modules/cellVideoOut.cpp
     Cell/Modules/cellVideoPlayerUtility.c
-    Cell/Modules/cellVideoUpload.cpp
+    Cell/Modules/cellVideoUpload.c
     Cell/Modules/cellVoice.cpp
     Cell/Modules/cellVpost.cpp
     Cell/Modules/cellAudio_mix.c
@@ -394,9 +394,9 @@ target_sources(rpcs3_emu PRIVATE
     Cell/Modules/sceNpSns.cpp
     Cell/Modules/sceNpTrophy.cpp
     Cell/Modules/sceNpTus.cpp
-    Cell/Modules/sceNpUtil.cpp
+    Cell/Modules/sceNpUtil.c
     Cell/Modules/StaticHLE.cpp
-    Cell/Modules/sys_crashdump.cpp
+    Cell/Modules/sys_crashdump.c
     Cell/Modules/sys_game_.cpp
     Cell/Modules/sys_heap.cpp
     Cell/Modules/sys_io_.cpp

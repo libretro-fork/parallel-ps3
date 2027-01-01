@@ -4,6 +4,11 @@ What changed in the libretro core of this fork, newest first. Changes that come 
 
 ## Unreleased
 
+- Six more of the console's system libraries are C modules: cellKey2char,
+  cellSysutilNpEula, cellUsbd, cellVideoUpload, sceNpUtil and sys_crashdump.
+  A library in C can now call the game back, be told the console's time and
+  keep something for as long as a game runs.
+
 - Direct3D 12: a game's clear of a whole buffer is given to the driver as
   one, not as a clear of a rectangle that happens to cover it. That is the
   kind a GPU can do without writing the buffer, which counts most at a
