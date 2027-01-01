@@ -288,7 +288,7 @@ extern void sysutil_register_cb(std::function<s32(ppu_thread&)>&& cb)
 extern "C" void hle_sysutil_callback(hle_callback_t run, const u64* args, unsigned count)
 {
 	std::array<u64, HLE_CALL_ARGS> kept{};
-	std::copy_n(args, std::min<usz>(count, kept.size()), kept.begin());
+	std::memcpy(kept.data(), args, std::min<usz>(count, kept.size()) * sizeof(u64));
 
 	sysutil_register_cb([run, kept](ppu_thread& ppu) -> s32
 	{
