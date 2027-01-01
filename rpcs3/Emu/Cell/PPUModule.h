@@ -100,6 +100,9 @@ public:
 	// calls are logged to
 	ppu_static_module(const hle_module_info& library, const logs::channel& log);
 
+	// The functions of a library in C, into the module it names
+	static void add_library(const hle_module_info& library, const logs::channel& log);
+
 	void add_init_func(void(*func)(ppu_static_module*));
 
 	void initialize();

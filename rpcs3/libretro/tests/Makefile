@@ -1127,7 +1127,8 @@ HLE_MODULE_SRC := ../../Emu/Cell/hle_module.c
 test_hle_module: test_hle_module.c test_common.h $(HLE_MODULE_SRC) ../../Emu/Cell/hle_module.h
 	$(CC) $(CFLAGS) $(TEST_STD) $(SANITIZE) -o $@ test_hle_module.c $(HLE_MODULE_SRC) $(LDFLAGS) $(LDLIBS)
 
-HLE_LIBRARIES_SRC := $(addprefix ../../Emu/Cell/Modules/,cellKey2char.c cellSysutilNpEula.c cellUsbd.c cellVideoUpload.c sceNpUtil.c sys_crashdump.c)
+HLE_LIBRARIES_SRC := ../../Emu/Cell/hle_finish.c $(addprefix ../../Emu/Cell/Modules/,cellAtrac.c cellAtracMulti.c cellAuthDialog.c cellDaisy.c cellPngEnc.c cellPrint.c cellRudp.c cellSailRec.c \
+	cellStorage.c cellSysconf.c cellSysutilMisc.c cellKey2char.c cellSysutilNpEula.c cellUsbd.c cellVideoUpload.c sceNpUtil.c sys_crashdump.c)
 test_hle_libraries: test_hle_libraries.c test_common.h $(HLE_LIBRARIES_SRC) ../../Emu/Cell/hle_module.h
 	$(CC) $(CFLAGS) $(TEST_STD) $(SANITIZE) -o $@ test_hle_libraries.c $(HLE_LIBRARIES_SRC) $(LDFLAGS) $(LDLIBS)
 
@@ -1667,7 +1668,7 @@ check: all
 	@# The on-screen keyboard's text for the game is published whole and read in place (osk_text.c): no lock in cellOskDialog
 	@if grep -nE "text_mtx|shared_mutex|std::mutex|lock_guard|unique_lock" ../../Emu/Cell/Modules/cellOskDialog.cpp ../../Emu/Cell/Modules/cellOskDialog.h; then echo "cellOskDialog: a lock is back"; exit 1; else echo "cellOskDialog: no lock"; fi
 	@# sys_usbd's event waiters are the USB thread's, the PPU linkage tables and PRX names the HLE thread's, the PNG encoder's limits one word: no lock in any
-	@if grep -nE "mutex_sq|shared_mutex|std::mutex|lock_guard|unique_lock|reader_lock" ../../Emu/Cell/lv2/sys_usbd.cpp ../../Emu/Cell/PPUModule.cpp ../../Emu/Cell/Modules/cellPngEnc.cpp; then echo "sys_usbd / PPU linkage / cellPngEnc: a lock is back"; exit 1; else echo "sys_usbd / PPU linkage / cellPngEnc: no lock"; fi
+	@if grep -nE "mutex_sq|shared_mutex|std::mutex|lock_guard|unique_lock|reader_lock" ../../Emu/Cell/lv2/sys_usbd.cpp ../../Emu/Cell/PPUModule.cpp ../../Emu/Cell/Modules/cellPngEnc.c; then echo "sys_usbd / PPU linkage / cellPngEnc: a lock is back"; exit 1; else echo "sys_usbd / PPU linkage / cellPngEnc: no lock"; fi
 	@# The PPU JIT modules are the HLE thread's, the shared memory area is published once, sys_ss's allocations are bits, the AV chat callbacks one word each: no lock in any
 	@if grep -nE "shared_mutex|std::mutex|lock_guard|unique_lock[^a-z_]|reader_lock" ../../Emu/Cell/Modules/sys_mmapper_.cpp ../../Emu/Cell/lv2/sys_ss.cpp ../../Emu/Cell/Modules/cellSysutilAvc.cpp ../../Emu/Cell/Modules/cellSysutilAvc2.cpp | grep -v hle_locks_t || awk '/struct jit_module_manager/{f=1} f&&/mutex|lock_guard/{bad=1} f&&/^\t};/{exit} END{exit !bad}' ../../Emu/Cell/PPUThread.cpp; then echo "PPU JIT modules / shared memory area / sys_ss / AV chat: a lock is back"; exit 1; else echo "PPU JIT modules / shared memory area / sys_ss / AV chat: no lock"; fi
 	@# Trophies: the manager is the HLE thread's, the home menu's name published whole, registering paced by the game and retro_run's frames - no lock, no clock
@@ -1705,7 +1706,7 @@ check: all
 	@# The driver's pipelines are kept between boots: the renderer hands the pipeline cache its file
 	@if ! grep -q "keep_pipeline_cache(" ../../Emu/RSX/VK/VKGSRender.cpp; then echo "Vulkan: the pipeline cache is no longer kept between boots"; exit 1; else echo "Vulkan: the pipeline cache is kept between boots"; fi
 	@# Mutexes nothing took are gone and do not come back
-	@if grep -nE "mutex" ../../Emu/Cell/Modules/cellWebBrowser.cpp ../../Emu/Cell/Modules/cellRudp.cpp ../../Emu/Cell/Modules/cellRec.cpp ../../Emu/Io/camera_handler_base.h || grep -nE "shared_mutex" ../../Emu/Cell/Modules/cellFs.cpp; then echo "unused mutexes: one is back"; exit 1; else echo "unused mutexes: gone"; fi
+	@if grep -nE "mutex" ../../Emu/Cell/Modules/cellWebBrowser.cpp ../../Emu/Cell/Modules/cellRudp.c ../../Emu/Cell/Modules/cellRec.cpp ../../Emu/Io/camera_handler_base.h || grep -nE "shared_mutex" ../../Emu/Cell/Modules/cellFs.cpp; then echo "unused mutexes: one is back"; exit 1; else echo "unused mutexes: gone"; fi
 	@# The PPU JIT's stubs by function address are an add-only map (lf_u64_map): no lock
 	@if grep -nE "shared_mutex|reader_lock|lock_guard" ../../Emu/Cell/PPUThread.cpp; then echo "PPU: a lock is back"; exit 1; else echo "PPU: no lock"; fi
 	@# The NetStart dialog's delay is the game's frames (libretro_wait_frames), not the host's clock

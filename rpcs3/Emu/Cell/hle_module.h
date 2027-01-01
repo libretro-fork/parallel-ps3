@@ -56,6 +56,12 @@ static INLINE void hle_store64(const struct hle_caller *call, uint32_t addr, uin
    hle_store32(call, addr + 4, (uint32_t)value);
 }
 
+static INLINE uint32_t hle_load32(const struct hle_caller *call, uint32_t addr)
+{
+   const uint8_t *from = call->hle_memory + addr;
+   return ((uint32_t)from[0] << 24) | ((uint32_t)from[1] << 16) | ((uint32_t)from[2] << 8) | from[3];
+}
+
 static INLINE uint32_t hle_load16(const struct hle_caller *call, uint32_t addr)
 {
    const uint8_t *from = call->hle_memory + addr;
@@ -81,8 +87,15 @@ void hle_stack_pop(uint32_t addr, uint32_t taken);
 typedef int32_t (*hle_callback_t)(struct ppu_thread *thread, const uint64_t *args);
 void hle_sysutil_callback(hle_callback_t run, const uint64_t *args, unsigned count);
 
+/* The same for what most of them want: the game's function func told that
+ * all went well (0), and userdata (hle_finish.c) */
+void hle_sysutil_finish(uint32_t func, uint32_t userdata);
+
 /* The console's time, in microseconds */
 uint64_t hle_guest_time(void);
+
+/* Where the console was sold: 0 Japan, 1 America, 2 Europe, ... */
+int32_t hle_license_area(void);
 
 enum hle_function_flags
 {
@@ -98,7 +111,8 @@ enum hle_log_level
    HLE_LOG_TODO = 0,
    HLE_LOG_WARNING,
    HLE_LOG_NOTICE,
-   HLE_LOG_TRACE
+   HLE_LOG_TRACE,
+   HLE_LOG_ERROR
 };
 
 struct hle_function_info
@@ -131,6 +145,9 @@ struct hle_module_info
 #define HLE_TODO_GIVES(name, args, result) { #name, args, NULL, (uint32_t)(result), 0, 0, HLE_LOG_TODO }
 #define HLE_TODO_ID(id, name, args) { #name, args, NULL, 0, 0, id, HLE_LOG_TODO }
 
+/* One that gives back 0, which is what it does, and is logged as level */
+#define HLE_NONE(name, args, level) { #name, args, NULL, 0, 0, 0, level }
+
 /* One with code of its own, a function here of the same name */
 #define HLE_FUNC(name, args, level) { #name, args, name, 0, 0, 0, level }
 #define HLE_FUNC_VOID(name, args, level) { #name, args, name, 0, HLE_VOID, 0, level }
@@ -144,6 +161,11 @@ struct hle_module_info
 /* The same for one that keeps something from call to call */
 #define HLE_MODULE_STATE(name, functions, reset) \
    const struct hle_module_info hle_##name = { #name, functions, (uint32_t)(sizeof(functions) / sizeof((functions)[0])), reset }
+
+/* Functions that a source of its own adds to the library module, whose others
+ * are elsewhere: as hle_<name> */
+#define HLE_MODULE_PART(module, name, functions) \
+   const struct hle_module_info hle_##name = { #module, functions, (uint32_t)(sizeof(functions) / sizeof((functions)[0])), NULL }
 
 /* The text at a game's address, at most size - 1 bytes of it, ended by a 0:
  * false when there is no memory to read there */

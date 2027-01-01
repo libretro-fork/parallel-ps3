@@ -972,8 +972,6 @@ const std::array<std::pair<ppu_intrp_func_t, std::string_view>, 1024> g_ppu_sysc
 
 // TODO: more enums
 enum CellAdecError : u32;
-enum CellAtracError : u32;
-enum CellAtracMultiError : u32;
 enum CellAudioError : u32;
 enum CellAudioOutError : u32;
 enum CellAudioInError : u32;
@@ -1013,8 +1011,6 @@ constexpr auto formatter_of = std::make_pair(EnumMin, &fmt_class_string<E>::form
 
 const std::map<u64, void(*)(std::string&, u64)> s_error_codes_formatting_by_type
 {
-	formatter_of<0x80610300, CellAtracError>,
-	formatter_of<0x80610b00, CellAtracMultiError>,
 	formatter_of<0x80310700, CellAudioError>,
 	formatter_of<0x8002b240, CellAudioOutError>,
 	formatter_of<0x8002b260, CellAudioInError>,

@@ -296,6 +296,11 @@ extern "C" void hle_sysutil_callback(hle_callback_t run, const u64* args, unsign
 	});
 }
 
+extern "C" s32 hle_license_area(void)
+{
+	return static_cast<s32>(g_cfg.sys.license_area.get());
+}
+
 extern s32 sysutil_send_system_cmd(u64 status, u64 param)
 {
 	s32 count = 0;
@@ -593,10 +598,9 @@ error_code cellSysutilGetSystemParamInt(CellSysutilParamId id, vm::ptr<s32> valu
 			return CELL_SYSUTIL_ERROR_VALUE;
 		}
 
-		extern s32 cellSysutilGetLicenseArea();
 
 		// Identical until proved otherwise
-		*value = cellSysutilGetLicenseArea();
+		*value = hle_license_area();
 		break;
 	}
 
@@ -1260,8 +1264,8 @@ extern void cellSysutil_SaveData_init();
 extern void cellSysutil_GameData_init();
 extern void cellSysutil_MsgDialog_init();
 extern void cellSysutil_OskDialog_init();
-extern void cellSysutil_Storage_init();
-extern void cellSysutil_Sysconf_init();
+extern "C" const hle_module_info hle_cellStorage;      // cellStorage functions
+extern "C" const hle_module_info hle_cellSysconfOpen;  // cellSysconf functions
 extern void cellSysutil_SysutilAvc_init();
 extern void cellSysutil_WebBrowser_init();
 extern void cellSysutil_AudioOut_init();
@@ -1277,8 +1281,8 @@ DECLARE(ppu_module_manager::cellSysutil)("cellSysutil", []()
 	cellSysutil_GameData_init(); // cellGameData, cellHddGame functions
 	cellSysutil_MsgDialog_init(); // cellMsgDialog functions
 	cellSysutil_OskDialog_init(); // cellOskDialog functions
-	cellSysutil_Storage_init(); // cellStorage functions
-	cellSysutil_Sysconf_init(); // cellSysconf functions
+	ppu_static_module::add_library(hle_cellStorage, ::cellSysutil);
+	ppu_static_module::add_library(hle_cellSysconfOpen, ::cellSysutil);
 	cellSysutil_SysutilAvc_init(); // cellSysutilAvc functions
 	cellSysutil_WebBrowser_init(); // cellWebBrowser, cellWebComponent functions
 	cellSysutil_AudioOut_init(); // cellAudioOut functions

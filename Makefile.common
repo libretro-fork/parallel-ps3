@@ -219,8 +219,8 @@ SOURCES_RPCS3 := \
 	$(CORE_DIR)/rpcs3/Emu/Cell/Modules/HLE_PATCHES.cpp \
 	$(CORE_DIR)/rpcs3/Emu/Cell/Modules/StaticHLE.cpp \
 	$(CORE_DIR)/rpcs3/Emu/Cell/Modules/cellAdec.cpp \
-	$(CORE_DIR)/rpcs3/Emu/Cell/Modules/cellAtrac.cpp \
-	$(CORE_DIR)/rpcs3/Emu/Cell/Modules/cellAtracMulti.cpp \
+	$(CORE_DIR)/rpcs3/Emu/Cell/Modules/cellAtrac.c \
+	$(CORE_DIR)/rpcs3/Emu/Cell/Modules/cellAtracMulti.c \
 	$(CORE_DIR)/rpcs3/Emu/Cell/Modules/cellAtracXdec.cpp \
 	$(CORE_DIR)/rpcs3/Emu/Cell/ppu_cg.c \
 	$(CORE_DIR)/rpcs3/Emu/Cell/spu_cg.c \
@@ -232,14 +232,14 @@ SOURCES_RPCS3 := \
 	$(CORE_DIR)/rpcs3/Emu/Cell/Modules/cellAtracXdec_pcm.c \
 	$(CORE_DIR)/rpcs3/Emu/Cell/Modules/cellAudio.cpp \
 	$(CORE_DIR)/rpcs3/Emu/Cell/Modules/cellAudioOut.cpp \
-	$(CORE_DIR)/rpcs3/Emu/Cell/Modules/cellAuthDialog.cpp \
+	$(CORE_DIR)/rpcs3/Emu/Cell/Modules/cellAuthDialog.c \
 	$(CORE_DIR)/rpcs3/Emu/Cell/Modules/cellAvconfExt.cpp \
 	$(CORE_DIR)/rpcs3/Emu/Cell/Modules/cellBgdl.c \
 	$(CORE_DIR)/rpcs3/Emu/Cell/Modules/cellCamera.cpp \
 	$(CORE_DIR)/rpcs3/Emu/Cell/Modules/cellCelp8Enc.c \
 	$(CORE_DIR)/rpcs3/Emu/Cell/Modules/cellCelpEnc.c \
 	$(CORE_DIR)/rpcs3/Emu/Cell/Modules/cellCrossController.cpp \
-	$(CORE_DIR)/rpcs3/Emu/Cell/Modules/cellDaisy.cpp \
+	$(CORE_DIR)/rpcs3/Emu/Cell/Modules/cellDaisy.c \
 	$(CORE_DIR)/rpcs3/Emu/Cell/Modules/cellDmux.cpp \
 	$(CORE_DIR)/rpcs3/Emu/Cell/Modules/cellDmuxPamf.cpp \
 	$(CORE_DIR)/rpcs3/Emu/Cell/Modules/cellDtcpIpUtility.c \
@@ -281,16 +281,16 @@ SOURCES_RPCS3 := \
 	$(CORE_DIR)/rpcs3/Emu/Cell/Modules/cellPngDec.cpp \
 	$(CORE_DIR)/rpcs3/Emu/Cell/Modules/cellJpgDec_rows.c \
 	$(CORE_DIR)/rpcs3/Emu/Cell/Modules/cellPngDec_rows.c \
-	$(CORE_DIR)/rpcs3/Emu/Cell/Modules/cellPngEnc.cpp \
-	$(CORE_DIR)/rpcs3/Emu/Cell/Modules/cellPrint.cpp \
+	$(CORE_DIR)/rpcs3/Emu/Cell/Modules/cellPngEnc.c \
+	$(CORE_DIR)/rpcs3/Emu/Cell/Modules/cellPrint.c \
 	$(CORE_DIR)/rpcs3/Emu/Cell/Modules/cellRec.cpp \
 	$(CORE_DIR)/rpcs3/Emu/Cell/Modules/cellRemotePlay.c \
 	$(CORE_DIR)/rpcs3/Emu/Cell/Modules/cellResc.cpp \
 	$(CORE_DIR)/rpcs3/Emu/Cell/Modules/cellRtc.cpp \
 	$(CORE_DIR)/rpcs3/Emu/Cell/Modules/cellRtcAlarm.c \
-	$(CORE_DIR)/rpcs3/Emu/Cell/Modules/cellRudp.cpp \
+	$(CORE_DIR)/rpcs3/Emu/Cell/Modules/cellRudp.c \
 	$(CORE_DIR)/rpcs3/Emu/Cell/Modules/cellSail.cpp \
-	$(CORE_DIR)/rpcs3/Emu/Cell/Modules/cellSailRec.cpp \
+	$(CORE_DIR)/rpcs3/Emu/Cell/Modules/cellSailRec.c \
 	$(CORE_DIR)/rpcs3/Emu/Cell/Modules/cellSaveData.cpp \
 	$(CORE_DIR)/rpcs3/Emu/Cell/Modules/cellScreenshot.cpp \
 	$(CORE_DIR)/rpcs3/Emu/Cell/Modules/cellSearch.cpp \
@@ -300,19 +300,19 @@ SOURCES_RPCS3 := \
 	$(CORE_DIR)/rpcs3/Emu/Cell/Modules/cellSpursJq.c \
 	$(CORE_DIR)/rpcs3/Emu/Cell/Modules/cellSpursSpu.cpp \
 	$(CORE_DIR)/rpcs3/Emu/Cell/Modules/cellSsl.cpp \
-	$(CORE_DIR)/rpcs3/Emu/Cell/Modules/cellStorage.cpp \
+	$(CORE_DIR)/rpcs3/Emu/Cell/Modules/cellStorage.c \
 	$(CORE_DIR)/rpcs3/Emu/Cell/Modules/cellSubDisplay.cpp \
 	$(CORE_DIR)/rpcs3/Emu/Cell/Modules/cellSync.cpp \
 	$(CORE_DIR)/rpcs3/Emu/Cell/Modules/cellSync2.cpp \
 	$(CORE_DIR)/rpcs3/Emu/Cell/Modules/cellSysCache.cpp \
-	$(CORE_DIR)/rpcs3/Emu/Cell/Modules/cellSysconf.cpp \
+	$(CORE_DIR)/rpcs3/Emu/Cell/Modules/cellSysconf.c \
 	$(CORE_DIR)/rpcs3/Emu/Cell/Modules/cellSysmodule.cpp \
 	$(CORE_DIR)/rpcs3/Emu/Cell/Modules/cellSysutil.cpp \
 	$(CORE_DIR)/rpcs3/Emu/Cell/Modules/cellSysutilAp.c \
 	$(CORE_DIR)/rpcs3/Emu/Cell/Modules/cellSysutilAvc.cpp \
 	$(CORE_DIR)/rpcs3/Emu/Cell/Modules/cellSysutilAvc2.cpp \
 	$(CORE_DIR)/rpcs3/Emu/Cell/Modules/cellSysutilAvcExt.cpp \
-	$(CORE_DIR)/rpcs3/Emu/Cell/Modules/cellSysutilMisc.cpp \
+	$(CORE_DIR)/rpcs3/Emu/Cell/Modules/cellSysutilMisc.c \
 	$(CORE_DIR)/rpcs3/Emu/Cell/Modules/cellSysutilNpEula.c \
 	$(CORE_DIR)/rpcs3/Emu/Cell/Modules/cellUsbd.c \
 	$(CORE_DIR)/rpcs3/Emu/Cell/Modules/cellUsbpspcm.c \
@@ -583,6 +583,7 @@ SOURCES_RPCS3 := \
 	$(CORE_DIR)/rpcs3/Emu/Cell/Modules/hle_service.c \
 	$(CORE_DIR)/rpcs3/Emu/Cell/Modules/edge_inflate.c \
 	$(CORE_DIR)/rpcs3/Emu/Cell/hle_module.c \
+	$(CORE_DIR)/rpcs3/Emu/Cell/hle_finish.c \
 	$(CORE_DIR)/rpcs3/Emu/Cell/Modules/osk_text.c \
 	$(CORE_DIR)/rpcs3/Emu/Cell/lv2/game_text_patch.c \
 	$(CORE_DIR)/rpcs3/Emu/Cell/lv2/sys_net/net_wake.c \

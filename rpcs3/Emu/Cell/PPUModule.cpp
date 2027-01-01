@@ -108,6 +108,11 @@ static u32 s_hle_resets_count;
 ppu_static_module::ppu_static_module(const hle_module_info& library, const logs::channel& log)
 	: ppu_static_module(library.hle_module_name)
 {
+	add_library(library, log);
+}
+
+void ppu_static_module::add_library(const hle_module_info& library, const logs::channel& log)
+{
 	if (library.hle_reset)
 	{
 		ensure(s_hle_resets_count < std::size(s_hle_resets));
@@ -171,6 +176,20 @@ HLE_LIBRARY(cellUsbd, cellUsbd);
 HLE_LIBRARY(cellVideoUpload, cellVideoUpload);
 HLE_LIBRARY(sceNpUtil, sceNpUtil);
 HLE_LIBRARY(sys_crashdump, sys_crashdump);
+HLE_LIBRARY(cellAtrac, cellAtrac);
+HLE_LIBRARY(cellAtracMulti, cellAtracMulti);
+HLE_LIBRARY(cellAuthDialogUtility, cellAuthDialogUtility);
+HLE_LIBRARY(cellDaisy, cellDaisy);
+HLE_LIBRARY(cellPngEnc, cellPngEnc);
+HLE_LIBRARY(cellPrint, cellPrintUtility);
+HLE_LIBRARY(cellRudp, cellRudp);
+HLE_LIBRARY(cellSailRec, cellSailRec);
+HLE_LIBRARY(cellSysconf, cellSysconfExtUtility);
+HLE_LIBRARY(cellSysutilMisc, cellSysutilMisc);
+
+// Two there are no functions of
+static ppu_static_module s_cellMp4("cellMp4");
+static ppu_static_module s_cellApostSrcMini("cellApostSrcMini");
 
 void ppu_static_module::add_init_func(void(*func)(ppu_static_module*))
 {

@@ -262,20 +262,20 @@ target_sources(rpcs3_emu PRIVATE
     Cell/lv2/sys_usbd.cpp
     Cell/lv2/sys_vm.cpp
     Cell/Modules/cellAdec.cpp
-    Cell/Modules/cellAtrac.cpp
-    Cell/Modules/cellAtracMulti.cpp
+    Cell/Modules/cellAtrac.c
+    Cell/Modules/cellAtracMulti.c
     Cell/Modules/cellAtracXdec.cpp
     Cell/Modules/cellAtracXdec_pcm.c
     Cell/Modules/cellAudio.cpp
     Cell/Modules/cellAudioOut.cpp
-    Cell/Modules/cellAuthDialog.cpp
+    Cell/Modules/cellAuthDialog.c
     Cell/Modules/cellAvconfExt.cpp
     Cell/Modules/cellBgdl.c
     Cell/Modules/cellCamera.cpp
     Cell/Modules/cellCelp8Enc.c
     Cell/Modules/cellCelpEnc.c
     Cell/Modules/cellCrossController.cpp
-    Cell/Modules/cellDaisy.cpp
+    Cell/Modules/cellDaisy.c
     Cell/Modules/cellDmux.cpp
     Cell/Modules/cellDmuxPamf.cpp
     Cell/Modules/cellDtcpIpUtility.c
@@ -297,6 +297,7 @@ target_sources(rpcs3_emu PRIVATE
     Cell/Modules/cellKb.cpp
     Cell/Modules/hle_service.c
     Cell/hle_module.c
+    Cell/hle_finish.c
     Cell/Modules/osk_text.c
     Cell/lv2/sys_net/net_wake.c
     Cell/Modules/cellKey2char.c
@@ -322,16 +323,16 @@ target_sources(rpcs3_emu PRIVATE
     Cell/Modules/cellPngDec.cpp
     Cell/Modules/cellJpgDec_rows.c
     Cell/Modules/cellPngDec_rows.c
-    Cell/Modules/cellPngEnc.cpp
-    Cell/Modules/cellPrint.cpp
+    Cell/Modules/cellPngEnc.c
+    Cell/Modules/cellPrint.c
     Cell/Modules/cellRec.cpp
     Cell/Modules/cellRemotePlay.c
     Cell/Modules/cellResc.cpp
     Cell/Modules/cellRtcAlarm.c
     Cell/Modules/cellRtc.cpp
-    Cell/Modules/cellRudp.cpp
+    Cell/Modules/cellRudp.c
     Cell/Modules/cellSail.cpp
-    Cell/Modules/cellSailRec.cpp
+    Cell/Modules/cellSailRec.c
     Cell/Modules/cellSaveData.cpp
     Cell/Modules/cellScreenshot.cpp
     Cell/Modules/cellSearch.cpp
@@ -341,11 +342,11 @@ target_sources(rpcs3_emu PRIVATE
     Cell/Modules/cellSpursJq.c
     Cell/Modules/cellSpursSpu.cpp
     Cell/Modules/cellSsl.cpp
-    Cell/Modules/cellStorage.cpp
+    Cell/Modules/cellStorage.c
     Cell/Modules/cellSubDisplay.cpp
     Cell/Modules/cellSync2.cpp
     Cell/Modules/cellSync.cpp
-    Cell/Modules/cellSysconf.cpp
+    Cell/Modules/cellSysconf.c
     Cell/Modules/cellSysCache.cpp
     Cell/Modules/cellSysmodule.cpp
     Cell/Modules/cellSysutilAp.c
@@ -353,7 +354,7 @@ target_sources(rpcs3_emu PRIVATE
     Cell/Modules/cellSysutilAvc.cpp
     Cell/Modules/cellSysutilAvcExt.cpp
     Cell/Modules/cellSysutil.cpp
-    Cell/Modules/cellSysutilMisc.cpp
+    Cell/Modules/cellSysutilMisc.c
     Cell/Modules/cellSysutilNpEula.c
     Cell/Modules/cellUsbd.c
     Cell/Modules/cellUsbpspcm.c

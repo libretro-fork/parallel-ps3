@@ -8,7 +8,19 @@
 #include "../../Emu/Cell/hle_module.h"
 #include "test_common.h"
 
+extern const struct hle_module_info hle_cellAtrac;
+extern const struct hle_module_info hle_cellAtracMulti;
+extern const struct hle_module_info hle_cellAuthDialogUtility;
+extern const struct hle_module_info hle_cellDaisy;
 extern const struct hle_module_info hle_cellKey2char;
+extern const struct hle_module_info hle_cellPngEnc;
+extern const struct hle_module_info hle_cellPrintUtility;
+extern const struct hle_module_info hle_cellRudp;
+extern const struct hle_module_info hle_cellSailRec;
+extern const struct hle_module_info hle_cellStorage;
+extern const struct hle_module_info hle_cellSysconfExtUtility;
+extern const struct hle_module_info hle_cellSysconfOpen;
+extern const struct hle_module_info hle_cellSysutilMisc;
 extern const struct hle_module_info hle_cellSysutilNpEula;
 extern const struct hle_module_info hle_cellUsbd;
 extern const struct hle_module_info hle_cellVideoUpload;
@@ -65,6 +77,11 @@ uint64_t hle_guest_time(void)
    return s_time;
 }
 
+int32_t hle_license_area(void)
+{
+   return 2;
+}
+
 static void run_callback(void)
 {
    hle_callback_t run = s_callback;
@@ -75,14 +92,14 @@ static void run_callback(void)
       run(NULL, s_callback_args);
 }
 
-static uint64_t call(const struct hle_module_info *library, const char *name, uint64_t a, uint64_t b, uint64_t c, uint64_t d, uint64_t e)
+static uint64_t call7(const struct hle_module_info *library, const char *name, const uint64_t *args)
 {
    uint64_t gpr[8];
    struct hle_caller caller;
    uint32_t i;
 
    memset(gpr, 0, sizeof(gpr));
-   gpr[0] = a; gpr[1] = b; gpr[2] = c; gpr[3] = d; gpr[4] = e;
+   memcpy(gpr, args, 7 * sizeof(*args));
    caller.hle_thread = NULL;
    caller.hle_gpr    = gpr;
    caller.hle_fpr    = NULL;
@@ -93,6 +110,107 @@ static uint64_t call(const struct hle_module_info *library, const char *name, ui
             : HLE_RESULT(library->hle_functions[i].hle_result);
    TEST_CHECK(!"no such function");
    return 0;
+}
+
+static uint64_t call(const struct hle_module_info *library, const char *name, uint64_t a, uint64_t b, uint64_t c, uint64_t d, uint64_t e)
+{
+   uint64_t args[7];
+   args[0] = a; args[1] = b; args[2] = c; args[3] = d; args[4] = e; args[5] = args[6] = 0;
+   return call7(library, name, args);
+}
+
+static void put32(uint32_t addr, uint32_t value)
+{
+   s_memory[addr]     = (uint8_t)(value >> 24);
+   s_memory[addr + 1] = (uint8_t)(value >> 16);
+   s_memory[addr + 2] = (uint8_t)(value >> 8);
+   s_memory[addr + 3] = (uint8_t)value;
+}
+
+static uint32_t get32(uint32_t addr)
+{
+   return ((uint32_t)s_memory[addr] << 24) | ((uint32_t)s_memory[addr + 1] << 16) | ((uint32_t)s_memory[addr + 2] << 8) | s_memory[addr + 3];
+}
+
+static void atrac(const struct hle_module_info *a, int multi)
+{
+   char name[64];
+   uint64_t args[7];
+   uint32_t i;
+#define ATRAC(f) (sprintf(name, "cellAtrac%s%s", multi ? "Multi" : "", f), name)
+
+   memset(s_memory, 0xee, sizeof(s_memory));
+   memset(args, 0, sizeof(args));
+   args[0] = 0x100;
+   args[multi ? 6 : 4] = 0x40;
+   TEST_CHECK(call7(a, ATRAC("SetDataAndGetMemSize"), args) == 0 && get32(0x40) == 0x1000);
+   for (i = 0; i < 512; i++)
+      s_memory[0x800 + i] = (uint8_t)(i * 7);
+   TEST_CHECK(call(a, ATRAC("CreateDecoder"), 0x100, 0x800, 1000, 50, 0) == 0);
+   TEST_CHECK(!memcmp(s_memory + 0x100, s_memory + 0x800, 512) && s_memory[0x300] == 0xee);
+   memset(s_memory + 0x100, 0, 512);
+   TEST_CHECK(call(a, ATRAC("CreateDecoderExt"), 0x100, 0x800, 1000, 0x900, 0) == 0);
+   TEST_CHECK(!memcmp(s_memory + 0x100, s_memory + 0x800, 512));
+   TEST_CHECK(call(a, ATRAC("Decode"), 0x100, 0x400, 0x40, 0x44, 0x48) == 0);
+   TEST_CHECK(get32(0x40) == 0 && get32(0x44) == 1 && get32(0x48) == 0xffffffffu);
+   TEST_CHECK(call(a, ATRAC("GetStreamDataInfo"), 0x100, 0x40, 0x44, 0x48, 0) == 0);
+   TEST_CHECK(get32(0x40) == 0x100 && get32(0x44) == 0x1000 && get32(0x48) == 0);
+   TEST_CHECK(call(a, ATRAC("GetNextDecodePosition"), 0x100, 0x40, 0, 0, 0) == HLE_RESULT(multi ? 0x80610b31u : 0x80610331u) && get32(0x40) == 0);
+   TEST_CHECK(call(a, ATRAC("GetMaxSample"), 0x100, 0x40, 0, 0, 0) == 0 && get32(0x40) == 512);
+   TEST_CHECK(call(a, ATRAC("GetBufferInfoForResetting"), 0x100, 5, 0x40, 0, 0) == 0);
+   TEST_CHECK(get32(0x40) == 0x100 && get32(0x44) == 0x1000 && !get32(0x48) && !get32(0x4c) && get32(0x50) == 0xeeeeeeeeu);
+   TEST_CHECK(call(a, ATRAC("IsSecondBufferNeeded"), 0x100, 0, 0, 0, 0) == 0);
+}
+
+/* A config at 0x100, a resource at 0x200, a picture at 0x300 */
+static void pngenc(void)
+{
+   const struct hle_module_info *p = &hle_cellPngEnc;
+   const uint64_t wrong = HLE_RESULT(0x80611291u);
+
+   memset(s_memory, 0, sizeof(s_memory));
+   p->hle_reset();
+   put32(0x100, 1280); put32(0x104, 720); put32(0x108, 8); s_memory[0x10c] = 1; put32(0x110, 0x100);
+   TEST_CHECK(call(p, "cellPngEncQueryAttr", 0x100, 0, 0, 0, 0) == wrong);
+   TEST_CHECK(call(p, "cellPngEncQueryAttr", 0x100, 0x40, 0, 0, 0) == 0);
+   TEST_CHECK(get32(0x40) == 0x100 + 0x78200 + 4 * 1280 * 7 + 0x1780 && s_memory[0x44] == 4 && get32(0x48) == 0x270000);
+   put32(0x200, 0x900); put32(0x204, get32(0x40)); put32(0x208, 200); put32(0x20c, 100);
+   put32(0x300, 1280); put32(0x304, 720); put32(0x30c, 20); put32(0x310, 8); put32(0x318, 0x900);
+   /* none is open: no picture is small enough */
+   TEST_CHECK(call(p, "cellPngEncEncodePicture", 1, 0x300, 0x400, 0x500, 0) == wrong);
+   TEST_CHECK(call(p, "cellPngEncOpen", 0x100, 0x200, 0, 0, 0) == wrong);
+   TEST_CHECK(call(p, "cellPngEncOpen", 0x100, 0x200, 0x60, 0, 0) == 0);
+   TEST_CHECK(call(p, "cellPngEncEncodePicture", 1, 0x300, 0x400, 0x500, 0) == 0);
+   put32(0x300, 1281);
+   TEST_CHECK(call(p, "cellPngEncEncodePicture", 1, 0x300, 0x400, 0x500, 0) == wrong);
+   put32(0x300, 1280); s_memory[0x314] = 1;
+   TEST_CHECK(call(p, "cellPngEncEncodePicture", 1, 0x300, 0x400, 0x500, 0) == wrong);
+   put32(0x208, 0x100);
+   TEST_CHECK(call(p, "cellPngEncOpen", 0x100, 0x200, 0x60, 0, 0) == wrong);
+   /* as a resource with the SPUs' priorities, where that is none */
+   TEST_CHECK(call(p, "cellPngEncOpenEx", 0x100, 0x200, 0x60, 0, 0) == 0);
+   s_memory[0x217] = 16;
+   TEST_CHECK(call(p, "cellPngEncOpenEx", 0x100, 0x200, 0x60, 0, 0) == wrong);
+   s_memory[0x217] = 15; put32(0x204, get32(0x40) - 1);
+   TEST_CHECK(call(p, "cellPngEncOpenEx", 0x100, 0x200, 0x60, 0, 0) == wrong);
+   put32(0x110, 0x80000000u);
+   TEST_CHECK(call(p, "cellPngEncQueryAttr", 0x100, 0x40, 0, 0, 0) == wrong);
+   TEST_CHECK(call(p, "cellPngEncClose", 0, 0, 0, 0, 0) == wrong && call(p, "cellPngEncClose", 1, 0, 0, 0, 0) == 0);
+   TEST_CHECK(call(p, "cellPngEncWaitForOutput", 1, 0, 0, 0, 0) == wrong && call(p, "cellPngEncWaitForOutput", 1, 0x40, 0, 0, 0) == 0);
+}
+
+/* Those that tell the game it is done: its function, and its userdata */
+static void finished(const struct hle_module_info *library, const char *name, unsigned func, unsigned userdata)
+{
+   uint64_t args[7];
+   unsigned i;
+   for (i = 0; i < 7; i++)
+      args[i] = 0x10 + i;
+   args[func]     = 0x700;
+   args[userdata] = 0x123;
+   TEST_CHECK(call7(library, name, args) == 0);
+   run_callback();
+   TEST_CHECK(s_calls == 1 && s_called[0].func == 0x700 && s_called[0].count == 2 && !s_called[0].args[0] && s_called[0].args[1] == 0x123);
 }
 
 static void keys(void)
@@ -174,6 +292,33 @@ int main(void)
    keys();
    eula();
    bandwidth();
+
+   atrac(&hle_cellAtrac, 0);
+   atrac(&hle_cellAtracMulti, 1);
+   pngenc();
+
+   finished(&hle_cellSysconfOpen, "cellSysconfOpen", 1, 2);
+   finished(&hle_cellStorage, "cellStorageDataImportMove", 4, 6);
+   finished(&hle_cellStorage, "cellStorageDataImport", 4, 6);
+   finished(&hle_cellStorage, "cellStorageDataExport", 4, 6);
+   finished(&hle_cellPrintUtility, "cellPrintLoadAsync", 0, 1);
+   finished(&hle_cellPrintUtility, "cellPrintLoadAsync2", 0, 1);
+   finished(&hle_cellPrintUtility, "cellPrintUnloadAsync", 0, 1);
+   finished(&hle_cellPrintUtility, "cellPrintOpenConfig", 0, 1);
+   TEST_CHECK(!strcmp(hle_cellStorage.hle_module_name, "cellSysutil") && !strcmp(hle_cellSysconfOpen.hle_module_name, "cellSysutil"));
+   TEST_CHECK(call(&hle_cellSysconfExtUtility, "cellSysconfBtGetDeviceList", 0, 0, 0, 0, 0) == HLE_RESULT(0x8002bb01u));
+   TEST_CHECK(call(&hle_cellAuthDialogUtility, "cellAuthDialogOpen", 0, 0, 0, 0, 0) == HLE_RESULT(0x8002d202u));
+   TEST_CHECK(call(&hle_cellAuthDialogUtility, "cellAuthDialogOpen", (uint64_t)1 << 32, 0, 0, 0, 0) == 0);
+   TEST_CHECK(call(&hle_cellSysutilMisc, "cellSysutilGetLicenseArea", 0, 0, 0, 0, 0) == 2);
+   TEST_CHECK(hle_cellDaisy.hle_count == 52 && hle_cellSailRec.hle_count == 58);
+
+   hle_cellRudp.hle_reset();
+   TEST_CHECK(call(&hle_cellRudp, "cellRudpEnd", 0, 0, 0, 0, 0) == HLE_RESULT(0x80770001u));
+   TEST_CHECK(call(&hle_cellRudp, "cellRudpInit", 0, 0, 0, 0, 0) == 0);
+   TEST_CHECK(call(&hle_cellRudp, "cellRudpInit", 0, 0, 0, 0, 0) == HLE_RESULT(0x80770002u));
+   TEST_CHECK(call(&hle_cellRudp, "cellRudpSetEventHandler", 0x700, 1, 0, 0, 0) == 0);
+   TEST_CHECK(call(&hle_cellRudp, "cellRudpEnd", 0, 0, 0, 0, 0) == 0);
+   TEST_CHECK(call(&hle_cellRudp, "cellRudpSetEventHandler", 0x700, 1, 0, 0, 0) == HLE_RESULT(0x80770001u));
 
    TEST_CHECK(call(&hle_cellVideoUpload, "cellVideoUploadInitialize", 0x10, 0x600, 9, 0, 0) == 0);
    run_callback();
