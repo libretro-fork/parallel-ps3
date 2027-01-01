@@ -1,5 +1,7 @@
 #include "stdafx.h"
 #include "PPUFunction.h"
+#include "hle_module.h"
+#include "Emu/IdManager.h"
 #include "Utilities/JIT.h"
 #include "util/serialization.hpp"
 
@@ -1993,4 +1995,107 @@ u32 ppu_function_manager::add_function(ppu_intrp_func_t function)
 	list2.push_back(build_function_asm<ppu_intrp_func_t>("", gen_ghc_cpp_trampoline(function)));
 
 	return ::size32(list) - 1;
+}
+
+// The functions of the libraries in C (hle_module.h), by their index
+struct ppu_hle_line
+{
+	const hle_function_info* line;
+	const char* library;
+	const logs::channel* log;
+};
+
+static ppu_hle_line s_ppu_hle_lines[8192];
+
+static int ppu_hle_text(u32 addr, char* out, usz size)
+{
+	for (usz i = 0; i + 1 < size; i++, addr++)
+	{
+		if ((!i || !(addr % 4096)) && !vm::check_addr(addr, vm::page_readable))
+		{
+			if (!i) return 0;
+			out[i] = 0;
+			return 1;
+		}
+
+		if (!(out[i] = vm::_ref<char>(addr)))
+		{
+			return 1;
+		}
+	}
+
+	out[size - 1] = 0;
+	return 1;
+}
+
+// Every function of a library in C: what BIND_FUNC makes for each in C++,
+// once, with the function found by the address called
+static void ppu_hle_call(ppu_thread& ppu, ppu_opcode_t, be_t<u32>* this_op, ppu_intrp_func*)
+{
+	const u32 cia = vm::get_addr(this_op);
+	const auto& hle = s_ppu_hle_lines[(cia - g_fxo->get<ppu_function_manager>().addr) / 8 % std::size(s_ppu_hle_lines)];
+	const auto& line = *hle.line;
+
+	const auto old_f = ppu.current_function;
+	if (!old_f) ppu.last_function = line.hle_name;
+	ppu.current_function = line.hle_name;
+	ppu.cia = cia;
+	std::memcpy(ppu.syscall_args, ppu.gpr + 3, sizeof(ppu.syscall_args));
+
+	hle_caller call;
+	call.hle_thread = &ppu;
+	call.hle_gpr = ppu.gpr + 3;
+	call.hle_fpr = ppu.fpr + 1;
+	call.hle_memory = vm::g_base_addr;
+
+	const logs::message& log = line.hle_level == HLE_LOG_TODO ? hle.log->todo : line.hle_level == HLE_LOG_WARNING ? hle.log->warning : line.hle_level == HLE_LOG_NOTICE ? hle.log->notice : hle.log->trace;
+
+	if (line.hle_args && log)
+	{
+		char args[512];
+		hle_format(args, sizeof(args), line.hle_args, &call, &ppu_hle_text);
+		log("%s(%s)", line.hle_name, +args);
+	}
+
+	const u64 result = line.hle_code ? line.hle_code(&call) : HLE_RESULT(line.hle_result);
+
+	if (!(line.hle_flags & HLE_VOID) && !(ppu.state & cpu_flag::again))
+	{
+		ppu.gpr[3] = result;
+	}
+
+	static_cast<void>(ppu.test_stopped());
+
+	if (ppu.syscall_history.count_debug_arguments) [[unlikely]]
+	{
+		auto& history = ppu.syscall_history.data[ppu.syscall_history.index++ % ppu.syscall_history.data.size()];
+		history.cia = ppu.cia;
+		history.func_name = ppu.current_function;
+		history.error = ppu.gpr[3];
+		std::memcpy(history.args.data(), ppu.syscall_args, sizeof(history.args));
+	}
+
+	ppu.current_function = old_f;
+	ppu.cia += 4;
+
+	if (cpu_flag::again - ppu.state)
+		ppu.cia = static_cast<u32>(ppu.lr) & ~3;
+	else
+		ppu.current_module = hle.library;
+}
+
+u32 ppu_function_manager::register_hle_function(const hle_module_info& library, u32 at, const logs::channel& log)
+{
+	auto& list = access();
+	auto& list2 = access(true);
+
+	static const ppu_intrp_func_t ghc = build_function_asm<ppu_intrp_func_t>("", gen_ghc_cpp_trampoline(&ppu_hle_call));
+
+	const u32 index = ::size32(list);
+	ensure(index < std::size(s_ppu_hle_lines));
+	s_ppu_hle_lines[index] = {library.hle_functions + at, library.hle_module_name, &log};
+
+	list.push_back(&ppu_hle_call);
+	list2.push_back(ghc);
+	return index;
 }

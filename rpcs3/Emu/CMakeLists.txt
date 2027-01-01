@@ -270,19 +270,19 @@ target_sources(rpcs3_emu PRIVATE
     Cell/Modules/cellAudioOut.cpp
     Cell/Modules/cellAuthDialog.cpp
     Cell/Modules/cellAvconfExt.cpp
-    Cell/Modules/cellBgdl.cpp
+    Cell/Modules/cellBgdl.c
     Cell/Modules/cellCamera.cpp
-    Cell/Modules/cellCelp8Enc.cpp
-    Cell/Modules/cellCelpEnc.cpp
+    Cell/Modules/cellCelp8Enc.c
+    Cell/Modules/cellCelpEnc.c
     Cell/Modules/cellCrossController.cpp
     Cell/Modules/cellDaisy.cpp
     Cell/Modules/cellDmux.cpp
     Cell/Modules/cellDmuxPamf.cpp
-    Cell/Modules/cellDtcpIpUtility.cpp
+    Cell/Modules/cellDtcpIpUtility.c
     Cell/Modules/cellFiber.cpp
     Cell/Modules/cellFont.cpp
     Cell/Modules/cellFontFT.cpp
-    Cell/Modules/cell_FreeType2.cpp
+    Cell/Modules/cell_FreeType2.c
     Cell/Modules/cellFs.cpp
     Cell/Modules/cellGame.cpp
     Cell/Modules/cellGameExec.cpp
@@ -293,14 +293,15 @@ target_sources(rpcs3_emu PRIVATE
     Cell/Modules/cellHttpUtil.cpp
     Cell/Modules/cellImeJp.cpp
     Cell/Modules/cellJpgDec.cpp
-    Cell/Modules/cellJpgEnc.cpp
+    Cell/Modules/cellJpgEnc.c
     Cell/Modules/cellKb.cpp
     Cell/Modules/hle_service.c
+    Cell/hle_module.c
     Cell/Modules/osk_text.c
     Cell/lv2/sys_net/net_wake.c
     Cell/Modules/cellKey2char.cpp
     Cell/Modules/cellL10n.cpp
-    Cell/Modules/cellLibprof.cpp
+    Cell/Modules/cellLibprof.c
     Cell/Modules/cellMic.cpp
     Cell/Modules/cellMouse.cpp
     Cell/Modules/cellMsgDialog.cpp
@@ -308,13 +309,13 @@ target_sources(rpcs3_emu PRIVATE
     Cell/Modules/cellMusicDecode.cpp
     Cell/Modules/cellMusicSelectionContext.cpp
     Cell/Modules/cellMusicExport.cpp
-    Cell/Modules/cellNetAoi.cpp
+    Cell/Modules/cellNetAoi.c
     Cell/Modules/cellNetCtl.cpp
     Cell/Modules/cellOskDialog.cpp
-    Cell/Modules/cellOvis.cpp
+    Cell/Modules/cellOvis.c
     Cell/Modules/cellPad.cpp
     Cell/Modules/cellPamf.cpp
-    Cell/Modules/cellPesmUtility.cpp
+    Cell/Modules/cellPesmUtility.c
     Cell/Modules/cellPhotoDecode.cpp
     Cell/Modules/cellPhotoExport.cpp
     Cell/Modules/cellPhotoImport.cpp
@@ -324,9 +325,9 @@ target_sources(rpcs3_emu PRIVATE
     Cell/Modules/cellPngEnc.cpp
     Cell/Modules/cellPrint.cpp
     Cell/Modules/cellRec.cpp
-    Cell/Modules/cellRemotePlay.cpp
+    Cell/Modules/cellRemotePlay.c
     Cell/Modules/cellResc.cpp
-    Cell/Modules/cellRtcAlarm.cpp
+    Cell/Modules/cellRtcAlarm.c
     Cell/Modules/cellRtc.cpp
     Cell/Modules/cellRudp.cpp
     Cell/Modules/cellSail.cpp
@@ -334,10 +335,10 @@ target_sources(rpcs3_emu PRIVATE
     Cell/Modules/cellSaveData.cpp
     Cell/Modules/cellScreenshot.cpp
     Cell/Modules/cellSearch.cpp
-    Cell/Modules/cellSheap.cpp
-    Cell/Modules/cellSpudll.cpp
+    Cell/Modules/cellSheap.c
+    Cell/Modules/cellSpudll.c
     Cell/Modules/cellSpurs.cpp
-    Cell/Modules/cellSpursJq.cpp
+    Cell/Modules/cellSpursJq.c
     Cell/Modules/cellSpursSpu.cpp
     Cell/Modules/cellSsl.cpp
     Cell/Modules/cellStorage.cpp
@@ -347,7 +348,7 @@ target_sources(rpcs3_emu PRIVATE
     Cell/Modules/cellSysconf.cpp
     Cell/Modules/cellSysCache.cpp
     Cell/Modules/cellSysmodule.cpp
-    Cell/Modules/cellSysutilAp.cpp
+    Cell/Modules/cellSysutilAp.c
     Cell/Modules/cellSysutilAvc2.cpp
     Cell/Modules/cellSysutilAvc.cpp
     Cell/Modules/cellSysutilAvcExt.cpp
@@ -355,13 +356,13 @@ target_sources(rpcs3_emu PRIVATE
     Cell/Modules/cellSysutilMisc.cpp
     Cell/Modules/cellSysutilNpEula.cpp
     Cell/Modules/cellUsbd.cpp
-    Cell/Modules/cellUsbpspcm.cpp
+    Cell/Modules/cellUsbpspcm.c
     Cell/Modules/cellUserInfo.cpp
     Cell/Modules/cellVdec.cpp
     Cell/Modules/cellVdec_codec.c
     Cell/Modules/cellVideoExport.cpp
     Cell/Modules/cellVideoOut.cpp
-    Cell/Modules/cellVideoPlayerUtility.cpp
+    Cell/Modules/cellVideoPlayerUtility.c
     Cell/Modules/cellVideoUpload.cpp
     Cell/Modules/cellVoice.cpp
     Cell/Modules/cellVpost.cpp
@@ -370,26 +371,26 @@ target_sources(rpcs3_emu PRIVATE
     Cell/Modules/cellVpost_conv.c
     Cell/Modules/cellWebBrowser.cpp
     Cell/Modules/HLE_PATCHES.cpp
-    Cell/Modules/libad_async.cpp
-    Cell/Modules/libad_core.cpp
-    Cell/Modules/libavcdec.cpp
-    Cell/Modules/libdivx311dec.cpp
-    Cell/Modules/libdivxdec.cpp
-    Cell/Modules/libmedi.cpp
+    Cell/Modules/libad_async.c
+    Cell/Modules/libad_core.c
+    Cell/Modules/libavcdec.c
+    Cell/Modules/libdivx311dec.c
+    Cell/Modules/libdivxdec.c
+    Cell/Modules/libmedi.c
     Cell/Modules/libmixer.cpp
-    Cell/Modules/libmvcdec.cpp
-    Cell/Modules/libsjvtd.cpp
-    Cell/Modules/libsmvd2.cpp
-    Cell/Modules/libsmvd4.cpp
-    Cell/Modules/libsnd3.cpp
-    Cell/Modules/libsvc1d.cpp
-    Cell/Modules/libsynth2.cpp
+    Cell/Modules/libmvcdec.c
+    Cell/Modules/libsjvtd.c
+    Cell/Modules/libsmvd2.c
+    Cell/Modules/libsmvd4.c
+    Cell/Modules/libsnd3.c
+    Cell/Modules/libsvc1d.c
+    Cell/Modules/libsynth2.c
     Cell/Modules/sceNp2.cpp
     Cell/Modules/sceNpClans.cpp
     Cell/Modules/sceNpCommerce2.cpp
     Cell/Modules/sceNp.cpp
     Cell/Modules/sceNpMatchingInt.cpp
-    Cell/Modules/sceNpPlus.cpp
+    Cell/Modules/sceNpPlus.c
     Cell/Modules/sceNpSns.cpp
     Cell/Modules/sceNpTrophy.cpp
     Cell/Modules/sceNpTus.cpp
@@ -401,7 +402,7 @@ target_sources(rpcs3_emu PRIVATE
     Cell/Modules/sys_io_.cpp
     Cell/Modules/sys_libc_.cpp
     Cell/Modules/sys_libc.cpp
-    Cell/Modules/sys_lv2dbg.cpp
+    Cell/Modules/sys_lv2dbg.c
     Cell/Modules/sys_lwcond_.cpp
     Cell/Modules/sys_lwmutex_.cpp
     Cell/Modules/sys_mempool.cpp
@@ -413,7 +414,7 @@ target_sources(rpcs3_emu PRIVATE
     Cell/Modules/sys_rsxaudio_.cpp
     Cell/Modules/sys_spinlock.cpp
     Cell/Modules/sys_spu_.cpp
-    Cell/Modules/libfs_utility_init.cpp
+    Cell/Modules/libfs_utility_init.c
 )
 
 # CPU

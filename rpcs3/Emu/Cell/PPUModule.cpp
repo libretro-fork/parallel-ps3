@@ -101,6 +101,61 @@ ppu_static_module::ppu_static_module(const char* name)
 	ppu_module_manager::register_module(this);
 }
 
+ppu_static_module::ppu_static_module(const hle_module_info& library, const logs::channel& log)
+	: ppu_static_module(library.hle_module_name)
+{
+	for (u32 i = 0; i < library.hle_count; i++)
+	{
+		const auto& line = library.hle_functions[i];
+		auto& info = ppu_module_manager::access_static_function(library.hle_module_name, line.hle_id ? line.hle_id : ppu_generate_id(line.hle_name));
+
+		info.name  = line.hle_name;
+		info.index = ppu_function_manager::register_hle_function(library, i, log);
+		info.flags = line.hle_flags & HLE_PERFECT ? MFF_PERFECT : 0;
+	}
+}
+
+// The libraries in C
+#define HLE_LIBRARY(module, library) \
+	LOG_CHANNEL(module); \
+	extern "C" const hle_module_info hle_##library; \
+	DECLARE(ppu_module_manager::module)(hle_##library, ::module)
+
+HLE_LIBRARY(cellBGDL, cellBGDLUtility);
+HLE_LIBRARY(cellCelp8Enc, cellCelp8Enc);
+HLE_LIBRARY(cellCelpEnc, cellCelpEnc);
+HLE_LIBRARY(cellDtcpIpUtility, cellDtcpIpUtility);
+HLE_LIBRARY(cellJpgEnc, cellJpgEnc);
+HLE_LIBRARY(cellLibprof, cellLibprof);
+HLE_LIBRARY(cellNetAoi, cellNetAoi);
+HLE_LIBRARY(cellOvis, cellOvis);
+HLE_LIBRARY(cellPesmUtility, cellPesmUtility);
+HLE_LIBRARY(cellRtcAlarm, cellRtcAlarm);
+HLE_LIBRARY(cellSheap, cellSheap);
+HLE_LIBRARY(cellSpursJq, cellSpursJq);
+HLE_LIBRARY(cellUsbPspcm, cellUsbPspcm);
+HLE_LIBRARY(cellVideoPlayerUtility, cellVideoPlayerUtility);
+HLE_LIBRARY(cell_FreeType2, cell_FreeType2);
+HLE_LIBRARY(libad_async, libad_async);
+HLE_LIBRARY(libad_core, libad_core);
+HLE_LIBRARY(libdivx311dec, libdivx311dec);
+HLE_LIBRARY(libdivxdec, libdivxdec);
+HLE_LIBRARY(libsynth2, libsynth2);
+HLE_LIBRARY(sys_lv2dbg, sys_lv2dbg);
+HLE_LIBRARY(libavcdec, libavcdec);
+HLE_LIBRARY(libmvcdec, libmvcdec);
+HLE_LIBRARY(libsjvtd, libsjvtd);
+HLE_LIBRARY(libsmvd2, libsmvd2);
+HLE_LIBRARY(libsmvd4, libsmvd4);
+HLE_LIBRARY(libsvc1d, libsvc1d);
+HLE_LIBRARY(libfs_utility_init, fs_utility_init);
+HLE_LIBRARY(cellSysutilAp, cellSysutilAp);
+HLE_LIBRARY(sceNpPlus, sceNpPlus);
+HLE_LIBRARY(cellRemotePlay, cellRemotePlay);
+HLE_LIBRARY(cellSpudll, cellSpudll);
+HLE_LIBRARY(libmedi, libmedi);
+HLE_LIBRARY(libsnd3, libsnd3);
+
 void ppu_static_module::add_init_func(void(*func)(ppu_static_module*))
 {
 	m_on_init.emplace_back(func);

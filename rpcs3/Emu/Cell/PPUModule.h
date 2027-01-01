@@ -4,6 +4,7 @@
 #include "PPUCallback.h"
 #include "ErrorCodes.h"
 #include "Emu/Memory/vm_var.h"
+#include "hle_module.h"
 
 // Helper function
 constexpr const char* ppu_select_name(const char* name, u32 /*id*/)
@@ -94,6 +95,10 @@ public:
 	{
 		init(this);
 	}
+
+	// A library in C: its table of functions (hle_module.h), and what its
+	// calls are logged to
+	ppu_static_module(const hle_module_info& library, const logs::channel& log);
 
 	void add_init_func(void(*func)(ppu_static_module*));
 

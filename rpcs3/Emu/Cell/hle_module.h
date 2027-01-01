@@ -1,0 +1,131 @@
+/* A system library of the console's as a C module: a table of its functions,
+ * which the C++ side registers as it is (ppu_static_module, PPUModule.h).
+ *
+ * A function that does nothing but say it was called and give back a value
+ * is its line in the table, with no code of its own. One that does something
+ * has a function here, which reads the call's arguments from the registers
+ * they came in and returns what goes into r3.
+ *
+ * All of them are entered through one function (ppu_hle_call,
+ * PPUFunction.cpp), which finds the line by the address that was called: a
+ * library in C++ has a function made by the compiler, and one more made when
+ * the core starts, for each of its own. C89. */
+
+#ifndef HLE_MODULE_H
+#define HLE_MODULE_H
+
+#include <stddef.h>
+#include <stdint.h>
+
+#include <retro_inline.h>
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+struct ppu_thread;
+
+/* A call: the registers as the game left them. r3 is hle_gpr[0]. */
+struct hle_caller
+{
+   struct ppu_thread *hle_thread;
+   const uint64_t    *hle_gpr;     /* r3 to r10 */
+   const double      *hle_fpr;     /* f1 to f13 */
+   uint8_t           *hle_memory;  /* the game's address 0 */
+};
+
+/* What goes into r3: an error code is sign-extended, as HLE_RESULT does */
+typedef uint64_t (*hle_function_t)(const struct hle_caller *call);
+
+#define HLE_RESULT(code) ((uint64_t)(int64_t)(int32_t)(code))
+#define HLE_ARG32(call, n) ((uint32_t)(call)->hle_gpr[n])
+
+/* A number into the game's memory, which is big-endian */
+static INLINE void hle_store32(const struct hle_caller *call, uint32_t addr, uint32_t value)
+{
+   uint8_t *to = call->hle_memory + addr;
+   to[0] = (uint8_t)(value >> 24);
+   to[1] = (uint8_t)(value >> 16);
+   to[2] = (uint8_t)(value >> 8);
+   to[3] = (uint8_t)value;
+}
+
+static INLINE void hle_store64(const struct hle_caller *call, uint32_t addr, uint64_t value)
+{
+   hle_store32(call, addr, (uint32_t)(value >> 32));
+   hle_store32(call, addr + 4, (uint32_t)value);
+}
+
+enum hle_function_flags
+{
+   /* returns nothing: r3 stays */
+   HLE_VOID = 1,
+   /* does all that the console's own does (MFF_PERFECT) */
+   HLE_PERFECT = 2
+};
+
+/* As what a call is logged */
+enum hle_log_level
+{
+   HLE_LOG_TODO = 0,
+   HLE_LOG_WARNING,
+   HLE_LOG_NOTICE,
+   HLE_LOG_TRACE
+};
+
+struct hle_function_info
+{
+   const char     *hle_name;
+   /* Its arguments for the log, as hle_format takes them; NULL: a call is
+    * not logged */
+   const char     *hle_args;
+   hle_function_t  hle_code;       /* NULL: it returns hle_result */
+   uint32_t        hle_result;
+   uint32_t        hle_flags;
+   /* The number the library exports it by; 0: the one made of its name */
+   uint32_t        hle_id;
+   uint32_t        hle_level;
+};
+
+struct hle_module_info
+{
+   const char                     *hle_module_name;
+   const struct hle_function_info *hle_functions;
+   uint32_t                        hle_count;
+};
+
+/* One that is not there yet: it says so, and that all is well */
+#define HLE_TODO(name, args)       { #name, args, NULL, 0, 0, 0, HLE_LOG_TODO }
+#define HLE_TODO_VOID(name, args)  { #name, args, NULL, 0, HLE_VOID, 0, HLE_LOG_TODO }
+#define HLE_TODO_GIVES(name, args, result) { #name, args, NULL, (uint32_t)(result), 0, 0, HLE_LOG_TODO }
+#define HLE_TODO_ID(id, name, args) { #name, args, NULL, 0, 0, id, HLE_LOG_TODO }
+
+/* One with code of its own, a function here of the same name */
+#define HLE_FUNC(name, args, level) { #name, args, name, 0, 0, 0, level }
+#define HLE_FUNC_VOID(name, args, level) { #name, args, name, 0, HLE_VOID, 0, level }
+#define HLE_FUNC_PERFECT(name, args, level) { #name, args, name, 0, HLE_PERFECT, 0, level }
+#define HLE_FUNC_ID(id, name, args, level) { #name, args, name, 0, 0, id, level }
+
+/* The library of that name, as hle_<name> */
+#define HLE_MODULE(name, functions) \
+   const struct hle_module_info hle_##name = { #name, functions, (uint32_t)(sizeof(functions) / sizeof((functions)[0])) }
+
+/* The text at a game's address, at most size - 1 bytes of it, ended by a 0:
+ * false when there is no memory to read there */
+typedef int (*hle_text_t)(uint32_t addr, char *out, size_t size);
+
+/* A call's arguments as text: args as it is, but for
+ *
+ *    %<n><size><d, u, x or s>
+ *
+ * which is argument n, from 1 on, as a signed, an unsigned or a hexadecimal
+ * number, or as the text it is the address of; %<n>f is floating-point
+ * argument n. size is b for 8 bits, h for 16, l for 64 and nothing for 32. Cut off at size - 1 characters; returns
+ * how many there are. */
+size_t hle_format(char *out, size_t size, const char *args, const struct hle_caller *call, hle_text_t text);
+
+#ifdef __cplusplus
+}
+#endif
+
+#endif

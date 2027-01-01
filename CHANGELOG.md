@@ -4,6 +4,11 @@ What changed in the libretro core of this fork, newest first. Changes that come 
 
 ## Unreleased
 
+- 34 of the console's system libraries are C modules. They are tables of
+  their functions, entered through one function, where each had a function
+  made by C++ templates and another made at every start. The core is 420 KB
+  smaller.
+
 - Save states: the core could crash right after saving one, with a game that
   uses the console's system cache. Seen with Dark Souls on Linux; not
   confirmed on Windows yet.

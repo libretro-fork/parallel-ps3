@@ -30,6 +30,8 @@
 	__VA_ARGS__;\
 }))
 
+struct hle_module_info;
+
 struct ppu_va_args_t
 {
 	u32 count; // Number of 64-bit args passed
@@ -275,6 +277,10 @@ class ppu_function_manager
 	static u32 add_function(ppu_intrp_func_t function);
 
 public:
+	// Register a function of a library in C (hle_module.h), by where it is
+	// in the library's table (shall only be called during global initialization)
+	static u32 register_hle_function(const hle_module_info& library, u32 at, const logs::channel& log);
+
 	ppu_function_manager() = default;
 
 	ppu_function_manager(const ppu_function_manager&) = delete;

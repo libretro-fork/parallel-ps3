@@ -14,6 +14,7 @@
 #include "util/sysinfo.hpp"
 
 #include <encodings/crc32.h>
+#include "Emu/Cell/PPUModule.h"
 #include "Emu/IdManager.h"
 #include "Emu/system_config.h"
 #include "Emu/Cell/PPUAnalyser.h"
@@ -505,6 +506,54 @@ static usz pack_records(const std::string& pack)
 	return count;
 }
 
+
+// A call of a library in C (hle_module.h) through the function all of them
+// share: the one called is found by its address, r3 is what it returns, and
+// the thread is left as a C++ function of a library leaves it
+static u64 hle_sum(const hle_caller* call)
+{
+	return HLE_RESULT(HLE_ARG32(call, 0) + HLE_ARG32(call, 7)) + static_cast<u64>(call->hle_fpr[0]);
+}
+
+static const hle_function_info s_hle_test_functions[]{
+	HLE_TODO(hle_test_todo, "a=%1d"),
+	HLE_TODO_VOID(hle_test_void, NULL),
+	HLE_TODO_GIVES(hle_test_gives, "", 0x80410402),
+	{"hle_test_sum", nullptr, &hle_sum, 0, 0, 0, HLE_LOG_TODO},
+};
+static HLE_MODULE(hle_test, s_hle_test_functions);
+
+static void hle_c_calls()
+{
+	alignas(64) static u8 bytes[sizeof(ppu_thread)];
+	auto& ppu = *reinterpret_cast<ppu_thread*>(bytes);
+	const u32 before = ::size32(ppu_function_manager::get());
+	u32 at[4];
+	for (u32 i = 0; i < 4; i++)
+		at[i] = ppu_function_manager::register_hle_function(hle_hle_test, i, ppu_log);
+	CHECK(at[0] == before && ::size32(ppu_function_manager::get()) == before + 4 && ppu_function_manager::get(true).size() == before + 4);
+
+	g_fxo->init<ppu_function_manager>();
+	auto& manager = g_fxo->get<ppu_function_manager>();
+	const u32 had = manager.addr;
+	manager.addr = 0x200000;
+
+	const u64 want[4]{0, 0xffffffff00000007, 0xffffffff80410402, 7 + 0x1000 + 3};
+	for (u32 i = 0; i < 4; i++)
+	{
+		std::memset(bytes, 0, sizeof(bytes));
+		ppu.gpr[3] = 0xffffffff00000007;
+		ppu.gpr[10] = 0xabcd00001000;
+		ppu.fpr[1] = 3;
+		ppu.lr = 0x12346;
+		const u32 cia = manager.func_addr(at[i], true);
+		ppu_function_manager::get()[at[i]](ppu, {}, reinterpret_cast<be_t<u32>*>(vm::g_base_addr + cia), nullptr);
+		CHECK(ppu.gpr[3] == want[i] && ppu.gpr[10] == 0xabcd00001000);
+		CHECK(ppu.cia == 0x12344 && !ppu.current_function && ppu.last_function == s_hle_test_functions[i].hle_name);
+	}
+	manager.addr = had;
+	std::printf("test_jit: calls of a library in C: ok\n");
+}
 
 #ifdef ARCH_X64
 // Every instruction the PPU has through the core's own code generator
@@ -1034,6 +1083,7 @@ int main()
 			}
 		}
 
+		hle_c_calls();
 		g_fxo->clear();
 		std::filesystem::remove_all(dir);
 	}
