@@ -4,6 +4,12 @@ What changed in the libretro core of this fork, newest first. Changes that come 
 
 ## Unreleased
 
+- Direct3D 12: a fast GPU is no longer given a command list every 64 draws.
+  The renderer did that whenever the GPU had nothing left to do, which one
+  that keeps up with the game nearly always has: each list takes the system
+  time and has all state set again. Whether it is smoother is not confirmed
+  on real hardware yet.
+
 - Six more of the console's system libraries are C modules: cellKey2char,
   cellSysutilNpEula, cellUsbd, cellVideoUpload, sceNpUtil and sys_crashdump.
   A library in C can now call the game back, be told the console's time and

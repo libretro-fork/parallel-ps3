@@ -8582,11 +8582,12 @@ namespace
 	}
 
 	// A list is run when this many draws are in it, and when the game
-	// flips: the GPU is not left idle through a frame of many draws. With
-	// nothing left for it to do, after as many as the second already: what
-	// a game reads back of its frame is then there the sooner
+	// flips: the GPU is not left idle through a frame of many draws. Not
+	// sooner for one that has nothing left to do: a fast GPU never has, and
+	// was given a list every few draws, each of which the system takes its
+	// time over and after which all state is told anew. (What a game reads
+	// back is run at once as it is: back_kick.)
 	constexpr u32 d3d12_list_draws = 256;
-	constexpr u32 d3d12_list_draws_idle = 64;
 
 	// The frames the GPU can be behind by. Where it is what holds a game up,
 	// those drawn ahead of it are only shown later
@@ -10483,8 +10484,7 @@ struct D3D12GSRender::draw_state
 			rsx_d3d12_queries_skip(&queries, &commands, false);
 		}
 
-		if (++list_draws >= d3d12_list_draws ||
-			(!(list_draws % d3d12_list_draws_idle) && rsx_d3d12_commands_done(&commands, commands.commands_value)))
+		if (++list_draws >= d3d12_list_draws)
 		{
 			run();
 		}
