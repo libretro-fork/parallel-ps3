@@ -4,6 +4,11 @@ What changed in the libretro core of this fork, newest first. Changes that come 
 
 ## Unreleased
 
+- Direct3D 12: the core draws on the frontend's command queue, as it does on
+  Vulkan, not on a second one of its own. The GPU no longer goes back and
+  forth between two queues at every frame. Whether it is smoother is not
+  confirmed on real hardware yet.
+
 - Direct3D 12: the GPU no longer holds back all of the game's next frame
   until the frontend's display is done with an earlier one. This may be why
   Direct3D 12 was less smooth than Vulkan; not confirmed on real hardware

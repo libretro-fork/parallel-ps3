@@ -34,8 +34,13 @@ static struct
 {
    dylib_t                library;
    ID3D12Device          *device;
-   ID3D12CommandQueue    *own_queue;
-   ID3D12CommandQueue    *front_queue;
+   ID3D12CommandQueue    *draw_queue;    /* the renderer's thread's: the frontend's, but without one */
+   ID3D12CommandQueue    *front_queue;   /* retro_run's */
+   /* The frontend's new one (ID3D12CommandQueue*), held, for the renderer's
+    * thread to take */
+   retro_atomic_ptr_t     next_queue;
+   ID3D12Fence           *moved;
+   UINT64                 moved_value;
    ID3D12Fence           *drawn;
    ID3D12Fence           *shown;
    HANDLE                 drawn_event;
@@ -114,13 +119,13 @@ static bool lr_d3d12_op_draw_make(void *ud, unsigned slot, int width, int height
 static void lr_d3d12_op_draw_signal(void *ud, uint64_t value)
 {
    (void)ud;
-   ID3D12CommandQueue_Signal(lr_d3d12.own_queue, lr_d3d12.drawn, (UINT64)value);
+   ID3D12CommandQueue_Signal(lr_d3d12.draw_queue, lr_d3d12.drawn, (UINT64)value);
 }
 
 static void lr_d3d12_op_draw_wait(void *ud, uint64_t value)
 {
    (void)ud;
-   ID3D12CommandQueue_Wait(lr_d3d12.own_queue, lr_d3d12.shown, (UINT64)value);
+   ID3D12CommandQueue_Wait(lr_d3d12.draw_queue, lr_d3d12.shown, (UINT64)value);
 }
 
 static bool lr_d3d12_op_draw_past(void *ud, uint64_t value)
@@ -159,15 +164,12 @@ static bool lr_d3d12_open_rest(void)
       lr_d3d12_op_draw_make, lr_d3d12_op_draw_signal, lr_d3d12_op_draw_wait, lr_d3d12_op_draw_past,
       lr_d3d12_op_show_open, lr_d3d12_op_show_wait, lr_d3d12_op_show_signal
    };
-   D3D12_COMMAND_QUEUE_DESC queue;
    D3D12_DESCRIPTOR_HEAP_DESC heap;
 
-   memset(&queue, 0, sizeof(queue));
-   queue.Type = D3D12_COMMAND_LIST_TYPE_DIRECT;
    memset(&heap, 0, sizeof(heap));
    heap.Type           = D3D12_DESCRIPTOR_HEAP_TYPE_RTV;
    heap.NumDescriptors = LR_D3D11_FRAMES_SLOTS + 1;
-   if (     FAILED(ID3D12Device_CreateCommandQueue(lr_d3d12.device, &queue, &IID_ID3D12CommandQueue, (void**)&lr_d3d12.own_queue))
+   if (     FAILED(ID3D12Device_CreateFence(lr_d3d12.device, 0, D3D12_FENCE_FLAG_NONE, &IID_ID3D12Fence, (void**)&lr_d3d12.moved))
          || FAILED(ID3D12Device_CreateFence(lr_d3d12.device, 0, D3D12_FENCE_FLAG_NONE, &IID_ID3D12Fence, (void**)&lr_d3d12.drawn))
          || FAILED(ID3D12Device_CreateFence(lr_d3d12.device, 0, D3D12_FENCE_FLAG_NONE, &IID_ID3D12Fence, (void**)&lr_d3d12.shown))
          || FAILED(ID3D12Device_CreateFence(lr_d3d12.device, 0, D3D12_FENCE_FLAG_NONE, &IID_ID3D12Fence, (void**)&lr_d3d12.readback_fence))
@@ -198,6 +200,8 @@ bool lr_d3d12_device_open(ID3D12Device *frontend_device, ID3D12CommandQueue *fro
    ID3D12Device_AddRef(frontend_device);
    lr_d3d12.front_queue = frontend_queue;
    ID3D12CommandQueue_AddRef(frontend_queue);
+   lr_d3d12.draw_queue = frontend_queue;
+   ID3D12CommandQueue_AddRef(frontend_queue);
    lr_d3d12.frame_state = required_state;
    if (!lr_d3d12_open_rest())
    {
@@ -211,6 +215,7 @@ bool lr_d3d12_device_open(ID3D12Device *frontend_device, ID3D12CommandQueue *fro
 bool lr_d3d12_device_open_alone(void)
 {
    lr_d3d12_create_device_t create;
+   D3D12_COMMAND_QUEUE_DESC queue;
 
    lr_d3d12_device_close();
    lr_d3d12.library = dylib_load("d3d12.dll");
@@ -223,7 +228,10 @@ bool lr_d3d12_device_open_alone(void)
       return false;
    }
    lr_d3d12.frame_state = D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE;
-   if (!lr_d3d12_open_rest())
+   memset(&queue, 0, sizeof(queue));
+   queue.Type = D3D12_COMMAND_LIST_TYPE_DIRECT;
+   if (     FAILED(ID3D12Device_CreateCommandQueue(lr_d3d12.device, &queue, &IID_ID3D12CommandQueue, (void**)&lr_d3d12.draw_queue))
+         || !lr_d3d12_open_rest())
    {
       lr_d3d12_device_close();
       return false;
@@ -233,9 +241,11 @@ bool lr_d3d12_device_open_alone(void)
 
 void lr_d3d12_device_close(void)
 {
+   ID3D12CommandQueue *next = (ID3D12CommandQueue*)retro_atomic_exchange_ptr(&lr_d3d12.next_queue, NULL);
    unsigned i;
 
    retro_atomic_store_release_int(&lr_d3d12.shared, 0);
+   LR_D3D12_RELEASE(ID3D12CommandQueue, next);
    for (i = 0; i < LR_D3D11_FRAMES_SLOTS; i++)
       LR_D3D12_RELEASE(ID3D12Resource, lr_d3d12.slots[i]);
    LR_D3D12_RELEASE(ID3D12Resource, lr_d3d12.readback_texture);
@@ -246,7 +256,8 @@ void lr_d3d12_device_close(void)
    LR_D3D12_RELEASE(ID3D12DescriptorHeap, lr_d3d12.targets);
    LR_D3D12_RELEASE(ID3D12Fence, lr_d3d12.drawn);
    LR_D3D12_RELEASE(ID3D12Fence, lr_d3d12.shown);
-   LR_D3D12_RELEASE(ID3D12CommandQueue, lr_d3d12.own_queue);
+   LR_D3D12_RELEASE(ID3D12Fence, lr_d3d12.moved);
+   LR_D3D12_RELEASE(ID3D12CommandQueue, lr_d3d12.draw_queue);
    LR_D3D12_RELEASE(ID3D12CommandQueue, lr_d3d12.front_queue);
    LR_D3D12_RELEASE(ID3D12Device, lr_d3d12.device);
    if (lr_d3d12.drawn_event)
@@ -260,10 +271,27 @@ void lr_d3d12_device_close(void)
 }
 
 ID3D12Device         *lr_d3d12_device(void)             { return lr_d3d12.device; }
-ID3D12CommandQueue   *lr_d3d12_device_queue(void)       { return lr_d3d12.own_queue; }
 D3D12_RESOURCE_STATES lr_d3d12_device_frame_state(void) { return lr_d3d12.frame_state; }
 ID3D12Fence          *lr_d3d12_device_drawn_fence(void) { return lr_d3d12.drawn; }
 UINT64                lr_d3d12_device_drawn_value(void) { return lr_d3d12.drawn_value; }
+
+ID3D12CommandQueue *lr_d3d12_device_queue(void)
+{
+   ID3D12CommandQueue *next = (ID3D12CommandQueue*)retro_atomic_load_acquire_ptr(&lr_d3d12.next_queue);
+
+   if (next && (next = (ID3D12CommandQueue*)retro_atomic_exchange_ptr(&lr_d3d12.next_queue, NULL)))
+   {
+      if (lr_d3d12.draw_queue)
+      {
+         /* what comes now is after all that went to the last one */
+         ID3D12CommandQueue_Signal(lr_d3d12.draw_queue, lr_d3d12.moved, ++lr_d3d12.moved_value);
+         ID3D12CommandQueue_Wait(next, lr_d3d12.moved, lr_d3d12.moved_value);
+         ID3D12CommandQueue_Release(lr_d3d12.draw_queue);
+      }
+      lr_d3d12.draw_queue = next;
+   }
+   return lr_d3d12.draw_queue;
+}
 
 ID3D12Resource *lr_d3d12_device_slot_texture(int slot)
 {
@@ -301,13 +329,21 @@ void lr_d3d12_device_front_lost(void)
 bool lr_d3d12_device_front_again(ID3D12Device *frontend_device, ID3D12CommandQueue *frontend_queue,
       D3D12_RESOURCE_STATES required_state)
 {
-   if (     !lr_d3d12.device || !lr_d3d12.own_queue || !frontend_queue
+   ID3D12CommandQueue *last;
+
+   if (     !lr_d3d12.device || !frontend_queue
          || frontend_device != lr_d3d12.device || required_state != lr_d3d12.frame_state)
       return false;
 
    lr_d3d12_device_front_lost();
    lr_d3d12.front_queue = frontend_queue;
    ID3D12CommandQueue_AddRef(frontend_queue);
+
+   /* the renderer's from its next frame on; one it never came to is let go */
+   ID3D12CommandQueue_AddRef(frontend_queue);
+   last = (ID3D12CommandQueue*)retro_atomic_exchange_ptr(&lr_d3d12.next_queue, frontend_queue);
+   LR_D3D12_RELEASE(ID3D12CommandQueue, last);
+
    lr_d3d11_frames_show_again();
    retro_atomic_store_release_int(&lr_d3d12.shared, 1);
    return true;
@@ -401,8 +437,8 @@ void lr_d3d12_device_readback_publish(void)
    if (FAILED(ID3D12GraphicsCommandList_Close(lr_d3d12.readback_list)))
       return;
    lists[0] = (ID3D12CommandList*)lr_d3d12.readback_list;
-   ID3D12CommandQueue_ExecuteCommandLists(lr_d3d12.own_queue, 1, lists);
-   ID3D12CommandQueue_Signal(lr_d3d12.own_queue, lr_d3d12.readback_fence, ++lr_d3d12.readback_value);
+   ID3D12CommandQueue_ExecuteCommandLists(lr_d3d12.draw_queue, 1, lists);
+   ID3D12CommandQueue_Signal(lr_d3d12.draw_queue, lr_d3d12.readback_fence, ++lr_d3d12.readback_value);
    if (     ID3D12Fence_GetCompletedValue(lr_d3d12.readback_fence) < lr_d3d12.readback_value
          && SUCCEEDED(ID3D12Fence_SetEventOnCompletion(lr_d3d12.readback_fence, lr_d3d12.readback_value, lr_d3d12.readback_event)))
       WaitForSingleObject(lr_d3d12.readback_event, INFINITE);

@@ -221,7 +221,7 @@ int main(void)
       return test_failures ? 1 : 0;
    }
    TEST_CHECK(lr_d3d12_device_open(device, queue, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE));
-   TEST_CHECK(lr_d3d12_device() == device && lr_d3d12_device_queue() && lr_d3d12_device_queue() != queue);
+   TEST_CHECK(lr_d3d12_device() == device && lr_d3d12_device_queue() == queue);
    TEST_CHECK(lr_d3d12_device_shared());
    TEST_CHECK(lists_make(&l, device, queue));
    {
@@ -318,7 +318,41 @@ int main(void)
    lr_d3d12_device_front_lost();
    TEST_CHECK(!lr_d3d12_device_shared() && lr_d3d12_device() == device);
 
-   printf("test_d3d12_device: %d frames shown of %d drawn on the renderer's queue, each whole and newer, the order kept by fences: %s\n",
+   /* and is there again with another queue, twice before the renderer comes to
+    * its next frame: what runs on that is after all that ran on the first */
+   {
+      ID3D12CommandQueue *again[2];
+      ID3D12Fence *first = NULL, *then = NULL;
+      int i;
+      TEST_CHECK(SUCCEEDED(ID3D12Device_CreateFence(device, 0, D3D12_FENCE_FLAG_NONE, &IID_ID3D12Fence, (void**)&first)));
+      TEST_CHECK(SUCCEEDED(ID3D12Device_CreateFence(device, 0, D3D12_FENCE_FLAG_NONE, &IID_ID3D12Fence, (void**)&then)));
+      for (i = 0; i < 2; i++)
+      {
+         TEST_CHECK(SUCCEEDED(ID3D12Device_CreateCommandQueue(device, &queue_desc, &IID_ID3D12CommandQueue, (void**)&again[i])));
+         TEST_CHECK(lr_d3d12_device_front_again(device, again[i], D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE));
+      }
+      TEST_CHECK(lr_d3d12_device_shared());
+      ID3D12CommandQueue_Wait(queue, first, 1);
+      TEST_CHECK(lr_d3d12_device_queue() == again[1] && lr_d3d12_device_queue() == again[1]);
+      ID3D12CommandQueue_Signal(again[1], then, 1);
+      for (i = 0; i < 1000; i++)
+         SwitchToThread();
+      TEST_CHECK(ID3D12Fence_GetCompletedValue(then) == 0);
+      ID3D12Fence_Signal(first, 1);
+      ID3D12Fence_SetEventOnCompletion(then, 1, l.event);
+      TEST_CHECK(WaitForSingleObject(l.event, 10000) == WAIT_OBJECT_0);
+      for (i = 0; i < 2; i++)
+      {
+         /* nobody has the one that was never drawn on */
+         ID3D12CommandQueue_AddRef(again[i]);
+         TEST_CHECK((ID3D12CommandQueue_Release(again[i]) == 1) == (i == 0));
+         ID3D12CommandQueue_Release(again[i]);
+      }
+      ID3D12Fence_Release(first);
+      ID3D12Fence_Release(then);
+   }
+
+   printf("test_d3d12_device: %d frames shown of %d drawn on the one queue, each whole and newer, the order kept by fences: %s\n",
          shown, FRAMES, test_failures ? "FAIL" : "ok");
 
    lists_free(&l);

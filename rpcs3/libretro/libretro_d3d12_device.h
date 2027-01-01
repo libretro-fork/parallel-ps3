@@ -3,17 +3,21 @@
  * hand-over the two Direct3D renderers share: one of them runs at a time).
  *
  * Direct3D 12 has one device for an adapter in a process, and any thread may
- * use it: the renderer draws on the frontend's own device, with a queue of
- * its own, and a frame's texture is handed to the frontend as it is. Nothing
+ * use it, and its queue: the renderer draws on the frontend's own device and
+ * queue, and a frame's texture is handed to the frontend as it is. Nothing
  * is shared between devices and nothing is copied on the way. The renderer
  * holds the device itself, so what it made stays whole when the frontend
  * lets go of its context.
  *
- * The order between the renderer's queue and the frontend's is kept by the
- * GPU: the renderer's queue signals a fence after a frame's last list and
- * the frontend reads the texture after it; the frontend's queue signals
- * another once it is past a texture and the renderer's queue waits on that
- * before it draws into the texture again. No thread waits, but where the
+ * With a queue each, a GPU that draws for one queue at a time would go from
+ * one to the other, and wait for Windows to tell it, at every frame. In one
+ * queue a frame is drawn, then shown, in the order the two threads ran it.
+ *
+ * The fences say the same, for a frontend that looks at them, and for where
+ * the queues are two after all (the frontend made its driver anew, and the
+ * renderer has not come to its next frame): one is signalled after a frame's
+ * last list, another once the frontend is past a texture, and the renderer
+ * draws into the texture again after that. No thread waits, but where the
  * frontend takes a frame the older way (lr_d3d12_device_drawn_wait).
  *
  * Windows only. C89. */
@@ -38,10 +42,10 @@ extern "C" {
 #define LR_D3D12_FRAME_FORMAT DXGI_FORMAT_B8G8R8A8_UNORM
 
 /* The frontend's thread, where the frontend hands its device over
- * (context_reset): the renderer's queue on that device, the two fences,
- * and the frames' ops (lr_d3d11_frames_set_ops). required_state is the
- * state the frontend wants a frame's texture left in. False, with nothing
- * kept, when any of it cannot be had. */
+ * (context_reset): held, with the two fences made and the frames' ops set
+ * (lr_d3d11_frames_set_ops). required_state is the state the frontend wants
+ * a frame's texture left in. False, with nothing kept, when any of it cannot
+ * be had. */
 bool lr_d3d12_device_open(ID3D12Device *frontend_device, ID3D12CommandQueue *frontend_queue,
       D3D12_RESOURCE_STATES required_state);
 
@@ -55,8 +59,13 @@ bool lr_d3d12_device_open_alone(void);
  * everything released, the frames started over (lr_d3d11_frames_reset) */
 void lr_d3d12_device_close(void);
 
-/* The device and the renderer's queue, NULL before it is open */
+/* The device, NULL before it is open */
 ID3D12Device       *lr_d3d12_device(void);
+
+/* The renderer's thread: the queue its lists go to, NULL before it is open.
+ * Asked for at each frame, as it is another one once the frontend is there
+ * again (lr_d3d12_device_front_again); what runs there then comes after what
+ * ran on the last. */
 ID3D12CommandQueue *lr_d3d12_device_queue(void);
 
 /* The state a frame's texture is in whenever the renderer is not drawing

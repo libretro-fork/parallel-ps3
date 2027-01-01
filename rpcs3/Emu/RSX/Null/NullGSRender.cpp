@@ -8594,7 +8594,6 @@ namespace
 struct D3D12GSRender::draw_state
 {
 	ID3D12Device* device = nullptr;
-	ID3D12CommandQueue* queue = nullptr;
 	rsx_d3d12_commands commands{};
 	rsx_d3d12_bind bind{};
 	rsx_d3d12_pipelines pipelines{};
@@ -10521,7 +10520,6 @@ void D3D12GSRender::on_init_thread()
 
 	auto draw = std::make_unique<draw_state>();
 	draw->device = lr_d3d12_device();
-	draw->queue = lr_d3d12_device_queue();
 	draw->textures.textures_release = &d3d12_texture_release;
 	draw->targets.targets_release = &d3d12_target_release;
 	draw->watch_textures = utils::get_page_size() == 4096;
@@ -10530,7 +10528,7 @@ void D3D12GSRender::on_init_thread()
 	rsx_guest_faults_open();
 
 	draw->ready =
-		rsx_d3d12_commands_make(&draw->commands, draw->device, draw->queue) &&
+		rsx_d3d12_commands_make(&draw->commands, draw->device, lr_d3d12_device_queue()) &&
 		rsx_d3d12_bind_make(&draw->bind, draw->device) &&
 		rsx_d3d12_pipelines_make(&draw->pipelines, draw->device, draw->bind.bind_root) &&
 		rsx_d3d12_targets_make(&draw->targets, draw->device) &&
@@ -11245,6 +11243,8 @@ void D3D12GSRender::flip(const rsx::display_flip_info_t& info)
 
 	if (draw)
 	{
+		// (another one, when the frontend made its driver anew)
+		draw->commands.commands_queue = lr_d3d12_device_queue();
 		rsx_vertex_ranges_next(&draw->vertex_ranges);
 	}
 
