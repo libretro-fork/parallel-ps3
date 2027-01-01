@@ -8753,6 +8753,7 @@ struct D3D12GSRender::draw_state
 	u32 list_draws = 0;
 	UINT64 frames_run[d3d12_frames_behind]{};   // the lists the last frames ended with
 	u32 frames_run_at = 0;
+	UINT64 frames_run_oldest = 0;
 	D3D12_GPU_VIRTUAL_ADDRESS set_vs_constants[RSX_D3D12_BIND_VS_CONSTANTS]{};
 	D3D12_GPU_VIRTUAL_ADDRESS set_ps_constants[RSX_D3D12_BIND_PS_CONSTANTS]{};
 	rsx_d3d12_pipeline_key set_key{};
@@ -9517,14 +9518,20 @@ struct D3D12GSRender::draw_state
 		return value;
 	}
 
-	// The list a frame ends with. The GPU further behind than it can be is
-	// waited for, which one that keeps up never is
+	// The list a frame ends with
 	void run_frame()
 	{
-		const UINT64 oldest = frames_run[frames_run_at];
+		frames_run_oldest = frames_run[frames_run_at];
 		frames_run[frames_run_at] = run();
 		frames_run_at = (frames_run_at + 1) % d3d12_frames_behind;
-		rsx_d3d12_commands_wait(&commands, oldest);
+	}
+
+	// The GPU further behind than it can be is waited for, which one that
+	// keeps up never is. The frame is the frontend's before that: it can show
+	// it once it is drawn, whatever this thread waits for.
+	void run_frame_wait()
+	{
+		rsx_d3d12_commands_wait(&commands, frames_run_oldest);
 	}
 
 	// A block of a heap's. With every page still the GPU's to read, the
@@ -11357,6 +11364,7 @@ void D3D12GSRender::flip(const rsx::display_flip_info_t& info)
 					lr_d3d11_frames_publish();
 				}
 				draw->frame++;
+				draw->run_frame_wait();
 				rsx_d3d12_textures_frame(&draw->textures, &draw->commands);
 			}
 		}
@@ -11389,6 +11397,7 @@ void D3D12GSRender::flip(const rsx::display_flip_info_t& info)
 				lr_d3d12_device_readback_publish();
 			}
 			draw->frame++;
+			draw->run_frame_wait();
 			rsx_d3d12_textures_frame(&draw->textures, &draw->commands);
 		}
 	}

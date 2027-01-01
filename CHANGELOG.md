@@ -4,6 +4,9 @@ What changed in the libretro core of this fork, newest first. Changes that come 
 
 ## Unreleased
 
+- Direct3D 12: a finished frame goes to the frontend before the renderer
+  waits for a GPU that is behind, not after it.
+
 - Direct3D 12: the core draws on the frontend's command queue, as it does on
   Vulkan, not on a second one of its own. The GPU no longer goes back and
   forth between two queues at every frame. Whether it is smoother is not
