@@ -455,7 +455,9 @@ void rsx_d3d12_targets_clear(struct rsx_d3d12_targets *targets, struct rsx_d3d12
       const float *colour, bool clear_depth, float depth, bool clear_stencil, uint8_t stencil)
 {
    ID3D12GraphicsCommandList *list = commands->commands_list;
+   const D3D12_RECT *part = NULL;
    D3D12_RECT rect;
+   UINT parts = 0;
    unsigned i;
 
    if (!list)
@@ -480,10 +482,21 @@ void rsx_d3d12_targets_clear(struct rsx_d3d12_targets *targets, struct rsx_d3d12
    if (rect.bottom <= rect.top)
       rect.bottom = rect.top + 1;
 
+   /* all of the buffers is no rectangle: only then can the GPU note that
+    * they are clear instead of writing them, and have its depth test start
+    * over */
+   if (     rect.left || rect.top
+         || (uint32_t)rect.right < targets->targets_now_scaled_width
+         || (uint32_t)rect.bottom < targets->targets_now_scaled_height)
+   {
+      part  = &rect;
+      parts = 1;
+   }
+
    for (i = 0; colour && i < targets->targets_now_colours_count; i++)
    {
       rsx_d3d12_target_state(commands, targets->targets_now_colours[i], D3D12_RESOURCE_STATE_RENDER_TARGET);
-      ID3D12GraphicsCommandList_ClearRenderTargetView(list, targets->targets_now_colours[i]->target_view, colour, 1, &rect);
+      ID3D12GraphicsCommandList_ClearRenderTargetView(list, targets->targets_now_colours[i]->target_view, colour, parts, part);
    }
 
    if ((clear_depth || clear_stencil) && targets->targets_now_depth)
@@ -491,7 +504,7 @@ void rsx_d3d12_targets_clear(struct rsx_d3d12_targets *targets, struct rsx_d3d12
       rsx_d3d12_target_state(commands, targets->targets_now_depth, D3D12_RESOURCE_STATE_DEPTH_WRITE);
       ID3D12GraphicsCommandList_ClearDepthStencilView(list, targets->targets_now_depth->target_view,
             (D3D12_CLEAR_FLAGS)((clear_depth ? D3D12_CLEAR_FLAG_DEPTH : 0) | (clear_stencil ? D3D12_CLEAR_FLAG_STENCIL : 0)),
-            depth, stencil, 1, &rect);
+            depth, stencil, parts, part);
    }
 }
 

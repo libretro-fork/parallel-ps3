@@ -4,6 +4,11 @@ What changed in the libretro core of this fork, newest first. Changes that come 
 
 ## Unreleased
 
+- Direct3D 12: a game's clear of a whole buffer is given to the driver as
+  one, not as a clear of a rectangle that happens to cover it. That is the
+  kind a GPU can do without writing the buffer, which counts most at a
+  raised resolution.
+
 - Direct3D 11 and 12: the core no longer reads back memory it writes for the
   GPU. It did for the textures of every draw that changed them, and since
   the last Direct3D 12 change each of those reads went over the bus and back.
