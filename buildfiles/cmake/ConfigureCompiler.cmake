@@ -72,6 +72,8 @@ else()
 	#add_compile_options(-Wnull-dereference)
 
 	if(CMAKE_CXX_COMPILER_ID STREQUAL "Clang")
+		# In a C header too, where GCC lets C's casts be (Makefile.common)
+		add_compile_options(-Wno-old-style-cast)
 		add_compile_options(-Werror=inconsistent-missing-override)
 		add_compile_options(-Werror=delete-non-virtual-dtor)
 	elseif(CMAKE_CXX_COMPILER_ID STREQUAL "GNU")

@@ -20,9 +20,11 @@ extern const struct hle_module_info hle_cellPhotoDecodeUtil;
 extern const struct hle_module_info hle_cellPhotoUtility;
 extern const struct hle_module_info hle_cellPngEnc;
 extern const struct hle_module_info hle_cellPrintUtility;
+extern const struct hle_module_info hle_cellResc;
 extern const struct hle_module_info hle_cellRudp;
 extern const struct hle_module_info hle_cellSailRec;
 extern const struct hle_module_info hle_cellStorage;
+extern const struct hle_module_info hle_cellSubDisplay;
 extern const struct hle_module_info hle_cellSysconfExtUtility;
 extern const struct hle_module_info hle_cellSysconfOpen;
 extern const struct hle_module_info hle_cellSysutilAvcExt;
@@ -31,11 +33,13 @@ extern const struct hle_module_info hle_cellSysutilNpEula;
 extern const struct hle_module_info hle_cellUsbd;
 extern const struct hle_module_info hle_cellVideoExportUtility;
 extern const struct hle_module_info hle_cellVideoUpload;
+extern const struct hle_module_info hle_cellWebBrowser;
 extern const struct hle_module_info hle_sceNpUtil;
 extern const struct hle_module_info hle_sys_crashdump;
 
 static uint8_t s_memory[4096];
 static uint64_t s_time;
+static double s_fpr[13];
 
 static struct
 {
@@ -202,7 +206,7 @@ static uint64_t call7(const struct hle_module_info *library, const char *name, c
    memcpy(gpr, args, 7 * sizeof(*args));
    caller.hle_thread = NULL;
    caller.hle_gpr    = gpr;
-   caller.hle_fpr    = NULL;
+   caller.hle_fpr    = s_fpr;
    caller.hle_memory = s_memory;
    for (i = 0; i < library->hle_count; i++)
       if (!strcmp(library->hle_functions[i].hle_name, name))
@@ -502,6 +506,110 @@ static void fonts_and_chat(void)
    TEST_CHECK(call(a, "cellSysutilAvcExtGetSurfacePointer", 1, 1, 1, 1, 1) == 0 && call(a, "cellSysutilAvcExtGetSurfacePointer", 1, 1, 1, 1, 0) == wrong);
 }
 
+static void sub_display(void)
+{
+   static const uint32_t psp[12]  = { 1, 1, 1, 1, 1, 480, 272, 2048, 1, 1, 2, 1 };
+   static const uint32_t vita[12] = { 3, 1, 1, 1, 3, 864, 480, 864, 0, 0, 2, 0 };
+   const struct hle_module_info *d = &hle_cellSubDisplay;
+   const uint64_t wrong = HLE_RESULT(0x80029854u);
+   const uint64_t none  = HLE_RESULT(0x80029855u);
+   unsigned i;
+
+   d->hle_reset();
+   memset(s_memory, 0xee, sizeof(s_memory));
+   TEST_CHECK(call(d, "cellSubDisplayGetRequiredMemory", 0, 0, 0, 0, 0) == wrong);
+   for (i = 0; i < 12; i++)
+      put32(0x100 + i * 4, psp[i]);
+   TEST_CHECK(call(d, "cellSubDisplayGetRequiredMemory", 0x100, 0, 0, 0, 0) == 8 << 20);
+   put32(0x100, 2);
+   TEST_CHECK(call(d, "cellSubDisplayGetRequiredMemory", 0x100, 0, 0, 0, 0) == 10 << 20);
+   /* each of them off by some */
+   for (i = 0; i < 12; i++)
+   {
+      put32(0x100 + i * 4, i == 4 ? 3 : 0xffffffffu);
+      TEST_CHECK(call(d, "cellSubDisplayGetRequiredMemory", 0x100, 0, 0, 0, 0) == wrong);
+      put32(0x100 + i * 4, psp[i]);
+   }
+   for (i = 0; i < 12; i++)
+      put32(0x100 + i * 4, vita[i]);
+   TEST_CHECK(call(d, "cellSubDisplayGetRequiredMemory", 0x100, 0, 0, 0, 0) == 10 << 20);
+   TEST_CHECK(call(d, "cellSubDisplayGetTouchInfo", 0, 0x200, 0x40, 0, 0) == HLE_RESULT(0x80029856u));
+   TEST_CHECK(call(d, "cellSubDisplayEnd", 0, 0, 0, 0, 0) == none);
+   TEST_CHECK(call(d, "cellSubDisplayInit", 0x100, 0, 0, 0, 0) == wrong);
+   TEST_CHECK(call(d, "cellSubDisplayInit", 0x100, 0x700, 0, 0, 0) == HLE_RESULT(0x80029813u));
+   TEST_CHECK(call(d, "cellSubDisplayInit", 0x100, 0x700, 0, 0, 0) == none);
+   TEST_CHECK(call(d, "cellSubDisplayStart", 0, 0, 0, 0, 0) == none);
+   put32(0x40, 7);
+   TEST_CHECK(call(d, "cellSubDisplayGetTouchInfo", 0, 0x200, 0x40, 0, 0) == 0 && get32(0x40) == 6 && !s_memory[0x223] && s_memory[0x224] == 0xee);
+   put32(0x40, 0xffffffffu);
+   TEST_CHECK(call(d, "cellSubDisplayGetTouchInfo", 0, 0x300, 0x40, 0, 0) == 0 && s_memory[0x300] == 0xee);
+   TEST_CHECK(call(d, "cellSubDisplayEnd", 0, 0, 0, 0, 0) == 0 && call(d, "cellSubDisplayEnd", 0, 0, 0, 0, 0) == none);
+}
+
+static void browser(void)
+{
+   const struct hle_module_info *b = &hle_cellWebBrowser;
+
+   b->hle_reset();
+   TEST_CHECK(b->hle_count == 47 && !strcmp(b->hle_module_name, "cellSysutil"));
+   /* ended without having been started: there is nobody to tell */
+   call(b, "cellWebBrowserShutdown", 0, 0, 0, 0, 0);
+   run_callback();
+   TEST_CHECK(!s_calls);
+   TEST_CHECK(call(b, "cellWebBrowserInitialize", 0x700, 0, 0, 0, 0) == 0);
+   run_callback();
+   TEST_CHECK(s_calls == 1 && s_called[0].func == 0x700 && s_called[0].args[0] == 1 && !s_called[0].args[1]);
+   call(b, "cellWebBrowserShutdown", 0, 0, 0, 0, 0);
+   run_callback();
+   TEST_CHECK(s_calls == 1 && s_called[0].func == 0x700 && s_called[0].args[0] == 4);
+   TEST_CHECK(call(b, "cellWebBrowserEstimate2", 1, 0x40, 0, 0, 0) == 0 && get32(0x40) == 1 << 20);
+}
+
+static void resc(void)
+{
+   const struct hle_module_info *r = &hle_cellResc;
+   const uint64_t none  = HLE_RESULT(0x80210301u);
+   const uint64_t again = HLE_RESULT(0x80210302u);
+   const uint64_t wrong = HLE_RESULT(0x80210304u);
+   const uint64_t mixed = HLE_RESULT(0x80210307u);
+
+   r->hle_reset();
+   memset(s_memory, 0, sizeof(s_memory));
+   s_fpr[0] = 1.0; s_fpr[1] = 1.0;
+   TEST_CHECK(call(r, "cellRescSetDisplayMode", 1, 0, 0, 0, 0) == none && call(r, "cellRescAdjustAspectRatio", 0, 0, 0, 0, 0) == none);
+   TEST_CHECK(call(r, "cellRescCreateInterlaceTable", 1, 0, 1, 1, 0) == mixed);
+   put32(0x100, 29); put32(0x108, 6); put32(0x110, 3); put32(0x118, 1);
+   TEST_CHECK(call(r, "cellRescInit", 0, 0, 0, 0, 0) == wrong && call(r, "cellRescInit", 0x100, 0, 0, 0, 0) == wrong);
+   put32(0x100, 28);
+   TEST_CHECK(call(r, "cellRescInit", 0x100, 0, 0, 0, 0) == 0 && call(r, "cellRescInit", 0x100, 0, 0, 0, 0) == again);
+   TEST_CHECK(call(r, "cellRescSetDisplayMode", 1, 0, 0, 0, 0) == wrong && call(r, "cellRescSetDisplayMode", 2, 0, 0, 0, 0) == mixed);
+   TEST_CHECK(call(r, "cellRescSetDisplayMode", 4, 0, 0, 0, 0) == 0);
+   TEST_CHECK(call(r, "cellRescCreateInterlaceTable", 1, 0, 1, 1, 0) == 0 && call(r, "cellRescCreateInterlaceTable", 1, 0, 2, 1, 0) == wrong);
+   TEST_CHECK(call(r, "cellRescCreateInterlaceTable", 1, 0, 1, 0, 0) == wrong);
+   TEST_CHECK(call(r, "cellRescAdjustAspectRatio", 0, 0, 0, 0, 0) == 0 && call(r, "cellRescSetPalInterpolateDropFlexRatio", 0, 0, 0, 0, 0) == 0);
+   s_fpr[0] = 2.5;
+   TEST_CHECK(call(r, "cellRescAdjustAspectRatio", 0, 0, 0, 0, 0) == wrong && call(r, "cellRescSetPalInterpolateDropFlexRatio", 0, 0, 0, 0, 0) == wrong);
+   s_fpr[0] = 0.0;
+   TEST_CHECK(call(r, "cellRescCreateInterlaceTable", 1, 0, 1, 1, 0) == wrong);
+   TEST_CHECK(call(r, "cellRescGetNumColorBuffers", 2, 4, 0, 0, 0) == 6 && call(r, "cellRescGetNumColorBuffers", 2, 5, 0, 0, 0) == 2);
+   TEST_CHECK(call(r, "cellRescGetNumColorBuffers", 2, 1, 0, 0, 0) == 3 && call(r, "cellRescGetNumColorBuffers", 1, 2, 0, 0, 0) == 2);
+   TEST_CHECK(call(r, "cellRescGetNumColorBuffers", 2, 0, 1, 0, 0) == wrong && call(r, "cellRescGetNumColorBuffers", 2, 0, 0, 0, 0) == 2);
+   put32(0x208, (1280u << 16) | 4096);
+   TEST_CHECK(call(r, "cellRescSetSrc", 7, 0x200, 0, 0, 0) == 0 && call(r, "cellRescSetSrc", 8, 0x200, 0, 0, 0) == wrong);
+   put32(0x208, (1280u << 16) | 4097);
+   TEST_CHECK(call(r, "cellRescSetSrc", 7, 0x200, 0, 0, 0) == wrong);
+   TEST_CHECK(call(r, "cellRescSetConvertAndFlip", 0, 7, 0, 0, 0) == 0 && call(r, "cellRescSetConvertAndFlip", 0, 8, 0, 0, 0) == wrong);
+   TEST_CHECK(call(r, "cellRescSetBufferAddress", 0x80, 4, 0x40, 0, 0) == 0 && call(r, "cellRescSetBufferAddress", 0x80, 4, 0x20, 0, 0) == HLE_RESULT(0x80210303u));
+   call(r, "cellRescExit", 0, 0, 0, 0, 0);
+   TEST_CHECK(call(r, "cellRescGetBufferSize", 0, 0, 0, 0, 0) == none);
+   /* PAL at the television's own pace, and then not */
+   put32(0x110, 5);
+   TEST_CHECK(call(r, "cellRescInit", 0x100, 0, 0, 0, 0) == 0 && call(r, "cellRescSetDisplayMode", 2, 0, 0, 0, 0) == 0);
+   call(r, "cellRescExit", 0, 0, 0, 0, 0);
+   put32(0x118, 0);
+   TEST_CHECK(call(r, "cellRescInit", 0x100, 0, 0, 0, 0) == 0 && call(r, "cellRescSetDisplayMode", 2, 0, 0, 0, 0) == mixed);
+}
+
 static void keys(void)
 {
    const struct hle_module_info *k = &hle_cellKey2char;
@@ -589,6 +697,9 @@ int main(void)
    photo_decode();
    game_exec();
    fonts_and_chat();
+   sub_display();
+   browser();
+   resc();
 
    finished(&hle_cellSysconfOpen, "cellSysconfOpen", 1, 2);
    finished(&hle_cellStorage, "cellStorageDataImportMove", 4, 6);

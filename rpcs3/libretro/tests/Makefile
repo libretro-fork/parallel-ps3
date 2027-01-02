@@ -1127,7 +1127,7 @@ HLE_MODULE_SRC := ../../Emu/Cell/hle_module.c
 test_hle_module: test_hle_module.c test_common.h $(HLE_MODULE_SRC) ../../Emu/Cell/hle_module.h
 	$(CC) $(CFLAGS) $(TEST_STD) $(SANITIZE) -o $@ test_hle_module.c $(HLE_MODULE_SRC) $(LDFLAGS) $(LDLIBS)
 
-HLE_LIBRARIES_SRC := ../../Emu/Cell/hle_finish.c $(addprefix ../../Emu/Cell/Modules/,cellAtrac.c cellAtracMulti.c cellAuthDialog.c cellDaisy.c cellFontFT.c cellGameExec.c cellMusicExport.c cellPhotoDecode.c cellPhotoExport.c cellSysutilAvcExt.c cellVideoExport.c hle_export.c cellPngEnc.c cellPrint.c cellRudp.c cellSailRec.c \
+HLE_LIBRARIES_SRC := ../../Emu/Cell/hle_finish.c $(addprefix ../../Emu/Cell/Modules/,cellAtrac.c cellAtracMulti.c cellAuthDialog.c cellDaisy.c cellFontFT.c cellGameExec.c cellMusicExport.c cellPhotoDecode.c cellPhotoExport.c cellSysutilAvcExt.c cellVideoExport.c hle_export.c cellPngEnc.c cellPrint.c cellResc.c cellRudp.c cellSailRec.c cellSubDisplay.c cellWebBrowser.c \
 	cellStorage.c cellSysconf.c cellSysutilMisc.c cellKey2char.c cellSysutilNpEula.c cellUsbd.c cellVideoUpload.c sceNpUtil.c sys_crashdump.c)
 test_hle_libraries: test_hle_libraries.c test_common.h $(HLE_LIBRARIES_SRC) ../../Emu/Cell/hle_module.h ../../Emu/Cell/Modules/hle_export.h
 	$(CC) $(CFLAGS) $(TEST_STD) $(SANITIZE) -o $@ test_hle_libraries.c $(HLE_LIBRARIES_SRC) $(LDFLAGS) $(LDLIBS)
@@ -1412,7 +1412,7 @@ test_cell_sync_line_tsan: $(CELL_SYNC_LINE_DEPS)
 # The core's own code, searched for host clocks and sleeps
 # std::lock_guard left in the core's own code (falls with each patch)
 # Files whose state is the HLE thread's alone (Emu/Cell/Modules/hle_service.h)
-HLE_OWNED := ../../Emu/Cell/Modules/cellImeJp.cpp ../../Emu/Cell/Modules/cellImeJp.h ../../Emu/Cell/Modules/cellHttp.cpp ../../Emu/Cell/Modules/cellHttp.h ../../Emu/Cell/Modules/cellSubDisplay.cpp ../../Emu/Cell/Modules/cellKb.cpp ../../Emu/Cell/Modules/cellScreenshot.cpp ../../Emu/Cell/Modules/cellScreenshot.h ../../Emu/Cell/Modules/cellPhotoImport.cpp ../../Emu/Cell/Modules/cellSearch.cpp ../../Emu/Cell/Modules/cellVoice.cpp ../../Emu/Cell/Modules/cellVoice.h
+HLE_OWNED := ../../Emu/Cell/Modules/cellImeJp.cpp ../../Emu/Cell/Modules/cellImeJp.h ../../Emu/Cell/Modules/cellHttp.cpp ../../Emu/Cell/Modules/cellHttp.h ../../Emu/Cell/Modules/cellKb.cpp ../../Emu/Cell/Modules/cellScreenshot.cpp ../../Emu/Cell/Modules/cellScreenshot.h ../../Emu/Cell/Modules/cellPhotoImport.cpp ../../Emu/Cell/Modules/cellSearch.cpp ../../Emu/Cell/Modules/cellVoice.cpp ../../Emu/Cell/Modules/cellVoice.h
 
 LOCK_GUARD_MAX := 0
 
@@ -1706,7 +1706,7 @@ check: all
 	@# The driver's pipelines are kept between boots: the renderer hands the pipeline cache its file
 	@if ! grep -q "keep_pipeline_cache(" ../../Emu/RSX/VK/VKGSRender.cpp; then echo "Vulkan: the pipeline cache is no longer kept between boots"; exit 1; else echo "Vulkan: the pipeline cache is kept between boots"; fi
 	@# Mutexes nothing took are gone and do not come back
-	@if grep -nE "mutex" ../../Emu/Cell/Modules/cellWebBrowser.cpp ../../Emu/Cell/Modules/cellRudp.c ../../Emu/Cell/Modules/cellRec.cpp ../../Emu/Io/camera_handler_base.h || grep -nE "shared_mutex" ../../Emu/Cell/Modules/cellFs.cpp; then echo "unused mutexes: one is back"; exit 1; else echo "unused mutexes: gone"; fi
+	@if grep -nE "mutex" ../../Emu/Cell/Modules/cellWebBrowser.c ../../Emu/Cell/Modules/cellRudp.c ../../Emu/Cell/Modules/cellRec.cpp ../../Emu/Io/camera_handler_base.h || grep -nE "shared_mutex" ../../Emu/Cell/Modules/cellFs.cpp; then echo "unused mutexes: one is back"; exit 1; else echo "unused mutexes: gone"; fi
 	@# The PPU JIT's stubs by function address are an add-only map (lf_u64_map): no lock
 	@if grep -nE "shared_mutex|reader_lock|lock_guard" ../../Emu/Cell/PPUThread.cpp; then echo "PPU: a lock is back"; exit 1; else echo "PPU: no lock"; fi
 	@# The NetStart dialog's delay is the game's frames (libretro_wait_frames), not the host's clock
@@ -1973,8 +1973,6 @@ check: all
 	@if grep -n "atomic_t<" ../../Emu/Cell/Modules/cellNetCtl.cpp; then echo "atomic_t is back in cellNetCtl"; exit 1; else echo "cellNetCtl is on retro_atomic"; fi
 	@# cellMic's initialized flag is the microphone thread's plain bool: every call that reads or writes it runs there (mic_call), so no atomic_t
 	@if grep -n "atomic_t<" ../../Emu/Cell/Modules/cellMic.h ../../Emu/Cell/Modules/cellMic.cpp; then echo "atomic_t is back in cellMic"; exit 1; else echo "cellMic's flag is the microphone thread's"; fi
-	@# cellResc's initialized word is retro_atomic: claimed by one cellRescInit (compare-and-swap to starting), published once the config is filled, not atomic_t
-	@if grep -n "atomic_t<" ../../Emu/Cell/Modules/cellResc.h ../../Emu/Cell/Modules/cellResc.cpp; then echo "atomic_t is back in cellResc"; exit 1; else echo "cellResc is on retro_atomic"; fi
 	@# cellSysutilAvc's request id counter is a retro_atomic word (fetch-and-add), not atomic_t
 	@if grep -n "atomic_t<" ../../Emu/Cell/Modules/cellSysutilAvc.cpp; then echo "atomic_t is back in cellSysutilAvc"; exit 1; else echo "cellSysutilAvc is on retro_atomic"; fi
 	@# cellJpgDec's decoder pool slots are retro_atomic pointers (taken by exchange, filled by compare-and-swap), not atomic_t

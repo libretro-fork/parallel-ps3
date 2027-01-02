@@ -192,6 +192,8 @@ HLE_LIBRARY(cellMusicExport, cellMusicExportUtility);
 HLE_LIBRARY(cellPhotoDecode, cellPhotoDecodeUtil);
 HLE_LIBRARY(cellPhotoExport, cellPhotoUtility);
 HLE_LIBRARY(cellSysutilAvcExt, cellSysutilAvcExt);
+HLE_LIBRARY(cellResc, cellResc);
+HLE_LIBRARY(cellSubDisplay, cellSubDisplay);
 HLE_LIBRARY(cellVideoExport, cellVideoExportUtility);
 
 // Two there are no functions of

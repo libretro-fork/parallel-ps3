@@ -1367,7 +1367,7 @@ extern void cellSysutil_OskDialog_init();
 extern "C" const hle_module_info hle_cellStorage;      // cellStorage functions
 extern "C" const hle_module_info hle_cellSysconfOpen;  // cellSysconf functions
 extern void cellSysutil_SysutilAvc_init();
-extern void cellSysutil_WebBrowser_init();
+extern "C" const hle_module_info hle_cellWebBrowser;   // cellWebBrowser, cellWebComponent functions
 extern void cellSysutil_AudioOut_init();
 extern void cellSysutil_VideoOut_init();
 extern void cellSysutil_SysCache_init();
@@ -1384,7 +1384,7 @@ DECLARE(ppu_module_manager::cellSysutil)("cellSysutil", []()
 	ppu_static_module::add_library(hle_cellStorage, ::cellSysutil);
 	ppu_static_module::add_library(hle_cellSysconfOpen, ::cellSysutil);
 	cellSysutil_SysutilAvc_init(); // cellSysutilAvc functions
-	cellSysutil_WebBrowser_init(); // cellWebBrowser, cellWebComponent functions
+	ppu_static_module::add_library(hle_cellWebBrowser, ::cellSysutil);
 	cellSysutil_AudioOut_init(); // cellAudioOut functions
 	cellSysutil_VideoOut_init(); // cellVideoOut functions
 	cellSysutil_SysCache_init(); // cellSysCache functions

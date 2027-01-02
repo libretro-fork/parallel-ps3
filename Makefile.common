@@ -285,7 +285,7 @@ SOURCES_RPCS3 := \
 	$(CORE_DIR)/rpcs3/Emu/Cell/Modules/cellPrint.c \
 	$(CORE_DIR)/rpcs3/Emu/Cell/Modules/cellRec.cpp \
 	$(CORE_DIR)/rpcs3/Emu/Cell/Modules/cellRemotePlay.c \
-	$(CORE_DIR)/rpcs3/Emu/Cell/Modules/cellResc.cpp \
+	$(CORE_DIR)/rpcs3/Emu/Cell/Modules/cellResc.c \
 	$(CORE_DIR)/rpcs3/Emu/Cell/Modules/cellRtc.cpp \
 	$(CORE_DIR)/rpcs3/Emu/Cell/Modules/cellRtcAlarm.c \
 	$(CORE_DIR)/rpcs3/Emu/Cell/Modules/cellRudp.c \
@@ -301,7 +301,7 @@ SOURCES_RPCS3 := \
 	$(CORE_DIR)/rpcs3/Emu/Cell/Modules/cellSpursSpu.cpp \
 	$(CORE_DIR)/rpcs3/Emu/Cell/Modules/cellSsl.cpp \
 	$(CORE_DIR)/rpcs3/Emu/Cell/Modules/cellStorage.c \
-	$(CORE_DIR)/rpcs3/Emu/Cell/Modules/cellSubDisplay.cpp \
+	$(CORE_DIR)/rpcs3/Emu/Cell/Modules/cellSubDisplay.c \
 	$(CORE_DIR)/rpcs3/Emu/Cell/Modules/cellSync.cpp \
 	$(CORE_DIR)/rpcs3/Emu/Cell/Modules/cellSync2.cpp \
 	$(CORE_DIR)/rpcs3/Emu/Cell/Modules/cellSysCache.cpp \
@@ -328,7 +328,7 @@ SOURCES_RPCS3 := \
 	$(CORE_DIR)/rpcs3/Emu/Cell/Modules/cellAudio_mix.c \
 	$(CORE_DIR)/rpcs3/Emu/Cell/Modules/cellSync_line.c \
 	$(CORE_DIR)/rpcs3/Emu/Cell/Modules/cellVpost_conv.c \
-	$(CORE_DIR)/rpcs3/Emu/Cell/Modules/cellWebBrowser.cpp \
+	$(CORE_DIR)/rpcs3/Emu/Cell/Modules/cellWebBrowser.c \
 	$(CORE_DIR)/rpcs3/Emu/Cell/Modules/cell_FreeType2.c \
 	$(CORE_DIR)/rpcs3/Emu/Cell/Modules/libad_async.c \
 	$(CORE_DIR)/rpcs3/Emu/Cell/Modules/libad_core.c \
@@ -914,6 +914,8 @@ WARNINGS_RPCS3 := -Wall -Werror=old-style-cast -Werror=sign-compare \
 	-Wstrict-aliasing=1
 WARNINGS_GCC   := -Werror=suggest-override -Wclobbered -Wduplicated-branches -Wduplicated-cond \
 	-Wno-class-memaccess
-WARNINGS_CLANG := -Werror=inconsistent-missing-override -Werror=delete-non-virtual-dtor \
+# A C header that C++ includes too has C's casts, which GCC lets be in
+# extern "C" and Clang does not: GCC's builds are the ones that look for them
+WARNINGS_CLANG := -Wno-old-style-cast -Werror=inconsistent-missing-override -Werror=delete-non-virtual-dtor \
 	-fconstexpr-steps=16777216 -Wno-unused-lambda-capture -Wno-unused-private-field \
 	-Wno-unused-command-line-argument -Wno-elaborated-enum-base

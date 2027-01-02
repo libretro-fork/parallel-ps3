@@ -4,6 +4,12 @@ What changed in the libretro core of this fork, newest first. Changes that come 
 
 ## Unreleased
 
+- **cellResc, cellSubDisplay and cellWebBrowser are C:** 61 of the console's
+  libraries are now. All 4,014 functions are registered as before. Not run
+  on Windows yet.
+- **Clang builds with the Makefile's own warnings again:** it refused the
+  casts in the C headers that C++ includes, which GCC lets be.
+
 - **PPUFunction.cpp builds with warnings on again:** a C cast from
   hle_module.h's HLE_RESULT was used in C++ there, which the core's own build
   refuses (-Werror=old-style-cast).

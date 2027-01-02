@@ -328,7 +328,7 @@ target_sources(rpcs3_emu PRIVATE
     Cell/Modules/cellPrint.c
     Cell/Modules/cellRec.cpp
     Cell/Modules/cellRemotePlay.c
-    Cell/Modules/cellResc.cpp
+    Cell/Modules/cellResc.c
     Cell/Modules/cellRtcAlarm.c
     Cell/Modules/cellRtc.cpp
     Cell/Modules/cellRudp.c
@@ -344,7 +344,7 @@ target_sources(rpcs3_emu PRIVATE
     Cell/Modules/cellSpursSpu.cpp
     Cell/Modules/cellSsl.cpp
     Cell/Modules/cellStorage.c
-    Cell/Modules/cellSubDisplay.cpp
+    Cell/Modules/cellSubDisplay.c
     Cell/Modules/cellSync2.cpp
     Cell/Modules/cellSync.cpp
     Cell/Modules/cellSysconf.c
@@ -371,7 +371,7 @@ target_sources(rpcs3_emu PRIVATE
     Cell/Modules/cellAudio_mix.c
     Cell/Modules/cellSync_line.c
     Cell/Modules/cellVpost_conv.c
-    Cell/Modules/cellWebBrowser.cpp
+    Cell/Modules/cellWebBrowser.c
     Cell/Modules/HLE_PATCHES.cpp
     Cell/Modules/libad_async.c
     Cell/Modules/libad_core.c

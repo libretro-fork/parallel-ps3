@@ -1001,7 +1001,6 @@ enum CellPadError : u32;
 enum CellMouseError : u32;
 
 enum CellGcmError : u32;
-enum CellRescError : u32;
 
 enum SceNpTrophyError : u32;
 enum SceNpError : u32;
@@ -1049,7 +1048,6 @@ const std::map<u64, void(*)(std::string&, u64)> s_error_codes_formatting_by_type
 	formatter_of<0x80121200, CellMouseError>,
 
 	formatter_of<0x80210000, CellGcmError>,
-	formatter_of<0x80210300, CellRescError>,
 
 	formatter_of<0x80022900, SceNpTrophyError>,
 	formatter_of<0x80029500, SceNpError>,

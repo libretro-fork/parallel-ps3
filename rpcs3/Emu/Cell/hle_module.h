@@ -193,6 +193,10 @@ struct hle_module_info
 #define HLE_MODULE_PART(module, name, functions) \
    const struct hle_module_info hle_##name = { #module, functions, (uint32_t)(sizeof(functions) / sizeof((functions)[0])), NULL }
 
+/* The same for one that keeps something from call to call */
+#define HLE_MODULE_PART_STATE(module, name, functions, reset) \
+   const struct hle_module_info hle_##name = { #module, functions, (uint32_t)(sizeof(functions) / sizeof((functions)[0])), reset }
+
 /* The text at a game's address, at most size - 1 bytes of it, ended by a 0:
  * false when there is no memory to read there */
 typedef int (*hle_text_t)(uint32_t addr, char *out, size_t size);
