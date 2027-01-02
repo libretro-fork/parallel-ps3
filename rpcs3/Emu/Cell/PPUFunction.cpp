@@ -2048,6 +2048,7 @@ static void ppu_hle_call(ppu_thread& ppu, ppu_opcode_t, be_t<u32>* this_op, ppu_
 	call.hle_gpr = ppu.gpr + 3;
 	call.hle_fpr = ppu.fpr + 1;
 	call.hle_memory = vm::g_base_addr;
+	call.hle_line = &line;
 
 	const logs::message& log = line.hle_level == HLE_LOG_TODO ? hle.log->todo : line.hle_level == HLE_LOG_WARNING ? hle.log->warning : line.hle_level == HLE_LOG_NOTICE ? hle.log->notice : line.hle_level == HLE_LOG_ERROR ? hle.log->error : hle.log->trace;
 
@@ -2126,6 +2127,11 @@ extern "C" int hle_thread_stopped(ppu_thread* thread)
 	}
 
 	return 0;
+}
+
+extern "C" u32 hle_thread_tls(ppu_thread* thread)
+{
+	return static_cast<u32>(thread->gpr[13]);
 }
 
 extern "C" u64 hle_guest_time(void)

@@ -32,6 +32,8 @@ struct hle_caller
    const uint64_t    *hle_gpr;     /* r3 to r10 */
    const double      *hle_fpr;     /* f1 to f13 */
    uint8_t           *hle_memory;  /* the game's address 0 */
+   /* the function's line in its library's table */
+   const struct hle_function_info *hle_line;
 };
 
 /* What goes into r3: an error code is sign-extended, as HLE_RESULT does */
@@ -48,6 +50,13 @@ static INLINE void hle_store32(const struct hle_caller *call, uint32_t addr, uin
    to[1] = (uint8_t)(value >> 16);
    to[2] = (uint8_t)(value >> 8);
    to[3] = (uint8_t)value;
+}
+
+static INLINE void hle_store16(const struct hle_caller *call, uint32_t addr, uint32_t value)
+{
+   uint8_t *to = call->hle_memory + addr;
+   to[0] = (uint8_t)(value >> 8);
+   to[1] = (uint8_t)value;
 }
 
 static INLINE void hle_store64(const struct hle_caller *call, uint32_t addr, uint64_t value)
@@ -99,6 +108,9 @@ void hle_sysutil_finish(uint32_t func, uint32_t userdata);
  * the game ends: then the call is made again later, and what it gives back
  * now is not used. For a call that goes round until something is so. */
 int hle_thread_stopped(struct ppu_thread *thread);
+
+/* Where the thread's own variables are (its r13) */
+uint32_t hle_thread_tls(struct ppu_thread *thread);
 
 /* The console's time, in microseconds */
 uint64_t hle_guest_time(void);
@@ -171,6 +183,19 @@ struct hle_function_info
    /* The number the library exports it by; 0: the one made of its name */
    uint32_t        hle_id;
    uint32_t        hle_level;
+   /* For its code, which finds the line it is called for in the call: what
+    * a library's functions that differ by a number alone have one code for */
+   uint32_t        hle_data;
+};
+
+/* A variable of a library's that a game reads or is given the address of:
+ * memory of the game's that the emulator finds for it */
+struct hle_variable_info
+{
+   const char *hle_variable_name;
+   uint32_t    hle_variable_size;
+   uint32_t    hle_variable_align;
+   uint32_t   *hle_variable_addr;   /* where it is, once there is a game */
 };
 
 struct hle_module_info
@@ -181,39 +206,74 @@ struct hle_module_info
    /* Before each start of a game: what the library keeps is as at first.
     * NULL: it keeps nothing */
    void                          (*hle_reset)(void);
+   const struct hle_variable_info *hle_variables;
+   uint32_t                        hle_variable_count;
 };
 
 /* One that is not there yet: it says so, and that all is well */
-#define HLE_TODO(name, args)       { #name, args, NULL, 0, 0, 0, HLE_LOG_TODO }
-#define HLE_TODO_VOID(name, args)  { #name, args, NULL, 0, HLE_VOID, 0, HLE_LOG_TODO }
-#define HLE_TODO_GIVES(name, args, result) { #name, args, NULL, (uint32_t)(result), 0, 0, HLE_LOG_TODO }
-#define HLE_TODO_ID(id, name, args) { #name, args, NULL, 0, 0, id, HLE_LOG_TODO }
+#define HLE_TODO(name, args)       { #name, args, NULL, 0, 0, 0, HLE_LOG_TODO, 0 }
+#define HLE_TODO_VOID(name, args)  { #name, args, NULL, 0, HLE_VOID, 0, HLE_LOG_TODO, 0 }
+#define HLE_TODO_GIVES(name, args, result) { #name, args, NULL, (uint32_t)(result), 0, 0, HLE_LOG_TODO, 0 }
+#define HLE_TODO_ID(id, name, args) { #name, args, NULL, 0, 0, id, HLE_LOG_TODO, 0 }
 
 /* One that gives back 0, which is what it does, and is logged as level */
-#define HLE_NONE(name, args, level) { #name, args, NULL, 0, 0, 0, level }
+#define HLE_NONE(name, args, level) { #name, args, NULL, 0, 0, 0, level, 0 }
 
 /* One with code of its own, a function here of the same name */
-#define HLE_FUNC(name, args, level) { #name, args, name, 0, 0, 0, level }
-#define HLE_FUNC_VOID(name, args, level) { #name, args, name, 0, HLE_VOID, 0, level }
-#define HLE_FUNC_PERFECT(name, args, level) { #name, args, name, 0, HLE_PERFECT, 0, level }
-#define HLE_FUNC_ID(id, name, args, level) { #name, args, name, 0, 0, id, level }
+#define HLE_FUNC(name, args, level) { #name, args, name, 0, 0, 0, level, 0 }
+#define HLE_FUNC_VOID(name, args, level) { #name, args, name, 0, HLE_VOID, 0, level, 0 }
+#define HLE_FUNC_PERFECT(name, args, level) { #name, args, name, 0, HLE_PERFECT, 0, level, 0 }
+#define HLE_FUNC_ID(id, name, args, level) { #name, args, name, 0, 0, id, level, 0 }
+
+/* One whose code is told data */
+#define HLE_CHECKED(name, args, code, level, data) { #name, args, code, 0, 0, 0, level, data }
+
+/* What such a code mostly is told: which of the first eight arguments are
+ * addresses that are not to be 0, which of them are to be multiples of two
+ * to the power of log2, and a size */
+#define HLE_GIVEN(mask)         ((uint32_t)(mask))
+#define HLE_ALIGNED(mask, log2) (((uint32_t)(mask) << 8) | ((uint32_t)(log2) << 16))
+#define HLE_SIZED(size)         ((uint32_t)(size) << 20)
+#define HLE_SIZE_OF(data)       ((data) >> 20)
+
+/* 0, or the first that is wrong with the arguments: one that is 0, then one
+ * that is not aligned */
+static INLINE uint64_t hle_check_args(const struct hle_caller *call, uint32_t null_error, uint32_t align_error)
+{
+   const uint32_t data = call->hle_line->hle_data;
+   const uint32_t low  = ((uint32_t)1 << ((data >> 16) & 15)) - 1;
+   unsigned n;
+
+   for (n = 0; n < 8; n++)
+      if (((data >> n) & 1) && !HLE_ARG32(call, n))
+         return HLE_RESULT(null_error);
+   for (n = 0; n < 8; n++)
+      if (((data >> (8 + n)) & 1) && (HLE_ARG32(call, n) & low))
+         return HLE_RESULT(align_error);
+   return 0;
+}
 
 /* The library of that name, as hle_<name> */
 #define HLE_MODULE(name, functions) \
-   const struct hle_module_info hle_##name = { #name, functions, (uint32_t)(sizeof(functions) / sizeof((functions)[0])), NULL }
+   const struct hle_module_info hle_##name = { #name, functions, (uint32_t)(sizeof(functions) / sizeof((functions)[0])), NULL, NULL, 0 }
 
 /* The same for one that keeps something from call to call */
 #define HLE_MODULE_STATE(name, functions, reset) \
-   const struct hle_module_info hle_##name = { #name, functions, (uint32_t)(sizeof(functions) / sizeof((functions)[0])), reset }
+   const struct hle_module_info hle_##name = { #name, functions, (uint32_t)(sizeof(functions) / sizeof((functions)[0])), reset, NULL, 0 }
+
+/* The same for one with variables */
+#define HLE_MODULE_VARIABLES(name, functions, variables) \
+   const struct hle_module_info hle_##name = { #name, functions, (uint32_t)(sizeof(functions) / sizeof((functions)[0])), NULL, \
+      variables, (uint32_t)(sizeof(variables) / sizeof((variables)[0])) }
 
 /* Functions that a source of its own adds to the library module, whose others
  * are elsewhere: as hle_<name> */
 #define HLE_MODULE_PART(module, name, functions) \
-   const struct hle_module_info hle_##name = { #module, functions, (uint32_t)(sizeof(functions) / sizeof((functions)[0])), NULL }
+   const struct hle_module_info hle_##name = { #module, functions, (uint32_t)(sizeof(functions) / sizeof((functions)[0])), NULL, NULL, 0 }
 
 /* The same for one that keeps something from call to call */
 #define HLE_MODULE_PART_STATE(module, name, functions, reset) \
-   const struct hle_module_info hle_##name = { #module, functions, (uint32_t)(sizeof(functions) / sizeof((functions)[0])), reset }
+   const struct hle_module_info hle_##name = { #module, functions, (uint32_t)(sizeof(functions) / sizeof((functions)[0])), reset, NULL, 0 }
 
 /* The text at a game's address, at most size - 1 bytes of it, ended by a 0:
  * false when there is no memory to read there */

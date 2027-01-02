@@ -136,6 +136,20 @@ void ppu_static_module::add_library(const hle_module_info& library, const logs::
 		info.index = ppu_function_manager::register_hle_function(library, i, log);
 		info.flags = line.hle_flags & HLE_PERFECT ? MFF_PERFECT : 0;
 	}
+
+	for (u32 i = 0; i < library.hle_variable_count; i++)
+	{
+		const auto& line = library.hle_variables[i];
+		auto& info = ppu_module_manager::access_static_variable(library.hle_module_name, ppu_generate_id(line.hle_variable_name));
+
+		info.name  = line.hle_variable_name;
+		info.var   = line.hle_variable_addr;
+		info.init  = [] {};
+		info.size  = line.hle_variable_size;
+		info.align = line.hle_variable_align;
+		info.flags = 0;
+		info.addr  = 0;
+	}
 }
 
 // The libraries in C
@@ -206,6 +220,13 @@ HLE_LIBRARY(cellVideoExport, cellVideoExportUtility);
 HLE_LIBRARY(cellVpost, cellVpost);
 HLE_LIBRARY(cellScreenShot, cellScreenShotUtility);
 HLE_LIBRARY(sys_libc, sys_libc);
+HLE_LIBRARY(cellFiber, cellFiber);
+HLE_LIBRARY(cellSync2, cellSync2);
+
+// sys_net's calls are logged as libnet's
+LOG_CHANNEL(libnet);
+extern "C" const hle_module_info hle_sys_net;
+DECLARE(ppu_module_manager::sys_net)(hle_sys_net, ::libnet);
 HLE_LIBRARY(sceNpSns, sceNpSns);
 
 // Those of their functions that C++ calls (ppu_execute<&function>): each is

@@ -14,6 +14,7 @@ extern const struct hle_module_info hle_cellAtrac;
 extern const struct hle_module_info hle_cellAtracMulti;
 extern const struct hle_module_info hle_cellAuthDialogUtility;
 extern const struct hle_module_info hle_cellDaisy;
+extern const struct hle_module_info hle_cellFiber;
 extern const struct hle_module_info hle_cellFontFT;
 extern const struct hle_module_info hle_cellGameExec;
 extern const struct hle_module_info hle_cellKey2char;
@@ -28,6 +29,7 @@ extern const struct hle_module_info hle_cellSailRec;
 extern const struct hle_module_info hle_cellScreenShotUtility;
 extern const struct hle_module_info hle_cellStorage;
 extern const struct hle_module_info hle_cellSubDisplay;
+extern const struct hle_module_info hle_cellSync2;
 extern const struct hle_module_info hle_cellSysconfExtUtility;
 extern const struct hle_module_info hle_cellSysconfOpen;
 extern const struct hle_module_info hle_cellSysutilAvc;
@@ -44,6 +46,7 @@ extern const struct hle_module_info hle_sceNpSns;
 extern const struct hle_module_info hle_sys_crashdump;
 extern const struct hle_module_info hle_sys_heap;
 extern const struct hle_module_info hle_sys_libc;
+extern const struct hle_module_info hle_sys_net;
 extern const struct hle_module_info hle_sys_rsxaudio;
 extern const struct hle_module_info hle_sys_spinlock;
 
@@ -270,6 +273,12 @@ int hle_thread_stopped(struct ppu_thread *thread)
    return ++s_stop_asked == s_stop_at;
 }
 
+uint32_t hle_thread_tls(struct ppu_thread *thread)
+{
+   (void)thread;
+   return 0x10007030u;
+}
+
 uint64_t hle_guest_time(void)
 {
    return s_time;
@@ -316,8 +325,11 @@ static uint64_t call8(const struct hle_module_info *library, const char *name, c
    caller.hle_memory = s_memory;
    for (i = 0; i < library->hle_count; i++)
       if (!strcmp(library->hle_functions[i].hle_name, name))
+      {
+         caller.hle_line = &library->hle_functions[i];
          return library->hle_functions[i].hle_code ? library->hle_functions[i].hle_code(&caller)
             : HLE_RESULT(library->hle_functions[i].hle_result);
+      }
    TEST_CHECK(!"no such function");
    return 0;
 }
@@ -907,6 +919,98 @@ static void small_ones(void)
    TEST_CHECK(call(s, "cellScreenShotEnable", 0, 0, 0, 0, 0) == 0 && call(s, "cellScreenShotDisable", 0, 0, 0, 0, 0) == 0);
 }
 
+static void fibers(void)
+{
+   const struct hle_module_info *f = &hle_cellFiber;
+   const uint64_t none    = HLE_RESULT(0x80760011u);
+   const uint64_t crooked = HLE_RESULT(0x80760010u);
+   const uint64_t wrong   = HLE_RESULT(0x80760002u);
+   uint64_t args[7];
+
+   TEST_CHECK(f->hle_count == 47);
+   memset(s_memory, 0xee, sizeof(s_memory));
+   TEST_CHECK(call(f, "_cellFiberPpuSchedulerAttributeInitialize", 0, 1, 0, 0, 0) == none);
+   TEST_CHECK(call(f, "_cellFiberPpuSchedulerAttributeInitialize", 0x104, 1, 0, 0, 0) == crooked && s_memory[0x104] == 0xee);
+   TEST_CHECK(call(f, "_cellFiberPpuSchedulerAttributeInitialize", 0x108, 1, 0, 0, 0) == 0);
+   TEST_CHECK(!s_memory[0x108] && !s_memory[0x108 + 255] && s_memory[0x107] == 0xee && s_memory[0x108 + 256] == 0xee);
+   memset(s_memory, 0xee, sizeof(s_memory));
+   TEST_CHECK(call(f, "_cellFiberPpuContextAttributeInitialize", 0x108, 1, 0, 0, 0) == 0 && !s_memory[0x108 + 127] && s_memory[0x108 + 128] == 0xee);
+   TEST_CHECK(call(f, "_cellFiberPpuUtilWorkerControlAttributeInitialize", 0x400, 1, 0, 0, 0) == 0 && !s_memory[0x400 + 383] && s_memory[0x400 + 384] == 0xee);
+   TEST_CHECK(call(f, "cellFiberPpuInitializeScheduler", 0x100, 0, 0, 0, 0) == 0 && call(f, "cellFiberPpuInitializeScheduler", 0x140, 0, 0, 0, 0) == crooked);
+   TEST_CHECK(call(f, "cellFiberPpuContextFinalize", 0x110, 0, 0, 0, 0) == 0 && call(f, "cellFiberPpuContextFinalize", 0x108, 0, 0, 0, 0) == crooked);
+   /* what is missing is said before what is crooked */
+   TEST_CHECK(call(f, "cellFiberPpuHasRunnableFiber", 0x140, 0, 0, 0, 0) == none && call(f, "cellFiberPpuHasRunnableFiber", 0x140, 1, 0, 0, 0) == crooked);
+   TEST_CHECK(call(f, "cellFiberPpuSelf", 0, 0, 0, 0, 0) == 0 && call(f, "cellFiberPpuSetPriority", 3, 0, 0, 0, 0) == 0 && call(f, "cellFiberPpuSetPriority", 4, 0, 0, 0, 0) == wrong);
+   TEST_CHECK(call(f, "cellFiberPpuContextRunScheduler", 1, 0, 0, 0, 0) == none && call(f, "cellFiberPpuContextRunScheduler", 1, 0, 0, 1, 0) == 0);
+   /* scheduler, fiber, entry, its argument, priority, stack */
+   args[0] = 0x100; args[1] = 0x180; args[2] = 1; args[3] = 0; args[4] = 3; args[5] = 1; args[6] = 0;
+   TEST_CHECK(call7(f, "cellFiberPpuCreateFiber", args) == 0);
+   args[4] = 4;
+   TEST_CHECK(call7(f, "cellFiberPpuCreateFiber", args) == wrong);
+   args[1] = 0x1c0;
+   TEST_CHECK(call7(f, "cellFiberPpuCreateFiber", args) == crooked);
+   args[5] = 0;
+   TEST_CHECK(call7(f, "cellFiberPpuCreateFiber", args) == none);
+   args[5] = 1; args[3] = 0; args[1] = 0x180; args[4] = 0; args[2] = 0;
+   TEST_CHECK(call7(f, "cellFiberPpuCreateFiber", args) == none);
+}
+
+static void sync2(void)
+{
+   const struct hle_module_info *y = &hle_cellSync2;
+   const uint64_t none  = HLE_RESULT(0x80410c11u);
+   const uint64_t wrong = HLE_RESULT(0x80410c02u);
+
+   TEST_CHECK(y->hle_count == 32);
+   memset(s_memory, 0xee, sizeof(s_memory));
+   TEST_CHECK(call(y, "_cellSync2MutexAttributeInitialize", 0, 7, 0, 0, 0) == none);
+   TEST_CHECK(call(y, "_cellSync2MutexAttributeInitialize", 0x100, 7, 0, 0, 0) == 0);
+   TEST_CHECK(get32(0x100) == 7 && get32(0x104) == 0x010f000fu && !s_memory[0x108] && s_memory[0x109] == 0xee);
+   TEST_CHECK(!strcmp((char*)s_memory + 0x10a, "CellSync2Mutex") && !s_memory[0x10a + 31] && s_memory[0x10a + 32] == 0xee);
+   TEST_CHECK(call(y, "cellSync2MutexEstimateBufferSize", 0x100, 0, 0, 0, 0) == none && call(y, "cellSync2MutexEstimateBufferSize", 0x100, 1, 0, 0, 0) == 0);
+   TEST_CHECK(call(y, "cellSync2MutexInitialize", 0x80, 0, 0x100, 0, 0) == none && call(y, "cellSync2MutexInitialize", 0x80, 1, 0x100, 0, 0) == 0);
+   s_memory[0x106] = 0x80; s_memory[0x107] = 1;
+   TEST_CHECK(call(y, "cellSync2MutexInitialize", 0x80, 1, 0x100, 0, 0) == wrong && call(y, "cellSync2MutexEstimateBufferSize", 0x100, 1, 0, 0, 0) == wrong);
+   s_memory[0x106] = 0; s_memory[0x107] = 0;
+   TEST_CHECK(call(y, "cellSync2MutexInitialize", 0x80, 0, 0x100, 0, 0) == 0);
+
+   TEST_CHECK(call(y, "_cellSync2CondAttributeInitialize", 0x200, 7, 0, 0, 0) == 0 && get32(0x204) == 0x000f4365u && !strcmp((char*)s_memory + 0x206, "CellSync2Cond"));
+   TEST_CHECK(call(y, "cellSync2CondInitialize", 1, 1, 1, 0x200, 0) == 0 && call(y, "cellSync2CondInitialize", 1, 1, 0, 0x200, 0) == none);
+   s_memory[0x205] = 0;
+   TEST_CHECK(call(y, "cellSync2CondInitialize", 1, 1, 1, 0x200, 0) == wrong && call(y, "cellSync2CondEstimateBufferSize", 0x200, 1, 0, 0, 0) == wrong);
+
+   TEST_CHECK(call(y, "_cellSync2SemaphoreAttributeInitialize", 0x300, 7, 0, 0, 0) == 0 && get32(0x304) == 0x010f0001u && !strcmp((char*)s_memory + 0x308, "CellSync2Semaphore"));
+   /* one can wait: no buffer; two: a buffer */
+   TEST_CHECK(call(y, "cellSync2SemaphoreInitialize", 1, 0, 5, 0x300, 0) == 0 && call(y, "cellSync2SemaphoreInitialize", 1, 1, 5, 0x300, 0) == wrong);
+   TEST_CHECK(call(y, "cellSync2SemaphoreInitialize", 1, 0, 0x800000, 0x300, 0) == wrong && call(y, "cellSync2SemaphoreInitialize", 1, 0, 0xff800000u, 0x300, 0) == 0);
+   TEST_CHECK(call(y, "cellSync2SemaphoreInitialize", 1, 0, 0xff7fffffu, 0x300, 0) == wrong);
+   s_memory[0x307] = 2;
+   TEST_CHECK(call(y, "cellSync2SemaphoreInitialize", 1, 0, 5, 0x300, 0) == none && call(y, "cellSync2SemaphoreInitialize", 1, 1, 5, 0x300, 0) == 0);
+   TEST_CHECK(call(y, "cellSync2SemaphoreAcquire", 1, 0x7fffff, 0, 0, 0) == 0 && call(y, "cellSync2SemaphoreRelease", 1, 0x800000, 0, 0, 0) == wrong);
+   TEST_CHECK(call(y, "cellSync2SemaphoreTryAcquire", 0, 0x800000, 0, 0, 0) == none && call(y, "cellSync2SemaphoreGetCount", 1, 0, 0, 0, 0) == none);
+
+   TEST_CHECK(call(y, "_cellSync2QueueAttributeInitialize", 0x400, 7, 0, 0, 0) == 0);
+   TEST_CHECK(get32(0x404) == 0x10f && get32(0x408) == 16 && get32(0x40c) == 1024 && get32(0x410) == 0x000f000fu && !strcmp((char*)s_memory + 0x414, "CellSync2Queue"));
+   TEST_CHECK(call(y, "cellSync2QueueEstimateBufferSize", 0x400, 1, 0, 0, 0) == 0 && call(y, "cellSync2QueueInitialize", 1, 1, 0x400, 0, 0) == 0);
+   put32(0x408, 24);
+   TEST_CHECK(call(y, "cellSync2QueueEstimateBufferSize", 0x400, 1, 0, 0, 0) == wrong && call(y, "cellSync2QueueInitialize", 1, 1, 0x400, 0, 0) == wrong);
+   put32(0x408, 0x4000); put32(0x40c, 0xfffffffcu);
+   TEST_CHECK(call(y, "cellSync2QueueInitialize", 1, 1, 0x400, 0, 0) == 0);
+   put32(0x40c, 0xfffffffdu);
+   TEST_CHECK(call(y, "cellSync2QueueInitialize", 1, 1, 0x400, 0, 0) == wrong && call(y, "cellSync2QueueInitialize", 1, 0, 0x400, 0, 0) == none);
+   TEST_CHECK(call(y, "cellSync2QueuePush", 1, 0, 0, 0, 0) == none && call(y, "cellSync2QueuePush", 1, 1, 0, 0, 0) == 0);
+}
+
+static void sockets(void)
+{
+   const struct hle_module_info *n = &hle_sys_net;
+
+   TEST_CHECK(n->hle_count == 95);
+   TEST_CHECK(call(n, "accept", 1, 2, 3, 0, 0) == 0 && call(n, "socketclose", 1, 0, 0, 0, 0) == 0);
+   TEST_CHECK(call(n, "inet_addr", 0x100, 0, 0, 0, 0) == 0xffffffffu && call(n, "inet_ntoa", 1, 0, 0, 0, 0) == 0);
+   TEST_CHECK(call(n, "_sys_net_errno_loc", 0, 0, 0, 0, 0) == 0x1000002cu && call(n, "_sys_net_h_errno_loc", 0, 0, 0, 0, 0) == 0x10000028u);
+}
+
 static void keys(void)
 {
    const struct hle_module_info *k = &hle_cellKey2char;
@@ -1002,6 +1106,9 @@ int main(void)
    heaps();
    facebook();
    small_ones();
+   fibers();
+   sync2();
+   sockets();
 
    finished(&hle_cellSysconfOpen, "cellSysconfOpen", 1, 2);
    finished(&hle_cellStorage, "cellStorageDataImportMove", 4, 6);

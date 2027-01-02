@@ -5,8 +5,8 @@
 
 static const struct hle_function_info cellUsbd_functions[] =
 {
-   { "cellUsbdInit", "", NULL, 0, 0, 0, HLE_LOG_WARNING },
-   { "cellUsbdEnd", "", NULL, 0, 0, 0, HLE_LOG_WARNING },
+   { "cellUsbdInit", "", NULL, 0, 0, 0, HLE_LOG_WARNING, 0 },
+   { "cellUsbdEnd", "", NULL, 0, 0, 0, HLE_LOG_WARNING, 0 },
    HLE_TODO(cellUsbdSetThreadPriority, ""),
    HLE_TODO(cellUsbdSetThreadPriority2, ""),
    HLE_TODO(cellUsbdGetThreadPriority, ""),

@@ -121,12 +121,12 @@ static const struct hle_function_info sceNpSns_functions[] =
    HLE_FUNC(sceNpSnsFbCreateHandle, "handle=*0x%1x", HLE_LOG_WARNING),
    HLE_FUNC(sceNpSnsFbDestroyHandle, "handle=%1d", HLE_LOG_WARNING),
    HLE_FUNC(sceNpSnsFbAbortHandle, "handle=%1d", HLE_LOG_TODO),
-   { "sceNpSnsFbGetAccessToken", "handle=%1d, param=*0x%2x, result=*0x%3x", sns_access_token, 0, 0, 0, HLE_LOG_TODO },
-   { "sceNpSnsFbGetLongAccessToken", "handle=%1d, param=*0x%2x, result=*0x%3x", sns_access_token, 0, 0, 0, HLE_LOG_TODO },
-   { "sceNpSnsFbStreamPublish", "handle=%1d, ...", sns_with_handle, 0, 0, 0, HLE_LOG_TODO },
+   { "sceNpSnsFbGetAccessToken", "handle=%1d, param=*0x%2x, result=*0x%3x", sns_access_token, 0, 0, 0, HLE_LOG_TODO, 0 },
+   { "sceNpSnsFbGetLongAccessToken", "handle=%1d, param=*0x%2x, result=*0x%3x", sns_access_token, 0, 0, 0, HLE_LOG_TODO, 0 },
+   { "sceNpSnsFbStreamPublish", "handle=%1d, ...", sns_with_handle, 0, 0, 0, HLE_LOG_TODO, 0 },
    HLE_FUNC(sceNpSnsFbCheckThrottle, "arg0=*0x%1x", HLE_LOG_TODO),
    HLE_FUNC(sceNpSnsFbCheckConfig, "arg0=*0x%1x", HLE_LOG_TODO),
-   { "sceNpSnsFbLoadThrottle", "handle=%1d", sns_with_handle, 0, 0, 0, HLE_LOG_TODO }
+   { "sceNpSnsFbLoadThrottle", "handle=%1d", sns_with_handle, 0, 0, 0, HLE_LOG_TODO, 0 }
 };
 
 HLE_MODULE_STATE(sceNpSns, sceNpSns_functions, sns_reset);

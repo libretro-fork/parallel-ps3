@@ -519,7 +519,7 @@ static const hle_function_info s_hle_test_functions[]{
 	HLE_TODO(hle_test_todo, "a=%1d"),
 	HLE_TODO_VOID(hle_test_void, NULL),
 	HLE_TODO_GIVES(hle_test_gives, "", 0x80410402),
-	{"hle_test_sum", nullptr, &hle_sum, 0, 0, 0, HLE_LOG_TODO},
+	{"hle_test_sum", nullptr, &hle_sum, 0, 0, 0, HLE_LOG_TODO, 0},
 };
 static HLE_MODULE(hle_test, s_hle_test_functions);
 

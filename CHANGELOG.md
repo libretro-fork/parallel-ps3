@@ -4,6 +4,11 @@ What changed in the libretro core of this fork, newest first. Changes that come 
 
 ## Unreleased
 
+- **cellFiber, cellSync2 and sys_net are C:** 72 of the console's libraries
+  are now. A function that only checks its arguments is a line of its
+  library's table, and a C library can have variables. All 4,014 functions
+  and the variables are registered as before. Not run on Windows yet.
+
 - **cellScreenShot, sys_libc, sys_rsxaudio and sys_spinlock are C:** 69 of
   the console's libraries are now. cellScreenShot no longer goes over to the
   HLE thread: nothing read what it kept. All 4,014 functions are registered

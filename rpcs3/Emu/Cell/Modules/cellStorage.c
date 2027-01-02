@@ -11,7 +11,7 @@ static uint64_t storage_data_copy(const struct hle_caller *call)
 
 #define STORAGE_COPY(name, from, to) \
    { #name, "version=0x%1x, " from "=%2s, " to "=%3s, param=*0x%4x, funcFinish=*0x%5x, container=0x%6x, userdata=*0x%7x", \
-     storage_data_copy, 0, 0, 0, HLE_LOG_TODO }
+     storage_data_copy, 0, 0, 0, HLE_LOG_TODO, 0 }
 
 static const struct hle_function_info cellStorage_functions[] =
 {

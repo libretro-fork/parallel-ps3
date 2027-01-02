@@ -124,7 +124,7 @@ static const struct hle_function_info cellAtrac_functions[] =
 {
    HLE_FUNC(cellAtracSetDataAndGetMemSize, "pHandle=*0x%1x, pucBufferAddr=*0x%2x, uiReadByte=0x%3x, uiBufferByte=0x%4x, puiWorkMemByte=*0x%5x", HLE_LOG_WARNING),
    HLE_FUNC(cellAtracCreateDecoder, "pHandle=*0x%1x, pucWorkMem=*0x%2x, uiPpuThreadPriority=%3u, uiSpuThreadPriority=%4u", HLE_LOG_WARNING),
-   { "cellAtracCreateDecoderExt", "pHandle=*0x%1x, pucWorkMem=*0x%2x, uiPpuThreadPriority=%3u, pExtRes=*0x%4x", cellAtracCreateDecoder, 0, 0, 0, HLE_LOG_WARNING },
+   { "cellAtracCreateDecoderExt", "pHandle=*0x%1x, pucWorkMem=*0x%2x, uiPpuThreadPriority=%3u, pExtRes=*0x%4x", cellAtracCreateDecoder, 0, 0, 0, HLE_LOG_WARNING, 0 },
    HLE_NONE(cellAtracDeleteDecoder, "pHandle=*0x%1x", HLE_LOG_WARNING),
    HLE_FUNC(cellAtracDecode, "pHandle=*0x%1x, pfOutAddr=*0x%2x, puiSamples=*0x%3x, puiFinishFlag=*0x%4x, piRemainFrame=*0x%5x", HLE_LOG_WARNING),
    HLE_FUNC(cellAtracGetStreamDataInfo, "pHandle=*0x%1x, ppucWritePointer=**0x%2x, puiWritableByte=*0x%3x, puiReadPosition=*0x%4x", HLE_LOG_WARNING),

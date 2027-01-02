@@ -68,9 +68,9 @@ static uint64_t cellGameGetBootGameInfo(const struct hle_caller *call)
 static const struct hle_function_info cellGameExec_functions[] =
 {
    HLE_FUNC(cellGameSetExitParam, "execdata=0x%1x", HLE_LOG_TODO),
-   { "cellGameGetHomeDataExportPath", "exportPath=*0x%1x", game_exec_home_data, 0, 0, 0, HLE_LOG_WARNING },
+   { "cellGameGetHomeDataExportPath", "exportPath=*0x%1x", game_exec_home_data, 0, 0, 0, HLE_LOG_WARNING, 0 },
    HLE_FUNC(cellGameGetHomePath, "homePath=*0x%1x", HLE_LOG_TODO),
-   { "cellGameGetHomeDataImportPath", "importPath=*0x%1x", game_exec_home_data, 0, 0, 0, HLE_LOG_WARNING },
+   { "cellGameGetHomeDataImportPath", "importPath=*0x%1x", game_exec_home_data, 0, 0, 0, HLE_LOG_WARNING, 0 },
    HLE_FUNC(cellGameGetHomeLaunchOptionPath, "commonPath=%1s, personalPath=%2s", HLE_LOG_TODO),
    HLE_TODO(cellGameExecGame, "type=0x%1x, dirName=%2s, options=0x%3x, memContainer=0x%4x, execData=0x%5x, userData=0x%6x"),
    HLE_TODO(cellGameDeleteGame, "dirName=%1s, memContainer=0x%2x"),

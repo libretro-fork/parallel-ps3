@@ -136,8 +136,8 @@ static uint64_t cellVpostExec(const struct hle_caller *call)
 static const struct hle_function_info cellVpost_functions[] =
 {
    HLE_FUNC(cellVpostQueryAttr, "cfgParam=*0x%1x, attr=*0x%2x", HLE_LOG_WARNING),
-   { "cellVpostOpen", "cfgParam=*0x%1x, resource=*0x%2x, handle=*0x%3x", vpost_open, 0, 0, 0, HLE_LOG_WARNING },
-   { "cellVpostOpenEx", "cfgParam=*0x%1x, resource=*0x%2x, handle=*0x%3x", vpost_open, 0, 0, 0, HLE_LOG_WARNING },
+   { "cellVpostOpen", "cfgParam=*0x%1x, resource=*0x%2x, handle=*0x%3x", vpost_open, 0, 0, 0, HLE_LOG_WARNING, 0 },
+   { "cellVpostOpenEx", "cfgParam=*0x%1x, resource=*0x%2x, handle=*0x%3x", vpost_open, 0, 0, 0, HLE_LOG_WARNING, 0 },
    HLE_FUNC(cellVpostClose, "handle=0x%1x", HLE_LOG_WARNING),
    HLE_FUNC(cellVpostExec, "handle=0x%1x, inPicBuff=*0x%2x, ctrlParam=*0x%3x, outPicBuff=*0x%4x, picInfo=*0x%5x", HLE_LOG_TRACE)
 };

@@ -136,12 +136,12 @@ static const struct hle_function_info cellPngEnc_functions[] =
    HLE_FUNC(cellPngEncQueryAttr, "config=*0x%1x, attr=*0x%2x", HLE_LOG_TODO),
    HLE_FUNC(cellPngEncOpen, "config=*0x%1x, resource=*0x%2x, handle=0x%3x", HLE_LOG_TODO),
    HLE_FUNC(cellPngEncOpenEx, "config=*0x%1x, resourceEx=*0x%2x, handle=0x%3x", HLE_LOG_TODO),
-   { "cellPngEncClose", "handle=0x%1x", pngenc_handle, 0, 0, 0, HLE_LOG_TODO },
-   { "cellPngEncWaitForInput", "handle=0x%1x, block=%2bu", pngenc_handle, 0, 0, 0, HLE_LOG_TODO },
+   { "cellPngEncClose", "handle=0x%1x", pngenc_handle, 0, 0, 0, HLE_LOG_TODO, 0 },
+   { "cellPngEncWaitForInput", "handle=0x%1x, block=%2bu", pngenc_handle, 0, 0, 0, HLE_LOG_TODO, 0 },
    HLE_FUNC(cellPngEncEncodePicture, "handle=0x%1x, picture=*0x%2x, encodeParam=*0x%3x, outputParam=*0x%4x", HLE_LOG_TODO),
-   { "cellPngEncWaitForOutput", "handle=0x%1x, streamInfoNum=*0x%2x, block=%3bu", pngenc_handle_and_out, 0, 0, 0, HLE_LOG_TODO },
-   { "cellPngEncGetStreamInfo", "handle=0x%1x, streamInfo=*0x%2x", pngenc_handle_and_out, 0, 0, 0, HLE_LOG_TODO },
-   { "cellPngEncReset", "handle=0x%1x", pngenc_handle, 0, 0, 0, HLE_LOG_TODO }
+   { "cellPngEncWaitForOutput", "handle=0x%1x, streamInfoNum=*0x%2x, block=%3bu", pngenc_handle_and_out, 0, 0, 0, HLE_LOG_TODO, 0 },
+   { "cellPngEncGetStreamInfo", "handle=0x%1x, streamInfo=*0x%2x", pngenc_handle_and_out, 0, 0, 0, HLE_LOG_TODO, 0 },
+   { "cellPngEncReset", "handle=0x%1x", pngenc_handle, 0, 0, 0, HLE_LOG_TODO, 0 }
 };
 
 HLE_MODULE_STATE(cellPngEnc, cellPngEnc_functions, pngenc_reset);

@@ -279,7 +279,7 @@ target_sources(rpcs3_emu PRIVATE
     Cell/Modules/cellDmux.cpp
     Cell/Modules/cellDmuxPamf.cpp
     Cell/Modules/cellDtcpIpUtility.c
-    Cell/Modules/cellFiber.cpp
+    Cell/Modules/cellFiber.c
     Cell/Modules/cellFont.cpp
     Cell/Modules/cellFontFT.c
     Cell/Modules/cell_FreeType2.c
@@ -346,7 +346,7 @@ target_sources(rpcs3_emu PRIVATE
     Cell/Modules/cellSsl.cpp
     Cell/Modules/cellStorage.c
     Cell/Modules/cellSubDisplay.c
-    Cell/Modules/cellSync2.cpp
+    Cell/Modules/cellSync2.c
     Cell/Modules/cellSync.cpp
     Cell/Modules/cellSysconf.c
     Cell/Modules/cellSysCache.cpp
@@ -410,7 +410,7 @@ target_sources(rpcs3_emu PRIVATE
     Cell/Modules/sys_lwmutex_.cpp
     Cell/Modules/sys_mempool.cpp
     Cell/Modules/sys_mmapper_.cpp
-    Cell/Modules/sys_net_.cpp
+    Cell/Modules/sys_net_.c
     Cell/Modules/sys_ppu_thread_.cpp
     Cell/Modules/sys_prx_.cpp
     Cell/Modules/sysPrxForUser.cpp

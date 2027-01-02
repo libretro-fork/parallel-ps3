@@ -243,7 +243,7 @@ SOURCES_RPCS3 := \
 	$(CORE_DIR)/rpcs3/Emu/Cell/Modules/cellDmux.cpp \
 	$(CORE_DIR)/rpcs3/Emu/Cell/Modules/cellDmuxPamf.cpp \
 	$(CORE_DIR)/rpcs3/Emu/Cell/Modules/cellDtcpIpUtility.c \
-	$(CORE_DIR)/rpcs3/Emu/Cell/Modules/cellFiber.cpp \
+	$(CORE_DIR)/rpcs3/Emu/Cell/Modules/cellFiber.c \
 	$(CORE_DIR)/rpcs3/Emu/Cell/Modules/cellFont.cpp \
 	$(CORE_DIR)/rpcs3/Emu/Cell/Modules/cellFontFT.c \
 	$(CORE_DIR)/rpcs3/Emu/Cell/Modules/cellFs.cpp \
@@ -303,7 +303,7 @@ SOURCES_RPCS3 := \
 	$(CORE_DIR)/rpcs3/Emu/Cell/Modules/cellStorage.c \
 	$(CORE_DIR)/rpcs3/Emu/Cell/Modules/cellSubDisplay.c \
 	$(CORE_DIR)/rpcs3/Emu/Cell/Modules/cellSync.cpp \
-	$(CORE_DIR)/rpcs3/Emu/Cell/Modules/cellSync2.cpp \
+	$(CORE_DIR)/rpcs3/Emu/Cell/Modules/cellSync2.c \
 	$(CORE_DIR)/rpcs3/Emu/Cell/Modules/cellSysCache.cpp \
 	$(CORE_DIR)/rpcs3/Emu/Cell/Modules/cellSysconf.c \
 	$(CORE_DIR)/rpcs3/Emu/Cell/Modules/cellSysmodule.cpp \
@@ -367,7 +367,7 @@ SOURCES_RPCS3 := \
 	$(CORE_DIR)/rpcs3/Emu/Cell/Modules/sys_lwmutex_.cpp \
 	$(CORE_DIR)/rpcs3/Emu/Cell/Modules/sys_mempool.cpp \
 	$(CORE_DIR)/rpcs3/Emu/Cell/Modules/sys_mmapper_.cpp \
-	$(CORE_DIR)/rpcs3/Emu/Cell/Modules/sys_net_.cpp \
+	$(CORE_DIR)/rpcs3/Emu/Cell/Modules/sys_net_.c \
 	$(CORE_DIR)/rpcs3/Emu/Cell/Modules/sys_ppu_thread_.cpp \
 	$(CORE_DIR)/rpcs3/Emu/Cell/Modules/sys_prx_.cpp \
 	$(CORE_DIR)/rpcs3/Emu/Cell/Modules/sys_rsxaudio_.c \

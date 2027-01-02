@@ -32,10 +32,10 @@ static uint64_t libc_memcmp(const struct hle_caller *call)
 
 static const struct hle_function_info sys_libc_functions[] =
 {
-   { "memcpy", "dst=*0x%1x, src=*0x%2x, size=0x%3x", libc_memcpy, 0, 0, 0, HLE_LOG_TRACE },
-   { "memset", "dst=*0x%1x, value=0x%2x, size=0x%3x", libc_memset, 0, 0, 0, HLE_LOG_TRACE },
-   { "memmove", "dst=*0x%1x, src=*0x%2x, size=0x%3x", libc_memmove, 0, 0, 0, HLE_LOG_TRACE },
-   { "memcmp", "buf1=*0x%1x, buf2=*0x%2x, size=0x%3x", libc_memcmp, 0, 0, 0, HLE_LOG_TRACE }
+   { "memcpy", "dst=*0x%1x, src=*0x%2x, size=0x%3x", libc_memcpy, 0, 0, 0, HLE_LOG_TRACE, 0 },
+   { "memset", "dst=*0x%1x, value=0x%2x, size=0x%3x", libc_memset, 0, 0, 0, HLE_LOG_TRACE, 0 },
+   { "memmove", "dst=*0x%1x, src=*0x%2x, size=0x%3x", libc_memmove, 0, 0, 0, HLE_LOG_TRACE, 0 },
+   { "memcmp", "buf1=*0x%1x, buf2=*0x%2x, size=0x%3x", libc_memcmp, 0, 0, 0, HLE_LOG_TRACE, 0 }
 };
 
 HLE_MODULE(sys_libc, sys_libc_functions);
