@@ -12,7 +12,12 @@ extern const struct hle_module_info hle_cellAtrac;
 extern const struct hle_module_info hle_cellAtracMulti;
 extern const struct hle_module_info hle_cellAuthDialogUtility;
 extern const struct hle_module_info hle_cellDaisy;
+extern const struct hle_module_info hle_cellFontFT;
+extern const struct hle_module_info hle_cellGameExec;
 extern const struct hle_module_info hle_cellKey2char;
+extern const struct hle_module_info hle_cellMusicExportUtility;
+extern const struct hle_module_info hle_cellPhotoDecodeUtil;
+extern const struct hle_module_info hle_cellPhotoUtility;
 extern const struct hle_module_info hle_cellPngEnc;
 extern const struct hle_module_info hle_cellPrintUtility;
 extern const struct hle_module_info hle_cellRudp;
@@ -20,9 +25,11 @@ extern const struct hle_module_info hle_cellSailRec;
 extern const struct hle_module_info hle_cellStorage;
 extern const struct hle_module_info hle_cellSysconfExtUtility;
 extern const struct hle_module_info hle_cellSysconfOpen;
+extern const struct hle_module_info hle_cellSysutilAvcExt;
 extern const struct hle_module_info hle_cellSysutilMisc;
 extern const struct hle_module_info hle_cellSysutilNpEula;
 extern const struct hle_module_info hle_cellUsbd;
+extern const struct hle_module_info hle_cellVideoExportUtility;
 extern const struct hle_module_info hle_cellVideoUpload;
 extern const struct hle_module_info hle_sceNpUtil;
 extern const struct hle_module_info hle_sys_crashdump;
@@ -41,6 +48,18 @@ static int s_pushed;
 
 static hle_callback_t s_callback;
 static uint64_t s_callback_args[HLE_CALL_ARGS];
+static hle_callback_text_t s_callback_text;
+static char s_callback_said[2048];
+
+/* The files there are, and what was asked of them */
+static const char *s_files[4];
+static char s_copied_from[2048];
+static char s_copied_to[2048];
+static char s_removed[2048];
+static int s_copy_fails;
+
+static uint32_t s_boot_type;
+static const char *s_boot_name;
 
 uint64_t hle_guest_call(struct ppu_thread *thread, uint32_t func, const uint64_t *args, unsigned count)
 {
@@ -72,6 +91,76 @@ void hle_sysutil_callback(hle_callback_t run, const uint64_t *args, unsigned cou
    memcpy(s_callback_args, args, count * sizeof(*args));
 }
 
+void hle_sysutil_callback_text(hle_callback_text_t run, const uint64_t *args, unsigned count, const char *text)
+{
+   TEST_CHECK(!s_callback_text && count <= HLE_CALL_ARGS && strlen(text) < sizeof(s_callback_said));
+   s_callback_text = run;
+   memcpy(s_callback_args, args, count * sizeof(*args));
+   strcpy(s_callback_said, text);
+}
+
+uint32_t hle_memory_alloc(uint32_t size)
+{
+   TEST_CHECK(size == 12);
+   return 0xa00;
+}
+
+int hle_file_exists(const char *path)
+{
+   unsigned i;
+   for (i = 0; i < sizeof(s_files) / sizeof(s_files[0]); i++)
+      if (s_files[i] && !strcmp(s_files[i], path))
+         return 1;
+   return 0;
+}
+
+int hle_file_copy(const char *from, const char *to)
+{
+   strcpy(s_copied_from, from);
+   strcpy(s_copied_to, to);
+   return !s_copy_fails;
+}
+
+int hle_file_copy_to_photos(const char *from, const char *extension)
+{
+   return hle_file_copy(from, extension);
+}
+
+int hle_file_remove(const char *path)
+{
+   strcpy(s_removed, path);
+   return 1;
+}
+
+int hle_image_decode(const char *path, uint32_t width, uint32_t height, uint8_t *to, uint32_t *wide, uint32_t *high)
+{
+   if (!hle_file_exists(path))
+      return 0;
+   if (!strstr(path, ".png"))
+      return -1;
+   TEST_CHECK(width == 640 && height == 480 && to == s_memory + 0xb00);
+   *wide = 320;
+   *high = 240;
+   return 1;
+}
+
+uint32_t hle_boot_type(void)
+{
+   return s_boot_type;
+}
+
+size_t hle_boot_directory(char *out, size_t size)
+{
+   strncpy(out, s_boot_name, size - 1);
+   out[size - 1] = 0;
+   return strlen(s_boot_name);
+}
+
+uint64_t hle_avc_load(const uint64_t *gpr, uint32_t request_id)
+{
+   return gpr[0] + request_id;
+}
+
 uint64_t hle_guest_time(void)
 {
    return s_time;
@@ -90,6 +179,17 @@ static void run_callback(void)
    TEST_CHECK(run != NULL);
    if (run)
       run(NULL, s_callback_args);
+}
+
+static void run_callback_text(void)
+{
+   hle_callback_text_t run = s_callback_text;
+   s_callback_text  = NULL;
+   s_calls          = 0;
+   s_copied_from[0] = s_copied_to[0] = s_removed[0] = 0;
+   TEST_CHECK(run != NULL);
+   if (run)
+      run(NULL, s_callback_args, s_callback_said);
 }
 
 static uint64_t call7(const struct hle_module_info *library, const char *name, const uint64_t *args)
@@ -213,6 +313,195 @@ static void finished(const struct hle_module_info *library, const char *name, un
    TEST_CHECK(s_calls == 1 && s_called[0].func == 0x700 && s_called[0].count == 2 && !s_called[0].args[0] && s_called[0].args[1] == 0x123);
 }
 
+static void put_text(uint32_t addr, const char *text)
+{
+   strcpy((char*)s_memory + addr, text);
+}
+
+/* What the game was told: one number, and its userdata 9 */
+static int told(uint64_t what)
+{
+   return s_calls == 1 && s_called[0].func == 0x700 && s_called[0].count == 2 && s_called[0].args[0] == what && s_called[0].args[1] == 9;
+}
+
+/* The directory at 0x100, the file at 0x200 */
+static uint64_t export_it(const struct hle_module_info *library, const char *name, const char *directory, const char *file)
+{
+   put_text(0x100, directory);
+   put_text(0x200, file);
+   return call(library, name, 0x100, 0x200, 0x300, 0x700, 9);
+}
+
+static void exports(void)
+{
+   static const char *const wrong[][2] = {
+      { "/dev_usb000/x", "a.mp3" }, { "/dev_hdd0/../x", "a.mp3" }, { "/dev_hdd0/x", "a b.mp3" }, { "/dev_hdd0/x", "" }, { "", "a.mp3" }
+   };
+   const struct hle_module_info *m = &hle_cellMusicExportUtility;
+   const struct hle_module_info *v = &hle_cellVideoExportUtility;
+   const struct hle_module_info *p = &hle_cellPhotoUtility;
+   const uint64_t param = HLE_RESULT(0x8002c603u);
+   unsigned i;
+
+   m->hle_reset(); v->hle_reset(); p->hle_reset();
+   TEST_CHECK(call(m, "cellMusicExportInitialize", 1, 0, 0x700, 9, 0) == param);
+   TEST_CHECK(call(m, "cellMusicExportInitialize", 0, 0, 0, 9, 0) == param);
+   TEST_CHECK(call(m, "cellMusicExportInitialize", 0, 0, 0x700, 9, 0) == 0);
+   run_callback();
+   TEST_CHECK(told(0));
+   TEST_CHECK(call(m, "cellMusicExportFinalize", 0x700, 9, 0, 0, 0) == 0);
+   run_callback();
+   TEST_CHECK(told(0));
+   TEST_CHECK(call(m, "cellMusicExportProgress", 0, 9, 0, 0, 0) == param);
+
+   for (i = 0; i < sizeof(wrong) / sizeof(wrong[0]); i++)
+      TEST_CHECK(export_it(m, "cellMusicExportFromFile", wrong[i][0], wrong[i][1]) == param && !s_callback_text);
+   TEST_CHECK(call(m, "cellMusicExportFromFile", 0x100, 0x200, 0, 0x700, 9) == param);
+   TEST_CHECK(call(m, "cellMusicExportFromFile", 0x100, 0x200, 0x300, 0, 9) == param);
+
+   /* to a name that is free, and no longer where it was */
+   TEST_CHECK(export_it(m, "cellMusicExportFromFile", "/dev_hdd0/game/X", "a.b.mp3") == 0);
+   s_files[0] = "/dev_hdd0/music/a.b.mp3";
+   s_files[1] = "/dev_hdd0/music/a.b_0.mp3";
+   run_callback_text();
+   TEST_CHECK(told(0) && !strcmp(s_copied_from, "/dev_hdd0/game/X/a.b.mp3") && !strcmp(s_copied_to, "/dev_hdd0/music/a.b_1.mp3"));
+   TEST_CHECK(!strcmp(s_removed, "/dev_hdd0/game/X/a.b.mp3"));
+   TEST_CHECK(call(m, "cellMusicExportProgress", 0x700, 9, 0, 0, 0) == 0);
+   run_callback();
+   TEST_CHECK(told(0xffff));
+
+   /* the disc's stays; a name with nothing after a dot */
+   s_files[0] = "/dev_hdd0/video/movie";
+   s_files[1] = NULL;
+   TEST_CHECK(export_it(v, "cellVideoExportFromFile", "/dev_bdvd/PS3_GAME", "movie") == 0);
+   run_callback_text();
+   TEST_CHECK(told(0) && !strcmp(s_copied_to, "/dev_hdd0/video/movie_0") && !s_removed[0]);
+   TEST_CHECK(export_it(v, "cellVideoExportFromFileWithCopy", "/dev_hdd0", "m.mp4") == 0);
+   run_callback_text();
+   TEST_CHECK(told(0) && !strcmp(s_copied_to, "/dev_hdd0/video/m.mp4") && !s_removed[0]);
+
+   /* one that cannot be copied stays too, and is not done */
+   s_copy_fails = 1;
+   TEST_CHECK(export_it(v, "cellVideoExportFromFile", "/dev_hdd0", "m.mp4") == 0);
+   run_callback_text();
+   TEST_CHECK(told(HLE_RESULT(0x8002ca09u)) && !s_removed[0]);
+   s_copy_fails = 0;
+   TEST_CHECK(call(v, "cellVideoExportProgress", 0x700, 9, 0, 0, 0) == 0);
+   run_callback();
+   TEST_CHECK(told(0));
+
+   TEST_CHECK(export_it(p, "cellPhotoExportFromFile", "/dev_hdd1", "p.jpg") == 0);
+   run_callback_text();
+   TEST_CHECK(told(0) && !strcmp(s_copied_to, ".jpg") && !s_removed[0]);
+   TEST_CHECK(export_it(p, "cellPhotoExportFromFileWithCopy", "/dev_hdd0", "p") == 0);
+   run_callback_text();
+   TEST_CHECK(told(0) && !strcmp(s_copied_to, ".png") && !s_removed[0]);
+   /* by its whole path */
+   put_text(0x100, "/dev_hdd0/a.b/p");
+   {
+      uint64_t args[7];
+      memset(args, 0, sizeof(args));
+      args[0] = 0x100; args[4] = 0x700; args[5] = 9;
+      TEST_CHECK(call7(p, "cellPhotoRegistFromFile", args) == 0);
+      run_callback_text();
+      TEST_CHECK(told(0) && !strcmp(s_copied_to, ".png") && !strcmp(s_removed, "/dev_hdd0/a.b/p"));
+      put_text(0x100, "/dev_hdd0/a/");
+      TEST_CHECK(call7(p, "cellPhotoRegistFromFile", args) == HLE_RESULT(0x8002c203u));
+   }
+
+   /* the longest path there is, and one more */
+   memset(s_memory + 0x200, 'a', 1054 - 10);
+   put_text(0x100, "/dev_hdd0");
+   s_memory[0x200 + 1054 - 10] = 0;
+   TEST_CHECK(call(m, "cellMusicExportFromFile", 0x100, 0x200, 0x300, 0x700, 9) == 0);
+   run_callback_text();
+   TEST_CHECK(told(0) && strlen(s_copied_from) == 1054 && strlen(s_copied_to) == 16 + 1044);
+   memset(s_memory + 0x200, 'a', 1055 - 10);
+   s_memory[0x200 + 1055 - 10] = 0;
+   TEST_CHECK(call(m, "cellMusicExportFromFile", 0x100, 0x200, 0x300, 0x700, 9) == param);
+   s_files[0] = NULL;
+}
+
+static void photo_decode(void)
+{
+   const struct hle_module_info *p = &hle_cellPhotoDecodeUtil;
+
+   memset(s_memory, 0, sizeof(s_memory));
+   TEST_CHECK(call(p, "cellPhotoDecodeInitialize", 0, 0, 0, 0, 0) == HLE_RESULT(0x8002c903u));
+   put_text(0x100, "/dev_hdd0/p"); put_text(0x200, "a.png");
+   put32(0x300, 0xb00); put32(0x304, (640u << 16) | 480);
+   memset(s_memory + 0x400, 0xee, 16);
+   TEST_CHECK(call(p, "cellPhotoDecodeFromFile", 0x100, 0x200, 0x300, 0, 0) == HLE_RESULT(0x8002c903u));
+   TEST_CHECK(call(p, "cellPhotoDecodeFromFile", 0x100, 0x200, 0x300, 0x400, 0) == HLE_RESULT(0x8002c904u));
+   TEST_CHECK(!get32(0x400) && !get32(0x408) && s_memory[0x40c] == 0xee);
+   s_files[0] = "/dev_hdd0/p/a.png";
+   s_files[1] = "/dev_hdd0/p/a.txt";
+   TEST_CHECK(call(p, "cellPhotoDecodeFromFile", 0x100, 0x200, 0x300, 0x400, 0) == 0 && get32(0x400) == ((320u << 16) | 240));
+   put_text(0x200, "a.txt");
+   TEST_CHECK(call(p, "cellPhotoDecodeFromFile", 0x100, 0x200, 0x300, 0x400, 0) == HLE_RESULT(0x8002c906u) && !get32(0x400));
+   put_text(0x100, "/dev_usb0");
+   TEST_CHECK(call(p, "cellPhotoDecodeFromFile", 0x100, 0x200, 0x300, 0x400, 0) == HLE_RESULT(0x8002c904u));
+   s_files[0] = s_files[1] = NULL;
+}
+
+static void game_exec(void)
+{
+   const struct hle_module_info *g = &hle_cellGameExec;
+
+   g->hle_reset();
+   memset(s_memory, 0xee, sizeof(s_memory));
+   s_boot_type = 1;
+   TEST_CHECK(call(g, "cellGameSetExitParam", 0x12345678, 0, 0, 0, 0) == 0);
+   TEST_CHECK(call(g, "cellGameGetBootGameInfo", 0x40, 0, 0x44, 0, 0) == HLE_RESULT(0x8002cb07u));
+   TEST_CHECK(call(g, "cellGameGetBootGameInfo", 0x40, 0x100, 0x44, 0, 0) == 0);
+   TEST_CHECK(get32(0x40) == 1 && get32(0x44) == 0x12345678 && s_memory[0x100] == 0xee);
+   s_boot_type = 2;
+   s_boot_name = "NPUB30000";
+   TEST_CHECK(call(g, "cellGameGetBootGameInfo", 0x40, 0x100, 0, 0, 0) == 0);
+   TEST_CHECK(get32(0x40) == 2 && !strcmp((char*)s_memory + 0x100, s_boot_name) && s_memory[0x10a] == 0xee);
+   s_boot_name = "0123456789012345678901234567890";
+   TEST_CHECK(call(g, "cellGameGetBootGameInfo", 0x40, 0x100, 0, 0, 0) == 0 && !s_memory[0x11f] && s_memory[0x120] == 0xee);
+   s_boot_name = "01234567890123456789012345678901";
+   TEST_CHECK(call(g, "cellGameGetBootGameInfo", 0x40, 0x100, 0, 0, 0) == HLE_RESULT(0x8002ba03u));
+   TEST_CHECK(call(g, "cellGameGetHomePath", 0, 0, 0, 0, 0) == HLE_RESULT(0x8002cb07u) && call(g, "cellGameGetHomePath", 1, 0, 0, 0, 0) == 0);
+   TEST_CHECK(call(g, "cellGameGetHomeDataImportPath", 1, 0, 0, 0, 0) == HLE_RESULT(0x8002cb08u));
+   TEST_CHECK(call(g, "cellGameGetHomeLaunchOptionPath", 1, 0, 0, 0, 0) == HLE_RESULT(0x8002cb07u));
+}
+
+static void fonts_and_chat(void)
+{
+   const struct hle_module_info *f = &hle_cellFontFT;
+   const struct hle_module_info *a = &hle_cellSysutilAvcExt;
+   const uint64_t wrong = HLE_RESULT(0x8002b705u);
+   uint64_t args[7];
+
+   memset(s_memory, 0xee, sizeof(s_memory));
+   TEST_CHECK(call(f, "cellFontInitLibraryFreeType", 0, 0x40, 0, 0, 0) == HLE_RESULT(0x80540002u) && !get32(0x40));
+   TEST_CHECK(call(f, "cellFontInitLibraryFreeType", 1, 0x40, 0, 0, 0) == 0 && get32(0x40) == 0xa00);
+   TEST_CHECK(call(f, "cellFontInitLibraryFreeTypeWithRevision", 0, 1, 0x44, 0, 0) == 0 && get32(0x44) == 0xa00);
+   call(f, "cellFontFTGetRevisionFlags", 0x48, 0, 0, 0, 0);
+   TEST_CHECK(!get32(0x48) && get32(0x4c) == 0x43);
+
+   TEST_CHECK(call(a, "cellSysutilAvcExtInitOptionParam", 100, 0x40, 0, 0, 0) == 0 && get32(0x40) == 100 && !s_memory[0x44] && get32(0x48) == 0);
+   TEST_CHECK(call(a, "cellSysutilAvcExtInitOptionParam", 180, 0x40, 0, 0, 0) == 0 && get32(0x48) == 16);
+   TEST_CHECK(call(a, "cellSysutilAvcExtInitOptionParam", 99, 0x40, 0, 0, 0) == HLE_RESULT(0x8002b701u));
+   memset(args, 0, sizeof(args));
+   args[0] = 0x700; args[3] = 1;
+   TEST_CHECK(call7(a, "cellSysutilAvcExtLoadAsyncEx", args) == wrong);
+   args[6] = 0x40;
+   TEST_CHECK(call7(a, "cellSysutilAvcExtLoadAsyncEx", args) == HLE_RESULT(0x8002b701u));
+   put32(0x40, 180);
+   TEST_CHECK(call7(a, "cellSysutilAvcExtLoadAsyncEx", args) == 0x700);
+   s_memory[0x44] = 1;
+   TEST_CHECK(call7(a, "cellSysutilAvcExtLoadAsyncEx", args) == wrong);
+   args[3] = 0x10;
+   TEST_CHECK(call7(a, "cellSysutilAvcExtLoadAsyncEx", args) == 0x700);
+   TEST_CHECK(call(a, "cellSysutilAvcExtSetWindowSize", 1, 9, 9, 4, 0) == 0 && call(a, "cellSysutilAvcExtSetWindowSize", 1, 0, 0, 5, 0) == wrong);
+   TEST_CHECK(call(a, "cellSysutilAvcExtHideWindow", 1, 4, 0, 0, 0) == 0 && call(a, "cellSysutilAvcExtHideWindow", 0, 4, 0, 0, 0) == wrong);
+   TEST_CHECK(call(a, "cellSysutilAvcExtSetWindowZorder", 1, 3, 0, 0, 0) == 0 && call(a, "cellSysutilAvcExtSetWindowZorder", 1, 4, 0, 0, 0) == wrong);
+   TEST_CHECK(call(a, "cellSysutilAvcExtGetSurfacePointer", 1, 1, 1, 1, 1) == 0 && call(a, "cellSysutilAvcExtGetSurfacePointer", 1, 1, 1, 1, 0) == wrong);
+}
+
 static void keys(void)
 {
    const struct hle_module_info *k = &hle_cellKey2char;
@@ -296,6 +585,10 @@ int main(void)
    atrac(&hle_cellAtrac, 0);
    atrac(&hle_cellAtracMulti, 1);
    pngenc();
+   exports();
+   photo_decode();
+   game_exec();
+   fonts_and_chat();
 
    finished(&hle_cellSysconfOpen, "cellSysconfOpen", 1, 2);
    finished(&hle_cellStorage, "cellStorageDataImportMove", 4, 6);

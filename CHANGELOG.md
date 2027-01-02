@@ -4,6 +4,13 @@ What changed in the libretro core of this fork, newest first. Changes that come 
 
 ## Unreleased
 
+- **Seven more of the console's libraries are C:** cellFontFT, cellGameExec,
+  cellMusicExport, cellPhotoDecode, cellPhotoExport, cellSysutilAvcExt and
+  cellVideoExport. The three that export were one library written three
+  times; what they share is in hle_export.c now. Libraries in C can copy and
+  remove a game's files, decode a picture and ask what was started. All 4,014
+  functions are registered as before. Not run on Windows yet.
+
 - Eleven more of the console's system libraries are C modules: cellAtrac,
   cellAtracMulti, cellAuthDialog, cellDaisy, cellPngEnc, cellPrint,
   cellRudp, cellSailRec, cellStorage, cellSysconf and cellSysutilMisc.

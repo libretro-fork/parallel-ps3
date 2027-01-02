@@ -281,11 +281,11 @@ target_sources(rpcs3_emu PRIVATE
     Cell/Modules/cellDtcpIpUtility.c
     Cell/Modules/cellFiber.cpp
     Cell/Modules/cellFont.cpp
-    Cell/Modules/cellFontFT.cpp
+    Cell/Modules/cellFontFT.c
     Cell/Modules/cell_FreeType2.c
     Cell/Modules/cellFs.cpp
     Cell/Modules/cellGame.cpp
-    Cell/Modules/cellGameExec.cpp
+    Cell/Modules/cellGameExec.c
     Cell/Modules/cellGcmSys.cpp
     Cell/Modules/cellGem.cpp
     Cell/Modules/cellGifDec.cpp
@@ -298,6 +298,7 @@ target_sources(rpcs3_emu PRIVATE
     Cell/Modules/hle_service.c
     Cell/hle_module.c
     Cell/hle_finish.c
+    Cell/Modules/hle_export.c
     Cell/Modules/osk_text.c
     Cell/lv2/sys_net/net_wake.c
     Cell/Modules/cellKey2char.c
@@ -309,7 +310,7 @@ target_sources(rpcs3_emu PRIVATE
     Cell/Modules/cellMusic.cpp
     Cell/Modules/cellMusicDecode.cpp
     Cell/Modules/cellMusicSelectionContext.cpp
-    Cell/Modules/cellMusicExport.cpp
+    Cell/Modules/cellMusicExport.c
     Cell/Modules/cellNetAoi.c
     Cell/Modules/cellNetCtl.cpp
     Cell/Modules/cellOskDialog.cpp
@@ -317,8 +318,8 @@ target_sources(rpcs3_emu PRIVATE
     Cell/Modules/cellPad.cpp
     Cell/Modules/cellPamf.cpp
     Cell/Modules/cellPesmUtility.c
-    Cell/Modules/cellPhotoDecode.cpp
-    Cell/Modules/cellPhotoExport.cpp
+    Cell/Modules/cellPhotoDecode.c
+    Cell/Modules/cellPhotoExport.c
     Cell/Modules/cellPhotoImport.cpp
     Cell/Modules/cellPngDec.cpp
     Cell/Modules/cellJpgDec_rows.c
@@ -352,7 +353,7 @@ target_sources(rpcs3_emu PRIVATE
     Cell/Modules/cellSysutilAp.c
     Cell/Modules/cellSysutilAvc2.cpp
     Cell/Modules/cellSysutilAvc.cpp
-    Cell/Modules/cellSysutilAvcExt.cpp
+    Cell/Modules/cellSysutilAvcExt.c
     Cell/Modules/cellSysutil.cpp
     Cell/Modules/cellSysutilMisc.c
     Cell/Modules/cellSysutilNpEula.c
@@ -361,7 +362,7 @@ target_sources(rpcs3_emu PRIVATE
     Cell/Modules/cellUserInfo.cpp
     Cell/Modules/cellVdec.cpp
     Cell/Modules/cellVdec_codec.c
-    Cell/Modules/cellVideoExport.cpp
+    Cell/Modules/cellVideoExport.c
     Cell/Modules/cellVideoOut.cpp
     Cell/Modules/cellVideoPlayerUtility.c
     Cell/Modules/cellVideoUpload.c

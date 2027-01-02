@@ -87,6 +87,10 @@ void hle_stack_pop(uint32_t addr, uint32_t taken);
 typedef int32_t (*hle_callback_t)(struct ppu_thread *thread, const uint64_t *args);
 void hle_sysutil_callback(hle_callback_t run, const uint64_t *args, unsigned count);
 
+/* The same with a text, which is copied as well */
+typedef int32_t (*hle_callback_text_t)(struct ppu_thread *thread, const uint64_t *args, const char *text);
+void hle_sysutil_callback_text(hle_callback_text_t run, const uint64_t *args, unsigned count, const char *text);
+
 /* The same for what most of them want: the game's function func told that
  * all went well (0), and userdata (hle_finish.c) */
 void hle_sysutil_finish(uint32_t func, uint32_t userdata);
@@ -96,6 +100,28 @@ uint64_t hle_guest_time(void);
 
 /* Where the console was sold: 0 Japan, 1 America, 2 Europe, ... */
 int32_t hle_license_area(void);
+
+/* Memory of the game's that stays: its address, 0 when there is none left */
+uint32_t hle_memory_alloc(uint32_t size);
+
+/* Files by the paths a game knows them by. A copy makes the directories it
+ * goes into and never writes over a file; what goes wrong is logged. */
+int hle_file_exists(const char *path);
+int hle_file_copy(const char *from, const char *to);
+int hle_file_remove(const char *path);
+
+/* One copied to where the frontend keeps its pictures, named for the game
+ * and the time, with this extension (".png") */
+int hle_file_copy_to_photos(const char *from, const char *extension);
+
+/* A picture file, decoded to RGBA at to, at most width by height: 1, and how
+ * large it came out. 0: there is no such file; -1: it is not a picture. */
+int hle_image_decode(const char *path, uint32_t width, uint32_t height, uint8_t *to, uint32_t *wide, uint32_t *high);
+
+/* What was started: one of CELL_GAME_GAMETYPE_*; and the name of its
+ * directory, at most size - 1 of it, whose length this gives back */
+uint32_t hle_boot_type(void);
+size_t hle_boot_directory(char *out, size_t size);
 
 enum hle_function_flags
 {

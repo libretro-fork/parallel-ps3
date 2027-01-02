@@ -245,10 +245,10 @@ SOURCES_RPCS3 := \
 	$(CORE_DIR)/rpcs3/Emu/Cell/Modules/cellDtcpIpUtility.c \
 	$(CORE_DIR)/rpcs3/Emu/Cell/Modules/cellFiber.cpp \
 	$(CORE_DIR)/rpcs3/Emu/Cell/Modules/cellFont.cpp \
-	$(CORE_DIR)/rpcs3/Emu/Cell/Modules/cellFontFT.cpp \
+	$(CORE_DIR)/rpcs3/Emu/Cell/Modules/cellFontFT.c \
 	$(CORE_DIR)/rpcs3/Emu/Cell/Modules/cellFs.cpp \
 	$(CORE_DIR)/rpcs3/Emu/Cell/Modules/cellGame.cpp \
-	$(CORE_DIR)/rpcs3/Emu/Cell/Modules/cellGameExec.cpp \
+	$(CORE_DIR)/rpcs3/Emu/Cell/Modules/cellGameExec.c \
 	$(CORE_DIR)/rpcs3/Emu/Cell/Modules/cellGcmSys.cpp \
 	$(CORE_DIR)/rpcs3/Emu/Cell/Modules/cellGem.cpp \
 	$(CORE_DIR)/rpcs3/Emu/Cell/Modules/cellGifDec.cpp \
@@ -266,7 +266,7 @@ SOURCES_RPCS3 := \
 	$(CORE_DIR)/rpcs3/Emu/Cell/Modules/cellMsgDialog.cpp \
 	$(CORE_DIR)/rpcs3/Emu/Cell/Modules/cellMusic.cpp \
 	$(CORE_DIR)/rpcs3/Emu/Cell/Modules/cellMusicDecode.cpp \
-	$(CORE_DIR)/rpcs3/Emu/Cell/Modules/cellMusicExport.cpp \
+	$(CORE_DIR)/rpcs3/Emu/Cell/Modules/cellMusicExport.c \
 	$(CORE_DIR)/rpcs3/Emu/Cell/Modules/cellMusicSelectionContext.cpp \
 	$(CORE_DIR)/rpcs3/Emu/Cell/Modules/cellNetAoi.c \
 	$(CORE_DIR)/rpcs3/Emu/Cell/Modules/cellNetCtl.cpp \
@@ -275,8 +275,8 @@ SOURCES_RPCS3 := \
 	$(CORE_DIR)/rpcs3/Emu/Cell/Modules/cellPad.cpp \
 	$(CORE_DIR)/rpcs3/Emu/Cell/Modules/cellPamf.cpp \
 	$(CORE_DIR)/rpcs3/Emu/Cell/Modules/cellPesmUtility.c \
-	$(CORE_DIR)/rpcs3/Emu/Cell/Modules/cellPhotoDecode.cpp \
-	$(CORE_DIR)/rpcs3/Emu/Cell/Modules/cellPhotoExport.cpp \
+	$(CORE_DIR)/rpcs3/Emu/Cell/Modules/cellPhotoDecode.c \
+	$(CORE_DIR)/rpcs3/Emu/Cell/Modules/cellPhotoExport.c \
 	$(CORE_DIR)/rpcs3/Emu/Cell/Modules/cellPhotoImport.cpp \
 	$(CORE_DIR)/rpcs3/Emu/Cell/Modules/cellPngDec.cpp \
 	$(CORE_DIR)/rpcs3/Emu/Cell/Modules/cellJpgDec_rows.c \
@@ -311,7 +311,7 @@ SOURCES_RPCS3 := \
 	$(CORE_DIR)/rpcs3/Emu/Cell/Modules/cellSysutilAp.c \
 	$(CORE_DIR)/rpcs3/Emu/Cell/Modules/cellSysutilAvc.cpp \
 	$(CORE_DIR)/rpcs3/Emu/Cell/Modules/cellSysutilAvc2.cpp \
-	$(CORE_DIR)/rpcs3/Emu/Cell/Modules/cellSysutilAvcExt.cpp \
+	$(CORE_DIR)/rpcs3/Emu/Cell/Modules/cellSysutilAvcExt.c \
 	$(CORE_DIR)/rpcs3/Emu/Cell/Modules/cellSysutilMisc.c \
 	$(CORE_DIR)/rpcs3/Emu/Cell/Modules/cellSysutilNpEula.c \
 	$(CORE_DIR)/rpcs3/Emu/Cell/Modules/cellUsbd.c \
@@ -319,7 +319,7 @@ SOURCES_RPCS3 := \
 	$(CORE_DIR)/rpcs3/Emu/Cell/Modules/cellUserInfo.cpp \
 	$(CORE_DIR)/rpcs3/Emu/Cell/Modules/cellVdec.cpp \
 	$(CORE_DIR)/rpcs3/Emu/Cell/Modules/cellVdec_codec.c \
-	$(CORE_DIR)/rpcs3/Emu/Cell/Modules/cellVideoExport.cpp \
+	$(CORE_DIR)/rpcs3/Emu/Cell/Modules/cellVideoExport.c \
 	$(CORE_DIR)/rpcs3/Emu/Cell/Modules/cellVideoOut.cpp \
 	$(CORE_DIR)/rpcs3/Emu/Cell/Modules/cellVideoPlayerUtility.c \
 	$(CORE_DIR)/rpcs3/Emu/Cell/Modules/cellVideoUpload.c \
@@ -584,6 +584,7 @@ SOURCES_RPCS3 := \
 	$(CORE_DIR)/rpcs3/Emu/Cell/Modules/edge_inflate.c \
 	$(CORE_DIR)/rpcs3/Emu/Cell/hle_module.c \
 	$(CORE_DIR)/rpcs3/Emu/Cell/hle_finish.c \
+	$(CORE_DIR)/rpcs3/Emu/Cell/Modules/hle_export.c \
 	$(CORE_DIR)/rpcs3/Emu/Cell/Modules/osk_text.c \
 	$(CORE_DIR)/rpcs3/Emu/Cell/lv2/game_text_patch.c \
 	$(CORE_DIR)/rpcs3/Emu/Cell/lv2/sys_net/net_wake.c \

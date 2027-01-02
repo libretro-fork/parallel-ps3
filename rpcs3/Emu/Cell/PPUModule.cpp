@@ -186,6 +186,13 @@ HLE_LIBRARY(cellRudp, cellRudp);
 HLE_LIBRARY(cellSailRec, cellSailRec);
 HLE_LIBRARY(cellSysconf, cellSysconfExtUtility);
 HLE_LIBRARY(cellSysutilMisc, cellSysutilMisc);
+HLE_LIBRARY(cellFontFT, cellFontFT);
+HLE_LIBRARY(cellGameExec, cellGameExec);
+HLE_LIBRARY(cellMusicExport, cellMusicExportUtility);
+HLE_LIBRARY(cellPhotoDecode, cellPhotoDecodeUtil);
+HLE_LIBRARY(cellPhotoExport, cellPhotoUtility);
+HLE_LIBRARY(cellSysutilAvcExt, cellSysutilAvcExt);
+HLE_LIBRARY(cellVideoExport, cellVideoExportUtility);
 
 // Two there are no functions of
 static ppu_static_module s_cellMp4("cellMp4");

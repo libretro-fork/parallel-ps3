@@ -342,6 +342,14 @@ error_code cellSysutilAvcUnloadAsync(vm::ptr<CellSysutilAvcRequestId> request_id
 	return CELL_OK;
 }
 
+// cellSysutilAvcLoadAsync with the registers of a call, for cellSysutilAvcExt.c
+extern "C" u64 hle_avc_load(const u64* gpr, u32 request_id)
+{
+	return static_cast<s64>(+cellSysutilAvcLoadAsync(vm::cast(static_cast<u32>(gpr[0])), vm::cast(static_cast<u32>(gpr[1])), static_cast<u32>(gpr[2]),
+		static_cast<CellSysUtilAvcMediaType>(static_cast<u32>(gpr[3])), static_cast<CellSysUtilAvcVideoQuality>(static_cast<u32>(gpr[4])),
+		static_cast<CellSysUtilAvcVoiceQuality>(static_cast<u32>(gpr[5])), vm::cast(request_id)));
+}
+
 void cellSysutil_SysutilAvc_init()
 {
 	REG_FUNC(cellSysutil, cellSysutilAvcByeRequest);

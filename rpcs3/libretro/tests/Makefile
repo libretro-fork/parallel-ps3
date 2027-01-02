@@ -1127,9 +1127,9 @@ HLE_MODULE_SRC := ../../Emu/Cell/hle_module.c
 test_hle_module: test_hle_module.c test_common.h $(HLE_MODULE_SRC) ../../Emu/Cell/hle_module.h
 	$(CC) $(CFLAGS) $(TEST_STD) $(SANITIZE) -o $@ test_hle_module.c $(HLE_MODULE_SRC) $(LDFLAGS) $(LDLIBS)
 
-HLE_LIBRARIES_SRC := ../../Emu/Cell/hle_finish.c $(addprefix ../../Emu/Cell/Modules/,cellAtrac.c cellAtracMulti.c cellAuthDialog.c cellDaisy.c cellPngEnc.c cellPrint.c cellRudp.c cellSailRec.c \
+HLE_LIBRARIES_SRC := ../../Emu/Cell/hle_finish.c $(addprefix ../../Emu/Cell/Modules/,cellAtrac.c cellAtracMulti.c cellAuthDialog.c cellDaisy.c cellFontFT.c cellGameExec.c cellMusicExport.c cellPhotoDecode.c cellPhotoExport.c cellSysutilAvcExt.c cellVideoExport.c hle_export.c cellPngEnc.c cellPrint.c cellRudp.c cellSailRec.c \
 	cellStorage.c cellSysconf.c cellSysutilMisc.c cellKey2char.c cellSysutilNpEula.c cellUsbd.c cellVideoUpload.c sceNpUtil.c sys_crashdump.c)
-test_hle_libraries: test_hle_libraries.c test_common.h $(HLE_LIBRARIES_SRC) ../../Emu/Cell/hle_module.h
+test_hle_libraries: test_hle_libraries.c test_common.h $(HLE_LIBRARIES_SRC) ../../Emu/Cell/hle_module.h ../../Emu/Cell/Modules/hle_export.h
 	$(CC) $(CFLAGS) $(TEST_STD) $(SANITIZE) -o $@ test_hle_libraries.c $(HLE_LIBRARIES_SRC) $(LDFLAGS) $(LDLIBS)
 
 OSK_TEXT_DEPS := test_osk_text.c test_common.h ../../Emu/Cell/Modules/osk_text.c ../../Emu/Cell/Modules/osk_text.h
@@ -1967,8 +1967,6 @@ check: all
 	@if grep -n "atomic_t<" ../../Emu/Cell/Modules/cellSsl.h ../../Emu/Cell/Modules/cellSsl.cpp; then echo "atomic_t is back in cellSsl"; exit 1; else echo "cellSsl is on retro_atomic"; fi
 	@# cellVoice's initialized flag is the HLE thread's plain bool: every call that reads or writes it runs there (hle_call), so no atomic_t
 	@if grep -n "atomic_t<" ../../Emu/Cell/Modules/cellVoice.h ../../Emu/Cell/Modules/cellVoice.cpp; then echo "atomic_t is back in cellVoice"; exit 1; else echo "cellVoice's flag is the HLE thread's"; fi
-	@# cellPhotoExport's progress is a retro_atomic word (set by the export's callback, read by cellPhotoExportProgress's), not atomic_t
-	@if grep -n "atomic_t<" ../../Emu/Cell/Modules/cellPhotoExport.cpp; then echo "atomic_t is back in cellPhotoExport"; exit 1; else echo "cellPhotoExport is on retro_atomic"; fi
 	@# cellCrossController's status is a retro_atomic word (set at Initialize and by the connection thread as it ends), not atomic_t
 	@if grep -n "atomic_t<" ../../Emu/Cell/Modules/cellCrossController.cpp; then echo "atomic_t is back in cellCrossController"; exit 1; else echo "cellCrossController is on retro_atomic"; fi
 	@# cellNetCtlGetInfo's logged-once codes are bits in retro_atomic words (fetch-or), not 256 atomic_t bools
@@ -1985,12 +1983,6 @@ check: all
 	@if grep -n "atomic_t<" ../../Emu/Cell/Modules/cellPngDec.cpp ../../Emu/Cell/Modules/cellPngDec.h; then echo "atomic_t is back in cellPngDec"; exit 1; else echo "cellPngDec is on retro_atomic"; fi
 	@# sceNp's abort-GUI flag is a retro_atomic word (set by sceNpBasicAbortGui, exchanged back by the message dialog it ends), not atomic_t
 	@if grep -n "atomic_t<" ../../Emu/Cell/Modules/sceNp.h ../../Emu/RSX/Overlays/Network/overlay_sendmessage_dialog.cpp ../../Emu/RSX/Overlays/Network/overlay_recvmessage_dialog.cpp; then echo "atomic_t is back in sceNp's abort-GUI flag"; exit 1; else echo "sceNp's abort-GUI flag is on retro_atomic"; fi
-	@# cellMusicExport's progress is a retro_atomic word (set by the export's callback, read by cellMusicExportProgress's), not atomic_t
-	@if grep -n "atomic_t<" ../../Emu/Cell/Modules/cellMusicExport.cpp; then echo "atomic_t is back in cellMusicExport"; exit 1; else echo "cellMusicExport is on retro_atomic"; fi
-	@# cellVideoExport's progress is a retro_atomic word (set by the export's callback, read by cellVideoExportProgress's), not atomic_t
-	@if grep -n "atomic_t<" ../../Emu/Cell/Modules/cellVideoExport.cpp; then echo "atomic_t is back in cellVideoExport"; exit 1; else echo "cellVideoExport is on retro_atomic"; fi
-	@# cellGameExec's exit parameter is a retro_atomic word (set by cellGameSetExitParam, read by cellGameGetBootGameInfo), not atomic_t
-	@if grep -n "atomic_t<" ../../Emu/Cell/Modules/cellGameExec.cpp; then echo "atomic_t is back in cellGameExec"; exit 1; else echo "cellGameExec is on retro_atomic"; fi
 	@# cellFs's async request id counter is a retro_atomic word (fetch-and-add), not atomic_t
 	@if grep -n "atomic_t<" ../../Emu/Cell/Modules/cellFs.cpp; then echo "atomic_t is back in cellFs"; exit 1; else echo "cellFs is on retro_atomic"; fi
 	@# cellMusic's wake-up flag is a retro_atomic word waited on with thread_ctrl::wait_on_word and woken with retro_waitaddr, not atomic_t

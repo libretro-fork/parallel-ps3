@@ -4,6 +4,7 @@
 #include "Emu/system_config.h"
 #include "Emu/IdManager.h"
 #include "Emu/VFS.h"
+#include "Emu/emu_callbacks.h"
 #include "Emu/Cell/PPUModule.h"
 #include "Emu/Cell/hle_module.h"
 #include "Emu/Cell/Modules/cellGame.h"
@@ -294,6 +295,105 @@ extern "C" void hle_sysutil_callback(hle_callback_t run, const u64* args, unsign
 	{
 		return run(&ppu, kept.data());
 	});
+}
+
+extern "C" void hle_sysutil_callback_text(hle_callback_text_t run, const u64* args, unsigned count, const char* text)
+{
+	std::array<u64, HLE_CALL_ARGS> kept{};
+	std::memcpy(kept.data(), args, std::min<usz>(count, kept.size()) * sizeof(u64));
+
+	sysutil_register_cb([run, kept, text = std::string(text)](ppu_thread& ppu) -> s32
+	{
+		return run(&ppu, kept.data(), text.c_str());
+	});
+}
+
+extern "C" u32 hle_memory_alloc(u32 size)
+{
+	return vm::alloc(size, vm::main);
+}
+
+extern "C" int hle_file_exists(const char* path)
+{
+	return fs::exists(vfs::get(path));
+}
+
+static bool hle_copy(const std::string& from, const std::string& to)
+{
+	cellSysutil.notice("Copying file from '%s' to '%s'", from, to);
+
+	if (!fs::create_path(fs::get_parent_dir(to)) || !fs::copy_file(from, to, false))
+	{
+		cellSysutil.error("Failed to copy file from '%s' to '%s' (%s)", from, to, fs::g_tls_error);
+		return false;
+	}
+
+	return true;
+}
+
+extern "C" int hle_file_copy(const char* from, const char* to)
+{
+	return hle_copy(vfs::get(from), vfs::get(to));
+}
+
+extern "C" int hle_file_copy_to_photos(const char* from, const char* extension)
+{
+	return hle_copy(vfs::get(from), g_emu_callbacks.get_photo_path(Emu.GetTitle() + extension));
+}
+
+extern "C" int hle_file_remove(const char* path)
+{
+	const std::string host = vfs::get(path);
+
+	cellSysutil.notice("Removing file '%s'", host);
+
+	if (!fs::remove_file(host))
+	{
+		cellSysutil.error("Failed to remove file '%s' (%s)", host, fs::g_tls_error);
+		return false;
+	}
+
+	return true;
+}
+
+extern "C" int hle_image_decode(const char* path, u32 width, u32 height, u8* to, u32* wide, u32* high)
+{
+	const std::string host = vfs::get(path);
+
+	if (!fs::is_file(host))
+	{
+		cellSysutil.error("Source '%s' is not a file (vfs='%s')", path, host);
+		return 0;
+	}
+
+	s32 w = 0;
+	s32 h = 0;
+
+	if (!g_emu_callbacks.get_scaled_image(host, width, height, w, h, to, false))
+	{
+		cellSysutil.error("Failed to decode '%s'", host);
+		return -1;
+	}
+
+	*wide = w;
+	*high = h;
+	return 1;
+}
+
+extern "C" u32 hle_boot_type(void)
+{
+	return Emu.GetBootSourceType();
+}
+
+extern "C" size_t hle_boot_directory(char* out, size_t size)
+{
+	const std::string_view boot_dir = fmt::trim_back_sv(Emu.GetDir(), fs::delim);
+	const std::string_view name = boot_dir.substr(boot_dir.find_last_of(fs::delim) + 1);
+	const usz length = std::min<usz>(name.size(), size - 1);
+
+	std::memcpy(out, name.data(), length);
+	out[length] = 0;
+	return name.size();
 }
 
 extern "C" s32 hle_license_area(void)
