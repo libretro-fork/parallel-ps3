@@ -173,13 +173,13 @@ extern void sysPrxForUser_sys_lwcond_init(ppu_static_module*);
 extern void sysPrxForUser_sys_ppu_thread_init();
 extern void sysPrxForUser_sys_prx_init();
 extern "C" const hle_module_info hle_sys_heap;
-extern void sysPrxForUser_sys_spinlock_init();
+extern "C" const hle_module_info hle_sys_spinlock;
 extern void sysPrxForUser_sys_mmapper_init();
 extern void sysPrxForUser_sys_mempool_init();
 extern void sysPrxForUser_sys_spu_init();
 extern void sysPrxForUser_sys_game_init();
 extern void sysPrxForUser_sys_libc_init();
-extern void sysPrxForUser_sys_rsxaudio_init();
+extern "C" const hle_module_info hle_sys_rsxaudio;
 
 DECLARE(ppu_module_manager::sysPrxForUser)("sysPrxForUser", [](ppu_static_module* _this)
 {
@@ -222,13 +222,13 @@ DECLARE(ppu_module_manager::sysPrxForUser)("sysPrxForUser", [](ppu_static_module
 	sysPrxForUser_sys_ppu_thread_init();
 	sysPrxForUser_sys_prx_init();
 	ppu_static_module::add_library(hle_sys_heap, ::sysPrxForUser);
-	sysPrxForUser_sys_spinlock_init();
+	ppu_static_module::add_library(hle_sys_spinlock, ::sysPrxForUser);
 	sysPrxForUser_sys_mmapper_init();
 	sysPrxForUser_sys_mempool_init();
 	sysPrxForUser_sys_spu_init();
 	sysPrxForUser_sys_game_init();
 	sysPrxForUser_sys_libc_init();
-	sysPrxForUser_sys_rsxaudio_init();
+	ppu_static_module::add_library(hle_sys_rsxaudio, ::sysPrxForUser);
 
 	REG_VAR(sysPrxForUser, sys_prx_version); // 0x7df066cf
 	REG_VAR(sysPrxForUser, g_ppu_atexitspawn).flag(MFF_HIDDEN);

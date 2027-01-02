@@ -1127,7 +1127,7 @@ HLE_MODULE_SRC := ../../Emu/Cell/hle_module.c
 test_hle_module: test_hle_module.c test_common.h $(HLE_MODULE_SRC) ../../Emu/Cell/hle_module.h
 	$(CC) $(CFLAGS) $(TEST_STD) $(SANITIZE) -o $@ test_hle_module.c $(HLE_MODULE_SRC) $(LDFLAGS) $(LDLIBS)
 
-HLE_LIBRARIES_SRC := ../../Emu/Cell/hle_finish.c $(addprefix ../../Emu/Cell/Modules/,cellAtrac.c cellAtracMulti.c cellAuthDialog.c cellDaisy.c cellFontFT.c cellGameExec.c cellMusicExport.c cellPhotoDecode.c cellPhotoExport.c cellSysutilAvcExt.c cellVideoExport.c hle_export.c cellPngEnc.c cellPrint.c cellResc.c cellRudp.c cellSailRec.c cellSubDisplay.c cellSysutilAvc.c cellVpost.c cellWebBrowser.c hle_handles.c sceNpSns.c sys_heap.c \
+HLE_LIBRARIES_SRC := ../../Emu/Cell/hle_finish.c $(addprefix ../../Emu/Cell/Modules/,cellAtrac.c cellAtracMulti.c cellAuthDialog.c cellDaisy.c cellFontFT.c cellGameExec.c cellMusicExport.c cellPhotoDecode.c cellPhotoExport.c cellSysutilAvcExt.c cellVideoExport.c hle_export.c cellPngEnc.c cellPrint.c cellResc.c cellRudp.c cellSailRec.c cellSubDisplay.c cellSysutilAvc.c cellVpost.c cellWebBrowser.c hle_handles.c sceNpSns.c sys_heap.c cellScreenshot.c sys_libc.c sys_rsxaudio_.c sys_spinlock.c \
 	cellStorage.c cellSysconf.c cellSysutilMisc.c cellKey2char.c cellSysutilNpEula.c cellUsbd.c cellVideoUpload.c sceNpUtil.c sys_crashdump.c)
 test_hle_libraries: test_hle_libraries.c test_common.h $(HLE_LIBRARIES_SRC) ../../Emu/Cell/hle_module.h ../../Emu/Cell/Modules/hle_export.h
 	$(CC) $(CFLAGS) $(TEST_STD) $(SANITIZE) -o $@ test_hle_libraries.c $(HLE_LIBRARIES_SRC) $(LDFLAGS) $(LDLIBS)
@@ -1418,7 +1418,7 @@ test_cell_sync_line_tsan: $(CELL_SYNC_LINE_DEPS)
 # The core's own code, searched for host clocks and sleeps
 # std::lock_guard left in the core's own code (falls with each patch)
 # Files whose state is the HLE thread's alone (Emu/Cell/Modules/hle_service.h)
-HLE_OWNED := ../../Emu/Cell/Modules/cellImeJp.cpp ../../Emu/Cell/Modules/cellImeJp.h ../../Emu/Cell/Modules/cellHttp.cpp ../../Emu/Cell/Modules/cellHttp.h ../../Emu/Cell/Modules/cellKb.cpp ../../Emu/Cell/Modules/cellScreenshot.cpp ../../Emu/Cell/Modules/cellScreenshot.h ../../Emu/Cell/Modules/cellPhotoImport.cpp ../../Emu/Cell/Modules/cellSearch.cpp ../../Emu/Cell/Modules/cellVoice.cpp ../../Emu/Cell/Modules/cellVoice.h
+HLE_OWNED := ../../Emu/Cell/Modules/cellImeJp.cpp ../../Emu/Cell/Modules/cellImeJp.h ../../Emu/Cell/Modules/cellHttp.cpp ../../Emu/Cell/Modules/cellHttp.h ../../Emu/Cell/Modules/cellKb.cpp ../../Emu/Cell/Modules/cellPhotoImport.cpp ../../Emu/Cell/Modules/cellSearch.cpp ../../Emu/Cell/Modules/cellVoice.cpp ../../Emu/Cell/Modules/cellVoice.h
 
 LOCK_GUARD_MAX := 0
 
@@ -1949,8 +1949,6 @@ check: all
 	@if grep -nE "std::(map|set|vector|function)|include <(map|set|vector|functional)>" ../libretro_patch_manager.h ../libretro_patch_manager.cpp; then echo "the STL is back in the Patch Manager"; exit 1; else echo "the Patch Manager's options are C89 (libretro_patch_options.c)"; fi
 	@# shared_ptr.hpp is on retro_atomic: the counts and atomic_ptr's word are no atomic_t, and it does not include atomic.hpp
 	@if grep -nE "atomic_t<|atomic[.]hpp" ../../util/shared_ptr.hpp; then echo "atomic_t is back in shared_ptr.hpp"; exit 1; else echo "shared_ptr.hpp is on retro_atomic"; fi
-	@# sys_spinlock's guest word goes through guest_atomic.h, not atomic_be_t
-	@if grep -n "atomic_be_t" ../../Emu/Cell/Modules/sys_spinlock.cpp; then echo "atomic_be_t is back in sys_spinlock"; exit 1; else echo "sys_spinlock is on guest_atomic.h"; fi
 	@# lightweight mutexes and sys_mmapper's shared area change their guest words through guest_atomic.h, not atomic_be_t or atomic_t
 	@if grep -nE "atomic_be_t|atomic_t<" ../../Emu/Cell/lv2/sys_lwmutex.h ../../Emu/Cell/Modules/sys_mmapper_.cpp | grep -v lwcond_waiters; then echo "atomic_be_t is back in the lwmutex words or sys_mmapper"; exit 1; else echo "lwmutex and sys_mmapper are on guest_atomic.h"; fi
 	@# cellSync's control words are plain structures in the game's memory, changed through vm::guest_op and guest_atomic.h, not atomic_t

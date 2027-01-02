@@ -204,6 +204,8 @@ HLE_LIBRARY(cellResc, cellResc);
 HLE_LIBRARY(cellSubDisplay, cellSubDisplay);
 HLE_LIBRARY(cellVideoExport, cellVideoExportUtility);
 HLE_LIBRARY(cellVpost, cellVpost);
+HLE_LIBRARY(cellScreenShot, cellScreenShotUtility);
+HLE_LIBRARY(sys_libc, sys_libc);
 HLE_LIBRARY(sceNpSns, sceNpSns);
 
 // Those of their functions that C++ calls (ppu_execute<&function>): each is

@@ -95,6 +95,11 @@ void hle_sysutil_callback_text(hle_callback_text_t run, const uint64_t *args, un
  * all went well (0), and userdata (hle_finish.c) */
 void hle_sysutil_finish(uint32_t func, uint32_t userdata);
 
+/* Whether the thread is being stopped, as it is when a save state is made or
+ * the game ends: then the call is made again later, and what it gives back
+ * now is not used. For a call that goes round until something is so. */
+int hle_thread_stopped(struct ppu_thread *thread);
+
 /* The console's time, in microseconds */
 uint64_t hle_guest_time(void);
 

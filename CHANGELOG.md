@@ -4,6 +4,11 @@ What changed in the libretro core of this fork, newest first. Changes that come 
 
 ## Unreleased
 
+- **cellScreenShot, sys_libc, sys_rsxaudio and sys_spinlock are C:** 69 of
+  the console's libraries are now. cellScreenShot no longer goes over to the
+  HLE thread: nothing read what it kept. All 4,014 functions are registered
+  as before. Not run on Windows yet.
+
 - **A crash when a game opens a movie:** the video decoder calls eight of
   the firmware's libraries, which are C since the first batch, and found
   none of their functions: a read through a null pointer in

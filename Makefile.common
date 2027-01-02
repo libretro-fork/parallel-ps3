@@ -292,7 +292,7 @@ SOURCES_RPCS3 := \
 	$(CORE_DIR)/rpcs3/Emu/Cell/Modules/cellSail.cpp \
 	$(CORE_DIR)/rpcs3/Emu/Cell/Modules/cellSailRec.c \
 	$(CORE_DIR)/rpcs3/Emu/Cell/Modules/cellSaveData.cpp \
-	$(CORE_DIR)/rpcs3/Emu/Cell/Modules/cellScreenshot.cpp \
+	$(CORE_DIR)/rpcs3/Emu/Cell/Modules/cellScreenshot.c \
 	$(CORE_DIR)/rpcs3/Emu/Cell/Modules/cellSearch.cpp \
 	$(CORE_DIR)/rpcs3/Emu/Cell/Modules/cellSheap.c \
 	$(CORE_DIR)/rpcs3/Emu/Cell/Modules/cellSpudll.c \
@@ -360,7 +360,7 @@ SOURCES_RPCS3 := \
 	$(CORE_DIR)/rpcs3/Emu/Cell/Modules/sys_game_.cpp \
 	$(CORE_DIR)/rpcs3/Emu/Cell/Modules/sys_heap.c \
 	$(CORE_DIR)/rpcs3/Emu/Cell/Modules/sys_io_.cpp \
-	$(CORE_DIR)/rpcs3/Emu/Cell/Modules/sys_libc.cpp \
+	$(CORE_DIR)/rpcs3/Emu/Cell/Modules/sys_libc.c \
 	$(CORE_DIR)/rpcs3/Emu/Cell/Modules/sys_libc_.cpp \
 	$(CORE_DIR)/rpcs3/Emu/Cell/Modules/sys_lv2dbg.c \
 	$(CORE_DIR)/rpcs3/Emu/Cell/Modules/sys_lwcond_.cpp \
@@ -370,8 +370,8 @@ SOURCES_RPCS3 := \
 	$(CORE_DIR)/rpcs3/Emu/Cell/Modules/sys_net_.cpp \
 	$(CORE_DIR)/rpcs3/Emu/Cell/Modules/sys_ppu_thread_.cpp \
 	$(CORE_DIR)/rpcs3/Emu/Cell/Modules/sys_prx_.cpp \
-	$(CORE_DIR)/rpcs3/Emu/Cell/Modules/sys_rsxaudio_.cpp \
-	$(CORE_DIR)/rpcs3/Emu/Cell/Modules/sys_spinlock.cpp \
+	$(CORE_DIR)/rpcs3/Emu/Cell/Modules/sys_rsxaudio_.c \
+	$(CORE_DIR)/rpcs3/Emu/Cell/Modules/sys_spinlock.c \
 	$(CORE_DIR)/rpcs3/Emu/Cell/Modules/sys_spu_.cpp \
 	$(CORE_DIR)/rpcs3/Emu/Cell/PPUAnalyser.cpp \
 	$(CORE_DIR)/rpcs3/Emu/Cell/PPUDisAsm.cpp \

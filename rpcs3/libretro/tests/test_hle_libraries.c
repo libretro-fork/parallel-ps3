@@ -25,6 +25,7 @@ extern const struct hle_module_info hle_cellPrintUtility;
 extern const struct hle_module_info hle_cellResc;
 extern const struct hle_module_info hle_cellRudp;
 extern const struct hle_module_info hle_cellSailRec;
+extern const struct hle_module_info hle_cellScreenShotUtility;
 extern const struct hle_module_info hle_cellStorage;
 extern const struct hle_module_info hle_cellSubDisplay;
 extern const struct hle_module_info hle_cellSysconfExtUtility;
@@ -42,6 +43,9 @@ extern const struct hle_module_info hle_sceNpUtil;
 extern const struct hle_module_info hle_sceNpSns;
 extern const struct hle_module_info hle_sys_crashdump;
 extern const struct hle_module_info hle_sys_heap;
+extern const struct hle_module_info hle_sys_libc;
+extern const struct hle_module_info hle_sys_rsxaudio;
+extern const struct hle_module_info hle_sys_spinlock;
 
 static uint8_t s_memory[4096];
 static uint64_t s_time;
@@ -255,6 +259,15 @@ size_t hle_boot_directory(char *out, size_t size)
    strncpy(out, s_boot_name, size - 1);
    out[size - 1] = 0;
    return strlen(s_boot_name);
+}
+
+/* Stopped at the n-th time it is asked */
+static int s_stop_at, s_stop_asked;
+
+int hle_thread_stopped(struct ppu_thread *thread)
+{
+   (void)thread;
+   return ++s_stop_asked == s_stop_at;
 }
 
 uint64_t hle_guest_time(void)
@@ -842,6 +855,58 @@ static void facebook(void)
    TEST_CHECK(call(f, "sceNpSnsFbCheckConfig", 0, 0, 0, 0, 0) == none && call(f, "sceNpSnsFbCheckThrottle", 0, 0, 0, 0, 0) == wrong);
 }
 
+static void small_ones(void)
+{
+   const struct hle_module_info *c = &hle_sys_libc;
+   const struct hle_module_info *l = &hle_sys_spinlock;
+   const struct hle_module_info *s = &hle_cellScreenShotUtility;
+   const uint64_t wrong = HLE_RESULT(0x8002d102u);
+
+   memset(s_memory, 0, sizeof(s_memory));
+   strcpy((char*)s_memory + 0x100, "abcdefgh");
+   TEST_CHECK(call(c, "memcpy", 0x200, 0x100, 9, 0, 0) == 0x200 && !strcmp((char*)s_memory + 0x200, "abcdefgh"));
+   TEST_CHECK(call(c, "memmove", 0x102, 0x100, 6, 0, 0) == 0x102 && !strcmp((char*)s_memory + 0x100, "ababcdef"));
+   TEST_CHECK(call(c, "memset", 0x200, 0x17a, 4, 0, 0) == 0x200 && !strcmp((char*)s_memory + 0x200, "zzzzefgh"));
+   TEST_CHECK(call(c, "memcmp", 0x100, 0x100, 8, 0, 0) == 0 && call(c, "memcmp", 0x100, 0x200, 8, 0, 0) >> 31 == 1);
+   TEST_CHECK(call(c, "memcmp", 0x200, 0x100, 8, 0, 0) - 1 < 0x7fffffffu);
+
+   TEST_CHECK(hle_sys_rsxaudio.hle_count == 9 && !strcmp(hle_sys_rsxaudio.hle_module_name, "sysPrxForUser"));
+
+   put32(0x300, 5);
+   call(l, "sys_spinlock_initialize", 0x300, 0, 0, 0, 0);
+   TEST_CHECK(get32(0x300) == 0);
+   TEST_CHECK(call(l, "sys_spinlock_trylock", 0x300, 0, 0, 0, 0) == 0 && get32(0x300) == 0xabadcafeu);
+   TEST_CHECK(call(l, "sys_spinlock_trylock", 0x300, 0, 0, 0, 0) == HLE_RESULT(0x8001000au));
+   /* held by another: round until the thread is stopped, the word as it was */
+   s_stop_asked = 0; s_stop_at = 1000;
+   call(l, "sys_spinlock_lock", 0x300, 0, 0, 0, 0);
+   TEST_CHECK(s_stop_asked == 1000 && get32(0x300) == 0xabadcafeu);
+   call(l, "sys_spinlock_unlock", 0x300, 0, 0, 0, 0);
+   TEST_CHECK(get32(0x300) == 0);
+   s_stop_asked = 0;
+   TEST_CHECK(call(l, "sys_spinlock_lock", 0x300, 0, 0, 0, 0) == 0 && !s_stop_asked && get32(0x300) == 0xabadcafeu);
+   /* a game's own way of holding it counts */
+   put32(0x300, 1);
+   TEST_CHECK(call(l, "sys_spinlock_trylock", 0x300, 0, 0, 0, 0) == HLE_RESULT(0x8001000au) && get32(0x300) == 1);
+
+   memset(s_memory, 'x', sizeof(s_memory));
+   TEST_CHECK(call(s, "cellScreenShotSetParameter", 0, 0, 0, 0, 0) == wrong);
+   put32(0x100, 0x200); put32(0x104, 0); put32(0x108, 0x400);
+   s_memory[0x200 + 64] = 0; s_memory[0x400 + 1023] = 0;
+   TEST_CHECK(call(s, "cellScreenShotSetParameter", 0x100, 0, 0, 0, 0) == wrong);
+   s_memory[0x200 + 63] = 0;
+   TEST_CHECK(call(s, "cellScreenShotSetParameter", 0x100, 0, 0, 0, 0) == 0);
+   s_memory[0x400 + 1023] = 'x';
+   TEST_CHECK(call(s, "cellScreenShotSetParameter", 0x100, 0, 0, 0, 0) == wrong);
+   put_text(0x200, "/dev_hdd0/game");
+   TEST_CHECK(call(s, "cellScreenShotSetOverlayImage", 0x200, 0x400, 0, 0, 0) == 0 && call(s, "cellScreenShotSetOverlayImage", 0x200, 0, 0, 0, 0) == wrong);
+   put_text(0x200, "/host_root/x");
+   TEST_CHECK(call(s, "cellScreenShotSetOverlayImage", 0x200, 0x400, 0, 0, 0) == 0);
+   put_text(0x200, "/dev_usb000");
+   TEST_CHECK(call(s, "cellScreenShotSetOverlayImage", 0x200, 0x400, 0, 0, 0) == wrong);
+   TEST_CHECK(call(s, "cellScreenShotEnable", 0, 0, 0, 0, 0) == 0 && call(s, "cellScreenShotDisable", 0, 0, 0, 0, 0) == 0);
+}
+
 static void keys(void)
 {
    const struct hle_module_info *k = &hle_cellKey2char;
@@ -936,6 +1001,7 @@ int main(void)
    vpost();
    heaps();
    facebook();
+   small_ones();
 
    finished(&hle_cellSysconfOpen, "cellSysconfOpen", 1, 2);
    finished(&hle_cellStorage, "cellStorageDataImportMove", 4, 6);

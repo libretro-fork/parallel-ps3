@@ -336,7 +336,7 @@ target_sources(rpcs3_emu PRIVATE
     Cell/Modules/cellSail.cpp
     Cell/Modules/cellSailRec.c
     Cell/Modules/cellSaveData.cpp
-    Cell/Modules/cellScreenshot.cpp
+    Cell/Modules/cellScreenshot.c
     Cell/Modules/cellSearch.cpp
     Cell/Modules/cellSheap.c
     Cell/Modules/cellSpudll.c
@@ -404,7 +404,7 @@ target_sources(rpcs3_emu PRIVATE
     Cell/Modules/sys_heap.c
     Cell/Modules/sys_io_.cpp
     Cell/Modules/sys_libc_.cpp
-    Cell/Modules/sys_libc.cpp
+    Cell/Modules/sys_libc.c
     Cell/Modules/sys_lv2dbg.c
     Cell/Modules/sys_lwcond_.cpp
     Cell/Modules/sys_lwmutex_.cpp
@@ -414,8 +414,8 @@ target_sources(rpcs3_emu PRIVATE
     Cell/Modules/sys_ppu_thread_.cpp
     Cell/Modules/sys_prx_.cpp
     Cell/Modules/sysPrxForUser.cpp
-    Cell/Modules/sys_rsxaudio_.cpp
-    Cell/Modules/sys_spinlock.cpp
+    Cell/Modules/sys_rsxaudio_.c
+    Cell/Modules/sys_spinlock.c
     Cell/Modules/sys_spu_.cpp
     Cell/Modules/libfs_utility_init.c
 )

@@ -2117,6 +2117,17 @@ extern "C" void hle_stack_pop(u32 addr, u32 taken)
 	ppu_thread::stack_pop_verbose(addr, taken);
 }
 
+extern "C" int hle_thread_stopped(ppu_thread* thread)
+{
+	if (thread->test_stopped())
+	{
+		thread->state += cpu_flag::again;
+		return 1;
+	}
+
+	return 0;
+}
+
 extern "C" u64 hle_guest_time(void)
 {
 	return get_guest_system_time();
