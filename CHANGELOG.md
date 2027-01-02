@@ -4,6 +4,10 @@ What changed in the libretro core of this fork, newest first. Changes that come 
 
 ## Unreleased
 
+- **PPUFunction.cpp builds with warnings on again:** a C cast from
+  hle_module.h's HLE_RESULT was used in C++ there, which the core's own build
+  refuses (-Werror=old-style-cast).
+
 - **Seven more of the console's libraries are C:** cellFontFT, cellGameExec,
   cellMusicExport, cellPhotoDecode, cellPhotoExport, cellSysutilAvcExt and
   cellVideoExport. The three that export were one library written three

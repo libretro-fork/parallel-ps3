@@ -2058,7 +2058,7 @@ static void ppu_hle_call(ppu_thread& ppu, ppu_opcode_t, be_t<u32>* this_op, ppu_
 		log("%s(%s)", line.hle_name, +args);
 	}
 
-	const u64 result = line.hle_code ? line.hle_code(&call) : HLE_RESULT(line.hle_result);
+	const u64 result = line.hle_code ? line.hle_code(&call) : static_cast<s64>(static_cast<s32>(line.hle_result));
 
 	if (!(line.hle_flags & HLE_VOID) && !(ppu.state & cpu_flag::again))
 	{
