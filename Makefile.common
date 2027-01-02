@@ -289,7 +289,7 @@ SOURCES_RPCS3 := \
 	$(CORE_DIR)/rpcs3/Emu/Cell/Modules/cellRtc.cpp \
 	$(CORE_DIR)/rpcs3/Emu/Cell/Modules/cellRtcAlarm.c \
 	$(CORE_DIR)/rpcs3/Emu/Cell/Modules/cellRudp.c \
-	$(CORE_DIR)/rpcs3/Emu/Cell/Modules/cellSail.cpp \
+	$(CORE_DIR)/rpcs3/Emu/Cell/Modules/cellSail.c \
 	$(CORE_DIR)/rpcs3/Emu/Cell/Modules/cellSailRec.c \
 	$(CORE_DIR)/rpcs3/Emu/Cell/Modules/cellSaveData.cpp \
 	$(CORE_DIR)/rpcs3/Emu/Cell/Modules/cellScreenshot.c \

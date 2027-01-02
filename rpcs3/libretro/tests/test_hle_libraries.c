@@ -27,6 +27,7 @@ extern const struct hle_module_info hle_cellPngEnc;
 extern const struct hle_module_info hle_cellPrintUtility;
 extern const struct hle_module_info hle_cellResc;
 extern const struct hle_module_info hle_cellRudp;
+extern const struct hle_module_info hle_cellSail;
 extern const struct hle_module_info hle_cellSailRec;
 extern const struct hle_module_info hle_cellScreenShotUtility;
 extern const struct hle_module_info hle_cellSsl;
@@ -121,11 +122,19 @@ void hle_sysutil_callback_text(hle_callback_text_t run, const uint64_t *args, un
 
 static uint32_t s_allocated, s_aligned, s_freed;
 
+/* Always at 0xa00, or one after the other from there */
+static uint32_t s_alloc_next = 0xa00;
+static int s_alloc_bump;
+
 uint32_t hle_memory_alloc(uint32_t size, uint32_t align)
 {
+   const uint32_t addr = s_alloc_next;
    s_allocated = size;
    s_aligned   = align;
-   return 0xa00;
+   if (!s_alloc_bump)
+      return 0xa00;
+   s_alloc_next += (size + 15) & ~15u;
+   return addr;
 }
 
 void hle_memory_free(uint32_t addr)
@@ -239,6 +248,22 @@ size_t hle_file_read(const char *path, void *to, size_t room)
 }
 
 static int s_errors_logged;
+static int s_warnings_logged;
+
+void hle_log_warning(const char *text)
+{
+   (void)text;
+   s_warnings_logged++;
+}
+
+static uint32_t s_pamf_opened[3];
+
+void hle_pamf_reader_open(uint32_t reader, uint32_t pamf, uint64_t size)
+{
+   s_pamf_opened[0] = reader;
+   s_pamf_opened[1] = pamf;
+   s_pamf_opened[2] = (uint32_t)size;
+}
 
 void hle_log_error(const char *text)
 {
@@ -1074,6 +1099,104 @@ static void ssl(void)
    s_files[0] = s_files[1] = s_files[2] = NULL;
 }
 
+static uint32_t native32(uint32_t addr)
+{
+   uint32_t v;
+   memcpy(&v, s_memory + addr, 4);
+   return v;
+}
+
+/* A player at 0x100, adapters at 0x200 and 0x280, descriptors from 0x300 */
+static void sail(void)
+{
+   const struct hle_module_info *l = &hle_cellSail;
+   const uint64_t state = HLE_RESULT(0x80610702u);
+   const uint64_t wrong = HLE_RESULT(0x80610701u);
+   uint64_t args[7];
+   unsigned i;
+
+   TEST_CHECK(l->hle_count == 124);
+   memset(s_memory, 0, sizeof(s_memory));
+   put32(0x40, 0x11); put32(0x44, 0x22);                     /* an allocator */
+   for (i = 0; i < 8; i++) put32(0x50 + i * 4, i + 1);        /* attributes: 2 sounds, 3 pictures at most */
+   for (i = 0; i < 4; i++) put32(0x70 + i * 4, 0x70 + i);     /* a resource */
+   args[0] = 0x100; args[1] = 0x40; args[2] = 0x700; args[3] = 0x77; args[4] = 0x50; args[5] = 0x70; args[6] = 0;
+   s_calls = 0;
+   TEST_CHECK(call7(l, "cellSailPlayerInitialize2", args) == 0);
+   TEST_CHECK(s_calls == 1 && s_called[0].func == 0x700 && s_called[0].count == 4 && s_called[0].args[0] == 0x77);
+   TEST_CHECK(s_called[0].args[1] == (uint64_t)3 << 32 && !s_called[0].args[2] && !s_called[0].args[3]);
+   TEST_CHECK(get32(0x100) == 0x11 && native32(0x108) == 0x700 && native32(0x10c) == 0x77 && get32(0x114) == 2 && get32(0x130) == 0x70);
+   TEST_CHECK(s_memory[0x154] == 1 && s_memory[0x155] == 0 && call(l, "cellSailPlayerIsPaused", 0x100, 0, 0, 0, 0) == 1);
+   s_calls = 0;
+   TEST_CHECK(call(l, "cellSailPlayerBoot", 0x100, 0, 0, 0, 0) == 0 && s_calls == 2 && s_memory[0x155] == 1);
+   TEST_CHECK(s_called[0].args[1] == (uint64_t)3 << 32 && s_called[0].args[2] == 1 && s_called[1].args[1] == (((uint64_t)2 << 32) | 1));
+
+   /* a sound adapter: the game's three functions, its argument */
+   put32(0x80, 0x801); put32(0x84, 0x802); put32(0x88, 0x803);
+   TEST_CHECK(call(l, "cellSailSoundAdapterFinalize", 0x200, 0, 0, 0, 0) == state);
+   TEST_CHECK(call(l, "cellSailSoundAdapterInitialize", 0x200, 0x80, 0x99, 0, 0) == 0 && call(l, "cellSailSoundAdapterInitialize", 0x200, 0x80, 0x99, 0, 0) == state);
+   TEST_CHECK(native32(0x204) == 0x801 && native32(0x20c) == 0x803 && native32(0x210) == 0x99 && s_memory[0x200] == 1 && !s_memory[0x201]);
+   for (i = 0; i < 24; i++) s_memory[0x90 + i] = (uint8_t)(i + 1);
+   TEST_CHECK(call(l, "cellSailSoundAdapterSetPreferredFormat", 0x200, 0x90, 0, 0, 0) == 0 && !memcmp(s_memory + 0x218, s_memory + 0x90, 24) && !s_memory[0x230]);
+   TEST_CHECK(call(l, "cellSailSoundAdapterGetFormat", 0x200, 0xc0, 0, 0, 0) == 0 && !memcmp(s_memory + 0xc0, s_memory + 0x90, 24) && !s_memory[0xd8]);
+   TEST_CHECK(call(l, "cellSailSoundAdapterGetFrame", 0x200, 2048, 0, 0, 0) == 0 && call(l, "cellSailSoundAdapterGetFrame", 0x200, 2049, 0, 0, 0) == wrong);
+   TEST_CHECK(call(l, "cellSailPlayerSetSoundAdapter", 0x100, 3, 0x200, 0, 0) == wrong);
+   TEST_CHECK(call(l, "cellSailPlayerSetSoundAdapter", 0x100, 2, 0x200, 0, 0) == 0 && native32(0x158) == 0x200 && get32(0x214) == 2 && s_memory[0x201] == 1);
+   TEST_CHECK(call(l, "cellSailSoundAdapterGetFrame", 0x200, 1, 0, 0, 0) == state && call(l, "cellSailSoundAdapterFinalize", 0x200, 0, 0, 0, 0) == state);
+
+   /* one for pictures is a player's from the start, as it was */
+   for (i = 0; i < 5; i++) put32(0x80 + i * 4, 0x811 + i);
+   TEST_CHECK(call(l, "cellSailGraphicsAdapterInitialize", 0x280, 0x80, 0x98, 0, 0) == 0 && native32(0x284) == 0x811 && native32(0x294) == 0x815 && native32(0x298) == 0x98);
+   TEST_CHECK(s_memory[0x281] == 1 && call(l, "cellSailGraphicsAdapterFinalize", 0x280, 0, 0, 0, 0) == state);
+   TEST_CHECK(call(l, "cellSailPlayerSetGraphicsAdapter", 0x100, 4, 0x280, 0, 0) == wrong && call(l, "cellSailPlayerSetGraphicsAdapter", 0x100, 3, 0x280, 0, 0) == 0);
+   TEST_CHECK(native32(0x15c) == 0x280 && get32(0x2c0) == 3);
+   TEST_CHECK(call(l, "cellSailPlayerFinalize", 0x100, 0, 0, 0, 0) == 0 && !s_memory[0x201] && !s_memory[0x281]);
+   TEST_CHECK(call(l, "cellSailSoundAdapterFinalize", 0x200, 0, 0, 0, 0) == 0);
+
+   TEST_CHECK(call(l, "cellSailPlayerSetParameter", 0x100, 25, 1, 0x12345678, 0) == 0 && get32(0x1d0) == 0x12345678);
+   TEST_CHECK(call(l, "cellSailPlayerSetParameter", 0x100, 29, 0x4000, 9, 0) == 0 && get32(0x164) == 0x4000);
+   TEST_CHECK(call(l, "cellSailPlayerSetParameter", 0x100, 32, 0, 7, 0) == 0 && s_memory[0x1a0] == 1);
+   s_errors_logged = 0;
+   TEST_CHECK(call(l, "cellSailPlayerSetParameter", 0x100, 1, 0, 7, 0) == 0 && call(l, "cellSailPlayerGetParameter", 0x100, 1, 0, 0, 0) == 0 && s_errors_logged == 2);
+   TEST_CHECK(call(l, "cellSailPlayerSetRepeatMode", 0x100, 0xfffffffeu, 0x66, 0, 0) == HLE_RESULT(0xfffffffeu) && native32(0x140) == 0x66);
+   TEST_CHECK(call(l, "cellSailPlayerGetRepeatMode", 0x100, 0, 0, 0, 0) == HLE_RESULT(0xfffffffeu));
+
+   /* descriptors: three at most, and nothing written past where two go */
+   for (i = 1; i <= 3; i++)
+   {
+      TEST_CHECK(call(l, "cellSailPlayerAddDescriptor", 0x100, 0x300 + i * 16, 0, 0, 0) == 0 && s_memory[0x301 + i * 16] == 1);
+      TEST_CHECK(call(l, "cellSailPlayerGetDescriptorCount", 0x100, 0, 0, 0, 0) == i);
+   }
+   TEST_CHECK(native32(0x150) == 0x310 && s_memory[0x154] == 1 && s_memory[0x155] == 1 && native32(0x158) == 0x200);
+   s_errors_logged = 0;
+   TEST_CHECK(call(l, "cellSailPlayerAddDescriptor", 0x100, 0x350, 0, 0, 0) == 0 && s_errors_logged == 1 && !s_memory[0x351]);
+   TEST_CHECK(call(l, "cellSailPlayerDestroyDescriptor", 0x100, 0x310, 0, 0, 0) == state && call(l, "cellSailPlayerDestroyDescriptor", 0x100, 0x350, 0, 0, 0) == 0);
+   TEST_CHECK(call(l, "cellSailPlayerRemoveDescriptor", 0x100, 0, 0, 0, 0) == 2 && call(l, "cellSailPlayerRemoveDescriptor", 0x100, 0, 0, 0, 0) == 1);
+   TEST_CHECK(call(l, "cellSailPlayerRemoveDescriptor", 0x100, 0, 0, 0, 0) == 0 && call(l, "cellSailPlayerRemoveDescriptor", 0x100, 0, 0, 0, 0) == 0);
+   TEST_CHECK(call(l, "cellSailDescriptorSetAutoSelection", 0x310, 5, 0, 0, 0) == 1 && call(l, "cellSailDescriptorIsAutoSelection", 0x310, 0, 0, 0, 0) == 1);
+   TEST_CHECK(call(l, "cellSailDescriptorSetAutoSelection", 0, 5, 0, 0, 0) == 0 && call(l, "cellSailDescriptorIsAutoSelection", 0, 0, 0, 0, 0) == 0);
+
+   /* one made for a PAMF file: the file and cellPamf's reader of it in the game's memory */
+   put_text(0x400, "x-cell-fs:///dev_hdd0/game/movie.pam");
+   s_files[0] = "/dev_hdd0/game/movie.pam";
+   s_alloc_next = 0xa00; s_alloc_bump = 1; s_warnings_logged = 0; s_errors_logged = 0;
+   TEST_CHECK(call(l, "cellSailPlayerCreateDescriptor", 0x100, 0, 0, 0x400, 0x48) == 0 && get32(0x48) == 0xa00 && !s_warnings_logged && !s_errors_logged);
+   TEST_CHECK(get32(0xa04) == 0 && get32(0xa08) == 0xa10 && get32(0xa0c) == 0xa30 && native32(0x144) == 0);
+   TEST_CHECK(s_pamf_opened[0] == 0xa30 && s_pamf_opened[1] == 0xa10 && s_pamf_opened[2] == 24 && !memcmp(s_memory + 0xa10, "/dev_hdd0", 9));
+   put_text(0x400, "x-cell-fs:///dev_hdd0/game/other.pam");
+   TEST_CHECK(call(l, "cellSailPlayerCreateDescriptor", 0x100, 0, 0, 0x400, 0x48) == 0 && s_warnings_logged == 1);
+   put_text(0x400, "http://x");
+   TEST_CHECK(call(l, "cellSailPlayerCreateDescriptor", 0x100, 0, 0, 0x400, 0x48) == 0 && s_warnings_logged == 2);
+   TEST_CHECK(call(l, "cellSailPlayerCreateDescriptor", 0x100, 1, 0, 0x400, 0x48) == 0 && s_errors_logged == 1 && get32(get32(0x48) + 4) == 1 && get32(0x48) == 0xad0);
+   /* what the reader knows, for the game */
+   put32(0x318, 0); put32(0x314, 0); put32(0x31c, 0x500);
+   memset(s_memory + 0x500, 0x5a, 128);
+   TEST_CHECK(call(l, "cellSailDescriptorCreateDatabase", 0x310, 0x600, 0, 0, 0) == 0 && s_memory[0x600] == 0x5a && s_memory[0x67f] == 0x5a && !s_memory[0x680]);
+   TEST_CHECK(call(l, "cellSailMemAllocatorInitialize", 0x40, 0x123, 0, 0, 0) == 0 && get32(0x40) == 0x123);
+   s_files[0] = NULL;
+   s_alloc_bump = 0;
+}
+
 static void keys(void)
 {
    const struct hle_module_info *k = &hle_cellKey2char;
@@ -1173,6 +1296,7 @@ int main(void)
    sync2();
    sockets();
    ssl();
+   sail();
 
    finished(&hle_cellSysconfOpen, "cellSysconfOpen", 1, 2);
    finished(&hle_cellStorage, "cellStorageDataImportMove", 4, 6);

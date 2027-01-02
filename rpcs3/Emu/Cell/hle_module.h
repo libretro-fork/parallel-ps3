@@ -145,8 +145,13 @@ int hle_file_remove(const char *path);
 int64_t hle_file_size(const char *path);
 size_t hle_file_read(const char *path, void *to, size_t room);
 
-/* Something for the user's log that went wrong */
+/* Something for the user's log that went wrong, or may have */
 void hle_log_error(const char *text);
+void hle_log_warning(const char *text);
+
+/* cellPamf's reader of a movie file's header, set up at reader (128 bytes of
+ * the game's memory) for the file that is in its memory at pamf */
+void hle_pamf_reader_open(uint32_t reader, uint32_t pamf, uint64_t size);
 
 /* One copied to where the frontend keeps its pictures, named for the game
  * and the time, with this extension (".png") */

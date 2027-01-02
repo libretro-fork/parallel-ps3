@@ -4,6 +4,8 @@ What changed in the libretro core of this fork, newest first. Changes that come 
 
 ## Unreleased
 
+- `cellSail`, the movie player's library, is C89 now (`Modules/cellSail.c`). Its structures in the game's memory are laid out as before. Adding a second or third descriptor to a player no longer writes past the player's two places for them. Not run on Windows or on real hardware.
+
 - **cellSsl is C:** 73 of the console's libraries are now. Its certificate
   loader no longer writes past the room a game gives it. All 4,014 functions
   are registered as before. Not run on Windows yet.

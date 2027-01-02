@@ -223,6 +223,7 @@ HLE_LIBRARY(sys_libc, sys_libc);
 HLE_LIBRARY(cellFiber, cellFiber);
 HLE_LIBRARY(cellSync2, cellSync2);
 HLE_LIBRARY(cellSsl, cellSsl);
+HLE_LIBRARY(cellSail, cellSail);
 
 // sys_net's calls are logged as libnet's
 LOG_CHANNEL(libnet);
@@ -258,9 +259,10 @@ static const bool s_hle_executed = (
 	HLE_EXECUTED(libsvc1d, svc1dGetVersionNumber),
 	true);
 
-// Two there are no functions of
+// Three there are no functions of
 static ppu_static_module s_cellMp4("cellMp4");
 static ppu_static_module s_cellApostSrcMini("cellApostSrcMini");
+static ppu_static_module s_cellSailAvi("cellSailAvi");
 
 void ppu_static_module::add_init_func(void(*func)(ppu_static_module*))
 {

@@ -333,7 +333,7 @@ target_sources(rpcs3_emu PRIVATE
     Cell/Modules/cellRtcAlarm.c
     Cell/Modules/cellRtc.cpp
     Cell/Modules/cellRudp.c
-    Cell/Modules/cellSail.cpp
+    Cell/Modules/cellSail.c
     Cell/Modules/cellSailRec.c
     Cell/Modules/cellSaveData.cpp
     Cell/Modules/cellScreenshot.c

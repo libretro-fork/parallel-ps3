@@ -1633,6 +1633,12 @@ error_code cellPamfReaderGetEpWithIndex(vm::ptr<CellPamfReader> pSelf, u32 epInd
 	return CELL_OK;
 }
 
+// For the libraries in C (hle_module.h)
+extern "C" void hle_pamf_reader_open(u32 reader, u32 pamf, u64 size)
+{
+	static_cast<void>(cellPamfReaderInitialize(vm::cast(reader), vm::cast(pamf), size, 0));
+}
+
 DECLARE(ppu_module_manager::cellPamf)("cellPamf", []()
 {
 	REG_FUNC(cellPamf, cellPamfGetHeaderSize);

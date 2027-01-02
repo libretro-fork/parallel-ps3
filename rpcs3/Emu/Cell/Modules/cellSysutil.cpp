@@ -416,6 +416,11 @@ extern "C" void hle_log_error(const char* text)
 	cellSysutil.error("%s", text);
 }
 
+extern "C" void hle_log_warning(const char* text)
+{
+	cellSysutil.warning("%s", text);
+}
+
 static bool hle_copy(const std::string& from, const std::string& to)
 {
 	cellSysutil.notice("Copying file from '%s' to '%s'", from, to);
