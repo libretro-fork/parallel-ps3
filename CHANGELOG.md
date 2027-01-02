@@ -4,6 +4,10 @@ What changed in the libretro core of this fork, newest first. Changes that come 
 
 ## Unreleased
 
+- **cellSsl is C:** 73 of the console's libraries are now. Its certificate
+  loader no longer writes past the room a game gives it. All 4,014 functions
+  are registered as before. Not run on Windows yet.
+
 - **cellFiber, cellSync2 and sys_net are C:** 72 of the console's libraries
   are now. A function that only checks its arguments is a line of its
   library's table, and a C library can have variables. All 4,014 functions

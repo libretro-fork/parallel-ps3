@@ -343,7 +343,7 @@ target_sources(rpcs3_emu PRIVATE
     Cell/Modules/cellSpurs.cpp
     Cell/Modules/cellSpursJq.c
     Cell/Modules/cellSpursSpu.cpp
-    Cell/Modules/cellSsl.cpp
+    Cell/Modules/cellSsl.c
     Cell/Modules/cellStorage.c
     Cell/Modules/cellSubDisplay.c
     Cell/Modules/cellSync2.c

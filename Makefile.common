@@ -299,7 +299,7 @@ SOURCES_RPCS3 := \
 	$(CORE_DIR)/rpcs3/Emu/Cell/Modules/cellSpurs.cpp \
 	$(CORE_DIR)/rpcs3/Emu/Cell/Modules/cellSpursJq.c \
 	$(CORE_DIR)/rpcs3/Emu/Cell/Modules/cellSpursSpu.cpp \
-	$(CORE_DIR)/rpcs3/Emu/Cell/Modules/cellSsl.cpp \
+	$(CORE_DIR)/rpcs3/Emu/Cell/Modules/cellSsl.c \
 	$(CORE_DIR)/rpcs3/Emu/Cell/Modules/cellStorage.c \
 	$(CORE_DIR)/rpcs3/Emu/Cell/Modules/cellSubDisplay.c \
 	$(CORE_DIR)/rpcs3/Emu/Cell/Modules/cellSync.cpp \

@@ -399,6 +399,23 @@ extern "C" int hle_file_exists(const char* path)
 	return fs::exists(vfs::get(path));
 }
 
+extern "C" s64 hle_file_size(const char* path)
+{
+	fs::stat_t info{};
+	return fs::get_stat(vfs::get(path), info) && !info.is_directory ? static_cast<s64>(info.size) : -1;
+}
+
+extern "C" size_t hle_file_read(const char* path, void* to, size_t room)
+{
+	const fs::file file(vfs::get(path));
+	return file ? static_cast<size_t>(file.read(to, room)) : 0;
+}
+
+extern "C" void hle_log_error(const char* text)
+{
+	cellSysutil.error("%s", text);
+}
+
 static bool hle_copy(const std::string& from, const std::string& to)
 {
 	cellSysutil.notice("Copying file from '%s' to '%s'", from, to);

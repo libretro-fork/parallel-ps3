@@ -1127,7 +1127,7 @@ HLE_MODULE_SRC := ../../Emu/Cell/hle_module.c
 test_hle_module: test_hle_module.c test_common.h $(HLE_MODULE_SRC) ../../Emu/Cell/hle_module.h
 	$(CC) $(CFLAGS) $(TEST_STD) $(SANITIZE) -o $@ test_hle_module.c $(HLE_MODULE_SRC) $(LDFLAGS) $(LDLIBS)
 
-HLE_LIBRARIES_SRC := ../../Emu/Cell/hle_finish.c $(addprefix ../../Emu/Cell/Modules/,cellAtrac.c cellAtracMulti.c cellAuthDialog.c cellDaisy.c cellFontFT.c cellGameExec.c cellMusicExport.c cellPhotoDecode.c cellPhotoExport.c cellSysutilAvcExt.c cellVideoExport.c hle_export.c cellPngEnc.c cellPrint.c cellResc.c cellRudp.c cellSailRec.c cellSubDisplay.c cellSysutilAvc.c cellVpost.c cellWebBrowser.c hle_handles.c sceNpSns.c sys_heap.c cellScreenshot.c sys_libc.c sys_rsxaudio_.c sys_spinlock.c cellFiber.c cellSync2.c sys_net_.c \
+HLE_LIBRARIES_SRC := ../../Emu/Cell/hle_finish.c $(addprefix ../../Emu/Cell/Modules/,cellAtrac.c cellAtracMulti.c cellAuthDialog.c cellDaisy.c cellFontFT.c cellGameExec.c cellMusicExport.c cellPhotoDecode.c cellPhotoExport.c cellSysutilAvcExt.c cellVideoExport.c hle_export.c cellPngEnc.c cellPrint.c cellResc.c cellRudp.c cellSailRec.c cellSubDisplay.c cellSysutilAvc.c cellVpost.c cellWebBrowser.c hle_handles.c sceNpSns.c sys_heap.c cellScreenshot.c sys_libc.c sys_rsxaudio_.c sys_spinlock.c cellFiber.c cellSync2.c sys_net_.c cellSsl.c \
 	cellStorage.c cellSysconf.c cellSysutilMisc.c cellKey2char.c cellSysutilNpEula.c cellUsbd.c cellVideoUpload.c sceNpUtil.c sys_crashdump.c)
 test_hle_libraries: test_hle_libraries.c test_common.h $(HLE_LIBRARIES_SRC) ../../Emu/Cell/hle_module.h ../../Emu/Cell/Modules/hle_export.h
 	$(CC) $(CFLAGS) $(TEST_STD) $(SANITIZE) -o $@ test_hle_libraries.c $(HLE_LIBRARIES_SRC) $(LDFLAGS) $(LDLIBS)
@@ -1971,8 +1971,6 @@ check: all
 	@if grep -n "atomic_t<" ../../Emu/Cell/Modules/sceNpTrophy.h ../../Emu/Cell/Modules/sceNpTrophy.cpp ../../Emu/System.h; then echo "atomic_t is back in sceNpTrophy or libretro_wait_on"; exit 1; else echo "sceNpTrophy and libretro_wait_on are on retro_atomic"; fi
 	@# cellPad's max_connect (cellPadInit/End's compare-and-swap) and cellPadSetActDirect's log budgets are retro_atomic words, not atomic_t
 	@if grep -n "atomic_t<" ../../Emu/Cell/Modules/cellPad.h ../../Emu/Cell/Modules/cellPad.cpp; then echo "atomic_t is back in cellPad"; exit 1; else echo "cellPad is on retro_atomic"; fi
-	@# cellSsl's initialized flag is a retro_atomic word taken by one Init and ended by one End (compare-and-swap), not atomic_t
-	@if grep -n "atomic_t<" ../../Emu/Cell/Modules/cellSsl.h ../../Emu/Cell/Modules/cellSsl.cpp; then echo "atomic_t is back in cellSsl"; exit 1; else echo "cellSsl is on retro_atomic"; fi
 	@# cellVoice's initialized flag is the HLE thread's plain bool: every call that reads or writes it runs there (hle_call), so no atomic_t
 	@if grep -n "atomic_t<" ../../Emu/Cell/Modules/cellVoice.h ../../Emu/Cell/Modules/cellVoice.cpp; then echo "atomic_t is back in cellVoice"; exit 1; else echo "cellVoice's flag is the HLE thread's"; fi
 	@# cellCrossController's status is a retro_atomic word (set at Initialize and by the connection thread as it ends), not atomic_t

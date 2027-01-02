@@ -1,6 +1,5 @@
 #pragma once
 
-#include <retro_atomic.h>
 
 enum CellSslError : u32
 {
@@ -201,13 +200,5 @@ enum SpecialCerts
 	GTECyberTrustGlobalCert = 23
 };
 
-// Whether cellSslInit has run: taken by one Init and given back by one End
-// (compare-and-swap), read by the other calls
-struct ssl_manager
-{
-	retro_atomic_int_t is_init{0};
-
-	bool initialized() const { return retro_atomic_load_acquire_int(&is_init) != 0; }
-};
-
-b8 _cellSslIsInitd();
+// cellSsl.c: whether cellSslInit has run, as cellHttp asks it (it never says so yet)
+extern "C" int cell_ssl_is_initd(void);

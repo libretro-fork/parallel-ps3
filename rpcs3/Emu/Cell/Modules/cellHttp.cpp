@@ -9,6 +9,35 @@
 
 LOG_CHANNEL(cellHttp);
 
+// The errors of cellSsl by name: cellHttp gives one of them
+template<>
+void fmt_class_string<CellSslError>::format(std::string& out, u64 arg)
+{
+	format_enum(out, arg, [](auto error)
+	{
+		switch (error)
+		{
+			STR_CASE(CELL_SSL_ERROR_NOT_INITIALIZED);
+			STR_CASE(CELL_SSL_ERROR_ALREADY_INITIALIZED);
+			STR_CASE(CELL_SSL_ERROR_INITIALIZATION_FAILED);
+			STR_CASE(CELL_SSL_ERROR_NO_BUFFER);
+			STR_CASE(CELL_SSL_ERROR_INVALID_CERTIFICATE);
+			STR_CASE(CELL_SSL_ERROR_UNRETRIEVABLE);
+			STR_CASE(CELL_SSL_ERROR_INVALID_FORMAT);
+			STR_CASE(CELL_SSL_ERROR_NOT_FOUND);
+			STR_CASE(CELL_SSL_ERROR_INVALID_TIME);
+			STR_CASE(CELL_SSL_ERROR_INAVLID_NEGATIVE_TIME);
+			STR_CASE(CELL_SSL_ERROR_INCORRECT_TIME);
+			STR_CASE(CELL_SSL_ERROR_UNDEFINED_TIME_TYPE);
+			STR_CASE(CELL_SSL_ERROR_NO_MEMORY);
+			STR_CASE(CELL_SSL_ERROR_NO_STRING);
+			STR_CASE(CELL_SSL_ERROR_UNKNOWN_LOAD_CERT);
+		}
+
+		return unknown;
+	});
+}
+
 template<>
 void fmt_class_string<CellHttpError>::format(std::string& out, u64 arg)
 {
@@ -1286,7 +1315,7 @@ error_code cellHttpsEnd()
 			return CELL_HTTP_ERROR_NOT_INITIALIZED;
 		}
 
-		if (!_cellSslIsInitd())
+		if (!cell_ssl_is_initd())
 		{
 			return CELL_SSL_ERROR_NOT_INITIALIZED;
 		}

@@ -140,6 +140,14 @@ int hle_file_exists(const char *path);
 int hle_file_copy(const char *from, const char *to);
 int hle_file_remove(const char *path);
 
+/* How long one is, -1 when there is none; and as much of it as there is room
+ * for: how much that was */
+int64_t hle_file_size(const char *path);
+size_t hle_file_read(const char *path, void *to, size_t room);
+
+/* Something for the user's log that went wrong */
+void hle_log_error(const char *text);
+
 /* One copied to where the frontend keeps its pictures, named for the game
  * and the time, with this extension (".png") */
 int hle_file_copy_to_photos(const char *from, const char *extension);

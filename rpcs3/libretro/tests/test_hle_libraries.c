@@ -8,6 +8,8 @@
 #include "../../Emu/Cell/hle_module.h"
 #include "../../Emu/Cell/Modules/cellSysutilAvc.h"
 #include "../../Emu/Cell/Modules/cellVpost_conv.h"
+
+int cell_ssl_is_initd(void);
 #include "test_common.h"
 
 extern const struct hle_module_info hle_cellAtrac;
@@ -27,6 +29,7 @@ extern const struct hle_module_info hle_cellResc;
 extern const struct hle_module_info hle_cellRudp;
 extern const struct hle_module_info hle_cellSailRec;
 extern const struct hle_module_info hle_cellScreenShotUtility;
+extern const struct hle_module_info hle_cellSsl;
 extern const struct hle_module_info hle_cellStorage;
 extern const struct hle_module_info hle_cellSubDisplay;
 extern const struct hle_module_info hle_cellSync2;
@@ -220,6 +223,27 @@ int hle_file_exists(const char *path)
       if (s_files[i] && !strcmp(s_files[i], path))
          return 1;
    return 0;
+}
+
+/* A file's size is the length of its path, and its bytes the path's */
+int64_t hle_file_size(const char *path)
+{
+   return hle_file_exists(path) ? (int64_t)strlen(path) : -1;
+}
+
+size_t hle_file_read(const char *path, void *to, size_t room)
+{
+   const size_t size = strlen(path) < room ? strlen(path) : room;
+   memcpy(to, path, size);
+   return size;
+}
+
+static int s_errors_logged;
+
+void hle_log_error(const char *text)
+{
+   (void)text;
+   s_errors_logged++;
 }
 
 int hle_file_copy(const char *from, const char *to)
@@ -1011,6 +1035,45 @@ static void sockets(void)
    TEST_CHECK(call(n, "_sys_net_errno_loc", 0, 0, 0, 0, 0) == 0x1000002cu && call(n, "_sys_net_h_errno_loc", 0, 0, 0, 0, 0) == 0x10000028u);
 }
 
+static void ssl(void)
+{
+   const struct hle_module_info *l = &hle_cellSsl;
+   const uint64_t closed = HLE_RESULT(0x80740001u);
+   const uint64_t nobody = HLE_RESULT(0x80740005u);
+   const uint64_t nowhere = HLE_RESULT(0x80740004u);
+   uint64_t args[7];
+
+   l->hle_reset();
+   TEST_CHECK(l->hle_count == 99);
+   TEST_CHECK(call(l, "cellSslEnd", 0, 0, 0, 0, 0) == closed && call(l, "cellSslCertGetSerialNumber", 1, 1, 1, 0, 0) == closed);
+   TEST_CHECK(call(l, "cellSslInit", 0, 0, 0, 0, 0) == 0 && call(l, "cellSslInit", 0, 0, 0, 0, 0) == HLE_RESULT(0x80740002u));
+   TEST_CHECK(call(l, "cellSslCertGetSerialNumber", 0, 0, 0, 0, 0) == nobody && call(l, "cellSslCertGetSerialNumber", 1, 1, 0, 0, 0) == nowhere);
+   TEST_CHECK(call(l, "cellSslCertGetSerialNumber", 1, 1, 1, 0, 0) == 0 && call(l, "cellSslCertGetNotAfter", 1, 0, 0, 0, 0) == nowhere);
+   memset(args, 0, sizeof(args));
+   args[0] = 1; args[2] = 1; args[3] = 1; args[4] = 1;
+   TEST_CHECK(call7(l, "cellSslCertGetNameEntryInfo", args) == 0);
+   args[3] = 0;
+   TEST_CHECK(call7(l, "cellSslCertGetNameEntryInfo", args) == nowhere);
+   TEST_CHECK(call(l, "cellSslEnd", 0, 0, 0, 0, 0) == 0 && call(l, "_cellSslIsInitd", 0, 0, 0, 0, 0) == 0 && !cell_ssl_is_initd());
+
+   /* numbers 1, 6 and 13: with 6 among them, 6 is in file 23 and 13 in file 6; 13's is not there */
+   s_files[0] = "/dev_flash/data/cert/CA01.cer";
+   s_files[1] = "/dev_flash/data/cert/CA23.cer";
+   s_files[2] = "/dev_flash/data/cert/CA13.cer";
+   s_errors_logged = 0;
+   memset(s_memory, 0xee, sizeof(s_memory));
+   TEST_CHECK(call(l, "cellSslCertificateLoader", 0x1021, 0x100, 0, 0x40, 0) == 0);
+   TEST_CHECK(get32(0x40) == 58 && s_errors_logged == 1 && s_memory[0x100] == 0xee);
+   TEST_CHECK(call(l, "cellSslCertificateLoader", 0x1021, 0x100, 100, 0, 0) == 0);
+   TEST_CHECK(!memcmp(s_memory + 0x100, "/dev_flash/data/cert/CA01.cer/dev_flash/data/cert/CA23.cer", 59) && !s_memory[0x100 + 98] && s_memory[0x100 + 99] == 0xee);
+   /* without 6, each is in its own file; and no more than there is room for */
+   memset(s_memory, 0xee, sizeof(s_memory));
+   TEST_CHECK(call(l, "cellSslCertificateLoader", 0x1001, 0x100, 40, 0, 0) == 0);
+   TEST_CHECK(!memcmp(s_memory + 0x100, "/dev_flash/data/cert/CA01.cer/dev_flash/", 40) && s_memory[0x100 + 40] == 0xee);
+   TEST_CHECK(call(l, "cellSslCertificateLoader", 0x1001, 0x100, 0, 0, 0) == 0);
+   s_files[0] = s_files[1] = s_files[2] = NULL;
+}
+
 static void keys(void)
 {
    const struct hle_module_info *k = &hle_cellKey2char;
@@ -1109,6 +1172,7 @@ int main(void)
    fibers();
    sync2();
    sockets();
+   ssl();
 
    finished(&hle_cellSysconfOpen, "cellSysconfOpen", 1, 2);
    finished(&hle_cellStorage, "cellStorageDataImportMove", 4, 6);
