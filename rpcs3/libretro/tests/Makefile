@@ -1713,6 +1713,10 @@ check: all
 	@if grep -nE "std::to_string\((optimal_group_size|cs_wave_x|cs_wave_y)\)" ../../Emu/RSX/VK/VKCompute.h ../../Emu/RSX/VK/VKCompute.cpp ../../Emu/RSX/VK/VKResolveHelper.cpp; then echo "Vulkan compute: a GPU's work group size written into the source again - leave it to local_size_x_id"; exit 1; else echo "Vulkan compute: the work group size is a specialization constant"; fi
 	@# The driver's pipelines are kept between boots: the renderer hands the pipeline cache its file
 	@if ! grep -q "keep_pipeline_cache(" ../../Emu/RSX/VK/VKGSRender.cpp; then echo "Vulkan: the pipeline cache is no longer kept between boots"; exit 1; else echo "Vulkan: the pipeline cache is kept between boots"; fi
+	@# A function of a library in C that C++ calls with ppu_execute is bound to its line (HLE_EXECUTED, PPUModule.cpp): without that the call reads through a null pointer
+	@bad=0; for n in $$(grep -rhoE "ppu_execute<[^>]*>" ../../Emu --include=*.cpp --include=*.h | grep -oE "[A-Za-z_][A-Za-z_0-9]*" | sort -u); do \
+		if grep -qE "HLE_[A-Z_]+\\((0x[0-9a-fA-F]+, )?$$n,|\\{ \"$$n\"" ../../Emu/Cell/Modules/*.c ../../Emu/Cell/*.c && ! grep -qE "HLE_EXECUTED\\([A-Za-z_0-9]+, $$n\\)" ../../Emu/Cell/PPUModule.cpp; then echo "ppu_execute<$$n>: a C library's function that is not bound (HLE_EXECUTED)"; bad=1; fi; done; \
+		if [ $$bad = 1 ]; then exit 1; else echo "ppu_execute: every C library's function it calls is bound"; fi
 	@# Mutexes nothing took are gone and do not come back
 	@if grep -nE "mutex" ../../Emu/Cell/Modules/cellWebBrowser.c ../../Emu/Cell/Modules/cellRudp.c ../../Emu/Cell/Modules/cellRec.cpp ../../Emu/Io/camera_handler_base.h || grep -nE "shared_mutex" ../../Emu/Cell/Modules/cellFs.cpp; then echo "unused mutexes: one is back"; exit 1; else echo "unused mutexes: gone"; fi
 	@# The PPU JIT's stubs by function address are an add-only map (lf_u64_map): no lock

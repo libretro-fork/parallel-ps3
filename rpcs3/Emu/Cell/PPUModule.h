@@ -144,6 +144,16 @@ public:
 		return info;
 	}
 
+	// A function of a library in C that C++ calls in the firmware's own place
+	// (ppu_execute): C++ knows it by its declaration, the library by its name
+	template <auto* Func>
+	static void bind_static_function(const hle_module_info& library, const char* name)
+	{
+		registered<Func>::info = &find_library_function(library, name);
+	}
+
+	static ppu_static_function& find_library_function(const hle_module_info& library, const char* name);
+
 	template <auto* Func>
 	static auto& find_static_function()
 	{

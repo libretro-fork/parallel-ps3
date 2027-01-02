@@ -27,6 +27,14 @@
 #include "Emu/Cell/lv2/sys_overlay.h"
 
 #include "Emu/Cell/Modules/StaticHLE.h"
+#include "Emu/Cell/Modules/libavcdec.h"
+#include "Emu/Cell/Modules/libdivx311dec.h"
+#include "Emu/Cell/Modules/libdivxdec.h"
+#include "Emu/Cell/Modules/libmvcdec.h"
+#include "Emu/Cell/Modules/libsjvtd.h"
+#include "Emu/Cell/Modules/libsmvd2.h"
+#include "Emu/Cell/Modules/libsmvd4.h"
+#include "Emu/Cell/Modules/libsvc1d.h"
 
 #include <map>
 #include <span>
@@ -102,7 +110,7 @@ ppu_static_module::ppu_static_module(const char* name)
 }
 
 // The libraries in C that keep something
-static void (*s_hle_resets[16])();
+static void (*s_hle_resets[64])();
 static u32 s_hle_resets_count;
 
 ppu_static_module::ppu_static_module(const hle_module_info& library, const logs::channel& log)
@@ -198,6 +206,34 @@ HLE_LIBRARY(cellVideoExport, cellVideoExportUtility);
 HLE_LIBRARY(cellVpost, cellVpost);
 HLE_LIBRARY(sceNpSns, sceNpSns);
 
+// Those of their functions that C++ calls (ppu_execute<&function>): each is
+// told which line of its library it is, or the call would find none. The
+// tests look for a call that is not here.
+#define HLE_EXECUTED(library, function) ppu_module_manager::bind_static_function<&function>(hle_##library, #function)
+
+static const bool s_hle_executed = (
+	HLE_EXECUTED(libavcdec, avcDecGetVersion),
+	HLE_EXECUTED(libavcdec, avcDecQueryCharacteristics),
+	HLE_EXECUTED(libavcdec, avcDecQueryMemory),
+	HLE_EXECUTED(libmvcdec, mvcDecGetVersion),
+	HLE_EXECUTED(libmvcdec, mvcDecQueryCharacteristics),
+	HLE_EXECUTED(libmvcdec, mvcDecQueryMemory),
+	HLE_EXECUTED(libdivxdec, divxDecQueryAttr),
+	HLE_EXECUTED(libdivx311dec, divx311DecQueryAttr),
+	HLE_EXECUTED(libsjvtd, sjvtdGetMemorySize),
+	HLE_EXECUTED(libsjvtd, sjvtdGetMemorySize2),
+	HLE_EXECUTED(libsjvtd, sjvtdGetVersionNumber),
+	HLE_EXECUTED(libsmvd2, smvd2GetMemorySize),
+	HLE_EXECUTED(libsmvd2, smvd2GetMemorySize2),
+	HLE_EXECUTED(libsmvd2, smvd2GetVersionNumber),
+	HLE_EXECUTED(libsmvd4, smvd4GetMemorySize),
+	HLE_EXECUTED(libsmvd4, smvd4GetMemorySize2),
+	HLE_EXECUTED(libsmvd4, smvd4GetVersionNumber),
+	HLE_EXECUTED(libsvc1d, svc1dGetMemorySize),
+	HLE_EXECUTED(libsvc1d, svc1dGetMemorySize2),
+	HLE_EXECUTED(libsvc1d, svc1dGetVersionNumber),
+	true);
+
 // Two there are no functions of
 static ppu_static_module s_cellMp4("cellMp4");
 static ppu_static_module s_cellApostSrcMini("cellApostSrcMini");
@@ -230,6 +266,21 @@ ppu_static_function& ppu_module_manager::access_static_function(const char* _mod
 	}
 
 	return res;
+}
+
+ppu_static_function& ppu_module_manager::find_library_function(const hle_module_info& library, const char* name)
+{
+	for (u32 i = 0; i < library.hle_count; i++)
+	{
+		const auto& line = library.hle_functions[i];
+
+		if (!std::strcmp(line.hle_name, name))
+		{
+			return ::at32(::at32(ppu_module_manager::get(), library.hle_module_name)->functions, line.hle_id ? line.hle_id : ppu_generate_id(line.hle_name));
+		}
+	}
+
+	fmt::throw_exception("No function %s in the library %s", name, library.hle_module_name);
 }
 
 ppu_static_variable& ppu_module_manager::access_static_variable(const char* _module, u32 vnid)

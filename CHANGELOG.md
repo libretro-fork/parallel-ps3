@@ -4,6 +4,12 @@ What changed in the libretro core of this fork, newest first. Changes that come 
 
 ## Unreleased
 
+- **A crash when a game opens a movie:** the video decoder calls eight of
+  the firmware's libraries, which are C since the first batch, and found
+  none of their functions: a read through a null pointer in
+  cellVdecQueryAttr. Each is bound to its line now. Not confirmed on
+  Windows yet.
+
 - **cellSysutilAvc, cellVpost, sceNpSns and sys_heap are C:** 65 of the
   console's libraries are now. Handles a C library gives a game are in
   hle_handles.c, without a lock. Save states are written and read as before.
