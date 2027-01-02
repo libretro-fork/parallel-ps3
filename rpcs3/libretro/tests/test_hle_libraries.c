@@ -6,6 +6,8 @@
 #include <string.h>
 
 #include "../../Emu/Cell/hle_module.h"
+#include "../../Emu/Cell/Modules/cellSysutilAvc.h"
+#include "../../Emu/Cell/Modules/cellVpost_conv.h"
 #include "test_common.h"
 
 extern const struct hle_module_info hle_cellAtrac;
@@ -27,15 +29,19 @@ extern const struct hle_module_info hle_cellStorage;
 extern const struct hle_module_info hle_cellSubDisplay;
 extern const struct hle_module_info hle_cellSysconfExtUtility;
 extern const struct hle_module_info hle_cellSysconfOpen;
+extern const struct hle_module_info hle_cellSysutilAvc;
 extern const struct hle_module_info hle_cellSysutilAvcExt;
 extern const struct hle_module_info hle_cellSysutilMisc;
 extern const struct hle_module_info hle_cellSysutilNpEula;
 extern const struct hle_module_info hle_cellUsbd;
 extern const struct hle_module_info hle_cellVideoExportUtility;
 extern const struct hle_module_info hle_cellVideoUpload;
+extern const struct hle_module_info hle_cellVpost;
 extern const struct hle_module_info hle_cellWebBrowser;
 extern const struct hle_module_info hle_sceNpUtil;
+extern const struct hle_module_info hle_sceNpSns;
 extern const struct hle_module_info hle_sys_crashdump;
+extern const struct hle_module_info hle_sys_heap;
 
 static uint8_t s_memory[4096];
 static uint64_t s_time;
@@ -103,10 +109,101 @@ void hle_sysutil_callback_text(hle_callback_text_t run, const uint64_t *args, un
    strcpy(s_callback_said, text);
 }
 
-uint32_t hle_memory_alloc(uint32_t size)
+static uint32_t s_allocated, s_aligned, s_freed;
+
+uint32_t hle_memory_alloc(uint32_t size, uint32_t align)
 {
-   TEST_CHECK(size == 12);
+   s_allocated = size;
+   s_aligned   = align;
    return 0xa00;
+}
+
+void hle_memory_free(uint32_t addr)
+{
+   s_freed = addr;
+}
+
+static unsigned s_sns_handles;
+static int s_online;
+
+uint32_t hle_sns_handle_new(void)
+{
+   return s_sns_handles < 4 ? ++s_sns_handles : 0;
+}
+
+int hle_sns_handle_there(uint32_t handle)
+{
+   return handle <= s_sns_handles;
+}
+
+int hle_sns_handle_remove(uint32_t handle)
+{
+   return handle == s_sns_handles ? (int)s_sns_handles-- : 0;
+}
+
+int hle_np_online(void)
+{
+   return s_online;
+}
+
+static struct avc_state s_avc;
+
+struct avc_state *hle_avc_state(void)
+{
+   return &s_avc;
+}
+
+/* cellVpost's conversion: who has one, and what the last was asked */
+struct vpost_conv
+{
+   int conv_there;
+};
+
+static struct vpost_conv s_conv[8];
+static unsigned s_converted[4];
+static const uint8_t *s_converted_from;
+static uint8_t *s_converted_to;
+static int s_converted_how;
+
+static int convs(void)
+{
+   int n = 0;
+   unsigned i;
+   for (i = 0; i < 8; i++)
+      n += s_conv[i].conv_there;
+   return n;
+}
+
+struct vpost_conv *vpost_conv_new(void)
+{
+   unsigned i;
+   for (i = 0; i < 8; i++)
+      if (!s_conv[i].conv_there)
+      {
+         s_conv[i].conv_there = 1;
+         return &s_conv[i];
+      }
+   return NULL;
+}
+
+void vpost_conv_free(struct vpost_conv *c)
+{
+   if (c)
+   {
+      TEST_CHECK(c->conv_there);
+      c->conv_there = 0;
+   }
+}
+
+bool vpost_conv_exec(struct vpost_conv *c, uint8_t *out, unsigned out_w, unsigned out_h,
+      const uint8_t *in, unsigned in_w, unsigned in_h, bool full_range, bool bt709, uint8_t alpha)
+{
+   TEST_CHECK(c->conv_there);
+   s_converted[0] = out_w; s_converted[1] = out_h; s_converted[2] = in_w; s_converted[3] = in_h;
+   s_converted_from = in;
+   s_converted_to   = out;
+   s_converted_how  = (full_range ? 1 : 0) | (bt709 ? 2 : 0) | (alpha << 8);
+   return true;
 }
 
 int hle_file_exists(const char *path)
@@ -160,11 +257,6 @@ size_t hle_boot_directory(char *out, size_t size)
    return strlen(s_boot_name);
 }
 
-uint64_t hle_avc_load(const uint64_t *gpr, uint32_t request_id)
-{
-   return gpr[0] + request_id;
-}
-
 uint64_t hle_guest_time(void)
 {
    return s_time;
@@ -196,7 +288,7 @@ static void run_callback_text(void)
       run(NULL, s_callback_args, s_callback_said);
 }
 
-static uint64_t call7(const struct hle_module_info *library, const char *name, const uint64_t *args)
+static uint64_t call8(const struct hle_module_info *library, const char *name, const uint64_t *args, uint64_t last)
 {
    uint64_t gpr[8];
    struct hle_caller caller;
@@ -204,6 +296,7 @@ static uint64_t call7(const struct hle_module_info *library, const char *name, c
 
    memset(gpr, 0, sizeof(gpr));
    memcpy(gpr, args, 7 * sizeof(*args));
+   gpr[7] = last;
    caller.hle_thread = NULL;
    caller.hle_gpr    = gpr;
    caller.hle_fpr    = s_fpr;
@@ -214,6 +307,11 @@ static uint64_t call7(const struct hle_module_info *library, const char *name, c
             : HLE_RESULT(library->hle_functions[i].hle_result);
    TEST_CHECK(!"no such function");
    return 0;
+}
+
+static uint64_t call7(const struct hle_module_info *library, const char *name, const uint64_t *args)
+{
+   return call8(library, name, args, 0);
 }
 
 static uint64_t call(const struct hle_module_info *library, const char *name, uint64_t a, uint64_t b, uint64_t c, uint64_t d, uint64_t e)
@@ -490,16 +588,19 @@ static void fonts_and_chat(void)
    TEST_CHECK(call(a, "cellSysutilAvcExtInitOptionParam", 180, 0x40, 0, 0, 0) == 0 && get32(0x48) == 16);
    TEST_CHECK(call(a, "cellSysutilAvcExtInitOptionParam", 99, 0x40, 0, 0, 0) == HLE_RESULT(0x8002b701u));
    memset(args, 0, sizeof(args));
-   args[0] = 0x700; args[3] = 1;
-   TEST_CHECK(call7(a, "cellSysutilAvcExtLoadAsyncEx", args) == wrong);
+   args[0] = 0x700; args[1] = 9; args[3] = 1; args[4] = args[5] = 1;
+   memset(&s_avc, 0, sizeof(s_avc));
+   TEST_CHECK(call8(a, "cellSysutilAvcExtLoadAsyncEx", args, 0x60) == wrong);
    args[6] = 0x40;
-   TEST_CHECK(call7(a, "cellSysutilAvcExtLoadAsyncEx", args) == HLE_RESULT(0x8002b701u));
+   TEST_CHECK(call8(a, "cellSysutilAvcExtLoadAsyncEx", args, 0x60) == HLE_RESULT(0x8002b701u));
    put32(0x40, 180);
-   TEST_CHECK(call7(a, "cellSysutilAvcExtLoadAsyncEx", args) == 0x700);
    s_memory[0x44] = 1;
-   TEST_CHECK(call7(a, "cellSysutilAvcExtLoadAsyncEx", args) == wrong);
-   args[3] = 0x10;
-   TEST_CHECK(call7(a, "cellSysutilAvcExtLoadAsyncEx", args) == 0x700);
+   TEST_CHECK(call8(a, "cellSysutilAvcExtLoadAsyncEx", args, 0x60) == wrong);
+   args[3] = 2;
+   TEST_CHECK(call8(a, "cellSysutilAvcExtLoadAsyncEx", args, 0x60) == 0 && get32(0x60) == 0);
+   run_callback();
+   TEST_CHECK(s_calls == 1 && s_called[0].func == 0x700 && s_called[0].args[1] == 1 && s_called[0].args[3] == 9);
+   TEST_CHECK(call8(a, "cellSysutilAvcExtLoadAsyncEx", args, 0x60) == HLE_RESULT(0x8002b704u));
    TEST_CHECK(call(a, "cellSysutilAvcExtSetWindowSize", 1, 9, 9, 4, 0) == 0 && call(a, "cellSysutilAvcExtSetWindowSize", 1, 0, 0, 5, 0) == wrong);
    TEST_CHECK(call(a, "cellSysutilAvcExtHideWindow", 1, 4, 0, 0, 0) == 0 && call(a, "cellSysutilAvcExtHideWindow", 0, 4, 0, 0, 0) == wrong);
    TEST_CHECK(call(a, "cellSysutilAvcExtSetWindowZorder", 1, 3, 0, 0, 0) == 0 && call(a, "cellSysutilAvcExtSetWindowZorder", 1, 4, 0, 0, 0) == wrong);
@@ -610,6 +711,137 @@ static void resc(void)
    TEST_CHECK(call(r, "cellRescInit", 0x100, 0, 0, 0, 0) == 0 && call(r, "cellRescSetDisplayMode", 2, 0, 0, 0, 0) == mixed);
 }
 
+/* What the game was told of a request */
+static int chatted(uint32_t request, uint32_t done)
+{
+   return s_calls == 1 && s_called[0].func == 0x700 && s_called[0].count == 4 && s_called[0].args[0] == request
+      && s_called[0].args[1] == done && !s_called[0].args[2] && s_called[0].args[3] == 9;
+}
+
+static void chat(void)
+{
+   const struct hle_module_info *a = &hle_cellSysutilAvc;
+   const uint64_t wrong = HLE_RESULT(0x8002b705u);
+   uint64_t args[7];
+
+   memset(&s_avc, 0, sizeof(s_avc));
+   memset(args, 0, sizeof(args));
+   TEST_CHECK(!strcmp(a->hle_module_name, "cellSysutil") && a->hle_count == 20);
+   args[0] = 0x700; args[1] = 9; args[3] = 1; args[4] = 1; args[5] = 1; args[6] = 0x40;
+   args[3] = 3;
+   TEST_CHECK(call7(a, "cellSysutilAvcLoadAsync", args) == wrong);
+   args[3] = 1; args[5] = 2;
+   TEST_CHECK(call7(a, "cellSysutilAvcLoadAsync", args) == wrong);
+   args[5] = 1;
+   /* asked before it is there: the request has its number, and nobody is told */
+   TEST_CHECK(call(a, "cellSysutilAvcByeRequest", 0x44, 0, 0, 0, 0) == 0 && get32(0x44) == 0);
+   run_callback();
+   TEST_CHECK(!s_calls);
+   TEST_CHECK(call7(a, "cellSysutilAvcLoadAsync", args) == 0 && get32(0x40) == 1);
+   run_callback();
+   TEST_CHECK(chatted(1, 1));
+   TEST_CHECK(call7(a, "cellSysutilAvcLoadAsync", args) == HLE_RESULT(0x8002b704u));
+   TEST_CHECK(call(a, "cellSysutilAvcJoinRequest", 1, 0, 0x44, 0, 0) == wrong);
+   TEST_CHECK(call(a, "cellSysutilAvcJoinRequest", 1, 2, 0x44, 0, 0) == 0 && get32(0x44) == 2);
+   run_callback();
+   TEST_CHECK(chatted(2, 5));
+   put32(0x48, 5);
+   TEST_CHECK(call(a, "cellSysutilAvcEnumPlayers", 1, 0x48, 0, 0, 0) == 0 && get32(0x48) == 5);
+   TEST_CHECK(call(a, "cellSysutilAvcEnumPlayers", 0, 0x48, 0, 0, 0) == 0 && get32(0x48) == 0);
+   TEST_CHECK(call(a, "cellSysutilAvcEnumPlayers", 1, 0, 0, 0, 0) == wrong);
+   TEST_CHECK(call(a, "cellSysutilAvcSetSpeakerVolumeLevel", 10, 0, 0, 0, 0) == 0 && call(a, "cellSysutilAvcSetSpeakerVolumeLevel", 0xffffffffu, 0, 0, 0, 0) == wrong);
+   TEST_CHECK(call(a, "cellSysutilAvcSetLayoutMode", 3, 0, 0, 0, 0) == 0 && call(a, "cellSysutilAvcSetLayoutMode", 4, 0, 0, 0, 0) == wrong);
+   TEST_CHECK(call(a, "cellSysutilAvcGetAttribute", 1, 0, 0, 0, 0) == wrong && call(a, "cellSysutilAvcGetShowStatus", 1, 0, 0, 0, 0) == 0);
+   TEST_CHECK(call(a, "cellSysutilAvcUnloadAsync", 0x44, 0, 0, 0, 0) == 0);
+   run_callback();
+   TEST_CHECK(chatted(3, 3));
+   /* and is gone */
+   TEST_CHECK(call7(a, "cellSysutilAvcLoadAsync", args) == 0);
+   run_callback();
+   TEST_CHECK(chatted(4, 1));
+}
+
+static void vpost(void)
+{
+   const struct hle_module_info *v = &hle_cellVpost;
+   unsigned i;
+
+   v->hle_reset();
+   memset(s_memory, 0xee, sizeof(s_memory));
+   TEST_CHECK(call(v, "cellVpostQueryAttr", 1, 0x40, 0, 0, 0) == 0);
+   TEST_CHECK(get32(0x40) == 4 << 20 && get32(0x44) == 0x00eeeeeeu && get32(0x48) == 0x260000 && get32(0x4c) == 0x280000);
+   TEST_CHECK(call(v, "cellVpostExec", 1, 0x800, 0x100, 0x900, 0x200) == HLE_RESULT(0x806104a1u));
+   TEST_CHECK(call(v, "cellVpostOpen", 1, 1, 0x40, 0, 0) == 0 && get32(0x40) == 1 && convs() == 1);
+   TEST_CHECK(call(v, "cellVpostOpenEx", 1, 1, 0x40, 0, 0) == 0 && get32(0x40) == 2 && convs() == 2);
+   for (i = 0; i < 24; i++)
+      put32(0x100 + i * 4, 100 + i);
+   put32(0x100 + 24, 1); put32(0x100 + 28, 1); s_memory[0x100 + 72] = 0x80;
+   TEST_CHECK(call(v, "cellVpostExec", 1, 0x800, 0x100, 0x900, 0x200) == 0);
+   TEST_CHECK(s_converted[2] == 103 && s_converted[3] == 104 && s_converted[0] == 112 && s_converted[1] == 113);
+   TEST_CHECK(s_converted_from == s_memory + 0x800 && s_converted_to == s_memory + 0x900 && s_converted_how == (2 | (0x80 << 8)));
+   {
+      static const uint32_t info[22] = { 103, 104, 0, 0, 0, 105, 0, 1, 1, 112, 113, 0, 0, 0, 105, 0, 1, 1, 120, 121, 0, 0 };
+      for (i = 0; i < 22; i++)
+         TEST_CHECK(get32(0x200 + i * 4) == info[i]);
+      TEST_CHECK(get32(0x258) == 0xeeeeeeeeu);
+   }
+   TEST_CHECK(call(v, "cellVpostClose", 1, 0, 0, 0, 0) == 0 && convs() == 1);
+   TEST_CHECK(call(v, "cellVpostClose", 1, 0, 0, 0, 0) == HLE_RESULT(0x80610471u) && call(v, "cellVpostClose", 1024, 0, 0, 0, 0) == HLE_RESULT(0x80610471u));
+   /* not the number that was just closed */
+   TEST_CHECK(call(v, "cellVpostOpen", 1, 1, 0x40, 0, 0) == 0 && get32(0x40) == 3);
+   /* a game that ends with them open */
+   v->hle_reset();
+   TEST_CHECK(convs() == 0);
+   TEST_CHECK(call(v, "cellVpostOpen", 1, 1, 0x40, 0, 0) == 0 && get32(0x40) == 1);
+   v->hle_reset();
+}
+
+static void heaps(void)
+{
+   const struct hle_module_info *h = &hle_sys_heap;
+   unsigned i;
+
+   h->hle_reset();
+   TEST_CHECK(!strcmp(h->hle_module_name, "sysPrxForUser"));
+   for (i = 1; i <= 1023; i++)
+      TEST_CHECK(call(h, "_sys_heap_create_heap", 0, 0, 0, 0, 0) == i);
+   TEST_CHECK(call(h, "_sys_heap_create_heap", 0, 0, 0, 0, 0) == 0);
+   TEST_CHECK(call(h, "_sys_heap_delete_heap", 77, 0, 0, 0, 0) == 0 && call(h, "_sys_heap_delete_heap", 77, 0, 0, 0, 0) == 0);
+   TEST_CHECK(call(h, "_sys_heap_create_heap", 0, 0, 0, 0, 0) == 77);
+   TEST_CHECK(call(h, "_sys_heap_malloc", 1, 100, 0, 0, 0) == 0xa00 && s_allocated == 100 && s_aligned == 0x10000);
+   TEST_CHECK(call(h, "_sys_heap_memalign", 1, 0x100000, 200, 0, 0) == 0xa00 && s_allocated == 200 && s_aligned == 0x100000);
+   TEST_CHECK(call(h, "_sys_heap_memalign", 1, 16, 200, 0, 0) == 0xa00 && s_aligned == 0x10000);
+   TEST_CHECK(call(h, "_sys_heap_free", 1, 0xa00, 0, 0, 0) == 0 && s_freed == 0xa00);
+}
+
+static void facebook(void)
+{
+   const struct hle_module_info *f = &hle_sceNpSns;
+   const uint64_t none    = HLE_RESULT(0x80024512u);
+   const uint64_t wrong   = HLE_RESULT(0x80024503u);
+   const uint64_t unknown = HLE_RESULT(0x80024514u);
+   unsigned i;
+
+   f->hle_reset();
+   memset(s_memory, 0, sizeof(s_memory));
+   TEST_CHECK(call(f, "sceNpSnsFbTerm", 0, 0, 0, 0, 0) == none && call(f, "sceNpSnsFbCreateHandle", 0x40, 0, 0, 0, 0) == none);
+   TEST_CHECK(call(f, "sceNpSnsFbInit", 0, 0, 0, 0, 0) == wrong && call(f, "sceNpSnsFbInit", 1, 0, 0, 0, 0) == 0);
+   TEST_CHECK(call(f, "sceNpSnsFbInit", 1, 0, 0, 0, 0) == HLE_RESULT(0x80024511u));
+   for (i = 1; i <= 4; i++)
+      TEST_CHECK(call(f, "sceNpSnsFbCreateHandle", 0x40, 0, 0, 0, 0) == 0 && get32(0x40) == i);
+   TEST_CHECK(call(f, "sceNpSnsFbCreateHandle", 0x40, 0, 0, 0, 0) == HLE_RESULT(0x80024513u) && get32(0x40) == 0);
+   TEST_CHECK(call(f, "sceNpSnsFbDestroyHandle", 4, 0, 0, 0, 0) == 0 && call(f, "sceNpSnsFbDestroyHandle", 4, 0, 0, 0, 0) == unknown);
+   TEST_CHECK(call(f, "sceNpSnsFbDestroyHandle", 5, 0, 0, 0, 0) == wrong && call(f, "sceNpSnsFbAbortHandle", 0, 0, 0, 0, 0) == wrong);
+   TEST_CHECK(call(f, "sceNpSnsFbStreamPublish", 4, 0, 0, 0, 0) == unknown && call(f, "sceNpSnsFbLoadThrottle", 3, 0, 0, 0, 0) == 0);
+   TEST_CHECK(call(f, "sceNpSnsFbGetAccessToken", 1, 0x100, 0x200, 0, 0) == wrong);
+   s_memory[0x107] = 1;
+   TEST_CHECK(call(f, "sceNpSnsFbGetAccessToken", 1, 0x100, 0x200, 0, 0) == HLE_RESULT(0x80024502u));
+   s_online = 1;
+   TEST_CHECK(call(f, "sceNpSnsFbGetLongAccessToken", 1, 0x100, 0x200, 0, 0) == 0 && call(f, "sceNpSnsFbGetLongAccessToken", 4, 0x100, 0x200, 0, 0) == unknown);
+   TEST_CHECK(call(f, "sceNpSnsFbTerm", 0, 0, 0, 0, 0) == 0);
+   TEST_CHECK(call(f, "sceNpSnsFbCheckConfig", 0, 0, 0, 0, 0) == none && call(f, "sceNpSnsFbCheckThrottle", 0, 0, 0, 0, 0) == wrong);
+}
+
 static void keys(void)
 {
    const struct hle_module_info *k = &hle_cellKey2char;
@@ -700,6 +932,10 @@ int main(void)
    sub_display();
    browser();
    resc();
+   chat();
+   vpost();
+   heaps();
+   facebook();
 
    finished(&hle_cellSysconfOpen, "cellSysconfOpen", 1, 2);
    finished(&hle_cellStorage, "cellStorageDataImportMove", 4, 6);

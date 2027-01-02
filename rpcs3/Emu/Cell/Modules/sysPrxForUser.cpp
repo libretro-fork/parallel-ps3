@@ -172,7 +172,7 @@ extern void sysPrxForUser_sys_lwmutex_init(ppu_static_module*);
 extern void sysPrxForUser_sys_lwcond_init(ppu_static_module*);
 extern void sysPrxForUser_sys_ppu_thread_init();
 extern void sysPrxForUser_sys_prx_init();
-extern void sysPrxForUser_sys_heap_init();
+extern "C" const hle_module_info hle_sys_heap;
 extern void sysPrxForUser_sys_spinlock_init();
 extern void sysPrxForUser_sys_mmapper_init();
 extern void sysPrxForUser_sys_mempool_init();
@@ -221,7 +221,7 @@ DECLARE(ppu_module_manager::sysPrxForUser)("sysPrxForUser", [](ppu_static_module
 	sysPrxForUser_sys_lwcond_init(_this);
 	sysPrxForUser_sys_ppu_thread_init();
 	sysPrxForUser_sys_prx_init();
-	sysPrxForUser_sys_heap_init();
+	ppu_static_module::add_library(hle_sys_heap, ::sysPrxForUser);
 	sysPrxForUser_sys_spinlock_init();
 	sysPrxForUser_sys_mmapper_init();
 	sysPrxForUser_sys_mempool_init();

@@ -4,6 +4,11 @@ What changed in the libretro core of this fork, newest first. Changes that come 
 
 ## Unreleased
 
+- **cellSysutilAvc, cellVpost, sceNpSns and sys_heap are C:** 65 of the
+  console's libraries are now. Handles a C library gives a game are in
+  hle_handles.c, without a lock. Save states are written and read as before.
+  All 4,014 functions are registered as before. Not run on Windows yet.
+
 - **cellResc, cellSubDisplay and cellWebBrowser are C:** 61 of the console's
   libraries are now. All 4,014 functions are registered as before. Not run
   on Windows yet.

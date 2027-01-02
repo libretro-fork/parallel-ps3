@@ -309,7 +309,7 @@ SOURCES_RPCS3 := \
 	$(CORE_DIR)/rpcs3/Emu/Cell/Modules/cellSysmodule.cpp \
 	$(CORE_DIR)/rpcs3/Emu/Cell/Modules/cellSysutil.cpp \
 	$(CORE_DIR)/rpcs3/Emu/Cell/Modules/cellSysutilAp.c \
-	$(CORE_DIR)/rpcs3/Emu/Cell/Modules/cellSysutilAvc.cpp \
+	$(CORE_DIR)/rpcs3/Emu/Cell/Modules/cellSysutilAvc.c \
 	$(CORE_DIR)/rpcs3/Emu/Cell/Modules/cellSysutilAvc2.cpp \
 	$(CORE_DIR)/rpcs3/Emu/Cell/Modules/cellSysutilAvcExt.c \
 	$(CORE_DIR)/rpcs3/Emu/Cell/Modules/cellSysutilMisc.c \
@@ -324,7 +324,7 @@ SOURCES_RPCS3 := \
 	$(CORE_DIR)/rpcs3/Emu/Cell/Modules/cellVideoPlayerUtility.c \
 	$(CORE_DIR)/rpcs3/Emu/Cell/Modules/cellVideoUpload.c \
 	$(CORE_DIR)/rpcs3/Emu/Cell/Modules/cellVoice.cpp \
-	$(CORE_DIR)/rpcs3/Emu/Cell/Modules/cellVpost.cpp \
+	$(CORE_DIR)/rpcs3/Emu/Cell/Modules/cellVpost.c \
 	$(CORE_DIR)/rpcs3/Emu/Cell/Modules/cellAudio_mix.c \
 	$(CORE_DIR)/rpcs3/Emu/Cell/Modules/cellSync_line.c \
 	$(CORE_DIR)/rpcs3/Emu/Cell/Modules/cellVpost_conv.c \
@@ -351,14 +351,14 @@ SOURCES_RPCS3 := \
 	$(CORE_DIR)/rpcs3/Emu/Cell/Modules/sceNpCommerce2.cpp \
 	$(CORE_DIR)/rpcs3/Emu/Cell/Modules/sceNpMatchingInt.cpp \
 	$(CORE_DIR)/rpcs3/Emu/Cell/Modules/sceNpPlus.c \
-	$(CORE_DIR)/rpcs3/Emu/Cell/Modules/sceNpSns.cpp \
+	$(CORE_DIR)/rpcs3/Emu/Cell/Modules/sceNpSns.c \
 	$(CORE_DIR)/rpcs3/Emu/Cell/Modules/sceNpTrophy.cpp \
 	$(CORE_DIR)/rpcs3/Emu/Cell/Modules/sceNpTus.cpp \
 	$(CORE_DIR)/rpcs3/Emu/Cell/Modules/sceNpUtil.c \
 	$(CORE_DIR)/rpcs3/Emu/Cell/Modules/sysPrxForUser.cpp \
 	$(CORE_DIR)/rpcs3/Emu/Cell/Modules/sys_crashdump.c \
 	$(CORE_DIR)/rpcs3/Emu/Cell/Modules/sys_game_.cpp \
-	$(CORE_DIR)/rpcs3/Emu/Cell/Modules/sys_heap.cpp \
+	$(CORE_DIR)/rpcs3/Emu/Cell/Modules/sys_heap.c \
 	$(CORE_DIR)/rpcs3/Emu/Cell/Modules/sys_io_.cpp \
 	$(CORE_DIR)/rpcs3/Emu/Cell/Modules/sys_libc.cpp \
 	$(CORE_DIR)/rpcs3/Emu/Cell/Modules/sys_libc_.cpp \
@@ -585,6 +585,7 @@ SOURCES_RPCS3 := \
 	$(CORE_DIR)/rpcs3/Emu/Cell/hle_module.c \
 	$(CORE_DIR)/rpcs3/Emu/Cell/hle_finish.c \
 	$(CORE_DIR)/rpcs3/Emu/Cell/Modules/hle_export.c \
+	$(CORE_DIR)/rpcs3/Emu/Cell/Modules/hle_handles.c \
 	$(CORE_DIR)/rpcs3/Emu/Cell/Modules/osk_text.c \
 	$(CORE_DIR)/rpcs3/Emu/Cell/lv2/game_text_patch.c \
 	$(CORE_DIR)/rpcs3/Emu/Cell/lv2/sys_net/net_wake.c \

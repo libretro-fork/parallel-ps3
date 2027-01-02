@@ -101,8 +101,21 @@ uint64_t hle_guest_time(void);
 /* Where the console was sold: 0 Japan, 1 America, 2 Europe, ... */
 int32_t hle_license_area(void);
 
-/* Memory of the game's that stays: its address, 0 when there is none left */
-uint32_t hle_memory_alloc(uint32_t size);
+/* Memory of the game's that stays, in pages of 64 KiB: its address, which is
+ * a multiple of align (at least that), 0 when there is none left. Given back
+ * by its address. */
+uint32_t hle_memory_alloc(uint32_t size, uint32_t align);
+void hle_memory_free(uint32_t addr);
+
+/* Handles of sceNpSns's, which are in a save state and so are kept by the
+ * emulator: one more, 0 when there are as many as there can be; whether
+ * there is such a one; and whether there was, which there is not any more */
+uint32_t hle_sns_handle_new(void);
+int hle_sns_handle_there(uint32_t handle);
+int hle_sns_handle_remove(uint32_t handle);
+
+/* Whether the player is signed in to the PlayStation Network */
+int hle_np_online(void);
 
 /* Files by the paths a game knows them by. A copy makes the directories it
  * goes into and never writes over a file; what goes wrong is logged. */

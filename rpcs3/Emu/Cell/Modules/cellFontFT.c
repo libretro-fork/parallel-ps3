@@ -15,7 +15,7 @@ static uint64_t font_ft_open(const struct hle_caller *call, uint32_t config, uin
    hle_store32(call, lib, 0);
    if (!config)
       return HLE_RESULT(FONT_ERROR_INVALID_PARAMETER);
-   hle_store32(call, lib, hle_memory_alloc(FONT_LIBRARY_SIZE));
+   hle_store32(call, lib, hle_memory_alloc(FONT_LIBRARY_SIZE, 0x10000));
    return 0;
 }
 

@@ -195,6 +195,8 @@ HLE_LIBRARY(cellSysutilAvcExt, cellSysutilAvcExt);
 HLE_LIBRARY(cellResc, cellResc);
 HLE_LIBRARY(cellSubDisplay, cellSubDisplay);
 HLE_LIBRARY(cellVideoExport, cellVideoExportUtility);
+HLE_LIBRARY(cellVpost, cellVpost);
+HLE_LIBRARY(sceNpSns, sceNpSns);
 
 // Two there are no functions of
 static ppu_static_module s_cellMp4("cellMp4");

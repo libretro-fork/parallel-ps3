@@ -7,6 +7,9 @@
 #include "Emu/emu_callbacks.h"
 #include "Emu/Cell/PPUModule.h"
 #include "Emu/Cell/hle_module.h"
+#include "Emu/Cell/Modules/cellSysutilAvc.h"
+#include "Emu/Cell/Modules/sceNp.h"
+#include "Emu/NP/np_handler.h"
 #include "Emu/Cell/Modules/cellGame.h"
 
 #include "Emu/Cell/lv2/sys_game.h"
@@ -308,9 +311,87 @@ extern "C" void hle_sysutil_callback_text(hle_callback_text_t run, const u64* ar
 	});
 }
 
-extern "C" u32 hle_memory_alloc(u32 size)
+extern "C" u32 hle_memory_alloc(u32 size, u32 align)
 {
-	return vm::alloc(size, vm::main);
+	return vm::alloc(size, vm::main, align);
+}
+
+extern "C" void hle_memory_free(u32 addr)
+{
+	vm::dealloc(addr, vm::main);
+}
+
+// What C libraries keep that is in a save state: held here, so that states
+// made before they were C are read, and written, as they always were
+
+struct avc_settings : avc_state
+{
+	SAVESTATE_INIT_POS(53);
+
+	avc_settings() : avc_state{} {}
+	avc_settings(const avc_settings&) = delete;
+	avc_settings& operator=(const avc_settings&) = delete;
+
+	static bool saveable(bool /*is_writing*/) noexcept
+	{
+		return GET_SERIALIZATION_VERSION(cellSysutil) != 0;
+	}
+
+	avc_settings(utils::serial& ar) noexcept : avc_state{}
+	{
+		if (GET_SERIALIZATION_VERSION(cellSysutil))
+		{
+			save(ar);
+		}
+	}
+
+	void save(utils::serial& ar)
+	{
+		[[maybe_unused]] const s32 version = GET_OR_USE_SERIALIZATION_VERSION(ar.is_writing(), cellSysutil);
+		const u64 told = static_cast<u64>(retro_atomic_load_acquire_64(&avc_told));
+		u32 func = static_cast<u32>(told >> 32);
+		u32 userdata = static_cast<u32>(told);
+		ar(func, userdata);
+		retro_atomic_store_release_64(&avc_told, static_cast<s64>(u64{func} << 32 | userdata));
+	}
+};
+
+extern "C" avc_state* hle_avc_state(void)
+{
+	return &g_fxo->get<avc_settings>();
+}
+
+struct sns_fb_handle_t
+{
+	static const u32 id_base  = 1;
+	static const u32 id_step  = 1;
+	static const u32 id_count = 5;
+	static const u32 invalid  = 0;
+
+	SAVESTATE_INIT_POS(20);
+	sns_fb_handle_t() = default;
+	sns_fb_handle_t(utils::serial&){}
+	void save(utils::serial&){}
+};
+
+extern "C" u32 hle_sns_handle_new(void)
+{
+	return idm::make<sns_fb_handle_t>();
+}
+
+extern "C" int hle_sns_handle_there(u32 handle)
+{
+	return !!idm::get_unlocked<sns_fb_handle_t>(handle);
+}
+
+extern "C" int hle_sns_handle_remove(u32 handle)
+{
+	return idm::remove<sns_fb_handle_t>(handle);
+}
+
+extern "C" int hle_np_online(void)
+{
+	return g_fxo->get<named_thread<np::np_handler>>().get_psn_status() != SCE_NP_MANAGER_STATUS_OFFLINE;
 }
 
 extern "C" int hle_file_exists(const char* path)
@@ -1366,7 +1447,7 @@ extern void cellSysutil_MsgDialog_init();
 extern void cellSysutil_OskDialog_init();
 extern "C" const hle_module_info hle_cellStorage;      // cellStorage functions
 extern "C" const hle_module_info hle_cellSysconfOpen;  // cellSysconf functions
-extern void cellSysutil_SysutilAvc_init();
+extern "C" const hle_module_info hle_cellSysutilAvc;   // cellSysutilAvc functions
 extern "C" const hle_module_info hle_cellWebBrowser;   // cellWebBrowser, cellWebComponent functions
 extern void cellSysutil_AudioOut_init();
 extern void cellSysutil_VideoOut_init();
@@ -1383,7 +1464,7 @@ DECLARE(ppu_module_manager::cellSysutil)("cellSysutil", []()
 	cellSysutil_OskDialog_init(); // cellOskDialog functions
 	ppu_static_module::add_library(hle_cellStorage, ::cellSysutil);
 	ppu_static_module::add_library(hle_cellSysconfOpen, ::cellSysutil);
-	cellSysutil_SysutilAvc_init(); // cellSysutilAvc functions
+	ppu_static_module::add_library(hle_cellSysutilAvc, ::cellSysutil);
 	ppu_static_module::add_library(hle_cellWebBrowser, ::cellSysutil);
 	cellSysutil_AudioOut_init(); // cellAudioOut functions
 	cellSysutil_VideoOut_init(); // cellVideoOut functions

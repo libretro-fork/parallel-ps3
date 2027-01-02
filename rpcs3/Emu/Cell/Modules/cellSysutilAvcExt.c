@@ -2,6 +2,7 @@
  * what a game asks for is checked, and is fine. C89. */
 
 #include "../hle_module.h"
+#include "cellSysutilAvc.h"
 
 #define AVC_ERROR_UNKNOWN          0x8002b701u
 #define AVC_ERROR_INVALID_ARGUMENT 0x8002b705u
@@ -10,10 +11,6 @@
 #define AVC_VOICE_CHAT      1u
 #define AVC_OPTION_FIRST    100u /* the two versions of an option */
 #define AVC_OPTION_PLAYERS  180u
-
-/* cellSysutilAvc.cpp: cellSysutilAvcLoadAsync with the first six registers of
- * a call */
-uint64_t hle_avc_load(const uint64_t *gpr, uint32_t request_id);
 
 /* The first count arguments are addresses, none of them 0 */
 static uint64_t avc_ext_given(const struct hle_caller *call, unsigned count)
@@ -85,7 +82,7 @@ static uint64_t cellSysutilAvcExtLoadAsyncEx(const struct hle_caller *call)
       return HLE_RESULT(AVC_ERROR_UNKNOWN);
    if (call->hle_memory[option + 4] && HLE_ARG32(call, 3) == AVC_VOICE_CHAT)
       return HLE_RESULT(AVC_ERROR_INVALID_ARGUMENT);
-   return hle_avc_load(call->hle_gpr, HLE_ARG32(call, 7));
+   return hle_avc_load(call, HLE_ARG32(call, 7));
 }
 
 static uint64_t cellSysutilAvcExtInitOptionParam(const struct hle_caller *call)

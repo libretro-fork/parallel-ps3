@@ -1,7 +1,7 @@
 #pragma once
 
 #include "Emu/Memory/vm_ptr.h"
-#include "cellVpost.h"
+struct CellVpostCtrlParam;
 
 // Error Codes
 enum CellSailError : u32
